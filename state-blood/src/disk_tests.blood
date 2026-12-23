@@ -34,19 +34,82 @@ test "loads what it saved" {
     }
 }
 
-test "skips a damaged file, or a directory in its place, and keeps it" {
+/// What load says of each file that it skipped, in the order of their names.
+priv fn skipped_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lines = ["${s.file}: ${s.why}${if s.damaged { ", damaged" } else { "" }}" for s in disk.load(dir)?.skipped]
+    lines.sort()
+    lines
+}
+
+test "skips what holds no scope, says why and keeps it" {
     provide { std.sys.MemFs } {
         disk.save("/d", "good", "{\"k\":1}")?
         std.sys.Fs.write("/d/bad.bin", b"lixo")?
         std.sys.Fs.write("/d/list.bin", rkyv.encode(b"[1]"))?
+        std.sys.Fs.write("/d/cut.bin", rkyv.encode(b"{\"k\":"))?
+        std.sys.Fs.write("/d/%ZZ.bin", b"lixo")?
         std.sys.Fs.write("/d/notes.txt", b"not ours")?
         std.sys.Fs.make_dir_all("/d/folder.bin")?
         std.sys.Fs.make_dir_all("/d/notes")?
+        std.sys.Fs.symlink("/d/notes", "/d/link.bin")?
         let got = disk.load("/d")?
         assert got.scopes.len() == 1 && got.scopes[0].0 == "good"
-        got.skipped.sort()
-        assert got.skipped == ["bad.bin", "folder.bin", "list.bin"]
-        assert std.sys.Fs.exists("/d/bad.bin")?
+        assert skipped_in("/d")? == [
+            "%ZZ.bin: its name is not the name of a scope",
+            "bad.bin: shorter than the root, damaged",
+            "cut.bin: expected a JSON value, found Token.End at byte 5, damaged",
+            "folder.bin: it is a directory",
+            "link.bin: it is a directory",
+            "list.bin: not a JSON object, damaged",
+        ]
+        assert std.sys.Fs.read("/d/bad.bin")? == b"lixo"
+    }
+}
+
+test "a file that cannot be read fails the load" {
+    provide { std.sys.MemFs } {
+        disk.save("/d", "good", "{\"k\":1}")?
+        std.sys.Fs.symlink("/gone", "/d/lost.bin")?
+        let why = try {
+            let _ = disk.load("/d")?
+            "it loaded"
+        } catch { e => "${e.kind}" }
+        assert why == "No such file or directory"
+    }
+}
+
+test "a file set aside goes over no other file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        // Also a link to nothing has the name.
+        std.sys.Fs.symlink("/gone", "/d/s.bin.unreadable")?
+        for n in 2..4 {
+            std.sys.write_text("/d/s.bin", "lixo $n")?
+            assert disk.set_aside("/d", "s.bin")? == "s.bin.unreadable.$n"
+        }
+        assert !std.sys.Fs.exists("/d/s.bin")?
+        assert std.sys.Fs.read_text("/d/s.bin.unreadable.2")? == "lixo 2"
+        assert std.sys.Fs.read_text("/d/s.bin.unreadable.3")? == "lixo 3"
+        assert std.sys.Fs.read_link("/d/s.bin.unreadable")? == "/gone"
+        assert disk.load("/d")?.skipped.is_empty()
+        assert (try disk.set_aside("/d", "s.bin")) is .Err(_)
+    }
+}
+
+test "a value deeper than a message comes back with the rest of its scope" {
+    provide { std.sys.MemFs } {
+        let s = new_store()
+        let _ = s.set("s", "other", kept("1")?)
+        // The deepest that one operation can make: 32 segments, then a value as deep as a message can bring.
+        let deep = "${"[".repeat(126)}${"]".repeat(126)}"
+        let path = "[${"\"p\",".repeat(31)}\"p\"]"
+        let ops = update_ops.parse_ops(json("[{\"type\":\"append\",\"path\":$path,\"value\":$deep}]")?)?
+        let new = s.updated("s", "k", ops).new
+        assert new.text.contains(deep)
+        let _ = s.set("s", "k", new.clone())
+        disk.save("/d", "s", text_of(s.snapshot("s")))?
+        let back = store.Store.from_loaded(disk.load("/d")?)
+        assert back.keys("s") == ["other", "k"] && text_of(back.get("s", "k")) == new.text
     }
 }
 

@@ -4,7 +4,13 @@ namespace state_blood.disk
 priv const SUFFIX: str = ".bin"
 
 /// Each scope's value is an object whose keys keep the order of the file.
-pub struct Loaded { pub scopes: Vec<(str, std.json.Value)>, pub skipped: Vec<str> }
+pub struct Loaded { pub scopes: Vec<(str, std.json.Value)>, pub skipped: Vec<Skipped> }
+
+/// A file that gave no scope, and why. damaged: it has the name of a scope, so a save would replace it.
+pub struct Skipped { pub file: str, pub why: str, pub damaged: bool }
+
+/// Why the bytes of a file are not a scope.
+priv struct Damaged { why: str }
 
 /// Bytes outside A-Z a-z 0-9 - _ . become %XX, so no name can leave the directory.
 pub fn file_name(scope: str) -> str
@@ -44,25 +50,45 @@ pub fn scope_of(file: str) -> Option<str> {
     try { .Some(out.into_str()?) } catch { _ => .None }
 }
 
-/// Reads every scope file. A file that cannot be read, or a directory in its place, stays on disk and is
-/// reported in skipped.
+/// Reads every scope file. One that cannot be read is a failure: its scope would start empty, and the next
+/// save would replace the file. Changes nothing: see set_aside for the damaged ones.
 pub fn load(dir: str) -> Loaded needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = Loaded { scopes: [], skipped: [] }
     if !std.sys.Fs.exists(dir)? { return out }
     for entry in std.sys.Fs.list(dir)? {
         if !entry.name.ends_with(SUFFIX) { continue }
-        if entry.kind is .Dir {
-            out.skipped.push(entry.name.clone())
+        let path = "$dir/${entry.name}"
+        // list says what a link is, not what it leads to.
+        let kind = if entry.kind is .File { entry.kind } else { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind }
+        if !(kind is .File) {
+            // A named pipe would stop the read until somebody writes to it.
+            let why = if kind is .Dir { "it is a directory" } else { "it is not a regular file" }
+            out.skipped.push(Skipped { file: entry.name.clone(), why, damaged: false })
             continue
         }
-        let scope = scope_of(entry.name)
-        let value = read_scope("$dir/${entry.name}")
-        match (move scope, move value) {
-            (.Some(s), .Some(v)) => out.scopes.push((move s, move v)),
-            _ => out.skipped.push(entry.name.clone()),
+        let .Some(scope) = scope_of(entry.name) else {
+            out.skipped.push(Skipped { file: entry.name.clone(), why: "its name is not the name of a scope", damaged: false })
+            continue
+        }
+        let bytes = std.sys.Fs.read(path)?
+        match move (try scope_in(bytes)) {
+            .Ok(value) => out.scopes.push((move scope, move value)),
+            .Err(e) => out.skipped.push(Skipped { file: entry.name.clone(), why: e.why.clone(), damaged: true }),
         }
     }
     out
+}
+
+/// Gives a damaged file a name that load does not read and that nothing else has. Returns that name.
+pub fn set_aside(dir: str, file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = "$file.unreadable"
+    let n: u64 = 2
+    while is_taken("$dir/$name")? {
+        name = "$file.unreadable.$n"
+        n += 1
+    }
+    std.sys.Fs.rename("$dir/$file", "$dir/$name")?
+    name
 }
 
 /// Replaces the scope's file: a temporary file, then a rename. Like the Rust worker, it does not wait
@@ -89,19 +115,31 @@ pub fn delete(dir: str, scope: str) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-/// .None when the file is unreadable, damaged, or does not hold a JSON object.
-priv fn read_scope(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+/// What the bytes of a file hold.
+priv fn scope_in(file: [u8]) -> std.json.Value fails { Damaged } {
     try {
-        let raw = std.json.Value.parse_bytes(state_blood.rkyv.decode(std.sys.Fs.read(path)?)?)?
-        let .Object { keys, values } = move raw else { return .None }
+        let text = state_blood.rkyv.decode(file)?
+        // An update can store a value that is deeper than the 128 levels of parse_bytes.
+        let raw = try { std.json.decode_value_bytes(text, std.json.MAX_VALUE_DEPTH)? } catch { e => fail Damaged { why: e.format() } }
+        let .Object { keys, values } = move raw else { fail Damaged { why: "not a JSON object" } }
         for i in 0..values.len() {
             let v = std.mem.replace(mut values[i], std.json.Value.Null)
             values[i] = state_blood.canon.normalize(move v)?
         }
-        .Some(std.json.Value.Object { keys: move keys, values: move values })
+        std.json.Value.Object { keys: move keys, values: move values }
     } catch {
-        _ => .None,
+        state_blood.rkyv.BadArchive { why } => fail Damaged { why },
+        state_blood.canon.BadJson { why } => fail Damaged { why },
+        _ => ?,
     }
+}
+
+/// Whether anything has this name, also a link that leads to nothing.
+priv fn is_taken(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch { e => if e.kind is .NotFound { false } else { fail move e } }
 }
 
 priv fn hex(b: u8) -> Option<u8> {

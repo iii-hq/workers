@@ -195,7 +195,8 @@ priv fn ask_once(mut link: session.Session, function_id: str, data: canon.Json, 
     }
 }
 
-/// What the folder has. Nothing with in_memory, which does not touch it.
+/// What the folder has. Nothing with in_memory, which does not touch it. A damaged file gets another name, so
+/// that no save replaces it.
 priv fn open_dir(settings: config.Config, kv: config.Kv) -> disk.Loaded
     needs { std.sys.Fs, std.sys.Stdio }
     fails { CannotStart }
@@ -213,16 +214,27 @@ priv fn open_dir(settings: config.Config, kv: config.Kv) -> disk.Loaded
     }
     try { std.sys.Fs.make_dir_all(kv.dir)? } catch { e => note("cannot create ${kv.dir}: $e") }
     let loaded = try { disk.load(kv.dir)? } catch {
-        e => fail CannotStart { why: "cannot read ${kv.dir}: $e" },
+        e => fail CannotStart { why: "cannot read ${e.path}: ${e.kind}" },
     }
-    for file in loaded.skipped {
+    // Before any new name: a start that fails here leaves the folder as it was.
+    for s in loaded.skipped {
         // Without this one, what is private would be open to everybody, and the next claim would replace it.
-        if disk.scope_of(file) == .Some(claims.SCOPE) {
+        if disk.scope_of(s.file) == .Some(claims.SCOPE) {
             fail CannotStart {
-                why: "cannot read the private namespaces in ${kv.dir}/$file; restore it from a backup: without it, all private scopes are public"
+                why: "cannot read the private namespaces in ${kv.dir}/${s.file}; restore it from a backup: without it, all private scopes are public; the cause: ${s.why}"
             }
         }
-        note("skipped a file it cannot read: ${kv.dir}/$file")
+    }
+    for s in loaded.skipped {
+        let path = "${kv.dir}/${s.file}"
+        if !s.damaged {
+            note("skipped $path: ${s.why}")
+            continue
+        }
+        let name = try { disk.set_aside(kv.dir, s.file)? } catch {
+            e => fail CannotStart { why: "cannot rename the damaged file $path (${s.why}): ${e.kind}" },
+        }
+        note("renamed the damaged file $path to ${kv.dir}/$name: ${s.why}")
     }
     loaded
 }
