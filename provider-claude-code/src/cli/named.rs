@@ -23,6 +23,20 @@ const AFTER_END: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(5
 pub struct Named {
     title: Option<String>,
     summary: Option<String>,
+    /// The person's last prompt, which Claude Code writes as the summary of a
+    /// turn until it has one.
+    prompt: Option<String>,
+}
+
+/// Whether `summary` only repeats `prompt`, either of them cut short.
+fn repeats(summary: &str, prompt: &str) -> bool {
+    let words = |t: &str| {
+        let t = t.trim().trim_end_matches(['…', '.']);
+        t.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let (summary, prompt) = (words(summary), words(prompt));
+    !summary.is_empty()
+        && (prompt.starts_with(&summary) || (prompt.len() >= 40 && summary.starts_with(&prompt)))
 }
 
 /// The summary in the job record of the background session `bg`, of the
@@ -41,6 +55,10 @@ fn summary(config_dir: &Path, bg: &str, claude: &str) -> Option<String> {
 }
 
 impl Worker {
+    pub(crate) fn note_prompt(&self, id: &str, prompt: Option<&str>) {
+        self.with(id, |s| s.named.prompt = prompt.map(str::to_string));
+    }
+
     /// Gives the harness the name `title` and the current summary, when
     /// either changed.
     pub(crate) async fn pass_name(&self, id: &str, title: Option<&str>) {
@@ -63,7 +81,11 @@ impl Worker {
                 s.named.title = Some(title.to_string());
                 payload["title"] = json!(title);
             }
-            if let Some(summary) = summary.filter(|t| s.named.summary.as_ref() != Some(t)) {
+            let prompt = s.named.prompt.as_deref();
+            let summary = summary
+                .filter(|t| s.named.summary.as_ref() != Some(t))
+                .filter(|t| !prompt.is_some_and(|p| repeats(t, p)));
+            if let Some(summary) = summary {
                 payload["description"] = json!(summary);
                 s.named.summary = Some(summary);
             }
@@ -76,7 +98,10 @@ impl Worker {
             // Given again at the next one; a harness from before the function
             // keeps the title it has.
             tracing::debug!(session = %id, %error, "the harness did not take Claude Code's name for the conversation");
-            self.with(id, |s| s.named = Named::default());
+            self.with(id, |s| {
+                s.named.title = None;
+                s.named.summary = None;
+            });
         }
     }
 
@@ -146,6 +171,39 @@ mod tests {
                     json!({"session_id": "s1", "title": "Retry caps"})
                 ),
             ]
+        );
+    }
+
+    // Prevents: the person's own message shown as the description until Claude
+    // Code writes its summary (seen with 2.1.357).
+    #[tokio::test]
+    async fn the_prompt_is_no_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let prompt = "In two short sentences, how do lighthouses tell ships apart?\nNo tools.";
+        w.note_prompt("s1", Some(prompt));
+        let detail = |d: &str| {
+            job(
+                &w,
+                json!({"sessionId": "c1", "state": "working", "detail": d}),
+            )
+        };
+        for repeated in [
+            "In two short sentences, how do lighthouses tell ships apart? No tools.",
+            "In two short sentences, how do light…",
+        ] {
+            detail(repeated);
+            w.pass_name("s1", None).await;
+        }
+        assert!(tests_support::calls(&w).is_empty());
+        detail("answered: by the rhythm of their light");
+        w.pass_name("s1", None).await;
+        assert_eq!(
+            tests_support::calls(&w),
+            [(
+                AGENT_NAMED.to_string(),
+                json!({"session_id": "s1", "description": "answered: by the rhythm of their light"})
+            )]
         );
     }
 
