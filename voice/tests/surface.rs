@@ -60,6 +60,21 @@ fn the_event_functions_are_pinned() {
     );
 }
 
+/// The engine adds `_caller_worker_id` to a call: a request that refuses what
+/// it does not know refuses every call.
+#[test]
+fn every_request_takes_a_field_it_does_not_know() {
+    for spec in functions::catalog() {
+        let schema = serde_json::to_value(&spec.request_schema).unwrap();
+        assert_ne!(
+            schema["additionalProperties"],
+            serde_json::json!(false),
+            "{}",
+            spec.function_id
+        );
+    }
+}
+
 #[test]
 fn request_schemas_name_their_required_fields() {
     let by_id: std::collections::HashMap<&str, _> = functions::catalog()

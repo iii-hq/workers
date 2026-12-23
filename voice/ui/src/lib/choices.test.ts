@@ -7,8 +7,10 @@ import {
   isChanged,
   keepKey,
   liveSourceOf,
+  megabytes,
   problemMessage,
   setRequest,
+  takes,
   type SideChoices,
   voiceGroups,
   withProgress,
@@ -80,6 +82,13 @@ describe('the choice of who listens and who reads', () => {
     expect(next.listening.getting).toBeUndefined()
   })
 
+  it('says what an option takes before it is opened', () => {
+    expect(takes(accurate)).toBe('1 MB')
+    expect(takes(service)).toBeNull()
+    expect(takes({ ...service, needs: [{ kind: 'key', provider: 'demo', says: '' }] })).toBe('Needs a key')
+    expect([43_649_301, 670_576_784, 1_432_647_067].map(megabytes)).toEqual(['44 MB', '671 MB', '1.4 GB'])
+  })
+
   it('says a refusal without its code', () => {
     expect(problemMessage({ code: 'model_missing', message: 'Whisper base is not on this engine.' })).toBe('Whisper base is not on this engine.')
     expect(problemMessage(new Error('Could not connect: refused'))).toBe('Could not connect: refused')
@@ -94,13 +103,13 @@ describe('what this page puts on the engine', () => {
 
   it('hands llm-router the reference of a key and the voice worker nothing', async () => {
     const { iii, call } = engine({
-      'llm-router::configuration-id': { id: 'llm-router' },
+      'configuration::list': { configurations: [{ id: 'state' }, { id: 'models', metadata: { ui_form: 'llm-router' } }] },
       'configuration::get': { value: { providers: { demo: { base_url: 'https://demo.example' } } } },
     })
     await keepKey(iii, 'demo', 'secret://DEMO_API_KEY')
     const written = call.mock.calls.find(([id]) => id === 'configuration::set')
     expect(written?.[1]).toEqual({
-      id: 'llm-router',
+      id: 'models',
       value: { providers: { demo: { base_url: 'https://demo.example', api_key: 'secret://DEMO_API_KEY' } } },
     })
     expect(call.mock.calls.some(([id]) => id.startsWith('voice::'))).toBe(false)
@@ -128,11 +137,11 @@ describe('what this page puts on the engine', () => {
 
 it("puts the person's own voices first", () => {
   const groups = voiceGroups([
-    { id: '1', name: 'Milo', languages: ['en'], gender: 'male' },
+    { id: '1', name: 'Milo', languages: ['en', 'not a tag'], gender: 'male' },
     { id: '2', name: 'Mira', languages: ['pt', 'en'], about: 'Calm', own: true },
   ], 'Demo')
   expect(groups).toEqual([
-    { label: 'Your voices', options: [{ value: '2', label: 'Mira', description: 'Calm · pt, en' }] },
-    { label: 'Demo voices', options: [{ value: '1', label: 'Milo', description: 'male · en' }] },
+    { label: 'Your voices', options: [{ value: '2', label: 'Mira', description: 'Calm · Portuguese, English' }] },
+    { label: 'Demo voices', options: [{ value: '1', label: 'Milo', description: 'male · English, not a tag' }] },
   ])
 })

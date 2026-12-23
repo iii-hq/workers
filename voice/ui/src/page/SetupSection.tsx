@@ -3,6 +3,7 @@ import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { Check, Download, Mic, Square } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { type CaptureHandle, startCapture } from '../lib/capture'
+import { megabytes } from '../lib/choices'
 import { detectSetupLanguage, modelsDownload } from '../lib/client'
 import { asObject, patchConfig } from '../lib/config'
 import { base64FromInt16 } from '../lib/format'
@@ -177,7 +178,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
             detail="Record a sample only to look for models of another language." /> : null}
           {step.phase === 'idle' ? <p className="voice-row-hint">
             Say a full sentence when the microphone opens. Voice processes the sample on the worker.
-            {detectionModel && !detectionModel.installed ? ` Telling the language takes a model of ${formatBytes(detectionModel.size_bytes)}, downloaded the first time.` : ''}
+            {detectionModel && !detectionModel.installed ? ` Telling the language takes a model of ${megabytes(detectionModel.size_bytes)}, downloaded the first time.` : ''}
           </p> : null}
           {step.phase === 'opening' ? <p className="voice-row-label">Waiting for the microphone…</p> : null}
           {recording ? <p className="voice-row-label">Listening for up to {RECORDING_SECONDS} seconds…</p> : null}
@@ -233,7 +234,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
           ) : null}
           <ShadcnButton variant="outline" disabled={!models || microphoneBusy} onClick={() => void record()}>
             <Mic /> {detectionModel && !detectionModel.installed
-              ? `Download ${formatBytes(detectionModel.size_bytes)} and record`
+              ? `Download ${megabytes(detectionModel.size_bytes)} and record`
               : step.phase !== 'idle' ? 'Record again' : 'Record a sentence'}
           </ShadcnButton>
           {microphoneBusy ? <span className="voice-row-hint">Stop dictation before recording a sample.</span> : null}

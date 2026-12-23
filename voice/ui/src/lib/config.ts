@@ -75,13 +75,13 @@ export async function readConfig(iii: ExtensionIii): Promise<JsonObject> {
 
 const pendingConfigWrites = new Map<string, Promise<JsonObject>>()
 
-/** Serialize Voice page edits so each patch reads the result of the preceding write. */
+/** Serialize Voice page edits so each patch reads the result of the preceding write. `entry`: another worker's. */
 export async function patchConfig(
   iii: ExtensionIii,
   patch: (current: JsonObject) => JsonObject,
-  worker = 'voice',
+  entry?: string,
 ): Promise<JsonObject> {
-  const id = await resolveConfigurationId(iii, worker)
+  const id = entry ?? (await resolveConfigurationId(iii, 'voice'))
   const applyPatch = async () => {
     const response = await iii.call<{ value?: JsonValue }>('configuration::get', { id, raw: true })
     const next = patch(asObject(response?.value))
@@ -91,7 +91,7 @@ export async function patchConfig(
 
   // Coordinate same-origin Voice tabs where Web Locks are available.
   const locks = globalThis.navigator?.locks
-  if (locks) return locks.request(`iii:${worker}:configuration:${id}`, applyPatch)
+  if (locks) return locks.request(`iii:voice:configuration:${id}`, applyPatch)
 
   const previous = pendingConfigWrites.get(id)
   const write = previous ? previous.then(applyPatch, applyPatch) : applyPatch()

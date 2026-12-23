@@ -23,7 +23,7 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useChoices } from '../lib/choices'
+import { optionOf, useChoices } from '../lib/choices'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
@@ -49,14 +49,6 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'models', label: 'Models', icon: Layers },
   { id: 'speak', label: 'Read aloud', icon: Volume2 },
 ]
-
-/** The read-aloud engine in a person's words, for the header line. */
-const TTS_NAMES: Record<string, string> = {
-  piper: 'Piper voice',
-  host: 'System voice',
-  router: 'Provider voice',
-  openai: 'OpenAI-compatible voice',
-}
 
 export function VoicePage({
   host,
@@ -137,20 +129,18 @@ export function VoicePage({
     }
   }, [panelContext])
 
-  // What listens and what speaks, by name: the transcript model (or the live
-  // one alone) and the read-aloud engine, never raw model ids.
+  // Who listens and who reads aloud, by the names of the choices.
   const description = useMemo(() => {
-    if (!report) return 'Speech to text and text to speech'
-    const nameOf = (id: string) => models?.models.find((m) => m.id === id)?.name ?? id
-    const { stt, tts } = report
-    const finalReady = stt.final_state === 'loaded' || stt.final_state === 'installed'
-    const listens =
-      stt.backend === 'local'
-        ? nameOf(finalReady && stt.final_model ? stt.final_model : stt.live_model)
-        : nameOf(stt.model)
-    const speaks = tts.backend === 'off' ? 'Read aloud off' : (TTS_NAMES[tts.backend] ?? tts.backend)
-    return `${listens} · ${speaks}`
-  }, [report, models])
+    if (!choices) return 'Speech to text and text to speech'
+    const { listening: hears, reading } = choices
+    const listens = optionOf(hears, hears.chosen)
+    const reads = optionOf(reading, reading.chosen)
+    if (!listens && !reads) return 'Not set up yet'
+    return [
+      listens ? (listens.kind === 'off' ? 'Listening off' : `${listens.name} listens`) : 'Nobody listens yet',
+      reads ? (reads.kind === 'off' ? 'reading aloud off' : `${reads.name} reads aloud`) : 'nobody reads aloud yet',
+    ].join(' · ')
+  }, [choices])
 
   const sectionMeta = (id: SectionId) => {
     switch (id) {

@@ -494,7 +494,9 @@ fn stays(side: Side) -> GoesTo {
 fn goes(side: Side, place: Place, name: &str) -> GoesTo {
     let under = match place {
         Place::Service => ", under your own account",
-        _ => "",
+        // Its first stop: what answers there may send it on.
+        Place::Engine => ", at an address of the engine's own computer",
+        Place::Address => "",
     };
     GoesTo {
         place,
@@ -741,11 +743,11 @@ fn service_choice(side: Side, service: &Service, local: bool) -> Choice {
             Side::Listening => "Writes each sentence when it ends.".into(),
             Side::Reading => "Reads aloud with the service's own voices.".into(),
         },
-        goes_to: Some(if local {
-            stays(side)
-        } else {
-            goes(side, Place::Service, &service.name)
-        }),
+        goes_to: Some(goes(
+            side,
+            if local { Place::Engine } else { Place::Service },
+            &service.name,
+        )),
         ..Choice::default()
     }
 }
@@ -1824,7 +1826,12 @@ mod tests {
         assert!(acme.ready);
         assert_eq!(acme.model.as_deref(), Some("one"));
         assert_eq!(acme.voices, Some(Voices::Type));
-        assert_eq!(acme.goes_to.as_ref().unwrap().place, Place::Engine);
+        let goes_to = acme.goes_to.as_ref().unwrap();
+        assert_eq!(goes_to.place, Place::Engine);
+        assert_eq!(
+            goes_to.says,
+            "The text read aloud goes to Acme Speech, at an address of the engine's own computer."
+        );
         assert!(
             !listening(&cfg, &facts, None)
                 .options

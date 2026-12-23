@@ -6,7 +6,6 @@
  */
 
 import { type Host, Input, type SecretKeyFieldProps, ShadcnButton, StatusPanel, Switch } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
 import { Check, Download, Volume2 } from '@iii-workers/icons'
 import { type ComponentType, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import {
@@ -22,6 +21,7 @@ import {
   isChanged,
   keepKey,
   liveSourceOf,
+  megabytes,
   type Need,
   noteAdded,
   optionOf,
@@ -30,6 +30,7 @@ import {
   setRequest,
   type Side,
   type SideChoices,
+  takes,
   voicesSample,
 } from '../lib/choices'
 import { useBrowserPlayback } from '../lib/playback'
@@ -100,14 +101,17 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
 
 function OptionState({ data, option }: { data: SideChoices; option: Choice }) {
   if (data.getting?.option === option.id) return <StatusBadge tone="busy">On its way</StatusBadge>
-  if (data.chosen !== option.id) return null
+  if (data.chosen !== option.id) {
+    const needs = takes(option)
+    return needs ? <StatusBadge tone="off">{needs}</StatusBadge> : null
+  }
   return option.ready ? <StatusBadge tone="ok">In use</StatusBadge> : <StatusBadge tone="warn">Not ready</StatusBadge>
 }
 
 function facts(option: Choice): string {
   const said = [
-    option.disk_bytes ? `${formatBytes(option.disk_bytes)} on disk` : '',
-    option.memory_bytes ? `about ${formatBytes(option.memory_bytes)} of memory while in use` : '',
+    option.ready && option.disk_bytes ? `${megabytes(option.disk_bytes)} on disk` : '',
+    option.memory_bytes ? `about ${megabytes(option.memory_bytes)} of memory while in use` : '',
   ].filter(Boolean)
   return said.length > 0 ? ` ${said.join(', ')}.` : ''
 }
@@ -120,7 +124,9 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   onChanged: () => Promise<void>
   onConfigureRouter: () => void
 }) {
-  const [draft, setDraft] = useState<Draft>(() => draftOf(data, option))
+  // Only what the person changed: the rest follows the worker, which may learn of models after a key.
+  const [edits, setEdits] = useState<Partial<Draft>>({})
+  const draft: Draft = { ...draftOf(data, option), ...edits }
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
@@ -131,7 +137,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
     return () => { alive.current = false }
   }, [])
 
-  const change = (next: Partial<Draft>) => setDraft((current) => ({ ...current, ...next }))
+  const change = (next: Partial<Draft>) => setEdits((current) => ({ ...current, ...next }))
   const run = async (what: string, work: () => Promise<unknown>) => {
     setBusy(what)
     setError(null)
@@ -232,7 +238,10 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
           <div className="voice-inline-actions">
             {canSet ? (
               <ShadcnButton disabled={busy !== null}
-                onClick={() => void run('set', () => choicesSet(host.iii, setRequest(side, option, draft, live, size)))}>
+                onClick={() => void run('set', async () => {
+                  await choicesSet(host.iii, setRequest(side, option, draft, live, size))
+                  if (alive.current) setEdits({})
+                })}>
                 {size > 0 ? <Download /> : <Check />}
                 {setLabel(side, data, option, size)}
               </ShadcnButton>
@@ -240,7 +249,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
             {option.faster && option.ready ? (
               <ShadcnButton variant="secondary" disabled={busy !== null}
                 onClick={() => void run('faster', () => choicesSet(host.iii, { ...setRequest(side, option, draft, live, size), download: true }))}>
-                <Download /> Download {formatBytes(option.faster.size_bytes)} to go faster
+                <Download /> Download {megabytes(option.faster.size_bytes)} to go faster
               </ShadcnButton>
             ) : null}
             {checks ? (
@@ -259,7 +268,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
 const typedReadyForCheck = (option: Choice, draft: Draft) => !option.types_model || Boolean(draft.address?.trim())
 
 export function setLabel(side: Side, data: SideChoices, option: Choice, size: number): string {
-  if (size > 0) return `Download ${formatBytes(size)} and use it`
+  if (size > 0) return `Download ${megabytes(size)} and use it`
   if (option.kind === 'off') return side === 'listening' ? 'Turn listening off' : 'Turn reading aloud off'
   return data.chosen === option.id ? 'Save' : `Use ${option.name}`
 }
@@ -271,7 +280,7 @@ function Progress({ getting, name, busy, onCancel }: {
   return (
     <>
       <p className="voice-row-label" role="status">
-        {known ? `Downloading ${name} · ${formatBytes(getting.received_bytes)} of ${formatBytes(getting.total_bytes)}` : `Downloading ${name}…`}
+        {known ? `Downloading ${name} · ${megabytes(getting.received_bytes)} of ${megabytes(getting.total_bytes)}` : `Downloading ${name}…`}
       </p>
       <progress className="voice-setup-progress" aria-label={`Download progress for ${name}`}
         max={getting.total_bytes || 1} value={known ? getting.received_bytes : undefined} />
@@ -388,7 +397,7 @@ function Report({ report, side, busy, onProve, onPickModel }: {
   if (!report.supported) {
     return <p className="voice-row-hint">This provider has no check of its key. It is tried when it is used.</p>
   }
-  const proof = report.checks.find((check) => check.state === 'unknown' && check.proof)?.proof
+  const proof = report.checks.flatMap((check) => (check.state === 'unknown' && check.proof ? check.proof : [])).join(' ')
   return (
     <div className="voice-check" role="status">
       <ul className="voice-model-list" aria-label="What the key may do">

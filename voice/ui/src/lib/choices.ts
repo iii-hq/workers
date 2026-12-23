@@ -226,6 +226,27 @@ export function draftOf(side: SideChoices, option: Choice): Draft {
   }
 }
 
+/** A size as the worker writes it in its own sentences. */
+export const megabytes = (bytes: number) =>
+  bytes < 1_000_000_000 ? `${Math.ceil(bytes / 1_000_000)} MB` : `${(bytes / 1_000_000_000).toFixed(1)} GB`
+
+/** What an option takes, in a word or two, before it is opened. */
+export function takes(option: Choice): string | null {
+  const need = option.needs[0]
+  switch (need?.kind) {
+    case 'worker':
+      return need.installed ? 'Starting' : 'Not installed'
+    case 'key':
+      return 'Needs a key'
+    case 'download':
+      return megabytes(need.size_bytes)
+    case 'program':
+      return `Needs ${need.program}`
+    default:
+      return null
+  }
+}
+
 /** The bytes a yes stands for: the option's own, and those of its live words. */
 export function downloadSize(option: Choice, live: LiveSource | undefined): number {
   const need = option.needs.find((entry) => entry.kind === 'download')
@@ -256,7 +277,13 @@ export function isChanged(side: SideChoices, option: Choice, draft: Draft): bool
 
 /** Points llm-router at a key the secrets worker keeps. */
 export async function keepKey(iii: ExtensionIii, provider: string, reference: JsonValue | undefined) {
-  await patchConfig(iii, (current) => setPath(current, ['providers', provider, 'api_key'], reference), 'llm-router')
+  const { configurations } = await iii.call<{ configurations: { id: string; metadata?: { ui_form?: string } | null }[] }>(
+    'configuration::list',
+    {},
+  )
+  const router = configurations.find((entry) => entry.id === 'llm-router' || entry.metadata?.ui_form === 'llm-router')
+  if (!router) throw new Error('LLM Router has no settings on this engine yet. Try again in a moment.')
+  await patchConfig(iii, (current) => setPath(current, ['providers', provider, 'api_key'], reference), router.id)
 }
 
 /** What this page put on the engine, so that taking the service out knows what is Voice's to remove. */
@@ -269,8 +296,18 @@ export const secretExists = (iii: ExtensionIii, name: string): Promise<boolean> 
     () => false,
   )
 
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' })
+function languageName(code: string): string {
+  try {
+    return languageNames.of(code) ?? code
+  } catch {
+    // A service may answer something that is not a language tag.
+    return code
+  }
+}
+
 function voiceDescription(voice: VoiceEntry): string {
-  return [voice.about, voice.gender, voice.languages?.join(', ')].filter(Boolean).join(' · ')
+  return [voice.about, voice.gender, voice.languages?.map(languageName).join(', ')].filter(Boolean).join(' · ')
 }
 
 /** The person's own voices, then the service's. */

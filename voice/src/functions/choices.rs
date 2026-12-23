@@ -293,8 +293,8 @@ pub struct AddedNow {
     pub key_name: Option<String>,
 }
 
+// No `deny_unknown_fields`: the engine adds `_caller_worker_id` to a call.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct SetRequest {
     /// Which of the two choices.
     #[serde(default, rename = "for")]
