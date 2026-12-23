@@ -398,6 +398,7 @@ fn forbidden_unprefixed_step(
         "iii-cloud::deploy"
             | "iii-cloud::api::write"
             | "iii-cloud::secret::provide"
+            | "iii-cloud::handoff::allows"
             | "iii-cloud::handoff::bind"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
@@ -445,6 +446,7 @@ fn forbidden_unprefixed_step(
         "control-plane::attention::respond"
             | "control-plane::federation::set"
             | "control-plane::remote::execute"
+            | "control-plane::remote::order"
             | "control-plane::resources::request"
             | "control-plane::resources::release"
             | "control-plane::work::start"
@@ -1332,6 +1334,7 @@ mod tests {
             ("shell::config-status", "control-plane"),
             ("control-plane::attention::respond", "control-plane"),
             ("control-plane::remote::execute", "control-plane"),
+            ("control-plane::remote::order", "control-plane"),
             ("harness::activities::command", "control-plane"),
             ("shell::activities::snapshot", "control-plane"),
             ("system::processes::stop", "control-plane"),
