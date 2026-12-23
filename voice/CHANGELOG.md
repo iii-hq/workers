@@ -4,6 +4,8 @@
 
 ### Added
 
+- **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
+  screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
   and `stop`, `voice::transcribe`, `voice::speak` and `voice::call::start` take
   the ids of the services the person said yes to. Any other is refused with
@@ -40,6 +42,12 @@
 
 ### Fixed
 
+- **A yes can be given to a server with a long address.** The refusal of a call with
+  `agreed` could name the service "agreed" in the place of its id.
+- **A dictation no longer makes a caller without a name wait 5 seconds** at its
+  start and again at its end. Such a caller is a client without an SDK. Now it
+  starts within a quarter of a second, and only a text that would go to a service
+  waits at the end.
 - **The settings can be saved after the engine alone starts again.** The engine
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,
