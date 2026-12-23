@@ -34,6 +34,8 @@ const record = (what: string) =>
     (r) => void r.done.then((d) => add(`${what} ${d.reason}`)),
     (err: IiiError) => add(`${what} ${err.code}`),
   )
+/** A button that goes from under the finger: the SDK tells its hold's end, not the host. */
+const [there, setThere] = createSignal(true)
 const went = (what: string, asked: Promise<unknown>) =>
   void asked.then(
     () => add(`${what} went`),
@@ -44,6 +46,7 @@ function Root() {
   const page = usePage()
   const rows = createList({ key: 'id', items: [{ id: 'a' }, { id: 'b' }] })
   iii.on('demo::again', {}, () => record('again'))
+  iii.on('demo::hide', {}, () => setThere(false))
   return (
     <Page title="Touches" shortcuts={[{ id: 'talk', keys: 't', label: 'Talk' }]} onShortcut={() => record('shortcut')}>
       <Column>
@@ -55,6 +58,7 @@ function Root() {
           text="Hold"
           onHold={(phase) => phase !== 'start' && phase !== 'out' && record(phase)}
         />
+        <Button testTag="hides" text="Hold" visible={there()} onHold={(phase) => phase !== 'start' && record(phase)} />
         <TextField testTag="field" value="" onChange={() => record('typed')} onSubmit={() => record('submit')} />
         <Slider testTag="slider" value={1} max={9} onChange={() => record('slid')} onCommit={() => record('slider')} />
         <Dial testTag="dial" value={0} onChange={() => record('turned')} onCommit={() => record('dial')} />
@@ -159,6 +163,16 @@ defineApp({
             testTag="w-hold"
             text="Hold"
             onHold={(phase) => phase !== 'start' && went(phase, iii.chat.start(phase))}
+          />
+          <Button
+            testTag="w-hides"
+            text="Hold"
+            visible={there()}
+            onHold={(phase) => {
+              if (phase === 'start') return setThere(false)
+              record('w')
+              went(phase, iii.chat.start(phase))
+            }}
           />
           <Button
             testTag="w-toast"
