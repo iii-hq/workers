@@ -158,6 +158,13 @@ pub fn line(status: &Status) -> Result<Linked, Option<String>> {
     })
 }
 
+/// The folder [`line`] says is not in iii cloud yet, for putting it there without asking which one it is.
+pub fn unlinked(status: &Status) -> Option<String> {
+    let folder = status.folders.iter().find(|f| f.why.is_some())?;
+    let root = folder.root.clone().unwrap_or(folder.folder.clone());
+    (folder.why.as_deref() == Some("not_in_iii_cloud")).then_some(root)
+}
+
 fn deployed(environment: &Environment) -> bool {
     environment.current.is_some() || environment.latest.is_some()
 }
@@ -614,6 +621,15 @@ mod tests {
         assert_eq!(why("api_key", json!([kept])), Some("api_key".into()));
         // Git took too long: nobody knows why.
         assert_eq!(why("connected", json!([silent])), None);
+
+        // The folder that isn't there yet is said, so nobody is asked for it again (D-137).
+        let folder = |folders: Value| unlinked(&status(json!({ "folders": folders })));
+        let docs = json!({ "folder": "/p/docs/src", "root": "/p/docs", "why": "not_in_iii_cloud" });
+        assert_eq!(folder(json!([silent, docs])), Some("/p/docs".into()));
+        assert_eq!(
+            folder(json!([{ "folder": "/b", "why": "no_github" }, docs])),
+            None
+        );
     }
 
     /// A production serving #41, with #42 broken, one commit to send, and a squashed pull request.

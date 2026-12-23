@@ -183,6 +183,9 @@ pub struct ProjectSummary {
     /// `not_in_iii_cloud`, `signed_out`, `api_key` or `unreachable`; `null` when it is not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cloud_why: Option<Option<String>>,
+    /// With `not_in_iii_cloud`, the folder to put there; never leaves the machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_folder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq)]
@@ -497,11 +500,11 @@ pub async fn get(
             let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
             let mut counts = counts.remove(&Some(id.clone())).unwrap_or_default();
             counts.spend.budget_usd = budget(&policy, allowance.as_ref(), &id, &name);
-            let (cloud, cloud_why) = match crate::federation::cloud::of(ctx, &id) {
-                None => (None, None),
+            let (cloud, cloud_why, cloud_folder) = match crate::federation::cloud::of(ctx, &id) {
+                None => (None, None, None),
                 Some(status) => match crate::live::line(&status) {
-                    Ok(linked) => (Some(Some(linked)), None),
-                    Err(why) => (Some(None), Some(why)),
+                    Ok(linked) => (Some(Some(linked)), None, None),
+                    Err(why) => (Some(None), Some(why), crate::live::unlinked(&status)),
                 },
             };
             ProjectSummary {
@@ -509,6 +512,7 @@ pub async fn get(
                 counts,
                 cloud,
                 cloud_why,
+                cloud_folder,
                 project_id: id,
             }
         })

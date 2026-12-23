@@ -125,6 +125,10 @@ describe('a project with no link', () => {
   it('invites only inside the project', () => {
     expect(cloudView({ cloud: null, cloud_why: 'no_git' }, false)).toBeNull()
     expect(cloudView({ cloud: null, cloud_why: 'no_git' }, true)).toMatchObject({ kind: 'invite' })
+    // "Put it online" takes the folder of the project it is on: nobody is asked which one it is (D-137).
+    expect(cloudView({ cloud: null, cloud_why: 'not_in_iii_cloud', cloud_folder: '/p/docs' }, true)).toMatchObject({
+      invite: { action: { label: 'Put it online', context: { at: 'setup', adding: true, path: '/p/docs' } } },
+    })
   })
 })
 

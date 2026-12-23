@@ -243,7 +243,7 @@ const NOT_YET: Record<string, string> = {
   no_folder: 'No folder on this machine',
 }
 
-export function inviteOf(why: string | null | undefined): CloudInvite {
+export function inviteOf(why: string | null | undefined, folder?: string | null): CloudInvite {
   switch (why) {
     case 'signed_out':
       return { title: 'See what is live', reason: 'Signed out of iii cloud', action: SIGN_IN, choose: false }
@@ -260,7 +260,7 @@ export function inviteOf(why: string | null | undefined): CloudInvite {
   return {
     title: 'Not in iii cloud yet',
     reason,
-    action: why === 'not_in_iii_cloud' ? { label: 'Put it online', context: { at: 'setup', adding: true } } : null,
+    action: why === 'not_in_iii_cloud' ? { label: 'Put it online', context: { at: 'setup', adding: true, ...(folder ? { path: folder } : {}) } } : null,
     choose: true,
   }
 }
@@ -274,10 +274,10 @@ export type CloudView = { kind: 'lines'; projects: { project: CloudProject; line
  * `iii-cloud` worker, before it answered, and for the invitation outside the
  * project's own view.
  */
-export function cloudView(p: Pick<ProjectSummary, 'cloud' | 'cloud_why'> | null | undefined, inside: boolean): CloudView | null {
+export function cloudView(p: Pick<ProjectSummary, 'cloud' | 'cloud_why' | 'cloud_folder'> | null | undefined, inside: boolean): CloudView | null {
   if (!p || p.cloud === undefined) return null
   if (p.cloud) return { kind: 'lines', projects: p.cloud.projects.map((project) => ({ project, line: lineOf(project) })), asOf: staleAt(p.cloud) }
-  return inside ? { kind: 'invite', invite: inviteOf(p.cloud_why) } : null
+  return inside ? { kind: 'invite', invite: inviteOf(p.cloud_why, p.cloud_folder) } : null
 }
 
 /** When what it says is from, while iii cloud doesn't answer. */
