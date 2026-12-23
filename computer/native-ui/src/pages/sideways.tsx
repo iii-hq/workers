@@ -23,7 +23,18 @@ import {
 } from '@iii-dev/native-ui'
 import { push } from '../actions'
 import { box, controls, keys } from '../device'
-import { ChordRow, ControlsButton, chooseKeys, Driven, Key, KeyRow, NotYours, TypeField, useWheel } from '../drive'
+import {
+  ChordRow,
+  ControlsButton,
+  chooseKeys,
+  Driven,
+  Key,
+  KeyRow,
+  NotYours,
+  PadButton,
+  TypeField,
+  useWheel,
+} from '../drive'
 import type { Session } from '../model/api'
 import { type Chord, iconOf, isCap } from '../model/keys'
 import { nameOf, session, sessions } from '../store'
@@ -166,6 +177,7 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
                 {nameOf(props.of)}
               </Text>
               {zoomButton()}
+              <PadButton />
               {keyboardButton()}
               <ControlsButton />
               <Show when={!controls()}>{back(true)}</Show>
@@ -229,6 +241,7 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
               <Column width={64} gap={4} padding={10} align="center">
                 {ways()}
                 {zoomButton()}
+                <PadButton />
                 {keyboardButton()}
                 <Spacer weight={1} />
                 <ControlsButton />
@@ -248,6 +261,9 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
                 {arrow('down')}
                 {arrow('right')}
               </Row>
+              <Spacer weight={1} />
+              <PadButton />
+              {/* Not a thumb's width from what ends it. */}
               <Spacer weight={1} />
               {back()}
             </Column>

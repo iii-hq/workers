@@ -108,10 +108,10 @@ fn every_function_has_typed_request_and_response_schemas() {
 #[test]
 fn event_functions_match_golden() {
     use computer::events::{
-        ACTED_DESC, ACTIVITY_DESC, ActivityEvent, ON_ACTED_FN, ON_ACTIVITY_FN,
-        ON_SESSION_CHANGED_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, SESSION_CHANGED_DESC,
-        SESSION_STARTED_DESC, SESSION_STOPPED_DESC, SessionChangedEvent, SessionStartedEvent,
-        SessionStoppedEvent,
+        ACTED_DESC, ACTIVITY_DESC, ActivityEvent, ON_ACTED_FN, ON_ACTIVITY_FN, ON_POINTER_FN,
+        ON_SESSION_CHANGED_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, POINTER_DESC,
+        PointerEvent, SESSION_CHANGED_DESC, SESSION_STARTED_DESC, SESSION_STOPPED_DESC,
+        SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent,
     };
     use computer::frames::{
         FrameArgs, FrameChange, FrameEvent, ON_FRAME_CHANGED_DESC, ON_FRAME_CHANGED_FN,
@@ -154,6 +154,12 @@ fn event_functions_match_golden() {
             SESSION_CHANGED_DESC,
             serde_json::Value::Null,
             schema::<SessionChangedEvent>(),
+        ),
+        (
+            ON_POINTER_FN,
+            POINTER_DESC,
+            serde_json::Value::Null,
+            schema::<PointerEvent>(),
         ),
         (
             ON_FRAME_EVENT_FN,

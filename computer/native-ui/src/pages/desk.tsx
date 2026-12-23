@@ -28,7 +28,18 @@ import {
 } from '@iii-dev/native-ui'
 import { mayTake, push, stop } from '../actions'
 import { controls } from '../device'
-import { ChordRow, ControlsButton, Driven, fitting, KeyRow, moveWheel, NotYours, TypeField, useWheel } from '../drive'
+import {
+  ChordRow,
+  ControlsButton,
+  Driven,
+  fitting,
+  KeyRow,
+  moveWheel,
+  NotYours,
+  PadButton,
+  TypeField,
+  useWheel,
+} from '../drive'
 import { groups } from '../model/acts'
 import type { Act, Session, Task } from '../model/api'
 import { actions, asks, MINUTE, wentNowhere } from '../model/words'
@@ -268,6 +279,7 @@ function Middle(props: {
         when={!props.driving}
         fallback={
           <>
+            <PadButton />
             <ControlsButton />
             <Button
               testTag="give-back"

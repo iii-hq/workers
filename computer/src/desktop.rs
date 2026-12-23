@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use crate::clock::{now_ms, steady_ms};
 use crate::driver::Screen;
 use crate::events::What;
+use crate::pointer::Pointer;
 use crate::presence::{HOLD_SECONDS, Hold};
 use crate::session::Session;
 
@@ -162,6 +163,8 @@ pub struct Desktop {
     hold: StdMutex<Option<Hold>>,
     /// How often the wheel was taken.
     taken: AtomicU64,
+    /// Where a finger that uses the picture as a trackpad left it.
+    pub pointer: StdMutex<Pointer>,
     reshaped: StdMutex<Option<Reshaped>>,
     /// Its size did not come back, and somebody tries it again.
     trying: AtomicBool,

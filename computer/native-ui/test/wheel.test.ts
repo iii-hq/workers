@@ -606,6 +606,117 @@ describe('the keys', () => {
   })
 })
 
+describe('the picture as a trackpad', () => {
+  const values = { session: 'c2', x: 12, y: 34, seq: 1_766_000_000_123, dx: -30, dy: 40 }
+  const wire = (does: string) => finger(host, 'wheel-screen', does, values).payload
+  const point = () => host.prop('wheel-screen', 'point')
+  /** The worker says that the pointer is on this pixel of 1280 × 800. */
+  const goes = async (x: number, y: number, more = {}) => {
+    const where = { session_id: 'c2', x, y, width: 1280, height: 800, timestamp: NOW + x, ...more }
+    await host.emitObserved('computer::on-pointer', where)
+  }
+
+  it('is a press away: a drag moves the pointer, a tap clicks there and a hold right-clicks', async () => {
+    await open('wheel', { session: 'c2' })
+    expect(wire('scroll')).toMatchObject({ action: 'scroll', scroll_px: [-30, 40] })
+    // Held on the screen itself, nothing is asked for.
+    await host.longPress('wheel-screen', [12, 34])
+    expect(did()).toEqual([])
+
+    await host.press('trackpad')
+    expect(host.prop('trackpad', 'active')).toBe(true)
+    expect(host.toasts.at(-1)?.text).toBe('Drag to move the pointer, tap to click, hold to right-click')
+    expect(host.prop('how', 'text')).toBe('A drag moves the pointer. A tap clicks.')
+    const { holder } = holds()[0]
+    expect(wire('tap')).toEqual({
+      session_id: 'c2',
+      holder,
+      action: 'click',
+      at_pointer: true,
+      seen_frame: values.seq,
+    })
+    expect(wire('scroll')).toEqual({ session_id: 'c2', holder, action: 'move', pointer_px: [-30, 40] })
+    // The app keeps the picture still: a finger on an enlarged one moves the pointer too.
+    expect(host.prop('wheel-screen', 'zoom')).toBe(false)
+    await host.longPress('wheel-screen', [12, 34])
+    expect(did().at(-1)).toEqual({ session_id: 'c2', holder, action: 'right_click', at_pointer: true })
+
+    await host.press('trackpad')
+    expect(wire('tap')).toMatchObject({ x: 12, y: 34 })
+    expect(host.prop('wheel-screen', 'zoom')).toBe(true)
+  })
+
+  it('shows the pointer where the worker has it, from the start', async () => {
+    await open('wheel', { session: 'c2' })
+    const pressed = point()
+    await host.press('trackpad')
+    expect(did()).toEqual([expect.objectContaining({ action: 'move', pointer_px: [0, 0] })])
+    expect(point()).toBeUndefined()
+    await goes(320, 200)
+    expect(point()).toEqual({ x: 320.5 / 1280, y: 200.5 / 800, hue: 'blue' })
+    // Another computer's, one that comes late, and nothing one can read.
+    await goes(900, 100, { session_id: 'c1' })
+    await goes(10, 10)
+    await goes(900, 100, { width: 0 })
+    expect(point()).toMatchObject({ x: 320.5 / 1280 })
+    await host.press('trackpad')
+    expect(point()).toEqual(pressed)
+    await goes(1000, 100)
+    expect(point()).toEqual(pressed)
+  })
+
+  it('what is in view goes along with the pointer, and not before it is near its side', async () => {
+    await open('wheel', { session: 'c2' })
+    await host.press('trackpad')
+    const region = () => host.prop('wheel-screen', 'region') as [number, number, number, number]
+    if (host.prop('near', 'text') === 'Larger') await host.press('near')
+    const [, , w, h] = region()
+    await goes(640, 400)
+    const middle = region()
+    await goes(600, 410, { timestamp: NOW + 700 })
+    expect(region()).toEqual(middle)
+    await goes(1279, 799)
+    expect(region()[0]).toBeCloseTo(1 - w)
+    expect(region()[1]).toBeCloseTo(1 - h)
+    await goes(1270, 790, { timestamp: NOW + 5000 })
+    expect(region()[0]).toBeCloseTo(1 - w)
+    await goes(0, 0, { timestamp: NOW + 6000 })
+    expect(region()).toEqual([0, 0, w, h])
+    await host.press('near')
+    await goes(1279, 799, { timestamp: NOW + 7000 })
+    expect(region()).toBeUndefined()
+  })
+
+  it('is what this device had the last time, in every shape', async () => {
+    await open('wheel', { session: 'c2' })
+    await host.press('trackpad')
+    const storage = Object.fromEntries(host.storage)
+    for (const env of [undefined, { width: 844, height: 390 }, { width: 1024, height: 768 }]) {
+      host.dispose()
+      await open(env ? 'sideways' : 'wheel', { session: 'c2' }, acme(), { storage, ...(env ? { env } : {}) })
+      expect(host.prop('trackpad', 'active')).toBe(true)
+      expect(wire('tap')).toMatchObject({ at_pointer: true })
+    }
+    host.dispose()
+    await open('wheel', { session: 'c2' }, acme(), { storage: { trackpad: 'yes' } })
+    expect(host.prop('trackpad', 'active')).toBeFalsy()
+  })
+
+  it('there is none beside a mouse', async () => {
+    const env = { platform: 'macos' as const, width: 1200, height: 800 }
+    await open('wheel', { session: 'c2' }, acme(), { env, storage: { trackpad: true } })
+    expect(host.findAll('trackpad')).toEqual([])
+    expect(wire('tap')).toMatchObject({ x: 12, y: 34 })
+  })
+
+  it('who only watches moves no pointer', async () => {
+    await open('wheel', { session: 'c2' }, theirs(), { storage: { trackpad: true } })
+    expect(did()).toEqual([])
+    expect(host.prop('wheel-screen', 'mode')).toBe('view')
+    expect(host.prop('wheel-screen', 'zoom')).toBe(true)
+  })
+})
+
 describe('something else has the wheel', () => {
   it('nothing is taken from them until the person says so', async () => {
     await open('wheel', { session: 'c2' }, theirs())

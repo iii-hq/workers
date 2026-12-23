@@ -25,6 +25,7 @@ export const FN = {
   onStarted: 'computer::on-session-started',
   onStopped: 'computer::on-session-stopped',
   onChanged: 'computer::on-session-changed',
+  onPointer: 'computer::on-pointer',
 } as const
 
 /**
@@ -42,21 +43,30 @@ export const WATCH: JsonObject = {
   stop: { fn: 'computer::screencast::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
 }
 
+/** Where the pointer is, and not where the finger is. */
+export const AT_POINTER = { at_pointer: true } as const
+
 /**
  * The same with what a finger does, for whoever has the wheel: the worker
  * takes it from `holder` only, and clicks only what the picture it was made on
  * showed. A double tap comes as two taps, which the computer hears as a double
  * click. `fits`: the computer takes the shape the picture has here, and takes
- * it again when that changes.
+ * it again when that changes. `pad`: the picture is a trackpad. The host tells
+ * a drag as a scroll, so the worker makes the pointer's way of it, and keeps
+ * its place: a tap clicks there.
  */
-export const driveWire = (holder: string, fits = false): JsonObject => {
+export const driveWire = (holder: string, { fits = false, pad = false } = {}): JsonObject => {
   const act = (does: JsonObject): JsonObject => ({ session_id: '$session', holder, ...does })
   return {
     ...WATCH,
     input: {
       fn: FN.act,
-      tap: act({ action: 'click', x: '$x', y: '$y', seen_frame: '$seq' }),
-      scroll: act({ action: 'scroll', x: '$x', y: '$y', scroll_px: ['$dx', '$dy'], seen_frame: '$seq' }),
+      tap: act({ action: 'click', seen_frame: '$seq', ...(pad ? AT_POINTER : { x: '$x', y: '$y' }) }),
+      scroll: act(
+        pad
+          ? { action: 'move', pointer_px: ['$dx', '$dy'] }
+          : { action: 'scroll', x: '$x', y: '$y', scroll_px: ['$dx', '$dy'], seen_frame: '$seq' },
+      ),
       type: act({ action: 'type', text: '$text' }),
       key: act({ action: 'press', keys: ['$key'] }),
     },
@@ -195,6 +205,22 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const kept = <T>(items: (T | null)[]): T[] => items.filter((item): item is T => item !== null)
+
+/** Where the pointer of a computer is, in parts of its screen. */
+export interface Pointer {
+  session: string
+  x: number
+  y: number
+  at: number
+}
+
+export function readPointer(raw: unknown): Pointer | null {
+  const p = obj(raw)
+  const session = str(p?.session_id)
+  const [x, y, width, height, at] = [num(p?.x), num(p?.y), num(p?.width), num(p?.height), num(p?.timestamp)]
+  if (!session || x === null || y === null || !width || !height || at === null) return null
+  return { session, x: (x + 0.5) / width, y: (y + 0.5) / height, at }
+}
 
 function readPicture(raw: unknown): Picture | null {
   const p = obj(raw)

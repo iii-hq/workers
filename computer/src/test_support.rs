@@ -27,6 +27,8 @@ pub(crate) struct FakeDesktop {
     pub inputs: AtomicU64,
     pub hold: AtomicBool,
     pub fail_input: AtomicBool,
+    /// Where the pointer was put last.
+    pub place: std::sync::Mutex<Option<(i64, i64)>>,
     /// What the screen shows, when a test looks at it.
     pub screen: std::sync::Mutex<Option<Shot>>,
     /// Something at (400, 300) never rests: no two of 280 screenshots are alike
@@ -69,6 +71,10 @@ pub(crate) fn plain((width, height): (u32, u32), colour: [u8; 3]) -> Shot {
 }
 
 impl FakeDesktop {
+    pub fn last(&self) -> Option<(i64, i64)> {
+        *self.place.lock().unwrap()
+    }
+
     async fn input(&self) -> Result<(), String> {
         self.inputs.fetch_add(1, Ordering::SeqCst);
         while self.hold.load(Ordering::SeqCst) {
@@ -123,16 +129,20 @@ impl Driver for FakeDesktop {
         bytes.extend(std::iter::repeat_n((n % 251) as u8, 64 * 1024));
         Ok(Shot::new(bytes))
     }
-    async fn left_click(&self, _: i64, _: i64) -> Result<(), String> {
+    async fn left_click(&self, x: i64, y: i64) -> Result<(), String> {
+        *self.place.lock().unwrap() = Some((x, y));
         self.input().await
     }
-    async fn right_click(&self, _: i64, _: i64) -> Result<(), String> {
+    async fn right_click(&self, x: i64, y: i64) -> Result<(), String> {
+        *self.place.lock().unwrap() = Some((x, y));
         self.input().await
     }
-    async fn double_click(&self, _: i64, _: i64) -> Result<(), String> {
+    async fn double_click(&self, x: i64, y: i64) -> Result<(), String> {
+        *self.place.lock().unwrap() = Some((x, y));
         self.input().await
     }
-    async fn move_cursor(&self, _: i64, _: i64) -> Result<(), String> {
+    async fn move_cursor(&self, x: i64, y: i64) -> Result<(), String> {
+        *self.place.lock().unwrap() = Some((x, y));
         self.input().await
     }
     async fn scroll(&self, _: i64, _: i64, _: i64, _: i64) -> Result<(), String> {

@@ -8,6 +8,11 @@
         "description": "By coordinate: `click`, `right_click`, `double_click`, `move`, `drag`, `scroll`, `type`, `press`, or `hotkey`. By `ref`: `invoke`, `set_value` (with `text`), `toggle`, or `select`.",
         "type": "string"
       },
+      "at_pointer": {
+        "default": false,
+        "description": "For a click of any kind: at that pointer, instead of `x` and `y`. An agent leaves it out.",
+        "type": "boolean"
+      },
       "button": {
         "default": null,
         "description": "Mouse button for `drag` (`left`, `right`, `middle`). Default `left`.",
@@ -30,6 +35,20 @@
         "items": {
           "type": "string"
         },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "pointer_px": {
+        "default": null,
+        "description": "For `action=move`, how far a finger was dragged over the live picture, `[x, y]` in pixels of the screen and told as in `scroll_px`, instead of `x` and `y`: a trackpad. The pointer goes the finger's way from where it is, further with a fast one, and computer::on-pointer tells where to. The desktop's own follows once the finger rests. For the person who has the wheel; an agent leaves it out.",
+        "items": {
+          "format": "double",
+          "type": "number"
+        },
+        "maxItems": 2,
+        "minItems": 2,
         "type": [
           "array",
           "null"
@@ -142,6 +161,47 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PointerEvent": {
+        "description": "What `computer::on-pointer` returns: the pixel it is on, of a screen of that size.",
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "x": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "session_id",
+          "timestamp",
+          "width",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
       "detail": {
         "description": "What was done, for the transcript.",
@@ -149,6 +209,17 @@
       },
       "ok": {
         "type": "boolean"
+      },
+      "pointer": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PointerEvent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where the pointer is, after `pointer_px`."
       }
     },
     "required": [

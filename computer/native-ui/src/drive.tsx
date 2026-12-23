@@ -15,8 +15,10 @@ import {
   For,
   IconButton,
   iii,
+  type JsonObject,
   on,
   onCleanup,
+  type PicturePoint,
   RemoteScreen,
   Row,
   Scroll,
@@ -27,8 +29,8 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { askWheel, giveBack, push } from './actions'
-import { box, controls, fits, keys, known, showControls } from './device'
-import { driveWire, FN, type Session, why } from './model/api'
+import { box, canPad, controls, fits, keys, known, setTrackpad, showControls, trackpad } from './device'
+import { AT_POINTER, driveWire, FN, readPointer, type Session, why } from './model/api'
 import { type Chord, faceOf, iconOf, isCap, keysOf, markOf, saidOf, tagOf } from './model/keys'
 import { isSandbox, readable, running } from './model/words'
 import { call, holder, holds, iHold, loadSessions, nameOf, now, OnScreen, session } from './store'
@@ -175,15 +177,23 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
   }
 }
 
-async function act(s: Session, payload: { action: string; keys?: string[]; text?: string }): Promise<boolean> {
+interface Does {
+  action: string
+  keys?: string[]
+  text?: string
+  at_pointer?: true
+  pointer_px?: [number, number]
+}
+/** What the worker answered; null when it did nothing, and the person was told why. */
+async function act(s: Session, payload: Does): Promise<JsonObject | null> {
   try {
     const asked = { session_id: s.session, holder: await holder.ready(), ...payload }
-    const done = (await call(FN.act, asked, 30_000)) as { ok?: unknown } | null
+    const done = (await call(FN.act, asked, 30_000)) as JsonObject | null
     if (done?.ok !== true) throw new Error('The computer didn’t do it')
-    return true
+    return done
   } catch (e) {
     iii.ui.toast(why(e), 'error')
-    return false
+    return null
   }
 }
 /** Presses it as the computer's own system has it. */
@@ -197,12 +207,39 @@ const KEYBOARD_MS = 600
 /** `s` takes the shape of the screen it is driven from. */
 export const fitting = (s: Session): boolean => s.resizable && known() && fits()
 
-/** The screen, in the hands of the person: a tap clicks, a drag moves the picture. */
+/** Where the pointer of `s` is while the picture is a trackpad: the worker keeps it, and says so as it moves. */
+function usePointer(of: Accessor<Session>, on: Accessor<boolean>, view: View): Accessor<PicturePoint | null> {
+  const [spot, setSpot] = createSignal<PicturePoint | null>(null)
+  const id = createMemo(() => of().session)
+  createEffect(() => {
+    const session = id()
+    if (!on()) return void setSpot(null)
+    let [last, gone] = [0, false]
+    const heard = (said: unknown) => {
+      const pointer = readPointer(said)
+      if (gone || pointer?.session !== session || pointer.at < last) return
+      last = pointer.at
+      setSpot({ x: pointer.x, y: pointer.y, hue: 'blue' })
+      view.along(pointer.x, pointer.y)
+    }
+    const stop = iii.on(FN.onPointer, {}, heard)
+    // A push of nothing: the answer is where it is now. The worker may not know yet that somebody listens.
+    void act(untrack(of), { action: 'move', pointer_px: [0, 0] }).then((done) => heard(done?.pointer))
+    onCleanup(() => {
+      gone = true
+      stop()
+    })
+  })
+  return spot
+}
+
+/** The screen, in the hands of the person: a tap clicks, a drag moves the picture; or the picture is a trackpad. */
 export function Driven(props: { of: Session; mine: boolean; view: View; weight?: number; height?: number }) {
   let said = 0
   // Not the shape of what a keyboard leaves of this one: it keeps the one it has.
   const shape = createMemo(() => props.mine && fitting(props.of) && !writing())
-  const wire = createMemo(() => driveWire(holder.mine(), shape()))
+  const pad = createMemo(() => props.mine && trackpad())
+  const wire = createMemo(() => driveWire(holder.mine(), { fits: shape(), pad: pad() }))
   // The second tap on "Take control" is not a click on the screen that came under it.
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
@@ -213,6 +250,11 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
     const timer = setTimeout(() => setOpen(true), REACTION_MS)
     onCleanup(() => clearTimeout(timer))
   })
+  const pointer = usePointer(
+    () => props.of,
+    () => pad() && open(),
+    untrack(() => props.view),
+  )
   return (
     <Card
       tone={props.mine ? 'accent' : 'default'}
@@ -226,18 +268,21 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
       <Show when={props.of.computer} keyed>
         <RemoteScreen
           testTag="wheel-screen"
-          a11yLabel={`The screen of ${nameOf(props.of)}. A tap clicks there`}
+          a11yLabel={`The screen of ${nameOf(props.of)}. A tap clicks ${pad() ? 'where the pointer is' : 'there'}`}
           session={props.of.session}
           wire={wire()}
           mode={open() ? 'interact' : 'view'}
           mobile={false}
           width={-1}
           weight={1}
-          zoom
+          zoom={!pad()}
           region={props.view.region()}
-          point={pointOn(props.of)}
+          point={pad() ? pointer() : pointOn(props.of)}
           placeholder="Waiting for its screen"
           onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
+          onLongPress={() => {
+            if (pad() && open()) void act(props.of, { action: 'right_click', ...AT_POINTER })
+          }}
           onError={(message) => {
             // A lost connection says it again and again.
             if (Date.now() - said < 5000) return
@@ -367,6 +412,27 @@ export const KeysButton = () => (
   >
     Keys
   </Button>
+)
+
+/** How a trackpad works is said once: what says it lies over the buttons for a while. */
+let explained = false
+
+/** The picture as a trackpad, or as the screen itself: it takes no room of its own. */
+export const PadButton = () => (
+  <Show when={canPad()}>
+    <IconButton
+      testTag="trackpad"
+      icon="mouse-pointer-click"
+      label={trackpad() ? 'Click where you tap' : 'Use the screen as a trackpad'}
+      active={trackpad()}
+      onPress={() => {
+        setTrackpad(!trackpad())
+        if (!trackpad() || explained) return
+        explained = true
+        iii.ui.toast('Drag to move the pointer, tap to click, hold to right-click')
+      }}
+    />
+  </Show>
 )
 
 /** Of an address without encryption. */

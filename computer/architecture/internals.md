@@ -334,6 +334,28 @@ same words of a refusal once in 5 s, and other words at once. So the worker says
 this again only 5 s later, when it is shown again; before that the tap is refused
 as changed. A refused tap is not an act: the journal and `computer::on-acted` don't have it.
 
+## The picture as a trackpad
+
+The iii app's `RemoteScreen` has no trackpad: it tells a finger's drag as a
+scroll, in pixels of the screen and the way the content goes, a batch every 32 ms
+with one under way at a time. In this mode the app's `wire` sends that to
+`computer::act` as `move` with `pointer_px`, so the pointer goes the other way,
+and `pointer.rs` keeps where it is: in parts of the screen, one per desktop, the
+middle at first and wherever the last act was made. How much further a fast finger
+goes is the web page's rule (0.8 to 2.5 times).
+
+- A push is no act: it takes no pictures, the journal doesn't have it, and
+  `computer::on-pointer` tells the app where to draw the pointer.
+- The desktop's own pointer follows once the finger rested for 150 ms, so what is
+  under it lights up. A tap within 1.5 s of that isn't compared with the picture
+  it was made on, which may not show the light yet; the size of the screen still
+  is. After that it is held to it as any other tap.
+- The app goes on by itself after a finger that let go in a hurry (six steps, one
+  every 100 ms, each shorter). A pointer that glides past what one aims at is of
+  no use: those steps are known by their time and their length, and move nothing.
+- `RemoteScreen` can't tell a second finger, so there is no scroll with two and no
+  drag of something held.
+
 ## macOS permission gates
 
 macOS degrades both capabilities silently, which is worse than failing:

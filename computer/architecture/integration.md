@@ -32,6 +32,10 @@ returned; `sessions::list` and `displays` are the two that do not.
 `drag` (`to_x`/`to_y`), `scroll` (`scroll_x`/`scroll_y`), `type` (`text`),
 `press` / `hotkey` (`keys`, e.g. `["cmd","c"]`).
 
+For the person who has the wheel, `move` with `pointer_px: [x, y]` pushes the
+pointer as a trackpad does, and a click with `at_pointer: true` is made where it
+is: see internals.md "The picture as a trackpad".
+
 **Coordinates are the screenshot's pixels**, top-left origin. That is the whole
 contract: screenshot, read a position off the image, act on it. After anything
 that changes the screen, screenshot again before acting — a stale coordinate is
@@ -111,6 +115,7 @@ called.
 | `computer::on-activity` | A `computer::act` call reached a session, or a `computer::run` started on it | `session_id`, `function`, `timestamp` |
 | `computer::on-acted` | An action was made, by `act` or by a step of a run: once as it lands, once the screen settled (same `id`) | an act of `journal::list`; typed text only as `characters` |
 | `computer::on-session-changed` | What `sessions::list` tells of a session changed | `session_id`, `what` (`hold` \| `run` \| `name` \| `screen`), `timestamp` |
+| `computer::on-pointer` | A person who uses the live picture as a trackpad moved the pointer; an agent's observer is refused (`NOT_FOR_AGENTS`) | `session_id`, `x`, `y`, `width`, `height`, `timestamp` |
 
 `computer::act`, `computer::run` and `computer::run::status` cannot be observed
 (`NOT_OBSERVABLE`): what they are called with can be a password. Observe

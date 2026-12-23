@@ -61,6 +61,13 @@ const chords = kept<Chord[]>('keys', [...FIRST], readKeys)
 export const keys: Accessor<Chord[]> = chords
 export const setKeys = (next: readonly Chord[]): void => chords.set([...new Set(next)].slice(0, MOST))
 
+const pads = kept('trackpad', false, yesOrNo)
+/** A finger covers what it presses. A mouse has a pointer of its own. */
+export const canPad = (): boolean => iii.env.platform !== 'macos'
+/** The picture is a trackpad: a drag moves the pointer and a tap clicks where that is. */
+export const trackpad = (): boolean => canPad() && pads()
+export const setTrackpad = (on: boolean): void => pads.set(on)
+
 const [known, setKnown] = createRoot(() => createSignal(false))
 
 /** What was kept has been read: before that, nothing is done to a computer by it. */

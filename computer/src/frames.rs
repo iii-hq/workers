@@ -73,7 +73,7 @@ pub const ON_FRAME_EVENT_DESC: &str = "A new frame of one computer's live screen
      newest frame next and skips those between. Not for agents: computer::screenshot.";
 /// Where every observer an agent sets up delivers (the harness's
 /// `observer_deliver.rs`), whatever it does with the event.
-const AGENTS_TARGET: &str = "harness::observer::deliver";
+pub(crate) const AGENTS_TARGET: &str = "harness::observer::deliver";
 const NOT_FOR_AGENTS: &str = "the live picture is for people who watch, also while one of them \
      drives: an agent reads the screen with computer::screenshot";
 /// Upper bound on live observers, of both functions together.

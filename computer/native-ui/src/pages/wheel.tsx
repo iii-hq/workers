@@ -15,8 +15,8 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { push } from '../actions'
-import { controls, fits } from '../device'
-import { ChordRow, Driven, KeyRow, KeysButton, NotYours, TypeField, useWheel } from '../drive'
+import { controls, fits, trackpad } from '../device'
+import { ChordRow, Driven, KeyRow, KeysButton, NotYours, PadButton, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
 import { isLying, isWide, More, useBusy, useMeant, useView, Waiting } from '../ui'
@@ -102,6 +102,7 @@ function AtTheWheel(props: { of: Session; over: number }) {
           </Show>
           <Row gap={8} align="center">
             <KeysButton />
+            <PadButton />
             <Button
               testTag="give-back"
               kind="primary"
@@ -127,9 +128,11 @@ function AtTheWheel(props: { of: Session; over: number }) {
           <Text role="small" tone="muted" weight={1} testTag="how">
             {wheel.lost()
               ? 'Only watching, nothing is sent'
-              : view.near()
-                ? 'A tap clicks. A drag moves the picture.'
-                : 'A tap clicks. A drag scrolls.'}
+              : trackpad()
+                ? 'A drag moves the pointer. A tap clicks.'
+                : view.near()
+                  ? 'A tap clicks. A drag moves the picture.'
+                  : 'A tap clicks. A drag scrolls.'}
           </Text>
           <Button testTag="near" kind="ghost" small onPress={() => view.toggle()}>
             {view.near() ? 'Whole screen' : 'Larger'}

@@ -3,6 +3,7 @@
 //! action on an element from `computer::observe`/`computer::find`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
@@ -12,7 +13,9 @@ use super::invalid;
 use crate::aim::Tap;
 use crate::clock::steady_ms;
 use crate::driver::{Driver, Screen};
+use crate::events::PointerEvent;
 use crate::journal::{Act, Conversation};
+use crate::pointer::{Pointer, RESTS_MS};
 use crate::semantic::{Code, MAX_SET_VALUE_CHARS, SemanticError, SemanticSession, Verb};
 use crate::session::Session;
 use crate::typed::{self, Press};
@@ -66,6 +69,18 @@ pub struct ActInput {
     /// kept for the next one.
     #[serde(default, deserialize_with = "typed::number")]
     pub scroll_px: Option<[f64; 2]>,
+    /// For `action=move`, how far a finger was dragged over the live picture,
+    /// `[x, y]` in pixels of the screen and told as in `scroll_px`, instead of
+    /// `x` and `y`: a trackpad. The pointer goes the finger's way from where it
+    /// is, further with a fast one, and computer::on-pointer tells where to. The
+    /// desktop's own follows once the finger rests. For the person who has the
+    /// wheel; an agent leaves it out.
+    #[serde(default, deserialize_with = "typed::number")]
+    pub pointer_px: Option<[f64; 2]>,
+    /// For a click of any kind: at that pointer, instead of `x` and `y`. An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub at_pointer: bool,
     /// The `frame_seq` of the live picture a person made this on
     /// (computer::on-frame-event). When the screen has another size than that
     /// picture by now, or the place under a click (or the start of a drag)
@@ -108,6 +123,9 @@ pub struct ActOutput {
     pub ok: bool,
     /// What was done, for the transcript.
     pub detail: String,
+    /// Where the pointer is, after `pointer_px`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PointerEvent>,
 }
 
 /// A validated coordinate action, ready to dispatch.
@@ -295,6 +313,15 @@ impl Physical {
         }
     }
 
+    /// Where it leaves the pointer.
+    fn ends(&self) -> Option<(i64, i64)> {
+        match self {
+            Self::Move(x, y) | Self::Scroll { x, y, .. } => Some((*x, *y)),
+            Self::Drag { to, .. } => Some(*to),
+            _ => self.pressed(),
+        }
+    }
+
     /// What the journal and the observers are told of it.
     fn told(&self) -> Act {
         let (action, act) = match self {
@@ -354,6 +381,76 @@ fn wheel(session: &Session, req: &mut ActInput) -> Result<Option<()>, Error> {
     Ok(((x, y) != (0, 0)).then_some(()))
 }
 
+fn pointer(session: &Session) -> std::sync::MutexGuard<'_, Pointer> {
+    let pointer = &session.desktop.pointer;
+    pointer.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A drag on the picture as a trackpad: the pointer goes along. A pointer that
+/// moves does nothing, so nothing is told of an action.
+async fn push(session: &Arc<Session>, req: &ActInput, moved: [f64; 2]) -> Result<ActOutput, Error> {
+    if req.action != "move" || req.x.is_some() || req.y.is_some() {
+        return Err(invalid("pointer_px is for action 'move', without x and y"));
+    }
+    if session.held().is_none() {
+        return Err(SemanticError::with_recovery(
+            Code::InvalidInput,
+            "nobody has the wheel of this computer",
+            "take it first, with computer::sessions::hold",
+        )
+        .into_iii());
+    }
+    let screen = session.screen();
+    let (at, moves) = {
+        let mut pointer = pointer(session);
+        pointer.push(moved.into(), screen, steady_ms());
+        (pointer.on(screen), pointer.moves())
+    };
+    session.touch();
+    let pointer = session.pointed(at, screen).await;
+    tokio::spawn(follow(session.clone(), moves));
+    Ok(ActOutput {
+        ok: true,
+        detail: format!("the pointer is at ({}, {})", at.0, at.1),
+        pointer: Some(pointer),
+    })
+}
+
+/// The desktop's own pointer goes where the finger left it, unless something
+/// moved it since.
+async fn follow(session: Arc<Session>, moves: u64) {
+    tokio::time::sleep(Duration::from_millis(RESTS_MS as u64)).await;
+    if pointer(&session).moves() != moves {
+        return;
+    }
+    let _guard = session.desktop.act_lock.lock().await;
+    // Again: a click may have been under way, or the person is gone.
+    if pointer(&session).moves() != moves || session.held().is_none() {
+        return;
+    }
+    let (x, y) = pointer(&session).on(session.screen());
+    if let Err(e) = session.driver().move_cursor(x, y).await {
+        tracing::debug!(error = %e, "the pointer did not follow");
+        return;
+    }
+    pointer(&session).followed(steady_ms());
+    session.frame_soon();
+}
+
+/// Put what is done `at_pointer` where the pointer is.
+fn at_pointer(session: &Session, req: &mut ActInput) -> Result<(), Error> {
+    let placed = matches!(
+        req.action.as_str(),
+        "click" | "left_click" | "right_click" | "double_click"
+    );
+    if !placed || req.x.is_some() || req.y.is_some() {
+        return Err(invalid("at_pointer is for a click, without x and y"));
+    }
+    let (x, y) = pointer(session).on(session.screen());
+    (req.x, req.y) = (Some(x), Some(y));
+    Ok(())
+}
+
 pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
     // Read here, in the handler's own context.
     let (who, came) = (Conversation::calling(), steady_ms());
@@ -375,10 +472,22 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
     session
         .refuse_if_held(who.as_ref(), req.holder.as_deref())
         .map_err(SemanticError::into_iii)?;
+    if who.is_some() && (req.at_pointer || req.pointer_px.is_some()) {
+        return Err(invalid(
+            "the pointer is for the person who has the wheel; act at x and y",
+        ));
+    }
+    if let Some(moved) = req.pointer_px {
+        return push(session, &req, moved).await;
+    }
+    if req.at_pointer {
+        at_pointer(session, &mut req)?;
+    }
     if wheel(session, &mut req)?.is_none() {
         return Ok(ActOutput {
             ok: true,
             detail: "scroll: less than one step of the wheel so far".to_string(),
+            pointer: None,
         });
     }
     let planned = plan(&req, session.screen())?;
@@ -395,7 +504,9 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
     let tapped = match req.seen_frame.zip(planned.pressed()) {
         Some((seen, point)) => {
             let tap = Tap { seen, point, came };
-            session.aimed(tap).await.map_err(SemanticError::into_iii)?;
+            if !(req.at_pointer && pointer(session).lights_up(came)) {
+                session.aimed(tap).await.map_err(SemanticError::into_iii)?;
+            }
             Some(tap)
         }
         None => None,
@@ -430,7 +541,14 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
         semantic.invalidate();
     }
     let _after = InvalidateOnDrop(session.semantic.as_ref());
+    let ends = planned.ends();
     let detail = dispatch(session.driver(), planned).await;
+    if req.at_pointer {
+        // Where it is stays as it is: the finger may have moved it on.
+        pointer(session).clicked();
+    } else if let Some(place) = ends {
+        pointer(session).put(place, session.screen());
+    }
     session
         .journal()
         .ended(session, started, detail.is_ok(), None);
@@ -443,6 +561,7 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
     Ok(ActOutput {
         ok: true,
         detail: detail?,
+        pointer: None,
     })
 }
 
@@ -462,6 +581,8 @@ async fn by_ref(
         ("scroll_x", req.scroll_x.is_some()),
         ("scroll_y", req.scroll_y.is_some()),
         ("scroll_px", req.scroll_px.is_some()),
+        ("pointer_px", req.pointer_px.is_some()),
+        ("at_pointer", req.at_pointer),
         ("seen_frame", req.seen_frame.is_some()),
     ]
     .into_iter()
@@ -520,7 +641,11 @@ async fn by_ref(
         Ok((detail, target)) => {
             let started = started.on(target);
             session.journal().ended(session, started, true, None);
-            Ok(ActOutput { ok: true, detail })
+            Ok(ActOutput {
+                ok: true,
+                detail,
+                pointer: None,
+            })
         }
         Err(e) => {
             // Refused before anything was done: there is nothing to tell.
@@ -628,6 +753,126 @@ mod tests {
                 Err(e) => Err(e.to_string()),
             }
         }
+    }
+
+    /// What the app calls while the picture is a trackpad.
+    fn pad(rest: serde_json::Value) -> ActInput {
+        let mut call = json!({ "session_id": "c1", "holder": "phone" });
+        call.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        req(call)
+    }
+
+    fn slide(x: f64, y: f64) -> ActInput {
+        pad(json!({ "action": "move", "pointer_px": [x, y] }))
+    }
+
+    #[tokio::test]
+    async fn a_finger_pushes_the_pointer_and_a_tap_clicks_there() {
+        let phone = Phone::new(&[]).await;
+        let (s, desktop) = (&phone.s, &phone.desktop);
+        // The finger goes right and up; two batches of one drag.
+        handle(s, slide(-60.0, 30.0)).await.unwrap();
+        let said = handle(s, slide(-60.0, 30.0))
+            .await
+            .unwrap()
+            .pointer
+            .unwrap();
+        assert_eq!(phone.clicks(), 0, "not while the finger is on its way");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(phone.clicks(), 1, "the desktop's own follows, once");
+        let (x, y) = desktop.last().unwrap();
+        assert!(x > 640 && y < 400, "{x} {y}");
+        assert_eq!((said.x, said.y), (x, y), "and the answer says where to");
+
+        for action in ["click", "right_click", "double_click"] {
+            let did = handle(s, pad(json!({ "action": action, "at_pointer": true })));
+            let detail = did.await.unwrap().detail;
+            assert!(detail.ends_with(&format!("({x}, {y})")), "{detail}");
+        }
+        assert_eq!(desktop.last(), Some((x, y)));
+        // What is done at a place leaves the pointer there.
+        let click = pad(json!({ "action": "click", "x": 10, "y": 20 }));
+        handle(s, click).await.unwrap();
+        handle(s, pad(json!({ "action": "click", "at_pointer": true })))
+            .await
+            .unwrap();
+        assert_eq!(desktop.last(), Some((10, 20)));
+
+        let (acts, _, _) = s.journal().list(&crate::journal::Query {
+            limit: 9,
+            ..Default::default()
+        });
+        assert_eq!(acts.len(), 5, "a pointer that moves is no action");
+    }
+
+    /// The next drag starts while the click before it is still under way.
+    #[tokio::test]
+    async fn a_click_brings_no_pointer_back_that_moved_on() {
+        let phone = Phone::new(&[]).await;
+        phone.desktop.hold.store(true, Ordering::SeqCst);
+        let s = phone.s.clone();
+        let click = tokio::spawn(async move {
+            handle(&s, pad(json!({ "action": "click", "at_pointer": true }))).await
+        });
+        while phone.clicks() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let there = handle(&phone.s, slide(-100.0, 0.0)).await.unwrap().pointer;
+        phone.desktop.hold.store(false, Ordering::SeqCst);
+        click.await.unwrap().unwrap();
+        let now = handle(&phone.s, slide(0.0, 0.0)).await.unwrap().pointer;
+        assert_eq!(there.map(|at| at.x), now.map(|at| at.x));
+    }
+
+    /// A tap right after the finger rests: what the pointer lit up is on no
+    /// picture yet. Later a tap is held to what the person saw, as any other.
+    #[tokio::test]
+    async fn what_lights_up_under_the_pointer_refuses_no_tap() {
+        let phone = Phone::new(&[]).await;
+        let first = phone.next(0).await;
+        handle(&phone.s, slide(-10.0, 0.0)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        phone.show(&[(600, 360, 120, 80)]);
+        let tap = || pad(json!({ "action": "click", "at_pointer": true, "seen_frame": first }));
+        handle(&phone.s, tap()).await.unwrap();
+        phone.next(first).await;
+        assert_eq!(
+            code(handle(&phone.s, tap()).await.unwrap_err()),
+            "screen_changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_pointer_is_only_for_the_person_at_the_wheel() {
+        let (s, desktop) = session_with(None);
+        let alone = handle(&s, slide(-60.0, 0.0)).await.unwrap_err();
+        assert_eq!(code(alone), "invalid_input", "nobody holds it");
+        let theirs = as_conversation("chat", handle(&s, slide(-60.0, 0.0))).await;
+        assert!(theirs.is_err());
+        let click = pad(json!({ "action": "click", "at_pointer": true }));
+        assert!(as_conversation("chat", handle(&s, click)).await.is_err());
+
+        s.desktop.hold(60, "somebody");
+        assert_eq!(
+            code(handle(&s, slide(-60.0, 0.0)).await.unwrap_err()),
+            "busy"
+        );
+        s.desktop.hold(60, "phone");
+        for wrong in [
+            json!({ "action": "click", "pointer_px": [1.0, 1.0] }),
+            json!({ "action": "move", "x": 1, "y": 1, "pointer_px": [1.0, 1.0] }),
+            json!({ "action": "move", "at_pointer": true }),
+            json!({ "action": "click", "x": 1, "y": 1, "at_pointer": true }),
+        ] {
+            assert!(handle(&s, pad(wrong.clone())).await.is_err(), "{wrong}");
+        }
+        // The person gives it back before the desktop's own followed.
+        handle(&s, slide(-60.0, 0.0)).await.unwrap();
+        s.desktop.give_back("phone");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(desktop.inputs.load(Ordering::SeqCst), 0);
     }
 
     const BUTTON: Box = (340, 280, 120, 40);

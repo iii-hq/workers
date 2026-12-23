@@ -492,6 +492,12 @@ needs a newer one.
   Taking it over from something else asks first and says what that does. A tap that
   finds something else than the person saw clicks nothing: see [What a tap lands
   on](#what-a-tap-lands-on).
+- **The trackpad**: one button makes a trackpad of the picture, which takes no
+  room of its own: a drag moves the pointer, a tap anywhere clicks where the
+  pointer is, and a finger held still right-clicks there. A slow finger is exact, a
+  fast one goes further, and an enlarged picture goes along. What is under the
+  pointer lights up once it rests. A second press goes back to touching the
+  screen itself, which is also how one scrolls; the phone remembers which it was.
 - **The keys**: one button puts them away, and the picture has their room; the
   phone remembers it. On a short screen, as a closed foldable's, they start away. Which keys there are, and in what order, is the person's:
   they take some away, drag them, and add their own (`ctrl+shift+t`).
@@ -530,6 +536,7 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-activity` | none; filter on `input.session_id` | iii's default | `{ session_id, function, timestamp }` when a `computer::act` call reached a session, or a `computer::run` started on it |
 | `computer::on-acted` | none; filter on `input.session_id` | iii's default | one action: `{ id, session_id, computer, function, action, x?, y?, characters?, keys?, conversation?, run?, before?, after?, ok, settled, changed?, unsure?, timestamp, … }`. Told twice with the same `id`: as it lands, and once the screen settled (`settled: true`, with `changed`). What to observe instead of `computer::act` |
 | `computer::on-session-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, what: "hold" \| "run" \| "name" \| "screen", timestamp }` when what `computer::sessions::list` tells of it changed |
+| `computer::on-pointer` | none; filter on `input.session_id` | iii's default | `{ session_id, x, y, width, height, timestamp }`: where the pointer is, in pixels of a screen of that size, while a person uses the live picture as a trackpad; up to 30 a second. An agent's observer is refused (`NOT_FOR_AGENTS`) |
 | `computer::on-frame-changed` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }` |
 | `computer::on-frame-event` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, frame, mime, width, height, timestamp }`: each new frame with the picture inside (base64), for a viewer that wants no second call |
 

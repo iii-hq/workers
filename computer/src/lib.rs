@@ -16,6 +16,7 @@ pub mod judge;
 pub mod manifest;
 pub mod motion;
 pub mod native_ui;
+pub mod pointer;
 pub mod presence;
 pub mod semantic;
 pub mod session;

@@ -285,7 +285,12 @@ export interface View {
   toggle: () => void
   /** The person moved it. */
   moved: (x: number, y: number, w: number, h: number) => void
+  /** The pointer is at this place, and takes what is in view along before it leaves it. */
+  along: (x: number, y: number) => void
 }
+
+/** This near the side of what is in view, in parts of that, the pointer takes it along. */
+const SIDE_OF_VIEW = 0.18
 
 /**
  * Which part of a screen is in view: near where it was last pressed, or all
@@ -313,10 +318,13 @@ export function useView(
   const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
   const [close, setClose] = createSignal(near && untrack(() => !!regionOf(lastPlaced(of()))))
   let theirs = false
+  /** What is in view, whoever moved it there. */
+  let seen: PictureRegion | null = null
   const go = (to: boolean) => {
     theirs = false
     setClose(to)
-    setRegion(to ? untrack(place) : null)
+    seen = to ? untrack(place) : null
+    setRegion(seen)
   }
   if (untrack(close)) go(true)
   const pressed = createMemo(() => lastPlaced(of())?.id)
@@ -333,9 +341,24 @@ export function useView(
     region,
     near: close,
     toggle: () => go(!close()),
-    moved: (_x, _y, w, h) => {
+    moved: (x, y, w, h) => {
       theirs = true
+      seen = [x, y, w, h]
       setClose(w < 1 || h < 1)
+    },
+    along: (x, y) => {
+      if (!untrack(close)) return
+      const [left, top, w, h] = seen ?? untrack(place)
+      const next = (from: number, size: number, at: number) => {
+        const room = size * SIDE_OF_VIEW
+        const to = Math.min(Math.max(from, at + room - size), at - room)
+        return Math.min(Math.max(to, 0), Math.max(0, 1 - size))
+      }
+      const to: PictureRegion = [next(left, w, x), next(top, h, y), w, h]
+      if (seen && to[0] === left && to[1] === top) return
+      theirs = true
+      seen = to
+      setRegion(to)
     },
   }
 }

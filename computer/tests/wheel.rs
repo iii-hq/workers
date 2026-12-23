@@ -176,6 +176,12 @@ async fn while_a_person_drives_every_function_keeps_the_others_out() {
         follows(&session, agents).await.as_deref(),
         Some("NOT_FOR_AGENTS")
     );
+    // Nor does it learn where a person moves the pointer.
+    let pointer = "computer::on-pointer";
+    let theirs = engine.observe(pointer, Value::Null, agents).await;
+    assert_eq!(theirs["error"]["code"], "NOT_FOR_AGENTS", "{theirs}");
+    let phones = engine.observe(pointer, Value::Null, "phone::pointer").await;
+    assert!(phones["error"].is_null(), "{phones}");
     assert_eq!(
         follows(&json!("c99"), "phone::frame").await.as_deref(),
         Some("UNKNOWN_SESSION")

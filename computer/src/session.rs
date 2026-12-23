@@ -30,7 +30,8 @@ use crate::config::SharedConfig;
 use crate::desktop::{self, Desktop, Place};
 use crate::driver::{Driver, RemoteClient, Screen, Shot};
 use crate::events::{
-    Emitter, EventKind, SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent, What,
+    Emitter, EventKind, PointerEvent, SessionChangedEvent, SessionStartedEvent,
+    SessionStoppedEvent, What,
 };
 use crate::frames::{FrameChange, FrameChangeKind, FrameNotifier};
 use crate::journal::{Conversation, Journal, Picture, Seen};
@@ -733,6 +734,23 @@ impl Session {
             timestamp: now_ms(),
         };
         tokio::spawn(async move { emitter.emit(EventKind::SessionChanged, &event).await });
+    }
+
+    /// Tell the app where the pointer is. Awaited: the next place comes after it.
+    pub(crate) async fn pointed(&self, (x, y): (i64, i64), screen: Screen) -> PointerEvent {
+        let event = PointerEvent {
+            session_id: self.id.clone(),
+            x,
+            y,
+            width: screen.width,
+            height: screen.height,
+            timestamp: now_ms(),
+        };
+        self.journal
+            .emitter()
+            .emit(EventKind::Pointer, &event)
+            .await;
+        event
     }
 
     /// The person at the wheel of this desktop now, on whichever session.

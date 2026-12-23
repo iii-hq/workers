@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::driver::Screen;
+use crate::frames::AGENTS_TARGET;
 use crate::journal::Act;
 
 pub const ON_SESSION_STARTED_FN: &str = "computer::on-session-started";
@@ -22,6 +23,7 @@ pub const ON_SESSION_STOPPED_FN: &str = "computer::on-session-stopped";
 pub const ON_ACTIVITY_FN: &str = "computer::on-activity";
 pub const ON_ACTED_FN: &str = "computer::on-acted";
 pub const ON_SESSION_CHANGED_FN: &str = "computer::on-session-changed";
+pub const ON_POINTER_FN: &str = "computer::on-pointer";
 pub const SESSION_STARTED_DESC: &str =
     "A desktop session connected and is ready to drive. No args; filter on input.session_id.";
 pub const SESSION_STOPPED_DESC: &str =
@@ -36,6 +38,11 @@ pub const ACTED_DESC: &str = "An action was made on a computer: which, where, fo
 pub const SESSION_CHANGED_DESC: &str = "Something about a computer changed that computer::sessions::list tells: `what` is `hold` \
      (a person took the wheel, or gave it back), `run` (a computer::run began, asks for a text, \
      or ended), `name` or `screen` (its size). No args; filter on input.session_id.";
+pub const POINTER_DESC: &str = "A person who uses the live picture as a trackpad moved the pointer: where it is now, up to 30 \
+     times a second. For the app that draws it; an agent's observer is refused. No args; filter \
+     on input.session_id.";
+const NOT_FOR_AGENTS: &str = "the pointer is for the app that draws it while a person moves it; \
+     observe computer::on-acted";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
@@ -44,6 +51,7 @@ pub enum EventKind {
     Activity,
     Acted,
     SessionChanged,
+    Pointer,
 }
 
 impl EventKind {
@@ -54,6 +62,7 @@ impl EventKind {
             EventKind::Activity => ON_ACTIVITY_FN,
             EventKind::Acted => ON_ACTED_FN,
             EventKind::SessionChanged => ON_SESSION_CHANGED_FN,
+            EventKind::Pointer => ON_POINTER_FN,
         }
     }
 
@@ -64,16 +73,18 @@ impl EventKind {
             EventKind::Activity => ACTIVITY_DESC,
             EventKind::Acted => ACTED_DESC,
             EventKind::SessionChanged => SESSION_CHANGED_DESC,
+            EventKind::Pointer => POINTER_DESC,
         }
     }
 
-    pub fn all() -> [EventKind; 5] {
+    pub fn all() -> [EventKind; 6] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
             EventKind::Activity,
             EventKind::Acted,
             EventKind::SessionChanged,
+            EventKind::Pointer,
         ]
     }
 }
@@ -138,6 +149,18 @@ pub struct SessionChangedEvent {
     pub timestamp: i64,
 }
 
+/// What `computer::on-pointer` returns: the pixel it is on, of a screen of
+/// that size.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PointerEvent {
+    pub session_id: String,
+    pub x: i64,
+    pub y: i64,
+    pub width: u32,
+    pub height: u32,
+    pub timestamp: i64,
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -173,6 +196,19 @@ pub fn register(iii: &IIIClient) {
         ON_SESSION_CHANGED_FN,
         RegisterFunction::new(|event: SessionChangedEvent| Ok::<_, Error>(event))
             .description(SESSION_CHANGED_DESC)
+            .private(),
+    );
+    // Before it is registered, so that the hook sees every observer.
+    iii.on_observer_added_for(ON_POINTER_FN, |observer: Observer| async move {
+        if observer.target() == AGENTS_TARGET {
+            return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
+        }
+        Ok(())
+    });
+    iii.register_function(
+        ON_POINTER_FN,
+        RegisterFunction::new(|event: PointerEvent| Ok::<_, Error>(event))
+            .description(POINTER_DESC)
             .private(),
     );
     for kind in EventKind::all() {
@@ -315,6 +351,7 @@ mod tests {
                 ON_ACTIVITY_FN,
                 ON_ACTED_FN,
                 ON_SESSION_CHANGED_FN,
+                ON_POINTER_FN,
             ]
         );
         for kind in EventKind::all() {
