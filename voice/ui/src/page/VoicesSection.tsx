@@ -24,7 +24,7 @@ import {
   type Preset,
   parseSpeed,
   presetName,
-  type RouterVoice,
+  type VoiceList,
   removePreset,
   routerVoices,
   SPEED_MAX,
@@ -74,8 +74,7 @@ export function VoicesSection({
 }) {
   const [settings, setSettings] = useState<SpeechSettings | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  // `undefined` while loading, `null` when the router lists no voices.
-  const [voices, setVoices] = useState<RouterVoice[] | null | undefined>(undefined)
+  const [voices, setVoices] = useState<VoiceList>({ voices: [] })
   const [editing, setEditing] = useState<Editing>(null)
   const [removing, setRemoving] = useState<{ id: string; version: number; instance?: string } | null>(null)
   const [removingLanguage, setRemovingLanguage] = useState<{ tag: string; version: number; instance?: string } | null>(null)
@@ -88,7 +87,7 @@ export function VoicesSection({
   const lastFailure = useRef<string | null>(null)
   const reads = useRef(new SettingsReads())
   const previews = useRef(new PreviewRuns())
-  const catalog = useRouterSpeechModels(host.iii, 'tts', true)
+  const catalog = useRouterSpeechModels(host.iii, 'tts', true, refreshSignal)
   // A failed lookup cannot rule out a literal id containing "::".
   const models = catalog.error === null ? catalog.models : null
   const playback = useBrowserPlayback()
@@ -118,7 +117,9 @@ export function VoicesSection({
   }, [load, refreshSignal])
 
   useEffect(() => {
-    void routerVoices(host.iii).then(setVoices)
+    let current = true
+    void routerVoices(host.iii).then((list) => { if (current) setVoices(list) })
+    return () => { current = false }
   }, [host, refreshSignal])
 
   // A change made anywhere else (Settings, another tab, a device) shows here.

@@ -1,5 +1,5 @@
 /**
- * The router's speech models for one family, fetched once per mount.
+ * The router's speech models for one family, fetched on mount and on explicit refresh.
  * `null` while loading, `[]` when the router is absent or lists none; the
  * error names why so a page can say it.
  */
@@ -13,7 +13,7 @@ export interface RouterModelsState {
   error: string | null
 }
 
-export function useRouterSpeechModels(iii: ExtensionIii, modality: 'stt' | 'tts', enabled: boolean): RouterModelsState {
+export function useRouterSpeechModels(iii: ExtensionIii, modality: 'stt' | 'tts', enabled: boolean, refreshSignal = 0): RouterModelsState {
   const [state, setState] = useState<RouterModelsState>({ models: null, error: null })
   useEffect(() => {
     if (!enabled) return
@@ -28,7 +28,7 @@ export function useRouterSpeechModels(iii: ExtensionIii, modality: 'stt' | 'tts'
     return () => {
       cancelled = true
     }
-  }, [iii, modality, enabled])
+  }, [iii, modality, enabled, refreshSignal])
   return state
 }
 

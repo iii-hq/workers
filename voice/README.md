@@ -664,7 +664,7 @@ speech:
 - **The Voices page.** The voice page's Voices section lists the presets with
   a Preview that reads a sample in this browser, edits a preset's voices
   (models from `router::models::list`, voices from `router::voices::list`
-  when the router offers one for the model, typed otherwise), its fallback
+  as suggestions, with any voice ID accepted as input), its fallback
   and tag, adds and removes languages and assigns each its preset, picks the
   language for unclear text, and sets the default speed. It follows
   `voice::on-settings-changed` and refreshes on reconnect, when the tab

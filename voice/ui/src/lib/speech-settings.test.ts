@@ -185,11 +185,19 @@ describe('router voices', () => {
 
   it('reads either reply shape and says when the router has no voice list', async () => {
     const list = vi.fn().mockResolvedValue(voices)
-    expect(await routerVoices({ call: list } as unknown as ExtensionIii)).toHaveLength(4)
+    expect((await routerVoices({ call: list } as unknown as ExtensionIii)).voices).toHaveLength(4)
     const wrapped = vi.fn().mockResolvedValue({ voices: voices.slice(0, 1) })
-    expect(await routerVoices({ call: wrapped } as unknown as ExtensionIii)).toHaveLength(1)
+    expect((await routerVoices({ call: wrapped } as unknown as ExtensionIii)).voices).toHaveLength(1)
     const missing = vi.fn().mockRejectedValue(new Error('function_not_found'))
-    expect(await routerVoices({ call: missing } as unknown as ExtensionIii)).toBeNull()
+    expect((await routerVoices({ call: missing } as unknown as ExtensionIii)).notice).toContain('no voice list')
+    const failed = vi.fn().mockRejectedValue(new Error('offline'))
+    expect((await routerVoices({ call: failed } as unknown as ExtensionIii)).notice).toContain('Refresh')
+    for (const part of [{ more: ['edge'] }, { errors: [{ provider: 'edge' }] }]) {
+      const call = vi.fn().mockResolvedValue({ voices, ...part })
+      const result = await routerVoices({ call } as unknown as ExtensionIii)
+      expect(result.voices).toEqual(voices)
+      expect(result.notice).toContain('missing')
+    }
   })
 })
 

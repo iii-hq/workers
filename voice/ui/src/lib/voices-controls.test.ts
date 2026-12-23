@@ -47,10 +47,31 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('accepts an unlisted ID alongside provider suggestions', () => {
+  const view = () => {
+    hooks.cursor = 0
+    return elements(PresetEditor({
+      id: 'reader', preset: { chain: [{ model: 'demo::model' }] },
+      busy: false, notice: null, takenIds: [], models: [], onSave: vi.fn(), onCancel: vi.fn(),
+      voices: { voices: [{ provider: 'demo', model: 'model', id: 'listed', name: 'Listed' }] },
+    }))
+  }
+  const input = () => view().find(({ props }) => props['aria-label'] === 'Voice for voice 1')!
+  expect(view().some(({ type, props }) => type === 'option' && props.value === 'listed')).toBe(true)
+  input().props.onChange({ target: { value: 'not-listed' } })
+  expect(input().props.value).toBe('not-listed')
+})
+
+it('passes manual refreshes to the model catalog too', () => {
+  const host = { iii: {} } as Host
+  VoicesSection({ host, onNotice: vi.fn(), refreshSignal: 4 })
+  expect(useRouterSpeechModels).toHaveBeenLastCalledWith(host.iii, 'tts', true, 4)
+})
+
 it('locks the entire pending preset draft, including provider choices', () => {
   const editor = PresetEditor({
     id: null, preset: { chain: [{ model: 'a' }, { model: 'b' }], tags: { tag: 'hi', placement: 'sentence' } },
-    busy: true, notice: null, takenIds: [], models: [], voices: [], onSave: vi.fn(), onCancel: vi.fn(),
+    busy: true, notice: null, takenIds: [], models: [], voices: { voices: [] }, onSave: vi.fn(), onCancel: vi.fn(),
   })
   const controls = elements(editor)
   const note = controls.find((item) => item.type === ChainSettingsNote)!

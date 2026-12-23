@@ -88,16 +88,28 @@ export function removePreset(
   return iii.call<{ removed: boolean; version: number }>('voice::presets::remove', { id, if_version: ifVersion, if_instance: instance })
 }
 
-/**
- * Every voice the router's providers list, or `null` when the router has no
- * voice list (an older router): the editor then takes a typed voice id.
- */
-export async function routerVoices(iii: ExtensionIii): Promise<RouterVoice[] | null> {
+export interface VoiceList {
+  voices: RouterVoice[]
+  notice?: string
+}
+
+export async function routerVoices(iii: ExtensionIii): Promise<VoiceList> {
   try {
-    const reply = await iii.call<RouterVoice[] | { voices?: RouterVoice[] }>('router::voices::list', {})
-    return Array.isArray(reply) ? reply : (reply?.voices ?? [])
-  } catch {
-    return null
+    const reply = await iii.call<RouterVoice[] | { voices: RouterVoice[]; errors?: unknown[]; more?: string[] }>(
+      'router::voices::list', {},
+    )
+    if (Array.isArray(reply)) return { voices: reply }
+    if (!Array.isArray(reply?.voices)) throw new Error('Invalid voice list')
+    if (reply.errors?.length || reply.more?.length) {
+      return { voices: reply.voices, notice: 'Some voices are missing. You can type any voice ID.' }
+    }
+    return { voices: reply.voices }
+  } catch (error) {
+    const missing = (error as { code?: string } | null)?.code === 'function_not_found'
+      || (error instanceof Error && /\bfunction_not_found\b/.test(error.message))
+    return { voices: [], notice: missing
+      ? 'This router has no voice list. Type a voice ID.'
+      : 'Could not load voices. Press Refresh to retry or type a voice ID.' }
   }
 }
 

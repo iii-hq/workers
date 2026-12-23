@@ -4,8 +4,8 @@
  * failure means, and an optional direction tag. The model is typed, with the
  * router's text-to-speech models offered as suggestions, so a model the
  * router resolves but does not list, or one only a device has, still fits.
- * A voice is picked from `router::voices::list` when it lists voices for the
- * model, and typed otherwise. Provider settings an entry already carries are
+ * Voice IDs can always be typed, with suggestions from `router::voices::list`.
+ * Provider settings an entry already carries are
  * kept while the router would send it to the same provider, dropped when it
  * would go to another, and held until the person decides when the router's
  * models cannot tell (see `provider-settings`).
@@ -23,8 +23,7 @@ import {
   type Preset,
   presetIdFrom,
   presetProblem,
-  type RouterVoice,
-  voiceMatches,
+  type VoiceList,
   voiceOptions,
 } from '../lib/speech-settings'
 import type { RouterSpeechModel } from '../lib/types'
@@ -82,8 +81,7 @@ export function PresetEditor({
   preset: Preset
   takenIds: readonly string[]
   models: RouterSpeechModel[] | null
-  /** `undefined` while loading, `null` when the router lists no voices. */
-  voices: RouterVoice[] | null | undefined
+  voices: VoiceList
   busy: boolean
   /** Why saving would be refused, when the record moved on. */
   notice: string | null
@@ -176,10 +174,8 @@ export function PresetEditor({
               {rows.map((row, index) => {
                 const { key, entry } = row
                 const label = `voice ${index + 1}`
-                const known = Array.isArray(voices) && voices.some((v) => voiceMatches(v, entry.model))
-                const pickable = known && entry.where !== 'device'
-                const listed =
-                  pickable && Array.isArray(voices) ? voiceOptions(voices, entry.model, entry.voice ?? '') : []
+                const listId = `${formId}-voices-${key}`
+                const listed = entry.where === 'device' ? [] : voiceOptions(voices.voices, entry.model, '')
                 return (
                   <li key={key} className="voice-chain-entry">
                     <ShadcnInput
@@ -195,25 +191,21 @@ export function PresetEditor({
                       autoComplete="off"
                       spellCheck={false}
                     />
-                    {pickable ? (
-                      <OptionSelect
-                        disabled={busy}
-                        aria-label={`Voice for ${label}`}
-                        value={entry.voice ?? ''}
-                        options={listed}
-                        onChange={(voice) => setEntry(key, (e) => ({ ...e, voice: voice || undefined }))}
-                      />
-                    ) : (
-                      <ShadcnInput
-                        disabled={busy}
-                        aria-label={`Voice for ${label}`}
-                        value={entry.voice ?? ''}
-                        onChange={(event) => setEntry(key, (e) => ({ ...e, voice: event.target.value }))}
-                        placeholder="Voice id (provider default when empty)"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    )}
+                    <ShadcnInput
+                      disabled={busy}
+                      aria-label={`Voice for ${label}`}
+                      list={listId}
+                      value={entry.voice ?? ''}
+                      onChange={(event) => setEntry(key, (e) => ({ ...e, voice: event.target.value }))}
+                      placeholder="Voice ID (provider default when empty)"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <datalist id={listId}>
+                      {listed.filter((option) => option.value).map((option) => (
+                        <option key={option.value} value={option.value} label={option.label} />
+                      ))}
+                    </datalist>
                     <OptionSelect
                       disabled={busy}
                       aria-label={`Where ${label} renders`}
@@ -278,9 +270,7 @@ export function PresetEditor({
               >
                 <Plus /> Add voice
               </ShadcnButton>
-              {voices === null ? (
-                <span className="voice-row-hint">This router lists no voices; type each voice id.</span>
-              ) : null}
+              {voices.notice ? <span className="voice-row-hint">{voices.notice}</span> : null}
             </div>
           </div>
         </Fact>
