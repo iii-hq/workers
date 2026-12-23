@@ -165,19 +165,29 @@ describe('what waits for a deploy', () => {
   })
   it('is deployed by a hold, with the commit that serves', async () => {
     await open({ of: waiting() })
-    await host.press('deploy')
+    await host.press('deploy-now')
     expect(sent()).toEqual([])
-    await hold(host, 'deploy')
+    await hold(host, 'deploy-now')
     await host.tick(300)
     expect(sent()).toEqual([['POST', 'cour-prod/deployments', { commit: expect.stringMatching(/^[0-9a-f]{7,40}$/) }]])
-    expect(said().at(-1)).toMatch(/^courier production gets #57’s commit again/)
-    expect(there('deploy')).toBe(false)
+    expect(said().at(-1)).toBe('courier production gets #57’s commit again, with what was changed. It goes up as #58')
+    expect(there('deploy-now')).toBe(false)
+    // It goes up as another one, and there it is.
+    expect(host.deck.at(-1)).toMatchObject({ name: 'deploy', params: { env: 'cour-prod', id: 'dep-cour-prod-58' } })
+  })
+  it('stays where it is when iii cloud doesn’t say which version it made', async () => {
+    const w = await open({ of: waiting() })
+    w.cloud.mute = true
+    await hold(host, 'deploy-now')
+    await host.tick(300)
+    expect(said().at(-1)).toMatch(/It goes up as a new version$/)
+    expect(read(host, 'waiting')).toHaveLength(1)
   })
   it('isn’t deployed over a newer version that came meanwhile', async () => {
     const w = await open({ of: waiting() })
     const all = w.cloud.deployments['cour-prod']
     all.unshift({ ...all[0], id: 'dep-new', number: 58, status: 'in_progress', current: false })
-    await hold(host, 'deploy')
+    await hold(host, 'deploy-now')
     await host.tick(200)
     expect(sent()).toEqual([])
     expect(said().at(-1)).toBe('#58 is newer than #57. Nothing was sent.')
@@ -187,7 +197,7 @@ describe('what waits for a deploy', () => {
     of.set.settings['shop-prod'] = { pending: ['branch'] }
     await open({ of, id: 'shop-prod' })
     expect(read(host, 'waiting-does')).toEqual(['They count from the deploy after #214 on.'])
-    expect(there('deploy')).toBe(false)
+    expect(there('deploy-now')).toBe(false)
   })
 })
 

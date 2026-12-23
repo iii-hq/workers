@@ -76,6 +76,7 @@ import { EnvFrame } from '../ui/envframe'
 import { Away, AwayButton, HoldOr } from '../ui/give'
 import { Choice, Heading, How, low, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
+import { openDeploy } from '../ui/version'
 
 const PANEL = 340
 const settingsAsk = (e: Env) => cloudAsk(`settings ${e.id}`, MINUTE, envPath(e), readSettings)
@@ -425,13 +426,13 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
           {(d) => (
             <Row>
               <HoldOr
-                testTag="deploy"
+                testTag="deploy-now"
                 env={env()}
                 primary
                 text="Deploy now"
                 enabled={iii.env.online}
                 loading={isBusy(settingsKey(env()))}
-                onDone={() => void deployAgain(env(), d())}
+                onDone={() => void deployAgain(env(), d()).then((as) => as?.id && openDeploy(env(), as.id))}
               />
             </Row>
           )}
