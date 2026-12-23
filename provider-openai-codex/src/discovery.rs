@@ -206,6 +206,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                 thinking_budgets: None,
                 pricing: None,
                 speeds,
+                inputs: None,
                 speech: None,
             }
         })
