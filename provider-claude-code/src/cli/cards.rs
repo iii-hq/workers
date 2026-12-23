@@ -1232,6 +1232,57 @@ mod tests {
         );
     }
 
+    // Prevents: one withdrawal the harness is slow to answer using up the
+    // wait of the turn's other cards, and holding the turn's end past it.
+    #[tokio::test]
+    async fn a_slow_withdrawal_holds_neither_the_other_cards_nor_the_end() {
+        use crate::cli::worker::tests_support::reply;
+        use std::sync::Mutex;
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        // The harness still lists the turn's own card beside an older one.
+        reply(&w, "harness::ask::list", |_| {
+            json!({ "entries": [
+                { "question_id": "cc_p_r1", "turn_id": "t3", "state": "open" },
+                { "question_id": "cc_p_old", "turn_id": "t3", "state": "open" },
+            ] })
+        });
+        let asked_for = Arc::new(Mutex::new(Vec::new()));
+        let at_report = Arc::new(Mutex::new(None));
+        let done = asked_for.clone();
+        reply(&w, "harness::ask::withdraw", move |p| {
+            done.lock().unwrap().push(p["question_id"].clone());
+            let wait = if p["question_id"] == "cc_p_r1" {
+                60_000
+            } else {
+                0
+            };
+            json!({ "__wait_ms": wait })
+        });
+        let (done, seen) = (asked_for.clone(), at_report.clone());
+        reply(&w, "harness::turn::report", move |p| {
+            if p["turn_id"] == "t3" {
+                *seen.lock().unwrap() = Some(done.lock().unwrap().clone());
+            }
+            json!({})
+        });
+        let started = std::time::Instant::now();
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the end waited for the slow card"
+        );
+        // The own card is asked for again while the harness lists it: a
+        // withdrawal that ran ahead of its card's opening has a second try.
+        assert_eq!(
+            *at_report.lock().unwrap(),
+            Some(vec![json!("cc_p_r1"), json!("cc_p_r1"), json!("cc_p_old")])
+        );
+    }
+
     // Prevents: a turn that never ends because the harness refused to list
     // or withdraw its cards.
     #[tokio::test]

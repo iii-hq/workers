@@ -2008,19 +2008,20 @@ impl Worker {
                         tracing::debug!(%error, %question, "a card of the ended turn was not withdrawn");
                     }
                 };
-                for question in &questions {
-                    withdraw(question).await;
-                }
-                if let Ok(list) = me.open_asks(&sid).await {
-                    for e in list["entries"].as_array().into_iter().flatten() {
-                        if e["state"] == "open"
-                            && e["turn_id"] == tid.as_str()
-                            && let Some(q) = e["question_id"].as_str()
-                        {
-                            withdraw(q).await;
-                        }
-                    }
-                }
+                // Together: a slow withdrawal does not use up the others' wait.
+                let own = futures::future::join_all(questions.iter().map(|q| withdraw(q)));
+                // An own card still listed is asked for again: its first
+                // withdrawal may have run ahead of the card's opening.
+                let listed = async {
+                    let Ok(list) = me.open_asks(&sid).await else {
+                        return;
+                    };
+                    let left = (list["entries"].as_array().into_iter().flatten())
+                        .filter(|e| e["state"] == "open" && e["turn_id"] == tid.as_str())
+                        .filter_map(|e| e["question_id"].as_str());
+                    futures::future::join_all(left.map(&withdraw)).await;
+                };
+                tokio::join!(own, listed);
             });
             if tokio::time::timeout(Duration::from_millis(WITHDRAW_WAIT_MS), withdrawn)
                 .await
