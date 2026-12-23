@@ -6,7 +6,7 @@ use iii_sdk::errors::Error;
 use crate::clients::telegram;
 use crate::deps::Deps;
 use crate::kv;
-use crate::types::PendingApprovalRecord;
+use crate::types::{ApprovalMessage, PendingApprovalRecord};
 
 use super::message_added::BindingAck;
 
@@ -28,13 +28,21 @@ pub async fn handle_internal(
         return Ok(BindingAck { ok: true });
     };
 
+    // Which hold the message sent shows: only its own end closes it.
+    let keep = async |message_id: i64| {
+        let message = ApprovalMessage {
+            message_id,
+            pending_at: record.pending_at,
+        };
+        let (session, call) = (&record.session_id, &record.function_call_id);
+        kv::set_approval_message(deps, session, call, &message).await
+    };
+
     // Somebody `bridge_users` lets talk to the agent does not decide for the
     // person, who is asked where the channel sends.
     if !crate::channel::may_decide(deps, chat_id).await? {
         let waits = "This needs the owner of this machine. It goes on when they answer.";
-        let message_id = telegram::send_message(deps, chat_id, waits, None, None).await?;
-        let (session, call) = (&record.session_id, &record.function_call_id);
-        kv::set_approval_message_id(deps, session, call, message_id).await?;
+        keep(telegram::send_message(deps, chat_id, waits, None, None).await?).await?;
         return Ok(BindingAck { ok: true });
     }
 
@@ -67,14 +75,7 @@ pub async fn handle_internal(
         vec![("Approve always".into(), format!("w:{token}"))],
     ]);
 
-    let message_id = telegram::send_message(deps, chat_id, &prompt, Some(keyboard), None).await?;
-    kv::set_approval_message_id(
-        deps,
-        &record.session_id,
-        &record.function_call_id,
-        message_id,
-    )
-    .await?;
+    keep(telegram::send_message(deps, chat_id, &prompt, Some(keyboard), None).await?).await?;
     Ok(BindingAck { ok: true })
 }
 

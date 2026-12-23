@@ -208,6 +208,25 @@ pub struct PendingResolvedEvent {
     pub session_id: String,
     pub function_call_id: String,
     pub outcome: String,
+    /// The `pending_at` of the hold that ended; none from an older gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+    /// When it ended (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<i64>,
+}
+
+impl PendingResolvedEvent {
+    /// Whether the hold since `shown` is the one that ended. The same call can
+    /// be held again before that end is heard; an older gate does not say
+    /// which hold it was, so it is one that began before the end.
+    pub fn ends(&self, shown: Option<i64>) -> bool {
+        match (shown, self.pending_at, self.resolved_at) {
+            (Some(shown), Some(ended), _) => shown == ended,
+            (Some(shown), None, Some(at)) => shown < at,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -225,6 +244,15 @@ pub struct ApprovalCallbackData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     /// Since when the call its message shows waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+}
+
+/// The message that asks for a held call: the newest hold's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalMessage {
+    pub message_id: i64,
+    /// Since when the call it shows waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_at: Option<i64>,
 }

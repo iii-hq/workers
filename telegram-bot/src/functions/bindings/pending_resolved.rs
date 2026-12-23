@@ -20,12 +20,16 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     );
 }
 
-async fn handle(deps: &Deps, evt: PendingResolvedEvent) -> Result<BindingAck, Error> {
+pub async fn handle(deps: &Deps, evt: PendingResolvedEvent) -> Result<BindingAck, Error> {
     let Some(chat_id) = kv::chat_id_for_session(deps, &evt.session_id).await else {
         return Ok(BindingAck { ok: true });
     };
-    let Some(message_id) =
-        kv::approval_message_id(deps, &evt.session_id, &evt.function_call_id).await
+    // Only the message of the hold that ended: the call can be held again
+    // already, and its newer message still asks.
+    let Some(message_id) = kv::approval_message(deps, &evt.session_id, &evt.function_call_id)
+        .await
+        .filter(|message| evt.ends(message.pending_at))
+        .map(|message| message.message_id)
     else {
         return Ok(BindingAck { ok: true });
     };

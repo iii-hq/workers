@@ -27,6 +27,7 @@ use telegram_bot::approval_gate::ApprovalGateStatus;
 use telegram_bot::channel;
 use telegram_bot::config::{ModelRef, UpdatesAdapter, WebhookConfig};
 use telegram_bot::deps::Deps;
+use telegram_bot::functions::bindings::{pending_created, pending_resolved};
 use telegram_bot::functions::webhook;
 use telegram_bot::types::TelegramUpdate;
 
@@ -53,6 +54,8 @@ struct Bus {
     missing: Vec<&'static str>,
     /// The code `messages::received` refuses with.
     refuse_received: Option<&'static str>,
+    /// What `approval::list-pending` answers.
+    pending: Vec<Value>,
 }
 
 struct Rig {
@@ -183,6 +186,8 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
                 Some(code) => Err(code.to_string()),
                 None => Ok(json!({ "accepted": true, "thread_id": "th_1" })),
             },
+            "approval::approve-always" => Ok(json!({})),
+            "approval::list-pending" => Ok(json!({ "pending": bus.pending })),
             // The gate holds the call since 1800.
             "approval::resolve" => {
                 Ok(json!({ "resolved": data["pending_at"].as_i64().is_none_or(|at| at == 1_800) }))
@@ -681,7 +686,7 @@ async fn a_message_answers_only_the_hold_it_shows() {
             serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
             "function_id": "shell::fs::rm", "pending_at": at }))
             .unwrap();
-        telegram_bot::functions::bindings::pending_created::handle_internal(&rig.deps, record)
+        pending_created::handle_internal(&rig.deps, record)
             .await
             .unwrap();
     }
@@ -784,6 +789,107 @@ async fn only_an_answer_that_counted_makes_a_rule() {
     rig.missing(&["approval::approve-always"]);
     let said = press_always(1_800).await;
     assert!(said.contains("The rule was not saved"), "{said}");
+}
+
+/// The same call held since `at`, sent to the chat.
+async fn hold(rig: &Rig, at: i64) {
+    rig.store("session:s_9:chat", json!(PAIRED));
+    let record = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+        "function_id": "shell::fs::rm", "pending_at": at }))
+    .unwrap();
+    pending_created::handle_internal(&rig.deps, record)
+        .await
+        .unwrap();
+}
+
+/// How many messages say how their hold ended, once `event` was heard.
+async fn end(rig: &Rig, mut event: Value) -> usize {
+    event["session_id"] = json!("s_9");
+    event["function_call_id"] = json!("c_1");
+    event["outcome"] = json!("allow");
+    pending_resolved::handle(&rig.deps, serde_json::from_value(event).unwrap())
+        .await
+        .unwrap();
+    rig.telegram.calls("editMessageText").len()
+}
+
+/// The events come in any order: the end of a hold can be heard after the call
+/// was held again, for something else, and its new message was sent.
+#[tokio::test]
+async fn the_end_of_a_hold_leaves_the_message_of_the_next_one() {
+    let rig = rig(true, polling()).await;
+    hold(&rig, 1_800).await;
+    // The first hold's: named by the gate, and by an older one, which gives
+    // the time of the end alone.
+    let named = json!({ "pending_at": 1_700, "resolved_at": 1_790 });
+    assert_eq!(end(&rig, named).await, 0);
+    assert_eq!(end(&rig, json!({ "resolved_at": 1_790 })).await, 0);
+    assert!(rig.telegram.calls("editMessageReplyMarkup").is_empty());
+    // Its own closes it, late as it may be.
+    let own = json!({ "pending_at": 1_800, "resolved_at": 1_850 });
+    assert_eq!(end(&rig, own).await, 1);
+    assert_eq!(rig.telegram.calls("editMessageReplyMarkup").len(), 1);
+}
+
+#[tokio::test]
+async fn the_end_an_older_gate_tells_closes_the_message_that_was_open_by_then() {
+    let rig = rig(true, polling()).await;
+    hold(&rig, 1_700).await;
+    assert_eq!(end(&rig, json!({ "resolved_at": 1_790 })).await, 1);
+    // A message sent before this one kept the hold: its id alone is on record.
+    rig.store("approval:s_9:c_1:msg", json!(499));
+    let named = json!({ "pending_at": 1_700, "resolved_at": 1_790 });
+    assert_eq!(end(&rig, named).await, 2);
+    assert_eq!(
+        rig.telegram.calls("editMessageText")[1]["message_id"],
+        json!(499)
+    );
+}
+
+#[tokio::test]
+async fn a_call_held_again_while_the_bot_was_off_is_asked_at_the_next_message() {
+    let rig = rig(true, polling()).await;
+    hold(&rig, 1_700).await;
+    rig.store(&format!("chat:{PAIRED}:session"), json!("s_9"));
+    let keyboards = || {
+        let sent = rig.telegram.calls("sendMessage");
+        let asks = |m: &&Value| m["reply_markup"].to_string().contains("\"a:");
+        sent.iter().filter(asks).count()
+    };
+    // Its own message is there: nothing to ask again. Then another hold's.
+    for (at, asked) in [(1_700, 1), (1_800, 2), (1_800, 2)] {
+        rig.bus.lock().unwrap().pending = vec![json!({ "session_id": "s_9",
+            "function_call_id": "c_1", "function_id": "shell::fs::rm", "pending_at": at })];
+        webhook::process_update(&rig.deps, private_message(PAIRED, "go on", None))
+            .await
+            .unwrap();
+        assert_eq!(keyboards(), asked, "{at}");
+    }
+}
+
+/// A tap that decided nothing allows the function for later calls no more
+/// than it allowed this one.
+#[tokio::test]
+async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
+    let rig = rig(true, polling()).await;
+    // The gate holds the call since 1800: the first message's hold is over.
+    for (at, said, rules) in [
+        (1_700, "Nothing was decided", 0),
+        (1_800, "Approved always", 1),
+    ] {
+        hold(&rig, at).await;
+        let sent = rig.telegram.calls("sendMessage").pop().unwrap();
+        let button = &sent["reply_markup"]["inline_keyboard"][1][0]["callback_data"];
+        webhook::process_update(&rig.deps, press(PAIRED, button.as_str().unwrap()))
+            .await
+            .unwrap();
+        assert!(
+            answered_with(&rig).starts_with(said),
+            "{}",
+            answered_with(&rig)
+        );
+        assert_eq!(rig.calls_of("approval::approve-always").len(), rules);
+    }
 }
 
 #[tokio::test]
@@ -1489,7 +1595,7 @@ async fn work_another_chat_started_waits_for_the_person_without_buttons_there() 
     let rig = linked_rig(&["300"]).await;
     rig.store("session:s_9:chat", json!(300));
     let held = json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-        "arguments_excerpt": { "cmd": "ls" } });
+        "arguments_excerpt": { "cmd": "ls" }, "pending_at": 1_800 });
     telegram_bot::functions::bindings::pending_created::handle_internal(
         &rig.deps,
         serde_json::from_value(held).unwrap(),
@@ -1500,6 +1606,11 @@ async fn work_another_chat_started_waits_for_the_person_without_buttons_there() 
     assert_eq!(sent["chat_id"], 300);
     assert!(sent.get("reply_markup").is_none(), "{sent}");
     assert!(!sent["text"].as_str().unwrap().contains("shell"), "{sent}");
+    // It is over with its own hold, not with the call's earlier one.
+    let earlier = json!({ "pending_at": 1_700, "resolved_at": 1_790 });
+    assert_eq!(end(&rig, earlier).await, 0);
+    let own = json!({ "pending_at": 1_800, "resolved_at": 1_850 });
+    assert_eq!(end(&rig, own).await, 1);
 }
 
 /// The control plane hands every item over; the conversation that opened the

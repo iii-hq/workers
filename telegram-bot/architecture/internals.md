@@ -102,13 +102,14 @@ user taps a button ─► webhook handle_callback:
      answerCallbackQuery(toast); delete cb token
 
 approval-gate calls approval::on-pending-resolved ─► on-pending-resolved:
-     clear the inline keyboard (editMessageReplyMarkup)
+     clear the inline keyboard (editMessageReplyMarkup), if the message shows the
+     hold that ended (`pending_at`): the call can be held again already
 ```
 
 The callback token is a non-cryptographic 32-bit hash of `function_call_id`;
 `resolve_callback` is a silent no-op if the token was already consumed, so
 double-taps and redelivery are safe. `catch_up_approvals` reconciles any pending
-approvals that have no keyboard message yet (e.g. created while the bot was down).
+holds that have no keyboard message yet (e.g. created while the bot was down).
 
 ## 4. Sibling RPC clients
 
@@ -188,7 +189,7 @@ is the RPC timeout, not a key expiry; keys live until explicitly deleted.
 | `entry:{sid}:{eid}:order` | order_key | Append-order key for posting. |
 | `entry:{sid}:{eid}:finalized` | bool | Finalized marker (survives restart). |
 | `entry:{sid}:{eid}:thinking_msg` | message_id | The separate thinking-bubble message. |
-| `approval:{sid}:{fcid}:msg` | message_id | The approval keyboard message. |
+| `approval:{sid}:{fcid}:msg` | `{message_id, pending_at}` | The approval keyboard message of the call's newest hold. |
 | `cb:{token}` | ApprovalCallbackData | Opaque callback token → approval target. |
 
 `set_chat_session` is best-effort transactional: it writes the forward key, then

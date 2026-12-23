@@ -766,9 +766,10 @@ async fn catch_up_approvals(deps: &Deps, session_id: &str, cfg: &WorkerConfig) {
         return;
     };
     for record in pending {
-        if kv::approval_message_id(deps, &record.session_id, &record.function_call_id)
+        // One for an earlier hold of the call does not ask for this one.
+        if kv::approval_message(deps, &record.session_id, &record.function_call_id)
             .await
-            .is_some()
+            .is_some_and(|sent| sent.pending_at.is_none() || sent.pending_at == record.pending_at)
         {
             continue;
         }
