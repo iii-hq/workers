@@ -9,5 +9,8 @@ bin: computer
 tags: [computer-use, desktop, screenshot, gui, automation]
 description: Drive a full desktop on the iii bus. Start a session on the local machine, a sandboxed desktop, or a remote one, screenshot it, click and type by coordinate, read app accessibility trees and act on elements by reference (native sessions), and stream the live screen.
 
+# ui-runtime runs this worker's screen in the iii app (src/native_ui.rs) for an iPhone or iPad, which run no script
+# themselves.
 dependencies:
   configuration: "latest"
+  ui-runtime: "latest"
