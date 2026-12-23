@@ -24,12 +24,12 @@ import {
 } from '@iii-dev/native-ui'
 import { openUrl, pullRequest } from '../actions'
 import type { Commit, Env, Project } from '../model/api'
-import { aheadOf, between, inOrder, type Place, placeOf, type Ready, skipped } from '../model/versions'
+import { aheadOf, between, inOrder, isGoing, type Place, placeOf, type Ready, skipped } from '../model/versions'
 import { many, titleOf, why } from '../model/words'
 import { commitsAsk, useRead, useReads, useWorld, type World } from '../store'
 import { Gate } from '../ui/gate'
 import { openEnv, readyTitle } from '../ui/need'
-import { EnvTag, Heading, huesOf, room, Silence, StateMark } from '../ui/parts'
+import { Each, EnvTag, Heading, huesOf, room, Silence, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 
 const LOOK: Record<Place, 'top' | 'stem' | ReleaseState | null> = {
@@ -102,19 +102,23 @@ export function Versions(props: { world: World; only?: string | null }) {
         </Show>
         <Show
           when={by() === 0}
-          fallback={<For each={names()}>{(name) => <OneName name={name} world={props.world} hue={hue()} />}</For>}
+          fallback={
+            <Each of={names()} id={(name) => name} first={2} step={1}>
+              {(name) => <OneName name={name()} world={props.world} hue={hue()} />}
+            </Each>
+          }
         >
-          <For each={projects()}>
+          <Each of={projects()} id={(p) => p.id} first={4} step={2}>
             {(p) => (
               <Board
-                project={p}
-                hue={hue()(p.id)}
+                project={p()}
+                hue={hue()(p().id)}
                 world={props.world}
                 columns={columns()}
-                aside={desk() && p.id === first()?.id}
+                aside={desk() && p().id === first()?.id}
               />
             )}
-          </For>
+          </Each>
         </Show>
       </Column>
     </Scroll>
@@ -384,6 +388,8 @@ function NoCommits(props: { project: Project; error: Error | null }) {
   )
 }
 
+const titled = (e: Env): string => (e.current ? titleOf(e.current) : 'Nothing live yet')
+
 /** One name (production, staging) across the projects: what each runs there. */
 function OneName(props: { name: string; world: World; hue: (id: string) => Hue }) {
   const envs = () => props.world.envs().filter((e) => e.name === props.name)
@@ -392,27 +398,27 @@ function OneName(props: { name: string; world: World; hue: (id: string) => Hue }
       <Row>
         <Show when={envs()[0]}>{(e) => <EnvTag env={e()} />}</Show>
       </Row>
-      <For each={envs()}>
+      <Each of={envs()} id={(e) => e.id} first={10}>
         {(e) => (
           <Row gap={10} align="center">
-            <StateMark state={props.world.state(e)} />
+            <StateMark state={props.world.state(e())} />
             <Column weight={1} gap={2}>
-              <Text role="strong" maxLines={1} onPress={() => openEnv(e)} testTag={`where:${e.id}`}>
-                {e.project}
+              <Text role="strong" maxLines={1} onPress={() => openEnv(e())} testTag={`where:${e().id}`}>
+                {e().project}
               </Text>
               <Text role="small" tone="muted" maxLines={1}>
-                {e.current ? titleOf(e.current) : 'Nothing live yet'}
+                {titled(e())}
               </Text>
             </Column>
-            <Show when={e.latest && ['queued', 'in_progress'].includes(e.latest.status) && e.latest}>
-              {(d) => <ReleaseTag number={d().number} state="coming" hue={props.hue(e.projectId)} />}
+            <Show when={isGoing(e().latest) && e().latest}>
+              {(d) => <ReleaseTag number={d().number} state="coming" hue={props.hue(e().projectId)} />}
             </Show>
-            <Show when={e.current}>
-              {(d) => <ReleaseTag number={d().number} state="live" hue={props.hue(e.projectId)} />}
+            <Show when={e().current}>
+              {(d) => <ReleaseTag number={d().number} state="live" hue={props.hue(e().projectId)} />}
             </Show>
           </Row>
         )}
-      </For>
+      </Each>
     </Column>
   )
 }

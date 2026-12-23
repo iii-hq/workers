@@ -117,19 +117,25 @@ export const WORST: readonly State[] = ['failing', 'waits', 'part', 'going', 'st
 
 const isGoing = (e: Env): boolean => e.latest?.status === 'queued' || e.latest?.status === 'in_progress'
 
+/** iii cloud says `down` until its first look at a version: that is no failure yet. */
+const isYoung = (e: Env): boolean => {
+  const [live, seen] = [e.current?.finishedAt ?? null, e.health?.at ?? null]
+  return live !== null && seen !== null && seen - live < 2 * MINUTE
+}
+
 /** How it is; `bars` is its day by the quarter of an hour when it was read, else the hours of the summary. */
 export function stateOf(e: Env, bars: Bars = e.bars): State {
   if (e.status !== 'active') return 'stopped'
   if (e.current) {
     if (e.startFailure && !e.startFailure.retrying) return 'failing'
     if (e.health?.looping.length || failingNow(bars)) return 'failing'
-    if (e.health?.status === 'down' && !e.starting) return 'failing'
+    if (e.health?.status === 'down' && !e.starting && !isYoung(e)) return 'failing'
   }
   if (e.latest?.status === 'needs_action') return 'waits'
   if (isGoing(e)) return 'going'
   if (!e.current) return 'empty'
   if (e.health?.status === 'degraded') return 'part'
-  if (!e.health && !isCounted(e.bars)) return 'unread'
+  if (e.health?.status === 'down' || (!e.health && !isCounted(e.bars))) return 'unread'
   return 'well'
 }
 

@@ -1,11 +1,15 @@
 /** The pieces the pages share. */
 
 import {
+  type Accessor,
   Badge,
   Button,
   Column,
   type Component,
+  createEffect,
+  createMemo,
   createSignal,
+  For,
   type Hue,
   Icon,
   type IconName,
@@ -22,6 +26,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Env, Project } from '../model/api'
 import { type State, WORD } from '../model/day'
+import { sameList } from '../model/same'
 import { why } from '../model/words'
 import { again, OnScreen, toast, useNews, usePlace, type World } from '../store'
 
@@ -43,6 +48,40 @@ export type Room = 'phone' | 'fold' | 'desk'
 export function room(): Room {
   if (iii.env.windowClass !== 'wide') return 'phone'
   return iii.env.width >= 1080 ? 'desk' : 'fold'
+}
+
+// ── Lists ───────────────────────────────────────────────────────────────────
+
+/**
+ * A row for each, by its id: a new reading changes what is in a row, never
+ * the row. The first ones come at once and the others a few at a time: thirty
+ * projects in one go would hold the page for longer than the host allows.
+ */
+export function Each<T>(props: {
+  of: readonly T[]
+  id: (item: T) => string
+  first?: number
+  step?: number
+  children: (item: Accessor<T>) => JSX.Element
+}) {
+  const byId = createMemo(() => new Map(props.of.map((item) => [props.id(item), item])))
+  const ids = createMemo<readonly string[]>(() => [...byId().keys()], [], { equals: sameList })
+  const [shown, setShown] = createSignal(props.first ?? 6)
+  createEffect(() => {
+    if (shown() >= ids().length) return
+    const soon = setTimeout(() => setShown((n) => n + (props.step ?? 4)), 0)
+    onCleanup(() => clearTimeout(soon))
+  })
+  const now = createMemo<readonly string[]>(() => ids().slice(0, shown()), [], { equals: sameList })
+  return (
+    <For each={now()}>
+      {(id) => {
+        // One that is leaving keeps what it had until it is gone.
+        const item = createMemo<T>((had) => byId().get(id) ?? (had as T))
+        return props.children(item)
+      }}
+    </For>
+  )
 }
 
 // ── Projects and environments ───────────────────────────────────────────────

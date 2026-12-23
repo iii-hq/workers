@@ -1,6 +1,6 @@
 /** The first page on a phone: what needs me, what is on its way, then every project. */
 
-import { Column, createMemo, For, type Hue, ListRow, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
+import { Column, createMemo, type Hue, ListRow, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Commit, Env, Project } from '../model/api'
 import { isCounted, lastHours, type State, sum, WORD } from '../model/day'
 import { goingOf, headline, needsOfAll, troubleOf } from '../model/needs'
@@ -9,7 +9,7 @@ import { many, needsOf } from '../model/words'
 import type { World } from '../store'
 import { DayBars } from '../ui/clock'
 import { GoingCard, NeedCard, openEnv } from '../ui/need'
-import { Heading, StateMark, toneOf } from '../ui/parts'
+import { Each, Heading, StateMark, toneOf } from '../ui/parts'
 
 /** An environment in few words, for a line under its name. */
 export function briefly(env: Env, state: State, world: World): string {
@@ -55,22 +55,24 @@ export function Home(props: {
           </Text>
         </Column>
         <Column gap={12} visible={needs().length + going().length > 0}>
-          <For each={needs()}>
+          <Each of={needs()} id={(n) => n.key}>
             {(n) => (
               <NeedCard
-                need={n}
+                need={n()}
                 world={w()}
-                hue={props.hue(n.env.projectId)}
-                commits={n.ready ? props.waiting(n.env.projectId) : null}
+                hue={props.hue(n().env.projectId)}
+                commits={n().ready ? props.waiting(n().env.projectId) : null}
               />
             )}
-          </For>
-          <For each={going()}>
-            {(g) => <GoingCard env={g.env} deployment={g.deployment} hue={props.hue(g.env.projectId)} />}
-          </For>
+          </Each>
+          <Each of={going()} id={(g) => g.deployment.id}>
+            {(g) => <GoingCard env={g().env} deployment={g().deployment} hue={props.hue(g().env.projectId)} />}
+          </Each>
         </Column>
         <Heading title="PROJECTS" aside="the last 24 hours" />
-        <For each={w().projects()}>{(p) => <ProjectBlock project={p} world={w()} hue={props.hue(p.id)} />}</For>
+        <Each of={w().projects()} id={(p) => p.id} first={4} step={2}>
+          {(p) => <ProjectBlock project={p()} world={w()} hue={props.hue(p().id)} />}
+        </Each>
       </Column>
     </Scroll>
   )
@@ -80,7 +82,11 @@ export function Home(props: {
 function ProjectBlock(props: { project: Project; world: World; hue: Hue }) {
   const envs = () => inOrder(props.project.envs)
   const main = () => envs()[0]
-  const bars = createMemo(() => (main() ? lastHours(props.world.bars(main()), 24) : null))
+  const day = createMemo(() => (main() ? props.world.bars(main()) : null))
+  const bars = createMemo(() => {
+    const d = day()
+    return d && lastHours(d, 24)
+  })
   const counted = () => {
     const b = bars()
     return !!b && isCounted(b)
@@ -105,7 +111,9 @@ function ProjectBlock(props: { project: Project; world: World; hue: Hue }) {
             It has no environment yet
           </Text>
         </Show>
-        <For each={envs()}>{(e) => <EnvRow env={e} world={props.world} />}</For>
+        <Each of={envs()} id={(e) => e.id}>
+          {(e) => <EnvRow env={e()} world={props.world} />}
+        </Each>
       </Column>
     </Column>
   )

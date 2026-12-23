@@ -8,7 +8,6 @@ import {
   createMemo,
   createSignal,
   Divider,
-  For,
   type Hue,
   iii,
   Row,
@@ -22,14 +21,14 @@ import {
 import { isBusy, start, startKey } from '../actions'
 import type { Act, Commit, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
-import { failedText, goingOf, headline, type Need, needsOfAll } from '../model/needs'
-import { inOrder, marksIn } from '../model/versions'
+import { failedText, headline, type Need, needsOfAll } from '../model/needs'
+import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
 import { activityAsk, groupsAsk, usageAsk, useRead, useReads, type World } from '../store'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
-import { EnvName, Heading, HoldButton, toneOf } from '../ui/parts'
+import { Each, EnvName, Heading, HoldButton, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { worstFirst } from './day'
 import { briefly } from './home'
@@ -111,31 +110,31 @@ export function Today(props: {
             onSelect={(i: number) => setHours(HOURS[i] ?? 24)}
           />
         </Row>
-        <For each={groups()}>
+        <Each of={groups()} id={(g) => g.key} first={4} step={1}>
           {(g) => (
-            <Column gap={10} testTag={`group:${g.key}`}>
-              <Show when={g.title}>{(t) => <Heading title={t().toUpperCase()} />}</Show>
-              <For each={g.envs}>
+            <Column gap={10} testTag={`group:${g().key}`}>
+              <Show when={g().title}>{(t) => <Heading title={t().toUpperCase()} />}</Show>
+              <Each of={g().envs} id={(e) => e.id} first={8} step={3}>
                 {(e) => (
                   <>
                     <Divider />
                     <EnvLine
-                      env={e}
+                      env={e()}
                       world={w()}
-                      hue={props.hue(e.projectId)}
-                      state={w().state(e)}
-                      need={needOf(e)}
-                      commits={props.waiting(e.projectId)}
+                      hue={props.hue(e().projectId)}
+                      state={w().state(e())}
+                      need={needOf(e())}
+                      commits={props.waiting(e().projectId)}
                       hours={hours()}
                       at={at()}
                       onMoment={setAt}
                     />
                   </>
                 )}
-              </For>
+              </Each>
             </Column>
           )}
-        </For>
+        </Each>
         <Show when={frame()}>
           {(f) => (
             <Row gap={20}>
@@ -168,9 +167,10 @@ function EnvLine(props: {
   at: number | null
   onMoment: (at: number) => void
 }) {
-  const bars = createMemo(() => lastHours(props.world.bars(props.env), props.hours))
+  const day = createMemo(() => props.world.bars(props.env))
+  const bars = createMemo(() => lastHours(day(), props.hours))
   const loud = () => props.state === 'failing'
-  const going = () => goingOf(props.world.projects()).find((g) => g.env.id === props.env.id)
+  const going = () => (isGoing(props.env.latest) ? props.env.latest : null)
   const failed = () => failedText(bars())
   const current = () => props.env.current
   const span = () => ({ from: bars().from, to: startOf(bars(), bars().requests.length) })
@@ -260,20 +260,15 @@ function EnvLine(props: {
                 <Column gap={6}>
                   <Row gap={8} align="center">
                     <Text role="smallStrong" weight={1} maxLines={1}>
-                      {`#${g().deployment.number} is ${doing(g().deployment)}`}
+                      {`#${g().number} is ${doing(g())}`}
                     </Text>
-                    <Timestamp
-                      at={g().deployment.startedAt ?? g().deployment.createdAt}
-                      style="elapsed"
-                      role="codeSmall"
-                      tone="muted"
-                    />
+                    <Timestamp at={g().startedAt ?? g().createdAt} style="elapsed" role="codeSmall" tone="muted" />
                   </Row>
                   <Stages
-                    done={g().deployment.stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
-                    of={g().deployment.stages.length}
+                    done={g().stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
+                    of={g().stages.length}
                     hue={props.hue}
-                    label={doing(g().deployment)}
+                    label={doing(g())}
                   />
                 </Column>
               )}

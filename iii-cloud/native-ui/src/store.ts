@@ -56,6 +56,7 @@ import {
 } from './model/api'
 import { isCounted, type State, stateOf } from './model/day'
 import type { Known } from './model/needs'
+import { reuse, sameList, sameMap } from './model/same'
 import { aheadOf } from './model/versions'
 import { isMissing, MINUTE, Refusal, SECOND } from './model/words'
 
@@ -165,7 +166,7 @@ function fly(): void {
       .then(
         (value) => {
           e.failed = 0
-          e.set(() => ({ value, at: Date.now(), error: null }))
+          e.set((k) => ({ value: reuse(k.value, value), at: Date.now(), error: null }))
         },
         (error: unknown) => {
           // A function that isn't there comes back only with another worker.
@@ -212,8 +213,14 @@ export function again(of: (key: string) => boolean = () => true): void {
 /** Everything about an environment. */
 export const againEnv = (envId: string): void => again((key) => key.includes(envId) || key.startsWith('summary'))
 
+/** The answers of several questions: whoever reads one follows that one only. */
+export interface Answers<T> {
+  get: (key: string) => Kept<T> | undefined
+  values: () => Kept<T>[]
+}
+
 /** What several questions answer, kept fresh while the calling view is on screen. */
-export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<ReadonlyMap<string, Kept<T>>> {
+export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Answers<T>> {
   const onScreen = useContext(OnScreen)
   const looking = createMemo(() => iii.env.visible && onScreen())
   const keys = createMemo(
@@ -238,7 +245,13 @@ export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Readonl
   createEffect(() => {
     if (iii.env.online && looking()) untrack(plan)
   })
-  return createMemo(() => new Map(keys().map((ask) => [ask.key, entryOf(ask).kept() as Kept<T>])))
+  return createMemo(() => {
+    const mine = new Map(keys().map((ask) => [ask.key, entryOf(ask)]))
+    return {
+      get: (key) => mine.get(key)?.kept() as Kept<T> | undefined,
+      values: () => [...mine.values()].map((e) => e.kept() as Kept<T>),
+    }
+  })
 }
 
 /** What one question answers; null asks nothing. */
@@ -390,10 +403,16 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   const look = useRead<Look>(() => lookAsk)
   const signedIn = () => look().value?.sign === 'in' && !look().value?.key
   const summaries = useReads<Summary>(() => (signedIn() ? (look().value?.teams ?? []).map(summaryAsk) : []))
-  const projects = createMemo(() =>
-    [...summaries().values()].flatMap((s) => s.value?.projects ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+  const projects = createMemo<readonly Project[]>(
+    () =>
+      summaries()
+        .values()
+        .flatMap((s) => s.value?.projects ?? [])
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [],
+    { equals: sameList },
   )
-  const envs = createMemo(() => projects().flatMap((p) => p.envs))
+  const envs = createMemo<readonly Env[]>(() => projects().flatMap((p) => p.envs), [], { equals: sameList })
   const byId = createMemo(() => new Map(envs().map((e) => [e.id, e])))
   const handoffs = useRead<readonly Agent[]>(() => (signedIn() ? handoffsAsk : null))
 
@@ -415,11 +434,16 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
     return [...wanted, ...rest].slice(0, Math.max(DETAILED, wanted.size)).flatMap((id) => byId().get(id) ?? [])
   })
   const days = useReads<Bars>(() => detailed().map((e) => trafficAsk(e, troubled().has(e.id) ? MINUTE : 5 * MINUTE)))
-  const broken = () => envs().filter((e) => stateOf(e, days().get(`traffic ${e.id}`)?.value ?? e.bars) === 'failing')
+  const bars = (e: Env): Bars => days().get(`traffic ${e.id}`)?.value ?? e.bars
+  const states = createMemo<ReadonlyMap<string, State>>(
+    () => new Map(envs().map((e) => [e.id, stateOf(e, bars(e))])),
+    new Map(),
+    { equals: sameMap },
+  )
+  const broken = createMemo(() => envs().filter((e) => states().get(e.id) === 'failing'))
   const vitals = useReads<Vitals>(() => broken().map(vitalsAsk))
   const deployments = useReads<readonly Deployment[]>(() => broken().map(deploymentsAsk))
 
-  const bars = (e: Env): Bars => days().get(`traffic ${e.id}`)?.value ?? e.bars
   return {
     look,
     ready: () => {
@@ -450,7 +474,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
       deployments: deployments().get(`deployments ${id}`)?.value,
     }),
     bars,
-    state: (e) => stateOf(e, bars(e)),
+    state: (e) => states().get(e.id) ?? stateOf(e, bars(e)),
   }
 }
 

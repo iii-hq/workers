@@ -8,7 +8,7 @@ import { createSignal, iii, type JsonObject, type NodeRef, untrack } from '@iii-
 import { type Agent, type Env, iso, obj, readDeployments, str } from './model/api'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, isMissing, why } from './model/words'
-import { again, againEnv, answered, cloud, deploymentsAsk, envPath, FN, toast } from './store'
+import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
 
@@ -77,6 +77,7 @@ export const backKey = (e: Env): string => `back ${e.id}`
 export const goBack = (env: Env, seen: Back): Promise<boolean | null> =>
   once(backKey(env), async () => {
     const [to, from] = [`#${seen.target.number}`, `#${seen.serving.number}`]
+    let sent = false
     try {
       const now = readDeployments(await cloud(`${envPath(env)}/deployments`))
       const moved = movedOn(seen, now)
@@ -85,6 +86,7 @@ export const goBack = (env: Env, seen: Back): Promise<boolean | null> =>
         againEnv(env.id)
         return false
       }
+      sent = true
       await write(
         `rollback ${env.id} ${seen.target.id} ${seen.serving.id}`,
         `${envPath(env)}/deployments/${seen.target.id}/rollback`,
@@ -94,7 +96,7 @@ export const goBack = (env: Env, seen: Back): Promise<boolean | null> =>
       return true
     } catch (e) {
       toast(
-        isLost(e)
+        sent && isLost(e)
           ? `No answer about going back to ${to}. Look at what serves before you try again.`
           : `Couldn’t go back to ${to}: ${why(e)}`,
         'error',
@@ -267,4 +269,3 @@ export const page = (url: string | null | undefined, env: Env, place = ''): stri
   url && env.page ? `${url}/${env.page}${place ? `/${place}` : ''}` : null
 /** Opens an address; the host asks nothing back. */
 export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)
-export { deploymentsAsk }

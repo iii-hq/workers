@@ -157,7 +157,8 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
   const n = () => props.need
   const env = () => n().env
   const kind = () => KIND[n().kind]
-  const bars = createMemo(() => lastHours(props.world.bars(env()), 3))
+  const day = createMemo(() => props.world.bars(env()))
+  const bars = createMemo(() => lastHours(day(), 3))
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
   return (
     <Card testTag={n().key} tone={kind().card} gap={12}>

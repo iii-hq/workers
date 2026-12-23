@@ -5257,6 +5257,7 @@ fn a_fix_turn_cannot_call_the_functions_only_the_person_uses() {
         "iii-cloud::handoff",
         "iii-cloud::agent::send",
         "iii-cloud::ui-content",
+        "iii-cloud::native-ui",
         "iii-cloud::logs::follow",
         "iii-cloud::alerts::dismiss",
     ] {

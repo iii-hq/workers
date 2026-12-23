@@ -6,7 +6,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  For,
   type Hue,
   IconButton,
   iii,
@@ -26,7 +25,7 @@ import { headline, needsOfAll } from '../model/needs'
 import { many } from '../model/words'
 import { again, useWaiting, useWorld, type World } from '../store'
 import { Gate } from '../ui/gate'
-import { huesOf, room, Silence } from '../ui/parts'
+import { Each, huesOf, room, Silence } from '../ui/parts'
 import { worstFirst } from './day'
 import { MomentView } from './env'
 import { EnvRow, Home } from './home'
@@ -139,17 +138,17 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
                 {head().detail}
               </Text>
             </Column>
-            <For each={envs()}>
+            <Each of={envs()} id={(e) => e.id} first={8}>
               {(e) => (
                 <FoldRow
-                  env={e}
+                  env={e()}
                   world={w()}
-                  hue={props.hue(e.projectId)}
-                  selected={env()?.id === e.id}
-                  onPress={() => setChosen(e.id)}
+                  hue={props.hue(e().projectId)}
+                  selected={env()?.id === e().id}
+                  onPress={() => setChosen(e().id)}
                 />
               )}
-            </For>
+            </Each>
           </Column>
         </Scroll>
       }
@@ -170,7 +169,8 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
 }
 
 function FoldRow(props: { env: Env; world: World; hue: Hue; selected: boolean; onPress: () => void }) {
-  const bars = createMemo(() => lastHours(props.world.bars(props.env), 6))
+  const day = createMemo(() => props.world.bars(props.env))
+  const bars = createMemo(() => lastHours(day(), 6))
   const failed = () => bars().errors.some((n) => n > 0)
   return (
     <Column gap={0}>

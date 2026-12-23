@@ -54,7 +54,7 @@ import {
   Walk,
   WorkersNow,
 } from '../ui/moment'
-import { EnvTag, huesOf, room, Silence } from '../ui/parts'
+import { Each, EnvTag, huesOf, room, Silence } from '../ui/parts'
 import { EnvRow } from './home'
 
 export function EnvPage(props: { params: JsonObject }) {
@@ -265,28 +265,28 @@ function Tree(props: { world: World; hue: (id: string) => Hue; selected: string;
   return (
     <Scroll width={248} testTag="tree">
       <Column gap={14} padding={[16, 8]}>
-        <For each={props.world.projects()}>
+        <Each of={props.world.projects()} id={(p) => p.id} first={5} step={3}>
           {(project) => (
             <Column>
               <Row gap={8} align="center" padding={[4, 12]}>
-                <StatusDot hue={props.hue(project.id)} />
+                <StatusDot hue={props.hue(project().id)} />
                 <Text role="smallStrong" maxLines={1}>
-                  {project.name}
+                  {project().name}
                 </Text>
               </Row>
-              <For each={inOrder(project.envs)}>
+              <Each of={inOrder(project().envs)} id={(e) => e.id}>
                 {(e) => (
                   <EnvRow
-                    env={e}
+                    env={e()}
                     world={props.world}
-                    selected={e.id === props.selected}
-                    onPress={() => props.onSelect(e.id)}
+                    selected={e().id === props.selected}
+                    onPress={() => props.onSelect(e().id)}
                   />
                 )}
-              </For>
+              </Each>
             </Column>
           )}
-        </For>
+        </Each>
       </Column>
     </Scroll>
   )

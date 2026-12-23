@@ -7,7 +7,7 @@ import { answer, type Json, NOW, status, type World } from './world'
 export interface Worker {
   cloud: World
   status: Json
-  /** Another answer of a function, or of a new one; a throw is its refusal. */
+  /** Another answer of a function, or of a new one; a throw is its refusal. Read at each call. */
   more: Record<string, (payload: Json, host: TestHost) => unknown>
   /** Functions this worker is too old to have. */
   without: Set<string>
@@ -51,15 +51,15 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
     'iii-cloud::connect': () => ({}),
     'iii-cloud::stream::follow': (p) => ({ follow_id: p.follow_id }),
     'iii-cloud::stream::unfollow': () => ({}),
-    ...w.more,
   }
+  for (const fn of Object.keys(w.more)) answers[fn] ??= () => ({})
   const calls = Object.fromEntries(
     Object.entries(answers)
       .filter(([fn]) => !w.without.has(fn))
       .map(([fn, say]) => [
         fn,
         (payload: unknown, host: TestHost) => {
-          const said = say(payload as Json, host)
+          const said = (w.more[fn] ?? say)(payload as Json, host)
           if (w.lost.delete(fn)) throw new HostError('timeout', 'The engine didn’t answer in time')
           return said instanceof Promise ? said : JSON.parse(JSON.stringify(said))
         },
@@ -97,3 +97,15 @@ export const called = (host: TestHost, fn: string): Json[] =>
     .map((r) => r.args.payload as Json)
 /** The paths read of iii cloud. */
 export const paths = (host: TestHost): string[] => called(host, 'iii-cloud::api').map((p) => String(p.path))
+/** The tags on screen that begin so, in order, without that beginning. */
+export function tagged(host: TestHost, prefix: string): string[] {
+  const out: string[] = []
+  const walk = (node: ReturnType<TestHost['tree']>) => {
+    if (!node || node.props?.visible === false) return
+    const tag = node.props?.testTag
+    if (typeof tag === 'string' && tag.startsWith(prefix)) out.push(tag.slice(prefix.length))
+    for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
+  }
+  walk(host.tree())
+  return out
+}

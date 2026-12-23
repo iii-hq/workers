@@ -8,7 +8,6 @@ import {
   Column,
   createMemo,
   createSignal,
-  For,
   type Hue,
   Page,
   Row,
@@ -40,19 +39,21 @@ import { deploymentsAsk, useRead, useWorld, type World } from '../store'
 import { Axis, DayBars, MomentLine } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { openEnv } from '../ui/need'
-import { EnvTag, huesOf, Silence, StateMark, toneOf } from '../ui/parts'
+import { Each, EnvTag, huesOf, Silence, StateMark, toneOf } from '../ui/parts'
 import { briefly } from './home'
 
 /** The environments in the order a person asks about them: the worst first, then the busiest. */
 export function worstFirst(envs: readonly Env[], world: World): Env[] {
-  const rank = (s: State) => WORST.indexOf(s)
-  return [...envs].sort(
-    (a, b) =>
-      rank(world.state(a)) - rank(world.state(b)) ||
-      Number(b.production) - Number(a.production) ||
-      sum(world.bars(b).requests) - sum(world.bars(a).requests) ||
-      a.id.localeCompare(b.id),
-  )
+  return envs
+    .map((e) => ({ e, bad: WORST.indexOf(world.state(e)), busy: sum(world.bars(e).requests) }))
+    .sort(
+      (a, b) =>
+        a.bad - b.bad ||
+        Number(b.e.production) - Number(a.e.production) ||
+        b.busy - a.busy ||
+        a.e.id.localeCompare(b.e.id),
+    )
+    .map(({ e }) => e)
 }
 
 export function DayPage() {
@@ -136,40 +137,44 @@ export function DayPage() {
               }
             >
               <Column gap={8} testTag="stories">
-                <For each={news()}>
+                <Each of={news()} id={(s) => s.key}>
                   {(s) => (
                     <Row gap={6} align="center" wrap>
-                      <Text role="heading" onPress={() => go(s.envId, s.at)} testTag={`story:${s.key}`}>
-                        {s.text}
+                      <Text role="heading" onPress={() => go(s().envId, s().at)} testTag={`story:${s().key}`}>
+                        {s().text}
                       </Text>
-                      <Timestamp at={s.at} style="time" role="heading" tone={s.ongoing ? 'danger' : 'default'} />
+                      <Timestamp at={s().at} style="time" role="heading" tone={s().ongoing ? 'danger' : 'default'} />
                     </Row>
                   )}
-                </For>
+                </Each>
               </Column>
             </Show>
             <Row justify="spaceBetween" align="center">
               <MomentLine at={at()} every={frame()?.every ?? 900_000} onNow={() => setAt(null)} />
             </Row>
-            <For each={envs()}>
-              {(e) => (
-                <Lane
-                  env={e}
-                  bars={barsOf(e)}
-                  hue={hue()(e.projectId)}
-                  state={world.state(e)}
-                  brief={briefly(e, world.state(e), world)}
-                  height={heightOf(sum(barsOf(e).requests), most())}
-                  at={at()}
-                  chosen={picked()?.id === e.id}
-                  onMoment={(moment) => {
-                    setChosen(e.id)
-                    setAt(moment)
-                  }}
-                  onOpen={() => openEnv(e, at())}
-                />
-              )}
-            </For>
+            <Each of={envs()} id={(e) => e.id} first={8}>
+              {(e) => {
+                const day = createMemo(() => world.bars(e()))
+                const bars = createMemo(() => lastHours(day(), hours()))
+                return (
+                  <Lane
+                    env={e()}
+                    bars={bars()}
+                    hue={hue()(e().projectId)}
+                    state={world.state(e())}
+                    brief={briefly(e(), world.state(e()), world)}
+                    height={heightOf(sum(bars().requests), most())}
+                    at={at()}
+                    chosen={picked()?.id === e().id}
+                    onMoment={(moment) => {
+                      setChosen(e().id)
+                      setAt(moment)
+                    }}
+                    onOpen={() => openEnv(e(), at())}
+                  />
+                )
+              }}
+            </Each>
             <Show when={frame()}>{(f) => <Axis testTag="axis" span={f()} at={at()} every={f().every} />}</Show>
           </Column>
         </Scroll>

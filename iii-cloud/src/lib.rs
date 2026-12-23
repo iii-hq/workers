@@ -22,6 +22,7 @@ pub mod functions;
 pub mod handoff;
 pub mod local;
 pub mod minichat;
+pub mod native_ui;
 pub mod preview;
 pub mod problems;
 pub mod project;

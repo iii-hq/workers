@@ -582,8 +582,9 @@ export function problemOf(p: Place): Problem {
   const m = p.moment()
   const failing = p.state() === 'failing'
   const since = p.since()
+  const began = p.at() === null || p.at() === since
   return {
-    from: p.at() === null && failing && since !== null ? since : m.from,
+    from: began && failing && since !== null ? since : m.from,
     to: Math.min(m.to, Date.now()),
     says: failing ? troubleOf(p.env(), { bars: p.bars(), vitals: p.vitals().value }) : 'Something happened here',
     deployment: (m.serving ?? p.env().current)?.id ?? null,

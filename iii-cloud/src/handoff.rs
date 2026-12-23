@@ -1429,7 +1429,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 34] = [
+const DENY: [&str; 35] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1448,6 +1448,7 @@ const DENY: [&str; 34] = [
     "iii-cloud::on-change",
     "iii-cloud::on-config-change",
     "iii-cloud::ui-content",
+    "iii-cloud::native-ui",
     "iii-cloud::deploy",
     "iii-cloud::promote",
     "iii-cloud::api::write",
