@@ -61,9 +61,18 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
         }
         None => {
             open(ctx, permit, &gh, ws, &repo, commit).await?;
-            // GitHub takes a moment to say which checks it starts.
-            tokio::time::sleep(ctx.secs(10)).await;
-            of(false).await?.ok_or_else(|| {
+            // GitHub takes a moment to say which checks it starts: longer when the repository has some, so that a
+            // slow start is never read as none.
+            let expects = ws.join(".github/workflows").is_dir();
+            let mut found = None;
+            for _ in 0..if expects { 6 } else { 1 } {
+                tokio::time::sleep(ctx.secs(10)).await;
+                found = of(false).await?;
+                if found.as_ref().is_some_and(|p| p.checks != PrChecks::None) {
+                    break;
+                }
+            }
+            found.ok_or_else(|| {
                 CloudError::new(
                     "GH_FAILED",
                     "The pull request was opened, and GitHub does not list it yet. Try again in a moment.",

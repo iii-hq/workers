@@ -528,6 +528,30 @@ async fn it_waits_for_the_checks_of_its_pull_request() {
 }
 
 #[tokio::test]
+async fn checks_that_are_slow_to_start_are_not_taken_for_none() {
+    let a = trusted().await;
+    let sha = a.fixed();
+    let ws = a.s.handoff(&a.id).workspace_path;
+    std::fs::create_dir_all(std::path::Path::new(&ws).join(".github/workflows")).unwrap();
+    a.merges(&sha);
+    let f = a.s.root.path().join("fakegh").display().to_string();
+    a.gh("one.json", &format!("[{}]", a.pull(&sha, json!([]))));
+    a.gh(
+        "two.json",
+        &format!("[{}]", a.pull(&sha, json!([{"status": "QUEUED"}]))),
+    );
+    // GitHub lists the pull request at once, and its checks a little later.
+    a.gh(
+        "create.sh",
+        &format!(
+            "cp {f}/one.json {f}/list.json\n(sleep 0.25; cp {f}/two.json {f}/list.json) >/dev/null 2>&1 &\n"
+        ),
+    );
+    assert_eq!(code(a.deploy().await), "PR_CHECKS");
+    assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
+}
+
+#[tokio::test]
 async fn the_repositorys_own_rules_stay() {
     let a = trusted().await;
     let sha = a.fixed();
