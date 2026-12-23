@@ -456,6 +456,7 @@ describe('a page at its own width', () => {
     expect(await h.resize('page', 915, { scale: 0.5 })).toEqual([915, 872])
     expect(await h.resize('page', 9000)).toEqual([1440, 900])
     expect(await h.resize('page', 100)).toEqual([320, 844])
+    for (const scale of [0, 1.5]) await expect(h.resize('page', 500, { scale })).rejects.toThrow(/is no scale/)
     const told = log(h).split(', ')
     expect(told.filter((l) => /^(frame|end)/.test(l))).toEqual([
       ...['frame 390 844 1', 'end 390 844', 'frame 915 872 0.5', 'end 915 872'],

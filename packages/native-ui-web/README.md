@@ -76,7 +76,8 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   cards inside the preview; `toast` (its action answers whether it was tapped), `actionMenu`, `confirm` and
   `prompt` are small web dialogs; `openUrl` asks first and opens the address from that click; `clipboardWrite`,
   `share` and `saveFile` use the browser's, with a file of the worker too, and answer what it did: `denied` when it
-  refused, `cancelled` when the person closed the share sheet, `unsupported` where it has none (no share sheet in most
+  refused, `cancelled` when the person closed the share sheet (nothing happened, so say nothing: the iii app answers as soon as
+  its sheet is shown, whatever is done there), `unsupported` where it has none (no share sheet in most
   browsers of a computer, no clipboard on a page that isn't https); storage lives in memory with the catalogue's quotas; a fatal
   `reportError` stops the app.
 

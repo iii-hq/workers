@@ -2167,7 +2167,9 @@ class TestHost {
       throw new Error(`resize: ${node.type} ${id} has no handles: they come with page and resize`)
     }
     this._touchable('resize', id)
-    const to = resizeTo(props.page, 1, (w - props.page.w) / 2, props.resize)
+    if (!(scale > 0 && scale <= 1)) throw new Error(`resize: ${scale} is no scale of a page: over 0 and up to 1`)
+    // The handle goes half of what the page grows, as large as it is drawn.
+    const to = resizeTo(props.page, scale, ((w - props.page.w) * scale) / 2, props.resize)
     const size = [to.w, to.h ?? h]
     if (size[1] === undefined) throw new Error(`resize: HtmlView ${id} has a page with no height: say h`)
     const listens = (event) => (this.model.nodes.get(id).props.get(2) ?? 0) & (1 << eventsByName.get(event).tag)

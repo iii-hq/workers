@@ -2,7 +2,9 @@
  * A file the worker has goes to the clipboard, to another app or to Downloads
  * without passing through the script: the app fetches it itself. All three
  * need a touch of the last minute, long enough to have the picture drawn
- * first, and resolve when it is there: that is when to say "Copied".
+ * first. A copy and a save resolve when it is there: that is when to say
+ * "Copied". `share` resolves when the system's sheet is shown, so there is
+ * nothing to say; and `cancelled` is as if nothing had happened.
  */
 import { Button, Column, createSignal, defineApp, type IiiError, iii, Page, Text } from '@iii-dev/native-ui'
 
@@ -14,7 +16,7 @@ function Root() {
   const does = (what: Promise<unknown>, done: string) =>
     what.then(
       () => setSaid(done),
-      (err: IiiError) => setSaid(err.code === 'cancelled' ? 'Stopped' : err.message),
+      (err: IiiError) => setSaid(err.code === 'cancelled' ? '' : err.message),
     )
   return (
     <Page title="Cart">
@@ -32,7 +34,7 @@ function Root() {
         <Button
           icon="share-2"
           text="Send to another app"
-          onPress={() => does(iii.share({ file: PICTURE, filename: 'cart.webp' }), 'Sent')}
+          onPress={() => does(iii.share({ file: PICTURE, filename: 'cart.webp' }), '')}
         />
         <Button
           icon="download"
