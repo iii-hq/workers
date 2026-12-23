@@ -7,13 +7,17 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::engine::Segment;
-use crate::session::SessionSummary;
+use crate::problem::{Problem, Side};
+use crate::rewrite::FEW_WORDS;
+use crate::session::{SessionSummary, Written};
 
 pub const START_ID: &str = "voice::dictation::start";
 pub const START_DESC: &str = "Open a dictation session. Transcript events (partial, final, closed) are \
                               delivered to output_function_id as audio arrives through \
                               voice::dictation::push; stop with voice::dictation::stop. Audio must be \
-                              16 kHz mono 16-bit PCM.";
+                              16 kHz mono 16-bit PCM. With language, live_words says whether partial \
+                              events come: a language the live model does not write gets whole \
+                              sentences only, closed by silence.";
 
 pub const PUSH_ID: &str = "voice::dictation::push";
 pub const PUSH_DESC: &str = "Feed one chunk of 16 kHz mono 16-bit PCM (base64, at most 64 KiB) to an \
@@ -23,7 +27,8 @@ pub const PUSH_DESC: &str = "Feed one chunk of 16 kHz mono 16-bit PCM (base64, a
 pub const STOP_ID: &str = "voice::dictation::stop";
 pub const STOP_DESC: &str = "Close a dictation session, flush the recognizer and return the whole \
                              transcript, cleaned up by the configured language model when \
-                             stt.cleanup is on (raw_text keeps the recognizer's words). \
+                             stt.cleanup is on (raw_text keeps the recognizer's words). hints and \
+                             cleanup apply to this dictation alone. \
                              discard=true throws the text away instead.";
 
 pub const LIST_ID: &str = "voice::dictation::list";
@@ -37,6 +42,12 @@ pub struct StartRequest {
     /// Sample rate of the audio the caller will push. Only 16000 is accepted.
     #[serde(default)]
     pub sample_rate: Option<u32>,
+    /// BCP-47 language of the speech, such as `en` or `pt-BR`. Refused, with
+    /// the model to download and its size, when no installed model writes it;
+    /// nothing is downloaded by itself. Absent, the configured models write
+    /// whatever they hear, as English.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -44,6 +55,12 @@ pub struct StartResponse {
     pub session_id: String,
     pub model: String,
     pub sample_rate: u32,
+    /// `false`: no partial events, only a final one per sentence, once its
+    /// silence closes it.
+    pub live_words: bool,
+    /// The language asked for, as a BCP-47 tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse, String> {
@@ -54,12 +71,22 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
             "sample_rate {rate} is not supported; resample to {TARGET_SAMPLE_RATE} Hz before pushing"
         ));
     }
-    let handle = state.sessions.start(req.output_function_id).await?;
+    let language = crate::language_choice::tag(req.language.as_deref())?;
+    let cfg = state.sessions.config().await;
+    state
+        .refuse_paid_step(START_ID, &cfg, Side::Listening)
+        .await?;
+    let handle = state
+        .sessions
+        .start_with(cfg, req.output_function_id, language)
+        .await?;
     let session = handle.lock().await;
     Ok(StartResponse {
         session_id: session.id.clone(),
         model: session.model.clone(),
         sample_rate: TARGET_SAMPLE_RATE,
+        live_words: session.live_words(),
+        language: session.language.clone(),
     })
 }
 
@@ -99,6 +126,15 @@ pub struct StopRequest {
     /// Drop the transcript instead of returning it.
     #[serde(default)]
     pub discard: bool,
+    /// Names and terms the speaker may have said (people, files, issue
+    /// numbers), so that the clean-up writes them right. At most 40 of at
+    /// most 80 characters are used. They go to the clean-up's model with the
+    /// text; without a clean-up they are not used.
+    #[serde(default)]
+    pub hints: Vec<String>,
+    /// Clean this dictation up, or do not, whatever stt.cleanup says.
+    #[serde(default)]
+    pub cleanup: Option<bool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -114,11 +150,27 @@ pub struct StopResponse {
     /// The `provider::model` that cleaned the text up, when one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup_model: Option<String>,
+    /// Why the clean-up did not run, when it was wanted; the text is the
+    /// recognizer's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
+    /// Why part of the speech has no text, in a dictation without live words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What a person can do about it. Without `error`: the service that writes
+    /// failed, and `text` has the live words in its place; or, with the code
+    /// `no_words`, there was sound and no word in it, and `text` is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
 }
 
 pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, String> {
     let reason = if req.discard { "discarded" } else { "stopped" };
-    let transcript = state
+    let Written {
+        transcript,
+        error,
+        problem,
+    } = state
         .sessions
         .stop(&req.session_id, req.discard, reason)
         .await?;
@@ -126,9 +178,14 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     let mut text = transcript.text;
     let mut raw_text = None;
     let mut cleanup_model = None;
-    if !req.discard && cfg.stt.cleanup.enabled && !text.trim().is_empty() {
+    let mut cleanup_error = None;
+    let cleanup = req.cleanup.unwrap_or(cfg.stt.cleanup.enabled);
+    // A few words are written as they were heard: a model has too little to go
+    // by, and one word more or less is another sentence.
+    if !req.discard && cleanup && crate::rewrite::words(&text).len() >= FEW_WORDS {
+        let hints = crate::cleanup::hints(&req.hints);
         let started = std::time::Instant::now();
-        match crate::cleanup::polish(&state.iii, &cfg, &text).await {
+        match crate::cleanup::polish(&state.iii, &cfg, &text, &hints).await {
             Ok(polished) => {
                 tracing::info!(
                     session_id = %req.session_id,
@@ -150,6 +207,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
                     %error,
                     "dictation clean-up skipped; keeping the recognizer's text"
                 );
+                cleanup_error = Some(error);
             }
         }
     }
@@ -160,6 +218,9 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         duration_secs: transcript.duration_secs,
         raw_text,
         cleanup_model,
+        cleanup_error,
+        error,
+        problem,
     })
 }
 

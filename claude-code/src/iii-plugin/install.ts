@@ -215,13 +215,13 @@ function coveringScope(list: unknown, folder: string): string {
 }
 
 const MCP_SETUP =
-  'sessions work through the `iii` CLI, without the iii tools or the default profile, until it runs; add the mcp-server worker behind rbac-proxy (see its README)';
+  'sessions work through the `iii` CLI, without the iii MCP tools or the default profile, until it runs; add the mcp-server worker behind rbac-proxy (see its README)';
 
 /**
  * Where the engine's mcp-server answers: `III_PLUGIN_MCP_URL` (for a custom
  * `api_path`), else the http worker's address plus `/mcp`, asked NOW: every
  * session start calls this, so a moved http worker reaches the next session.
- * `detail` says why the session's iii tools may not work.
+ * `detail` says why the session's iii MCP tools may not work.
  */
 export async function resolveWorkerMcp(
   iii: IIIClient,

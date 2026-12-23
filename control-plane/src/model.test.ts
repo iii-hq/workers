@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  activeObservers,
   isInScope,
+  isObserving,
   isStalled,
   linkedCard,
   needUrgency,
@@ -48,21 +50,33 @@ describe('stalled runs', () => {
     status: 'done',
     runningChildren: 0,
     openQuestions: 0,
-    expectsWake: true,
-    armedWakes: [{ expires_at: null }],
+    observing: true,
+    observers: [{ expires_at: null }],
     lastProgress: now - 31 * 60_000,
   }
 
-  it('requires an overdue indefinite wake and no work or questions', () => {
+  it('requires an overdue indefinite observer and no work or questions', () => {
     expect(isStalled(stalled, now)).toBe(true)
     expect(isStalled({ ...stalled, runningChildren: 1 }, now)).toBe(false)
     expect(isStalled({ ...stalled, openQuestions: 1 }, now)).toBe(false)
-    expect(isStalled({ ...stalled, armedWakes: [] }, now)).toBe(true)
+    expect(isStalled({ ...stalled, observers: [] }, now)).toBe(true)
+  })
+
+  it('reads observing and observers from either harness generation', () => {
+    expect(isObserving({ observing: true, expects_wake: true })).toBe(true)
+    expect(isObserving({ observing: false })).toBe(false)
+    // Legacy: a harness built before the rename sends only the deprecated keys.
+    expect(isObserving({ expects_wake: true })).toBe(true)
+    expect(isObserving({})).toBe(false)
+    const observer = { created_at: 1, expires_at: null }
+    expect(activeObservers({ observers: [observer], armed_wakes: [observer] })).toEqual([observer])
+    expect(activeObservers({ armed_wakes: [observer] })).toEqual([observer])
+    expect(activeObservers({})).toBeUndefined()
   })
 
   it('does not stall a wait with a future deadline', () => {
     expect(
-      isStalled({ ...stalled, armedWakes: [{ expires_at: now + 1 }] }, now),
+      isStalled({ ...stalled, observers: [{ expires_at: now + 1 }] }, now),
     ).toBe(false)
   })
 })

@@ -285,7 +285,7 @@ iii call tmux::accounts::add name=Personal color=green
 iii call tmux::accounts::login_start account=personal
 iii call tmux::accounts::login_code login_id=<login_id> 'code=<code#state>'
 
-# A window running Claude Code on that account, or following the global one
+# A window running Claude Code on that account, or on its project's (else the global one)
 iii call tmux::windows::create --json '{"session":"work","claude":{"account":"personal"}}'
 iii call tmux::windows::create --json '{"session":"work","claude":{"account":"global","skip_permissions":true}}'
 
@@ -352,6 +352,18 @@ or a sign-in from the app, until its Claude Code is gone), while any pane is
 being moved, or when tmux could not list its panes; it looks at the
 processes again first, never at a scan from a few seconds before.
 
+`only_if_signed_out: true` is for a caller that cleans up with nobody asked
+(an account made for a sign-in that never came): an account that holds a
+sign-in, or may, stays, `delete_files` or not. The worker decides with
+switches and new sign-ins held off and with the locks under which Claude Code
+saves a sign-in in that folder, from the sign-in as it is stored then. It
+answers with one JSON object `{"code", "message"}`: `signed_in`, `signing_in`
+(a sign-in of it runs, or its Claude Code is still there; or one on
+`~/.claude` does, whose person may turn out to be this account's) or
+`unreadable` (its sign-in can't be read, is stored in a way this version
+doesn't know, or something holds its folder's locks). The refusals above come
+first, as the sentences they are.
+
 ### Signing in
 
 `tmux::accounts::login_start` (`account`, `browser`) runs `claude auth login`
@@ -386,8 +398,10 @@ moves (`failed`, try again in a moment).
   feed, which need no approval, never do), and `host` fails when nothing on
   that computer opens a browser.
 
-`tmux::accounts::login_code` (`login_id`, `code`) types the code into that
-terminal. Whitespace anywhere in it is dropped (a code copied over two
+`tmux::accounts::login_code` (`login_id`, and the code as `secret_code` or
+`code`) types the code into that terminal. iii masks `secret_code` in its
+traces; `code`, what older apps send, is in the clear there. Both at once,
+or neither, is `invalid_code`. Whitespace anywhere in it is dropped (a code copied over two
 lines); one without its two halves around `#` is refused as `invalid_code`
 before it reaches Claude Code, and the sign-in keeps waiting. It waits up to
 60 seconds for Claude Code and answers `{"state": "done", "account"}`, the
@@ -416,7 +430,7 @@ Errors come as one JSON object in the error's message, `{"code",
 
 | `code` | When |
 |---|---|
-| `invalid_code` | not shaped like a code; nothing typed, the sign-in keeps waiting |
+| `invalid_code` | not shaped like a code, or not in one of the two fields; nothing typed, the sign-in keeps waiting |
 | `rejected` | Anthropic refused the code (Claude Code's own sentence); the sign-in is over |
 | `expired` | 10 minutes went by |
 | `gone` | cancelled, replaced by a newer `login_start` for the account (that start's own answer too), the account removed, the worker stopping, or unknown; the message says which |
@@ -428,7 +442,13 @@ sign-ins under way and those that ended in the last minute, each with
 or `expired`), `url`, `expires_at_ms`, `browser`, and `email` and `error`
 when there are. A cancelled one leaves the list at once. A sign-in on
 `~/.claude` to someone else is a sign-in by hand there: it makes that
-account global ([below](#the-global-account)). While a sign-in runs on
+account global ([below](#the-global-account)). So a `done` one carries
+`landed_on`, the account that has the sign-in, whatever was switched since. In
+an account's own folder that is the account, whoever signed in: its `email`
+says who. One that `failed` with `unreadable: true` did sign someone in, and
+the worker can't tell on which account: a switch left half-way holds
+`~/.claude`, for now, or the folder's account was taken off the list or became
+the global one meanwhile. While a sign-in runs on
 `~/.claude` or on an account's folder, `tmux::accounts::global` refuses to
 switch the global account away from or to the accounts it involves
 (`signing_in`), and the rules and a waiting switch go on once it is over:
@@ -513,7 +533,7 @@ recovery or move runs at a time, and a new Claude Code pane (`claude` on
 too: nothing starts on a folder whose sign-in is moving, and nothing plans
 on what a swap half-way shows. While a swap left half-way can't be settled
 yet, a new Claude Code pane on `~/.claude` or on either account it moves is
-refused ("A switch of the global account left half-way is being settled;
+refused ("A switch of the default account left half-way is being settled;
 try again in a moment."), and no pane moves. Once a call has its turn, its
 work (a new Claude Code pane included) runs to the end on its own, even
 when the caller goes away (a timeout, a disconnect): a switch is never left
@@ -576,9 +596,12 @@ snapshot). Pinned panes:
   name, its program, the script an interpreter runs or the native
   install's executable), or one that started more than 5 seconds after the
   row's `startedAt`. One that is working (a status other than `idle`: a
-  turn, its sub-agents included; or idle while its job reads `working` and
-  `jobs/<id>/state.json` lists a running sub-agent, `local_agent`, in
-  `inFlight`) or waiting on the person for a permission or a dialog
+  turn, its sub-agents included; or idle, or with only commands and
+  monitors left (`shell`), while `jobs/<id>/state.json` lists a running
+  sub-agent, `local_agent`, in `inFlight`; idle needs its job to read
+  `working` too; with only commands and monitors left, a job file that is
+  missing, cannot be read or lists no `inFlight.kinds` counts as at work)
+  or waiting on the person for a permission or a dialog
   (`waitingFor`) makes the switch wait
   as a pane in a turn does: the answer and `pending_global` name each one
   in `waiting_for_sessions` (`id`, `pid-<pid>` for a terminal session;
@@ -600,10 +623,15 @@ snapshot). Pinned panes:
   job `blocked`, with an `idle` status and no `waitingFor`: the person's
   turn), nor an idle one whose job reads `working` with no sub-agent
   running (a session woken by `claude attach` that waits for the person, a
-  job whose summing up failed; a file that can't be read counts as none):
-  a shell or a monitor left running in the background does not hold it (a
-  monitor may run for good), and should one wake the session after the
-  swap, the Chat says the sign-in moved and the next message moves it. The Chat runs a conversation pinned to the global account on
+  job whose summing up failed; a file that can't be read counts as none).
+  Nor does one with only a command or a monitor left in the background (a
+  monitor may run for good). `claude agents` lists it as `busy`, as it does
+  one at work, so the worker reads the word Claude Code gave the session in
+  its own record, `sessions/<pid>.json`: `shell` for this one (checked on
+  2.1.348, 2.1.353 and 2.1.354). With no such record, one that can't be
+  read, or any other word, a `busy` session counts as at work. Should the
+  command wake the session after the swap, the Chat has it go on on
+  `~/.claude`. The Chat runs a conversation pinned to the global account on
   `~/.claude`, so each one moves there at its next message (one started by
   hand stops working there: resume it without `CLAUDE_CONFIG_DIR`). A
   conversation that keeps working, or starts again each time the last one
@@ -664,9 +692,9 @@ folder until the shell is closed (`unset CLAUDE_CONFIG_DIR` fixes one).
 ### Windows on an account
 
 `tmux::windows::create` and `tmux::sessions::create` take
-`claude: { account, skip_permissions }` instead of `command`; `account` is
-`global` (the default) or an account id. The worker builds the command, marks
-the pane, and answers it as `runs`:
+`claude: { account, skip_permissions, over_project }` instead of `command`;
+`account` is `global` (the default) or an account id. The worker builds the
+command, marks the pane, and answers it as `runs`:
 
 | Account | Command |
 |---|---|
@@ -682,9 +710,33 @@ then runs commands and changes files without asking. It is never on unless
 asked, and is refused when the worker runs as root, where Claude Code refuses
 it (`runs_as_root` in the accounts snapshot).
 
+**Projects.** The harness keeps projects, folders that may be pinned to an
+account. With `account: global`, a pane in a project's folder is pinned to
+that project's account: nobody chose another. The worker asks the harness
+(`harness::accounts::resolve`) for the pane's folder as it was asked for (its
+`cwd`; without one, a window has its session's folder, or the home folder on
+tmux before 3.2, which can't tell it), then, when no project has that, for its
+real path (a link into a project). It waits two seconds for an answer, and
+five more a second time. An account id is the caller's choice and nothing is asked;
+`over_project: true` with `global` takes the global account all the same.
+
+- Without a harness (it isn't installed, or is one that has no such
+  function), no project pins anything.
+- When the harness is there and doesn't say, the create fails and no window
+  or session is made: `{"code": "accounts_unavailable", "message", "retry":
+  true}`.
+- A project pinned to an account the worker doesn't have gets the global one.
+- The account is looked up when the pane is made. A pin that changes later
+  moves no open pane, and neither does a restart of the worker. `claude`
+  typed in a shell runs on `~/.claude`, in a project's folder too.
+
 Marks are tmux user options of the pane: `@iii_claude_account` (`global` or
-an account id), `@iii_skip_permissions` (`1`) and `@iii_claude_pending` (the
-account a move waits to reach). tmux before 3.0 has no pane options, so there
+an account id), `@iii_account_from` (who pinned it: `window`, someone who
+chose the account, or `project:<id>`), `@iii_folder` (the folder it was
+opened for, or last started again in by `tmux::panes::respawn` with a `cwd`),
+`@iii_skip_permissions` (`1`) and `@iii_claude_pending` (the
+account a move waits to reach). They go with the pane when its window is
+moved or renamed. tmux before 3.0 has no pane options, so there
 they are options of the pane's window, and a window with more than one Claude
 Code pane can't keep an account per pane: its panes are not movable there.
 Another pane in a window running Claude Code carries that pane's marks, not
@@ -695,12 +747,58 @@ Each pane running Claude Code has a
 from that process's `CLAUDE_CONFIG_DIR`: `~/.claude` is the global account,
 so a `claude` started by hand counts too), `config_dir`, `follow` (`global`
 on `~/.claude` and not pinned, `pinned` with an account mark, `manual` when
-started by hand on an account's folder),
+started by hand on an account's folder), `pinned_by` with `pinned` (`window`,
+or `project` with its `project_id`; a pane pinned by an older worker is
+`window`),
 `pending`, `skip_permissions` (the process's own arguments:
 `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`;
 a mark left from an earlier process in the pane never counts), `session_id`, `movable` with
 `not_movable_reason` when it is false, and `move_error` when its last move
-failed (cleared by its next account change).
+failed (cleared by its next account change). Once a pinned pane's Claude Code
+ended, `account` is the account the pane is pinned to.
+
+### Codex windows on an account
+
+`tmux::windows::create` and `tmux::sessions::create` take
+`codex: { account, over_project }` instead of `command` or `claude` (one of
+the three). `account` is `global` (the default) or a Codex account id. With
+`global`, the window runs on the account the project of its folder is pinned
+to for Codex (`harness::accounts::resolve` with `harness: "codex"`, asked as
+for Claude Code above), else on the default account as it is when the window
+opens: the default is a pointer, and a later change of it moves no window.
+The worker that holds the Codex accounts, provider-openai-codex, names the
+account's folder (`provider::openai-codex::accounts::home`):
+
+| Account | Command (`runs`) |
+|---|---|
+| an added account | `env CODEX_HOME=<folder> <codex>` |
+| the built-in one | `<codex>`; `env -u CODEX_HOME <codex>` when tmux's environment sets `CODEX_HOME` |
+| `global`, with no worker naming its folder (none, or one from before this) | `<codex>`, as before |
+
+`<codex>` is the path of the `codex` the worker found (on its `PATH`, else in
+`~/.local/bin`), shell-quoted, so a window whose `PATH` is shorter still runs
+it.
+
+A chosen account (by id, or by a project's pin) whose folder can't be named
+opens nothing, and the error says why in words: the owner doesn't know it,
+it has no folder on this computer, the owner isn't on the engine, or it is
+from before this (it answers `…::accounts::describe` but not `home`); an owner
+that doesn't answer in 5 seconds (`home`, or `describe` when `home` isn't
+there) gives `{"code": "accounts_unavailable",
+"message": "Codex's accounts didn't answer in time, so nothing was opened.
+Try again.", "retry": true}`, for the default account too. It never runs on
+`~/.codex` instead. The pane is marked `@iii_codex_account` (the account id)
+and `@iii_folder`. A window that runs plain `codex` because no worker named
+the default's folder is marked as the built-in account (`default`), never
+as the default it was to run on; `global` only while tmux's environment
+points `CODEX_HOME` elsewhere, as that folder's account is nobody's to say.
+Plain `codex` typed in a shell keeps `~/.codex` (or the `CODEX_HOME` of its
+environment).
+
+Known limits: a window in the folder of a project pinned to a Codex account
+that is gone opens on the default account, as Claude Code's windows do (the
+Chat fails such a turn instead). A tmux from before this ignores `codex` and
+opens a shell: clients read `tmux::windows::create`'s schema first.
 
 ### Moving a pane
 
@@ -708,6 +806,14 @@ failed (cleared by its next account change).
 account (it runs on `~/.claude`), with an account id pins it there (on
 `~/.claude` while that account is global, on its folder otherwise; pinning a
 pane on `~/.claude` to the account that is global now restarts nothing).
+`global` with `over_project: false` gives the pane back to its folder's
+project: pinned to the project's account, or following the global one when no
+project pins any, as opening it would (`accounts_unavailable` when the harness
+doesn't say; nothing changes then). Without `over_project` nothing is asked,
+unlike when a pane is opened: `global` was someone's choice. The folder is the
+pane's `@iii_folder`, else the one its Claude Code was started in. The answer
+has the pane's
+`account`, and `pinned_by` with its `project_id` as in the feed.
 When Claude Code has to run elsewhere for that, the account must be signed
 in, and the pane moves:
 
@@ -760,8 +866,9 @@ a waiting move (`cancelled`).
 
 `tmux::accounts::move_idle` moves every idle pane using account `from` (its
 folder, or `~/.claude` when it is global) to `to` and pins it there: those
-that follow the global account, are pinned to `from` or were started by
-hand, never one pinned elsewhere.
+that follow the global account, are pinned to `from` (by a project too) or
+were started by hand, never one pinned elsewhere. The account was chosen, so
+`pinned_by` is `window` then.
 
 ### Usage readings
 
@@ -780,7 +887,9 @@ NFC-normalised, as Claude Code hashes it), with the file as fallback. A
 reading only reads it: it never renews a token, never sends one anywhere but
 that endpoint, and never logs or returns one (only
 `tmux::accounts::credential` returns one, and renews it at Anthropic's token
-endpoint: [The Chat's tokens](#the-chats-tokens)). An expired sign-in is not
+endpoint: [The Chat's tokens](#the-chats-tokens); an account it was refused
+for has `sign_in_refused: true` until someone signs in again, or the worker
+restarts and hasn't met the refusal again). An expired sign-in is not
 used (`token_expired: true`, the last reading kept; an account that isn't
 global ages out like this unless the Chat asks for its token, and becoming
 global renews it on its first request); a window whose reset time has passed reads 0 %

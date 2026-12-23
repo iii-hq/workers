@@ -1,7 +1,8 @@
 //! An isolated engine process for tests that exercise the real bus.
 
+use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use iii_sdk::runtime::WorkerMetadata;
@@ -37,6 +38,17 @@ pub fn worker_options(name: &str) -> InitOptions {
     }
 }
 
+/// No engine to test with: the test skips, except in CI, where a green run
+/// must have run it (`ci.yml` installs one for the harness).
+#[allow(dead_code)]
+fn none(wanted: &str, found: &str) -> Option<std::path::PathBuf> {
+    assert!(
+        std::env::var("CI").as_deref() != Ok("true"),
+        "CI=true and no {wanted} ({found}): set III_ENGINE_BIN to one"
+    );
+    None
+}
+
 #[allow(dead_code)]
 pub async fn isolated_engine() -> Option<Engine> {
     isolated_engine_with("").await
@@ -60,7 +72,8 @@ pub async fn isolated_engine_with(extra: &str) -> Option<Engine> {
                 .ok()
                 .filter(|status| status.success())
                 .map(|_| std::path::PathBuf::from("iii"))
-        })?;
+        })
+        .or_else(|| none("iii engine", "no engine was found"))?;
     let explicit = std::env::var_os("III_ENGINE_BIN").is_some();
     start(binary, extra, false, explicit).await
 }
@@ -92,7 +105,7 @@ fn explicit_version(name: &str, binary: &std::ffi::OsStr) -> (u64, u64) {
 /// An isolated engine of iii 0.28 or later: `III_ENGINE_BIN_028`, else
 /// `III_ENGINE_BIN`, else `iiii` or `iii` on PATH, the first that runs and
 /// is new enough. `None` without one (an `III_ENGINE_BIN` below 0.28
-/// included), and the test skips. A binary either variable names must run
+/// included), and the test skips (in CI it fails). A binary either variable names must run
 /// `--version` and start (and `III_ENGINE_BIN_028` must be 0.28+): the
 /// test fails rather than skip.
 #[allow(dead_code)]
@@ -105,15 +118,47 @@ pub async fn isolated_engine_028() -> Option<Engine> {
         );
         return start(binary.into(), "", true, true).await;
     }
-    if let Some(binary) = std::env::var_os("III_ENGINE_BIN")
-        && explicit_version("III_ENGINE_BIN", &binary) >= NEW_ENOUGH
-    {
-        return start(binary.into(), "", true, true).await;
+    let mut seen = Vec::new();
+    if let Some(binary) = std::env::var_os("III_ENGINE_BIN") {
+        let (major, minor) = explicit_version("III_ENGINE_BIN", &binary);
+        if (major, minor) >= NEW_ENOUGH {
+            return start(binary.into(), "", true, true).await;
+        }
+        seen.push(format!("III_ENGINE_BIN is {major}.{minor}"));
     }
-    let binary = ["iiii", "iii"]
-        .into_iter()
-        .find(|binary| version_of(binary.as_ref()).is_some_and(|version| version >= NEW_ENOUGH))?;
-    start(binary.into(), "", true, false).await
+    let binary = ["iiii", "iii"].into_iter().find(|binary| {
+        let Some((major, minor)) = version_of(binary.as_ref()) else {
+            return false;
+        };
+        seen.push(format!("{binary} on PATH is {major}.{minor}"));
+        (major, minor) >= NEW_ENOUGH
+    });
+    // More than one was tried: say which, for whoever named an older one.
+    if seen.len() > 1 {
+        eprintln!("for an iii 0.28+ engine: {}", seen.join(", "));
+    }
+    let binary = binary.map(std::path::PathBuf::from).or_else(|| {
+        let found = match seen.as_slice() {
+            [] => "no engine was found".to_string(),
+            seen => seen.join(", "),
+        };
+        none("iii 0.28+ engine", &found)
+    })?;
+    start(binary, "", true, false).await
+}
+
+/// A free port this test binary gave no other engine. Two tests that start at
+/// once can be told the same one: then the first engine answers for the second
+/// too, until that one's bind fails.
+fn free_port() -> Option<u16> {
+    static GIVEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let port = listener.local_addr().ok()?.port();
+        if GIVEN.lock().unwrap().insert(port) {
+            return Some(port);
+        }
+    }
 }
 
 /// Start `binary` on `III_TEST_ENGINE_PORT`, else a free port. With
@@ -147,14 +192,7 @@ async fn start(
             );
             (port, Some(guard))
         }
-        None => (
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .ok()?
-                .local_addr()
-                .ok()?
-                .port(),
-            None,
-        ),
+        None => (free_port()?, None),
     };
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("config.yaml");

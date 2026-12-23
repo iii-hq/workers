@@ -54,7 +54,7 @@ function num(value: unknown): number | undefined {
 
 /**
  * The function's `details` out of what the console hands us; null for errors
- * and foreign shapes. The harness wraps every tool result as
+ * and foreign shapes. The harness wraps every function result as
  * `{ content, details: <the function's whole return> }`, and this worker's
  * return is itself `{ content, details }` — so the facts sit two levels down
  * (`output.details.details.path`). A flat `{ path, … }` is accepted too.

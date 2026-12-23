@@ -135,7 +135,7 @@ async fn collect_once(
         traces.push(trace);
     }
     // Scope the summary's turn ids to the owner when there IS one owner: the
-    // floor matches declared statuses positionally, so a parked-then-woken run
+    // floor matches declared statuses positionally, so a parked-then-notified run
     // must not have a neighbour's turn shifting the positions. A tree run has
     // no single owner — every session in it contributes real completions the
     // floor checks against `tree_sessions`.

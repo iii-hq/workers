@@ -21,10 +21,11 @@
 //! or `inline: "full"`. Agent-callable on purpose: images have no router
 //! front door.
 
-use crate::config::{CodexBackendConfig, CodexConfig, build_backend_config};
+use crate::accounts::{CallAuth, CodexAuth};
+use crate::config::{CodexBackendConfig, CodexConfig, build_backend_config, extract_access_token};
 use crate::errors::{classify, classify_bus_error};
 use crate::request::build_headers;
-use crate::session::AuthManager;
+use crate::session::SessionError;
 use crate::state;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -38,7 +39,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// The image models this surface accepts (pinned on the `image_generation` tool).
 pub const IMAGE_MODELS: [&str; 2] = ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"];
@@ -764,11 +764,50 @@ async fn collect_stream(resp: reqwest::Response) -> Result<GeneratedImage, Strin
     collector.finish()
 }
 
+fn auth_error(e: SessionError) -> Error {
+    Error::Handler(format!(
+        "provider/auth [{:?}]: {}",
+        e.error_kind(),
+        e.message
+    ))
+}
+
+/// What OpenAI answers to the one who asks. One rotation retry before any body
+/// is read, mirroring the chat path: a 401 on a token the session can renew is
+/// not the caller's problem.
+pub(crate) async fn request(
+    http: &reqwest::Client,
+    auth: &CallAuth,
+    resolved: &ProviderResolveResponse,
+    host_model: &str,
+    body: &Value,
+) -> Result<reqwest::Response, Error> {
+    let credential = auth.resolve(None).await.map_err(auth_error)?;
+    let mut backend = build_backend_config(resolved, credential.as_ref().map(|c| &c.value))
+        .map_err(|e| Error::Handler(format!("provider/not_configured: {e}")))?;
+    let resp = send(http, &backend, host_model, body).await?;
+    if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(resp);
+    }
+    let fresh = match auth.resolve(Some(&backend.access_token)).await {
+        // Another person's by now: this image isn't theirs.
+        Err(e) if e.code == SessionError::ANOTHER_PERSON => return Err(auth_error(e)),
+        fresh => fresh.ok().flatten(),
+    };
+    match fresh.and_then(|fresh| extract_access_token(&fresh.value)) {
+        Some(renewed) => {
+            backend.access_token = renewed;
+            send(http, &backend, host_model, body).await
+        }
+        None => Ok(resp),
+    }
+}
+
 pub async fn handle(
     iii: &IIIClient,
     http: &reqwest::Client,
     cache: &ScaffoldCache,
-    auth: &Arc<AuthManager>,
+    auth: &CodexAuth,
     req: ImageGenerateRequest,
 ) -> Result<ImageGenerateResponse, Error> {
     let params = validate(req).map_err(|m| Error::Handler(format!("invalid_input: {m}")))?;
@@ -788,38 +827,15 @@ pub async fn handle(
             default_resolve()
         }
     };
-    let credential = auth.resolve(None).await.map_err(|e| {
-        Error::Handler(format!(
-            "provider/auth [{:?}]: {}",
-            e.error_kind(),
-            e.message
-        ))
-    })?;
-    let backend = build_backend_config(&resolved, credential.as_ref().map(|c| &c.value))
-        .map_err(|e| Error::Handler(format!("provider/not_configured: {e}")))?;
-
-    let body = build_body(&params);
-    let mut resp = send(http, &backend, &params.host_model, &body).await?;
-
-    // One rotation retry before any body is read, mirroring the chat path:
-    // a 401 on a token the session can renew is not the caller's problem.
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-        && let Ok(Some(fresh)) = auth.resolve(Some(&backend.access_token)).await
-        && let Some(token) = fresh.value.get("access_token").and_then(Value::as_str)
-    {
-        let renewed = CodexBackendConfig {
-            access_token: token.to_string(),
-            account_id: fresh
-                .value
-                .get("account_id")
-                .and_then(Value::as_str)
-                .unwrap_or(&backend.account_id)
-                .to_string(),
-            api_url: backend.api_url.clone(),
-        };
-        resp = send(http, &renewed, &params.host_model, &body).await?;
-    }
-
+    let auth = auth.on(None).await.map_err(auth_error)?;
+    let resp = request(
+        http,
+        &auth,
+        &resolved,
+        &params.host_model,
+        &build_body(&params),
+    )
+    .await?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();

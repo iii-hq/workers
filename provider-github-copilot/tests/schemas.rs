@@ -45,6 +45,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::github-copilot::on_router_ready",
             "provider::github-copilot::login::start",
             "provider::github-copilot::login::poll",
+            "provider::github-copilot::auth::status",
         ]
     );
 }

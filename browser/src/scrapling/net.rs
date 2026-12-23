@@ -787,7 +787,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_page_renders_a_shell_in_chromium() {
-        // Needs a real Chromium; CI sets this variable (browser-scrapling-e2e.yml:150-154).
+        // Needs a real Chromium; CI sets this variable (browser-scrapling-e2e.yml, step "Rust tests").
         let Some(executable) = std::env::var_os("SCRAPLING_CHROMIUM_EXECUTABLE") else {
             return;
         };

@@ -9,18 +9,19 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tmux::accounts::Accounts;
 use tmux::accounts::credentials::FileStore;
 use tmux::accounts::paths::ClaudePaths;
+use tmux::accounts::project::{AskError, Projects};
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::events::Monitor;
 use tmux::functions::accounts::{self as account_fns, ClaudeLaunchInput};
 use tmux::functions::{self, Ctx, EmptyInput, panes, sessions, windows};
-use tmux::model::{Follow, Pane, PaneClaude};
+use tmux::model::{Follow, Pane, PaneClaude, PinnedBy};
 
 struct Sandbox {
     dir: PathBuf,
@@ -240,15 +241,26 @@ fn world(name: &str) -> World {
         bin.join("claude").to_string_lossy(),
         "a pane would run another claude"
     );
+    let ctx = worker(&dir, &socket, accounts);
+    World {
+        sandbox,
+        collector: ctx.collector.clone(),
+        ctx,
+        paths,
+    }
+}
+
+/// A worker on the server `world` started in `dir`, with `accounts`.
+fn worker(dir: &Path, socket: &str, accounts: Arc<Accounts>) -> Ctx {
     let config = WorkerConfig {
-        socket_name: Some(socket),
-        tmux_binary: wrapper.to_string_lossy().into_owned(),
+        socket_name: Some(socket.to_string()),
+        tmux_binary: dir.join("tmux").to_string_lossy().into_owned(),
         ..WorkerConfig::default()
     }
     .into_shared();
     // Sign-ins run the fake too, never the real Claude Code or a browser.
     accounts.logins.set_runner(tmux::accounts::login::Runner {
-        claude: Some(bin.join("claude")),
+        claude: Some(dir.join("bin/claude")),
         env: vec![
             (
                 "FAKE_CLAUDE_SANDBOX".to_string(),
@@ -271,15 +283,12 @@ fn world(name: &str) -> World {
         iii_sdk::IIIClient::new("ws://stub-not-connected:0"),
         collector.clone(),
     );
-    World {
-        sandbox,
-        ctx: Ctx {
-            collector: collector.clone(),
-            monitor,
-            transcripts: Default::default(),
-        },
+    Ctx {
         collector,
-        paths,
+        monitor,
+        transcripts: Default::default(),
+        projects: Default::default(),
+        codex_homes: Default::default(),
     }
 }
 
@@ -302,6 +311,7 @@ fn claude(account: &str, skip_permissions: bool) -> Option<ClaudeLaunchInput> {
     Some(ClaudeLaunchInput {
         account: account.to_string(),
         skip_permissions,
+        over_project: false,
     })
 }
 
@@ -314,6 +324,7 @@ fn window(name: &str, launch: Option<ClaudeLaunchInput>) -> windows::CreateWindo
         select: Some(false),
         remain_on_exit: false,
         claude: launch,
+        codex: None,
     }
 }
 
@@ -410,16 +421,31 @@ async fn can_skip(w: &World) -> bool {
     false
 }
 
+/// As released clients ask: without `over_project`.
 async fn pane_account(w: &World, pane: &str, account: &str) -> panes::PaneAccountOutput {
     panes::account(
         &w.ctx,
         panes::PaneAccountInput {
             pane: pane.into(),
             account: account.into(),
+            over_project: None,
         },
     )
     .await
     .unwrap()
+}
+
+/// `pane` given back to its folder's project.
+async fn to_project(w: &World, pane: &str) -> Result<panes::PaneAccountOutput, String> {
+    panes::account(
+        &w.ctx,
+        panes::PaneAccountInput {
+            pane: pane.into(),
+            account: "global".into(),
+            over_project: Some(false),
+        },
+    )
+    .await
 }
 
 fn now_ms() -> u64 {
@@ -692,6 +718,7 @@ async fn claude_starts_on_the_account_asked_for() {
             window_name: Some("claude".into()),
             remain_on_exit: true,
             claude: claude("default", false),
+            codex: None,
         },
     )
     .await
@@ -756,6 +783,7 @@ async fn claude_starts_on_the_account_asked_for() {
         account_fns::RemoveAccountInput {
             account: "personal".into(),
             delete_files: true,
+            only_if_signed_out: false,
         },
     )
     .await
@@ -768,6 +796,7 @@ async fn claude_starts_on_the_account_asked_for() {
             account_fns::RemoveAccountInput {
                 account: "default".into(),
                 delete_files: false,
+                only_if_signed_out: false,
             },
         )
         .await
@@ -1031,6 +1060,7 @@ async fn a_switch_waits_for_a_pinned_window_in_a_turn() {
             account_fns::RemoveAccountInput {
                 account: "personal".into(),
                 delete_files: false,
+                only_if_signed_out: false,
             },
         )
         .await
@@ -1381,7 +1411,8 @@ async fn a_sign_in_by_hand_on_the_slot_makes_it_global() {
         &w.ctx,
         account_fns::LoginCodeInput {
             login_id: login.login_id,
-            code: "demo-ok#demo-state".into(),
+            secret_code: None,
+            code: Some("demo-ok#demo-state".into()),
         },
     )
     .await
@@ -2152,6 +2183,7 @@ async fn before_tmux_3_two_claude_panes_in_a_window_stay_put() {
             panes::PaneAccountInput {
                 pane: a.clone(),
                 account: "default".into(),
+                over_project: None,
             },
         )
         .await
@@ -2204,6 +2236,7 @@ async fn claude_slow_to_stop_comes_back_on_its_account() {
             panes::PaneAccountInput {
                 pane,
                 account: "personal".into(),
+                over_project: None,
             },
         )
     };
@@ -2584,6 +2617,7 @@ async fn moves_removals_and_starts_wait_for_a_running_switch() {
         panes::PaneAccountInput {
             pane: a.clone(),
             account: "global".into(),
+            over_project: None,
         },
     );
     assert!(tokio::time::timeout(short, account).await.is_err());
@@ -2600,6 +2634,7 @@ async fn moves_removals_and_starts_wait_for_a_running_switch() {
         account_fns::RemoveAccountInput {
             account: "side".into(),
             delete_files: false,
+            only_if_signed_out: false,
         },
     );
     assert!(tokio::time::timeout(short, remove).await.is_err());
@@ -2616,6 +2651,7 @@ async fn moves_removals_and_starts_wait_for_a_running_switch() {
         account_fns::RemoveAccountInput {
             account: "side".into(),
             delete_files: false,
+            only_if_signed_out: false,
         },
     )
     .await
@@ -2664,6 +2700,7 @@ async fn a_shell_beside_claude_leaves_its_move_alone() {
         panes::PaneAccountInput {
             pane: b.clone(),
             account: "global".into(),
+            over_project: None,
         },
     )
     .await
@@ -2713,11 +2750,12 @@ async fn a_switch_whose_caller_goes_away_finishes_holding_the_gate() {
         account_fns::RemoveAccountInput {
             account: "personal".into(),
             delete_files: true,
+            only_if_signed_out: false,
         },
     )
     .await
     .unwrap_err();
-    assert!(refused.contains("global account"), "{refused}");
+    assert!(refused.contains("default account"), "{refused}");
     assert_eq!(w.accounts().registry().global, "personal");
     assert!(w.paths.account_dir("personal").is_dir());
     let info = w.settled_on_slot(&p, "personal").await;
@@ -2769,4 +2807,1004 @@ async fn a_launch_whose_caller_goes_away_still_starts_claude() {
         ]),
         "cat"
     );
+}
+
+/// A harness that keeps projects, each a folder, the account it is pinned
+/// to (`global`: none) and its id, and answers as the real one does: the
+/// deepest folder that holds the one asked for wins. `None`: it says nothing.
+#[derive(Clone, Default)]
+struct Harness {
+    pins: Arc<Mutex<Vec<(PathBuf, String, String)>>>,
+    /// How many questions it leaves unanswered from now on.
+    silent: Arc<Mutex<usize>>,
+    /// The folders asked for.
+    asked: Arc<Mutex<Vec<String>>>,
+    /// Done once, as the next question comes, before it is answered.
+    meanwhile: Arc<Mutex<Option<Meanwhile>>>,
+}
+
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
+impl Harness {
+    fn pin(&self, folder: impl Into<PathBuf>, account: &str, id: &str) {
+        let mut pins = self.pins.lock().unwrap();
+        pins.retain(|(_, _, other)| other != id);
+        pins.push((folder.into(), account.into(), id.into()));
+    }
+
+    fn silence(&self, questions: usize) {
+        *self.silent.lock().unwrap() = questions;
+    }
+
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    fn projects(&self) -> Projects {
+        let harness = self.clone();
+        let waits = [Duration::from_millis(200), Duration::from_millis(500)];
+        Projects::with(Arc::new(move |payload, _| {
+            let folder = payload["folder"].as_str().unwrap().to_string();
+            assert_eq!(payload["harness"], "claude-code");
+            if let Some(meanwhile) = harness.meanwhile.lock().unwrap().take() {
+                meanwhile();
+            }
+            let answer = harness.answer(&folder);
+            harness.asked.lock().unwrap().push(folder);
+            Box::pin(async move {
+                match answer {
+                    Some(answer) => Ok(answer),
+                    None => std::future::pending().await,
+                }
+            })
+        }))
+        .waiting(waits)
+    }
+
+    fn answer(&self, folder: &str) -> Option<serde_json::Value> {
+        let mut silent = self.silent.lock().unwrap();
+        if *silent > 0 {
+            *silent -= 1;
+            return None;
+        }
+        let pins = self.pins.lock().unwrap();
+        let holder = pins
+            .iter()
+            .filter(|(root, _, _)| Path::new(folder).starts_with(root))
+            .max_by_key(|(root, _, _)| root.components().count());
+        Some(match holder {
+            Some((_, account, id)) => serde_json::json!({
+                "account": account,
+                "source": if account == "global" { "default" } else { "project" },
+                "project_id": id,
+            }),
+            None => serde_json::json!({"account": "global", "source": "default"}),
+        })
+    }
+}
+
+/// `name`'s window in `folder`, with nobody's choice of account.
+fn window_in(name: &str, folder: &Path) -> windows::CreateWindowInput {
+    windows::CreateWindowInput {
+        cwd: Some(folder.to_string_lossy().into_owned()),
+        ..window(name, claude("global", false))
+    }
+}
+
+impl World {
+    /// The worker starts again: it knows what tmux and the files hold.
+    fn restart_worker(&mut self) {
+        let accounts = Arc::new(Accounts::new(
+            Some(self.paths.clone()),
+            Box::new(FileStore),
+            false,
+        ));
+        self.ctx = worker(&self.sandbox.dir, &self.sandbox.socket, accounts);
+        self.collector = self.ctx.collector.clone();
+    }
+
+    fn option(&self, pane: &str, name: &str) -> String {
+        self.tmux_out(&["display", "-p", "-t", pane, &format!("#{{{name}}}")])
+    }
+
+    fn windows(&self) -> usize {
+        self.tmux_out(&["list-windows", "-a"]).lines().count()
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        let folder = self.home().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+}
+
+fn pin_of(info: &PaneClaude) -> (Option<&str>, Follow, Option<PinnedBy>, Option<&str>) {
+    (
+        info.account.as_deref(),
+        info.follow,
+        info.pinned_by,
+        info.project_id.as_deref(),
+    )
+}
+
+#[tokio::test]
+async fn a_window_takes_the_account_its_folders_project_pins() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("project");
+    w.with_accounts(&["Client", "Team"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, api) = (w.folder("acme"), w.folder("acme/api"));
+    harness.pin(&acme, "client", "acme");
+    let by_acme = (
+        Some("client"),
+        Follow::Pinned,
+        Some(PinnedBy::Project),
+        Some("acme"),
+    );
+
+    // Nobody chose: the project's account, asked for by the folder's text.
+    let first = windows::create(&w.ctx, window_in("project", &acme))
+        .await
+        .unwrap();
+    assert!(
+        first
+            .runs
+            .as_deref()
+            .unwrap()
+            .contains(&*w.paths.account_dir("client").to_string_lossy()),
+        "{first:?}"
+    );
+    let info = w.claude(&first.pane_id).await;
+    assert_eq!(pin_of(&info), by_acme);
+    assert_eq!(harness.asked(), [acme.to_string_lossy()]);
+    assert_eq!(
+        w.option(&first.pane_id, "@iii_account_from"),
+        "project:acme"
+    );
+    assert_eq!(
+        w.option(&first.pane_id, "@iii_folder"),
+        acme.to_string_lossy()
+    );
+
+    // In two projects' folders: the harness decides, on the folder whole.
+    harness.pin(&api, "team", "acme-api");
+    let nested = windows::create(&w.ctx, window_in("nested", &api))
+        .await
+        .unwrap();
+    assert_eq!(
+        pin_of(&w.claude(&nested.pane_id).await),
+        (
+            Some("team"),
+            Follow::Pinned,
+            Some(PinnedBy::Project),
+            Some("acme-api")
+        )
+    );
+    assert_eq!(harness.asked(), [api.to_string_lossy()]);
+
+    // A session, and a window without a folder: the session's own. A link
+    // to the folder goes as it was given, then by its real path.
+    let link = w.home().join("acme-link");
+    std::os::unix::fs::symlink(&acme, &link).unwrap();
+    let session = sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("linked".into()),
+            cwd: Some(link.to_string_lossy().into_owned()),
+            claude: claude("global", false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let both = [link.to_string_lossy(), acme.to_string_lossy()];
+    assert_eq!(harness.asked(), both);
+    assert_eq!(pin_of(&w.claude(&session.pane_id).await), by_acme);
+    let inside = windows::create(
+        &w.ctx,
+        windows::CreateWindowInput {
+            session: "linked".into(),
+            ..window("inside", claude("global", false))
+        },
+    )
+    .await
+    .unwrap();
+    if w.option(&inside.pane_id, "session_path").is_empty() {
+        // tmux before 3.2 can't tell: the window opens in the home folder.
+        harness.asked();
+    } else {
+        assert_eq!(harness.asked(), both);
+        assert_eq!(
+            w.option(&inside.pane_id, "@iii_folder"),
+            link.to_string_lossy()
+        );
+    }
+
+    // Someone chose: that account, or the global one over the project's.
+    let chosen = windows::create(
+        &w.ctx,
+        windows::CreateWindowInput {
+            claude: claude("team", false),
+            ..window_in("chosen", &acme)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pin_of(&w.claude(&chosen.pane_id).await),
+        (Some("team"), Follow::Pinned, Some(PinnedBy::Window), None)
+    );
+    let over = windows::create(
+        &w.ctx,
+        windows::CreateWindowInput {
+            claude: claude("global", false).map(|launch| ClaudeLaunchInput {
+                over_project: true,
+                ..launch
+            }),
+            ..window_in("over", &acme)
+        },
+    )
+    .await
+    .unwrap();
+    let follows = (Some("default"), Follow::Global, None, None);
+    assert_eq!(pin_of(&w.claude(&over.pane_id).await), follows);
+    assert_eq!(over.runs.as_deref(), Some("claude"));
+    assert!(harness.asked().is_empty(), "nothing to ask");
+
+    // The project pins an account that is gone: the global one.
+    harness.pin(&acme, "removed", "acme");
+    let gone = windows::create(&w.ctx, window_in("gone", &acme))
+        .await
+        .unwrap();
+    assert_eq!(pin_of(&w.claude(&gone.pane_id).await), follows);
+    assert_eq!(w.option(&gone.pane_id, "@iii_account_from"), "");
+
+    // Unpinned, or no longer there at all: the windows open stay where
+    // they are, and new ones follow the global account.
+    harness.pin(&acme, "global", "acme");
+    let unpinned = windows::create(&w.ctx, window_in("unpinned", &acme))
+        .await
+        .unwrap();
+    assert_eq!(pin_of(&w.claude(&unpinned.pane_id).await), follows);
+    w.pending_tick().await;
+    assert_eq!(pin_of(&w.claude(&first.pane_id).await), by_acme);
+    w.ctx.projects = Projects::default();
+    let no_harness = windows::create(&w.ctx, window_in("no-harness", &acme))
+        .await
+        .unwrap();
+    assert_eq!(pin_of(&w.claude(&no_harness.pane_id).await), follows);
+}
+
+#[tokio::test]
+async fn a_harness_that_says_nothing_opens_no_window() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("silent");
+    w.with_accounts(&["Client"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let acme = w.folder("acme");
+    harness.pin(&acme, "client", "acme");
+    let before = w.windows();
+    harness.silence(2);
+    let error = windows::create(&w.ctx, window_in("silent", &acme))
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&error)["code"], "accounts_unavailable");
+    assert_eq!(wire_code(&error)["retry"], true);
+    assert_eq!(harness.asked().len(), 2, "asked once more");
+    harness.silence(2);
+    let error = sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("silent".into()),
+            cwd: Some(acme.to_string_lossy().into_owned()),
+            claude: claude("global", false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(wire_code(&error)["code"], "accounts_unavailable");
+    assert_eq!(w.windows(), before, "nothing left behind");
+
+    // Other failures of the call count the same; one is not enough.
+    w.ctx.projects = Projects::with(Arc::new(|_, _| {
+        Box::pin(async { Err(AskError::Failed("handler error".into())) })
+    }));
+    assert!(
+        windows::create(&w.ctx, window_in("fails", &acme))
+            .await
+            .is_err()
+    );
+    assert_eq!(w.windows(), before);
+    w.ctx.projects = harness.projects();
+    harness.silence(1);
+    let slow = windows::create(&w.ctx, window_in("slow", &acme))
+        .await
+        .unwrap();
+    assert_eq!(
+        w.claude(&slow.pane_id).await.account.as_deref(),
+        Some("client")
+    );
+    // Nothing is asked for what a person chose, or for no Claude Code.
+    harness.asked();
+    harness.silence(usize::MAX);
+    windows::create(&w.ctx, window("chosen", claude("client", false)))
+        .await
+        .unwrap();
+    windows::create(&w.ctx, window("shell", None))
+        .await
+        .unwrap();
+    assert!(harness.asked().is_empty());
+}
+
+#[tokio::test]
+async fn who_pinned_a_window_stays_with_it() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("marks");
+    w.with_accounts(&["Client", "Team"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    // Opened through a link: its project is the one of that path, which no
+    // process there would say (as `/tmp` on macOS).
+    let acme = w.folder("acme");
+    let link = w.home().join("acme-link");
+    std::os::unix::fs::symlink(&acme, &link).unwrap();
+    harness.pin(&link, "client", "linked");
+    let window_id = windows::create(&w.ctx, window_in("kept", &link))
+        .await
+        .unwrap();
+    let pane = window_id.pane_id.clone();
+    let by_link = (
+        Some("client"),
+        Follow::Pinned,
+        Some(PinnedBy::Project),
+        Some("linked"),
+    );
+    assert_eq!(pin_of(&w.claude(&pane).await), by_link);
+
+    // Moved to another session, renamed, and seen by a worker that just
+    // started: the pin is tmux's.
+    sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("other".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    windows::move_window(
+        &w.ctx,
+        windows::MoveWindowInput {
+            session: "base".into(),
+            window: tmux::tmux_cli::WindowArg::Text(window_id.window_id.clone()),
+            target_session: "other".into(),
+            before: None,
+            after: None,
+        },
+    )
+    .await
+    .unwrap();
+    windows::rename(
+        &w.ctx,
+        windows::RenameWindowInput {
+            session: "other".into(),
+            window: tmux::tmux_cli::WindowArg::Text(window_id.window_id.clone()),
+            name: "renamed".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pin_of(&w.claude(&pane).await), by_link);
+    w.restart_worker();
+    w.ctx.projects = harness.projects();
+    assert_eq!(pin_of(&w.claude(&pane).await), by_link);
+
+    // The account becomes the global one and stops being it: the window
+    // restarts where its account is, pinned by the project all along.
+    assert_eq!(w.global("client").await.unwrap().restarted, [&*pane]);
+    assert_eq!(pin_of(&w.settled_on_slot(&pane, "client").await), by_link);
+    assert_eq!(w.global("default").await.unwrap().restarted, [&*pane]);
+    assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_link);
+
+    // Someone moves it: the window's own pin now, whatever the project
+    // says.
+    let moved = pane_account(&w, &pane, "team").await;
+    assert_eq!(moved.account, "team");
+    assert_eq!(moved.pinned_by, Some(PinnedBy::Window));
+    assert_eq!(
+        pin_of(&w.settled_on(&pane, "team").await),
+        (Some("team"), Follow::Pinned, Some(PinnedBy::Window), None)
+    );
+    // Given back to the project.
+    harness.asked();
+    let moved = to_project(&w, &pane).await.unwrap();
+    assert_eq!(moved.account, "client");
+    assert_eq!(moved.pinned_by, Some(PinnedBy::Project));
+    assert_eq!(moved.project_id.as_deref(), Some("linked"));
+    assert_eq!(harness.asked(), [link.to_string_lossy()]);
+    assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_link);
+    // "Follow the default account", as released clients send it: that one,
+    // in a pinned project too, and nothing is asked.
+    let follows = pane_account(&w, &pane, "global").await;
+    assert_eq!(follows.account, "default");
+    assert_eq!((follows.pinned_by, follows.project_id), (None, None));
+    let settled = w.settled_on(&pane, "default").await;
+    assert_eq!(
+        pin_of(&settled),
+        (Some("default"), Follow::Global, None, None)
+    );
+    let pid = w.claude_pid(&pane).await;
+    let over = panes::account(
+        &w.ctx,
+        panes::PaneAccountInput {
+            pane: pane.clone(),
+            account: "global".into(),
+            over_project: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(over.state, panes::PaneAccountState::Following);
+    assert_eq!(over.account, "default");
+    assert!(harness.asked().is_empty());
+    assert_eq!(w.claude_pid(&pane).await, pid, "not restarted");
+    // Without an answer nothing changes.
+    harness.silence(2);
+    let error = to_project(&w, &pane).await.unwrap_err();
+    assert_eq!(wire_code(&error)["code"], "accounts_unavailable");
+    assert_eq!(w.mark(&pane), "global");
+
+    // A Claude Code started by hand has no folder of its own: the one it
+    // runs in.
+    harness.pin(&acme, "client", "acme");
+    let shell = windows::create(
+        &w.ctx,
+        windows::CreateWindowInput {
+            claude: None,
+            ..window_in("shell", &acme)
+        },
+    )
+    .await
+    .unwrap()
+    .pane_id;
+    w.tmux(&["send-keys", "-t", &shell, "-l", "claude"]);
+    w.tmux(&["send-keys", "-t", &shell, "Enter"]);
+    assert_eq!(w.claude(&shell).await.follow, Follow::Global);
+    harness.asked();
+    to_project(&w, &shell).await.unwrap();
+    assert_eq!(harness.asked(), [acme.to_string_lossy()]);
+    assert_eq!(
+        w.settled_on(&shell, "client").await.project_id.as_deref(),
+        Some("acme")
+    );
+
+    // A move that waits for the turn keeps who asked for it.
+    w.set_state(&shell, "working").await;
+    let waits = pane_account(&w, &shell, "team").await;
+    assert_eq!(waits.state, panes::PaneAccountState::AfterTurn);
+    w.set_state(&shell, "idle").await;
+    w.pending_tick().await;
+    assert_eq!(
+        w.settled_on(&shell, "team").await.pinned_by,
+        Some(PinnedBy::Window)
+    );
+}
+
+/// The folder a project pins a window by is the one it runs in now.
+#[tokio::test]
+async fn a_window_started_again_elsewhere_goes_by_that_folder() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("elsewhere");
+    w.with_accounts(&["Client", "Team"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    harness.pin(&web, "team", "web");
+    let pane = windows::create(&w.ctx, window_in("elsewhere", &acme))
+        .await
+        .unwrap()
+        .pane_id;
+    w.claude(&pane).await;
+    harness.asked();
+    let respawn = |cwd: Option<&Path>| {
+        panes::respawn(
+            &w.ctx,
+            panes::RespawnPaneInput {
+                pane: pane.clone(),
+                cwd: cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+                command: None,
+                kill: Some(true),
+            },
+        )
+    };
+    respawn(Some(&web)).await.unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), web.to_string_lossy());
+    // It is where it was until someone asks.
+    w.settled_on(&pane, "client").await;
+    assert!(harness.asked().is_empty());
+    assert_eq!(to_project(&w, &pane).await.unwrap().account, "team");
+    assert_eq!(harness.asked(), [web.to_string_lossy()]);
+    assert_eq!(
+        w.settled_on(&pane, "team").await.project_id.as_deref(),
+        Some("web")
+    );
+    // In the same folder again, it stays; one tmux can't list isn't kept.
+    respawn(None).await.unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), web.to_string_lossy());
+    respawn(Some(&w.folder("a\tb"))).await.unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), "");
+    // A pane that isn't Claude Code's gets no mark.
+    let shell = windows::create(&w.ctx, window("shell", None))
+        .await
+        .unwrap()
+        .pane_id;
+    panes::respawn(
+        &w.ctx,
+        panes::RespawnPaneInput {
+            pane: shell.clone(),
+            cwd: Some(acme.to_string_lossy().into_owned()),
+            command: None,
+            kill: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.option(&shell, "@iii_folder"), "");
+}
+
+/// A pane started again elsewhere while the harness is asked about the
+/// folder it was in: the answer isn't that pane's, and changes nothing.
+#[tokio::test]
+async fn a_pane_moved_while_its_project_is_asked_for_changes_nothing() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("meanwhile");
+    w.with_accounts(&["Client", "Team"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    harness.pin(&web, "team", "web");
+    let pane = windows::create(&w.ctx, window_in("meanwhile", &acme))
+        .await
+        .unwrap()
+        .pane_id;
+    assert_eq!(w.claude(&pane).await.project_id.as_deref(), Some("acme"));
+    // As a respawn into `web` would leave it.
+    let scope = w.ctx.tmux().await.unwrap().pane_scope();
+    let (socket, target) = (w.sandbox.socket.clone(), pane.clone());
+    let elsewhere = web.to_string_lossy().into_owned();
+    *harness.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let set = ["-L", &socket, "set-option", scope, "-t", &target];
+        std::process::Command::new("tmux")
+            .args(set)
+            .args(["@iii_folder", &elsewhere])
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+    }));
+    let error = to_project(&w, &pane).await.unwrap_err();
+    let error: serde_json::Value = serde_json::from_str(&error).unwrap();
+    assert_eq!(error["code"], "folder_changed", "{error}");
+    assert_eq!(error["retry"], true);
+    let kept = w.settled_on(&pane, "client").await;
+    assert_eq!(kept.project_id.as_deref(), Some("acme"));
+    // Asked again, it goes by the folder it is in.
+    assert_eq!(to_project(&w, &pane).await.unwrap().account, "team");
+}
+
+/// tmux before 3.0 keeps a pane's folder per window: another pane there,
+/// started again elsewhere, leaves the Claude Code pane's.
+#[tokio::test]
+async fn a_sibling_started_again_leaves_the_claude_panes_folder() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("sibling");
+    w.with_accounts(&["Client"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    let pane = windows::create(&w.ctx, window_in("sibling", &acme))
+        .await
+        .unwrap()
+        .pane_id;
+    w.claude(&pane).await;
+    let split = std::process::Command::new(w.sandbox.dir.join("tmux"))
+        .args(["-L", &w.sandbox.socket, "split-window", "-d", "-P"])
+        .args(["-F", "#{pane_id}", "-t", &pane])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .output()
+        .unwrap();
+    let sibling = String::from_utf8_lossy(&split.stdout).trim().to_string();
+    assert!(sibling.starts_with('%'), "{split:?}");
+    panes::respawn(
+        &w.ctx,
+        panes::RespawnPaneInput {
+            pane: sibling,
+            cwd: Some(web.to_string_lossy().into_owned()),
+            command: None,
+            kill: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), acme.to_string_lossy());
+}
+
+/// "Move the idle ones" is someone's choice of account: a window its
+/// project pinned is the window's own then. One the project pinned
+/// elsewhere stays, and so does its pin.
+#[tokio::test]
+async fn move_idle_makes_a_projects_pin_the_windows_own() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("idle-pin");
+    w.with_accounts(&["Client", "Team", "Studio"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    harness.pin(&web, "team", "web");
+    let mut opened = Vec::new();
+    for (name, folder) in [("acme", &acme), ("web", &web)] {
+        let created = windows::create(&w.ctx, window_in(name, folder)).await;
+        opened.push(created.unwrap().pane_id);
+        w.claude(opened.last().unwrap()).await;
+    }
+    let moved = account_fns::move_idle(
+        &w.ctx,
+        account_fns::MoveIdleInput {
+            from: "client".into(),
+            to: "studio".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.moved, opened[..1]);
+    assert_eq!(
+        pin_of(&w.settled_on(&opened[0], "studio").await),
+        (Some("studio"), Follow::Pinned, Some(PinnedBy::Window), None)
+    );
+    assert_eq!(
+        pin_of(&w.claude(&opened[1]).await),
+        (
+            Some("team"),
+            Follow::Pinned,
+            Some(PinnedBy::Project),
+            Some("web")
+        )
+    );
+}
+
+/// A create whose answer the worker can't read leaves no pane that waits
+/// for a Claude Code nobody starts.
+#[tokio::test]
+async fn an_answer_that_cant_be_read_leaves_no_window() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("garbled");
+    w.with_accounts(&[], None).await;
+    // tmux that prints a new window's line without its separators.
+    let (program, plain) = (w.sandbox.dir.join("tmux"), w.sandbox.dir.join("tmux-plain"));
+    std::fs::copy(&program, &plain).unwrap();
+    let plain = sh_quote(&plain.to_string_lossy());
+    let garbling = format!(
+        r#"#!/bin/sh
+case "$*" in
+*new-window* | *new-session*) {plain} "$@" | tr '\037' ' ' | sed 's/\\037/ /g' ;;
+*) exec {plain} "$@" ;;
+esac
+"#
+    );
+    std::fs::write(&program, garbling).unwrap();
+    let before = w.windows();
+    let window = windows::create(&w.ctx, window("garbled", claude("global", false)))
+        .await
+        .unwrap_err();
+    let session = sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("garbled".into()),
+            claude: claude("global", false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    for error in [window, session] {
+        assert!(error.contains("unexpected tmux output"), "{error}");
+    }
+    assert_eq!(w.windows(), before);
+}
+
+#[tokio::test]
+async fn a_pinned_window_whose_claude_ended_names_its_account() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("ended");
+    w.with_accounts(&["Client"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let acme = w.folder("acme");
+    harness.pin(&acme, "client", "acme");
+    let pane = windows::create(
+        &w.ctx,
+        windows::CreateWindowInput {
+            remain_on_exit: true,
+            ..window_in("ended", &acme)
+        },
+    )
+    .await
+    .unwrap()
+    .pane_id;
+    let pid = w.claude_pid(&pane).await;
+    // SAFETY: the fake Claude Code this test started.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    let ended = eventually("Claude Code ended", || async {
+        let pane = w.pane(&pane).await?;
+        pane.claude.filter(|claude| claude.session_id.is_none())
+    })
+    .await;
+    assert_eq!(
+        pin_of(&ended),
+        (
+            Some("client"),
+            Follow::Pinned,
+            Some(PinnedBy::Project),
+            Some("acme")
+        )
+    );
+    assert!(!ended.movable);
+}
+
+// ── Codex on its accounts (harness-hub W8) ──
+
+/// A fake `codex` in `bin`: it prints the `CODEX_HOME` it got, then waits.
+fn fake_codex(w: &World) -> PathBuf {
+    let codex = w.sandbox.dir.join("bin/codex");
+    std::fs::write(
+        &codex,
+        "#!/bin/sh\necho \"codex on ${CODEX_HOME-its own folder}\"\nexec sleep 600\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    codex
+}
+
+/// The Codex owner: `studio` in `studio`, `default` the built-in account
+/// and the default; anything else unknown. It notes what it is asked.
+fn codex_owner(
+    studio: &Path,
+    asked: Arc<Mutex<Vec<serde_json::Value>>>,
+) -> tmux::accounts::codex_home::Homes {
+    let studio = studio.to_string_lossy().into_owned();
+    tmux::accounts::codex_home::Homes::with(Arc::new(move |payload, _| {
+        asked.lock().unwrap().push(payload.clone());
+        let answer = match payload["account"].as_str() {
+            Some("studio") => Ok(serde_json::json!({"account": "studio", "builtin": false, "codex_home": studio})),
+            None | Some("default") => Ok(serde_json::json!({"account": "default", "builtin": true})),
+            Some(_) => Err(AskError::Failed(
+                r#"handler error: {"code":"unknown_account","message":"No Codex account is called that."}"#.into(),
+            )),
+        };
+        Box::pin(async move { answer })
+    }))
+}
+
+/// Projects that pin Codex's account in `folder` to `account`, and nothing
+/// of Claude Code's.
+fn codex_projects(folder: &Path, account: &'static str) -> Projects {
+    let folder = folder.to_path_buf();
+    Projects::with(Arc::new(move |payload, _| {
+        let asked = Path::new(payload["folder"].as_str().unwrap()).to_path_buf();
+        let answer = if payload["harness"] == "codex" && asked.starts_with(&folder) {
+            serde_json::json!({"account": account, "source": "project", "project_id": "acme-web"})
+        } else {
+            serde_json::json!({"account": "global", "source": "default"})
+        };
+        Box::pin(async move { Ok(answer) })
+    }))
+}
+
+fn codex_window(name: &str, folder: &Path, account: &str) -> windows::CreateWindowInput {
+    windows::CreateWindowInput {
+        cwd: Some(folder.to_string_lossy().into_owned()),
+        codex: Some(tmux::functions::codex_launch::CodexLaunchInput {
+            account: account.into(),
+            over_project: false,
+        }),
+        ..window(name, None)
+    }
+}
+
+impl World {
+    async fn codex_says(&self, pane: &str) -> String {
+        eventually(&format!("Codex in {pane}"), || async {
+            let screen = self.tmux_out(&["capture-pane", "-p", "-J", "-t", pane]);
+            let line = screen.lines().find(|line| line.starts_with("codex on "))?;
+            Some(line.trim_start_matches("codex on ").to_string())
+        })
+        .await
+    }
+}
+
+// Prevents: a Codex window in a project pinned to an account that runs on
+// `~/.codex` (or on Claude Code's pin), one that keeps no mark of its
+// account, or a chosen account that can't be placed opening a window on
+// another one.
+#[tokio::test]
+async fn codex_starts_in_its_account_s_folder() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("codex");
+    let codex = fake_codex(&w);
+    let studio = w.sandbox.dir.join("codex-accounts/studio");
+    std::fs::create_dir_all(&studio).unwrap();
+    let acme = w.folder("acme-web");
+    let elsewhere = w.folder("notes");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    w.ctx.projects = codex_projects(&acme, "studio");
+    w.ctx.codex_homes = codex_owner(&studio, asked.clone()).running(codex.clone());
+
+    // In the pinned project: Studio's folder.
+    let pinned = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
+        .await
+        .unwrap();
+    // The `codex` found, by its path (CodeRabbit on #2495).
+    let bin = codex.display().to_string();
+    let runs = format!("env CODEX_HOME={} {bin}", studio.display());
+    assert_eq!(pinned.runs.as_deref(), Some(runs.as_str()));
+    assert_eq!(
+        w.codex_says(&pinned.pane_id).await,
+        studio.to_string_lossy()
+    );
+    assert_eq!(w.option(&pinned.pane_id, "@iii_codex_account"), "studio");
+    assert_eq!(
+        w.option(&pinned.pane_id, "@iii_folder"),
+        acme.to_string_lossy()
+    );
+    assert_eq!(w.option(&pinned.pane_id, "@iii_claude_account"), "");
+
+    // Elsewhere: the default account, Codex's own folder, even when tmux's
+    // environment points `CODEX_HOME` elsewhere.
+    w.tmux(&["set-environment", "-g", "CODEX_HOME", "/nowhere/codex"]);
+    let plain = windows::create(&w.ctx, codex_window("plain", &elsewhere, "global"))
+        .await
+        .unwrap();
+    let runs = format!("env -u CODEX_HOME {bin}");
+    assert_eq!(plain.runs.as_deref(), Some(runs.as_str()));
+    assert_eq!(w.codex_says(&plain.pane_id).await, "its own folder");
+    assert_eq!(w.option(&plain.pane_id, "@iii_codex_account"), "default");
+
+    // A window whose PATH doesn't hold the folder `codex` was found in
+    // still runs it.
+    let path = w.tmux_out(&["show-environment", "-g", "PATH"]);
+    w.tmux(&["set-environment", "-g", "PATH", "/usr/bin:/bin"]);
+    let short = windows::create(&w.ctx, codex_window("short", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(w.codex_says(&short.pane_id).await, "its own folder");
+    let _ = match path.trim().strip_prefix("PATH=") {
+        Some(path) => w.tmux(&["set-environment", "-g", "PATH", path]),
+        None => w.tmux(&["set-environment", "-gu", "PATH"]),
+    };
+
+    // Asked for by id, and a session's first window.
+    let chosen = sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("studio".into()),
+            cwd: Some(elsewhere.to_string_lossy().into_owned()),
+            codex: Some(tmux::functions::codex_launch::CodexLaunchInput {
+                account: "studio".into(),
+                over_project: false,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        w.codex_says(&chosen.pane_id).await,
+        studio.to_string_lossy()
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            serde_json::json!({"account": "studio"}),
+            serde_json::json!({}),
+            serde_json::json!({}),
+            serde_json::json!({"account": "studio"}),
+        ]
+    );
+
+    // An account the owner doesn't know, and no owner at all: nothing
+    // opens for a chosen account, the default runs as before.
+    let windows_before = w.windows();
+    let error = windows::create(&w.ctx, codex_window("client", &elsewhere, "client"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Codex can't start on the Codex account client, so nothing was opened. No Codex account is called that."
+    );
+    w.ctx.codex_homes = tmux::accounts::codex_home::Homes::default().running(codex.clone());
+    let error = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("need provider-openai-codex, which isn't on this engine"),
+        "{error}"
+    );
+    // An owner from before the folders: it describes itself, names none.
+    let not_listed: tmux::accounts::project::Ask =
+        Arc::new(|_, _| Box::pin(async { Err(AskError::NotListed) }));
+    let describes: tmux::accounts::project::Ask =
+        Arc::new(|_, _| Box::pin(async { Ok(serde_json::json!({"id": "codex"})) }));
+    w.ctx.codex_homes =
+        tmux::accounts::codex_home::Homes::owned_by(not_listed, describes).running(codex.clone());
+    let error = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("doesn't name the folder of the Codex account studio"),
+        "{error}"
+    );
+    assert_eq!(w.windows(), windows_before, "nothing opened");
+    // The default with an owner that names no folder runs as before, plain
+    // `codex`: on whatever tmux's environment names, so no account is
+    // marked; on Codex's own folder, marked as the built-in account, never
+    // as the default's (D479).
+    let aside = windows::create(&w.ctx, codex_window("aside", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(aside.runs.as_deref(), Some(bin.as_str()));
+    assert_eq!(w.codex_says(&aside.pane_id).await, "/nowhere/codex");
+    assert_eq!(w.option(&aside.pane_id, "@iii_codex_account"), "global");
+    w.tmux(&["set-environment", "-gu", "CODEX_HOME"]);
+    let before = windows::create(&w.ctx, codex_window("before", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(before.runs.as_deref(), Some(bin.as_str()));
+    assert_eq!(w.codex_says(&before.pane_id).await, "its own folder");
+    assert_eq!(w.option(&before.pane_id, "@iii_codex_account"), "default");
+
+    // Not with a command or Claude Code.
+    let both = windows::CreateWindowInput {
+        command: Some("true".into()),
+        ..codex_window("both", &elsewhere, "global")
+    };
+    let error = windows::create(&w.ctx, both).await.unwrap_err();
+    assert_eq!(error, "Give one of command, claude or codex, not two.");
 }

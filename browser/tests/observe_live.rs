@@ -28,6 +28,9 @@ use iii_sdk::{
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
 
+#[path = "support/required.rs"]
+mod required;
+
 /// An engine with only the worker manager, and the worker binary when a test
 /// starts it.
 struct Live {
@@ -60,7 +63,7 @@ impl Drop for Live {
 
 impl Live {
     async fn boot() -> Option<Live> {
-        let iii_bin = which::which("iii").ok()?;
+        let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
         let port = TcpListener::bind("127.0.0.1:0")
             .ok()?
             .local_addr()

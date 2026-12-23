@@ -583,9 +583,12 @@ func call(ctx context.Context, engine caller, id string, payload, out any) error
 // a copy of approval::resolve would let another machine approve this one's agent calls.
 var deniedPrefixes = []string{"engine::", "mesh::", "mesh-node::", "secrets::", "configuration::", "rbac-proxy::", "approval::"}
 
+// It runs a call that the queue worker stored again, with other values.
+var deniedIDs = []string{"queue::replace"}
+
 // Bridgeable says whether id may be published to another project.
 func Bridgeable(id string) bool {
-	if !strings.Contains(id, "::") {
+	if !strings.Contains(id, "::") || slices.Contains(deniedIDs, id) {
 		return false
 	}
 	for _, p := range deniedPrefixes {

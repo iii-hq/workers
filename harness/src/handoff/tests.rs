@@ -42,7 +42,7 @@ fn text(entries: &[LoadedEntry], before: &str, answers: &HashMap<String, String>
 }
 
 // Prevents: the next agent getting thinking, images, progress copies or
-// bookkeeping entries, a wake or a teammate shown as the person, a card
+// bookkeeping entries, a notification or a teammate shown as the person, a card
 // without its answer, or a reordered history.
 #[test]
 fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
@@ -406,9 +406,9 @@ fn long_texts_and_long_results_are_cut_head_and_tail() {
         "{t}"
     );
 
-    let wake = with_origin("e2", &long, json!({"notification": true, "binding": "b1"}));
+    let notice = with_origin("e2", &long, json!({"notification": true, "binding": "b1"}));
     let t = render_entries(
-        &[person("e1", "go"), wake, person("e3", "now")],
+        &[person("e1", "go"), notice, person("e3", "now")],
         "e3",
         &HashMap::new(),
         400,
@@ -571,7 +571,7 @@ fn items_before_the_first_person_message_stay_with_it() {
     let x = "x".repeat(30);
     let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
     let entries = [
-        with_origin("n1", "wake", json!({"notification": true, "binding": "b1"})),
+        with_origin("n1", "ping", json!({"notification": true, "binding": "b1"})),
         with_origin("t1", "hey", json!({"turn_id": "t0"})),
         person("e2", "first"),
         reply("e3"),
@@ -591,7 +591,7 @@ fn items_before_the_first_person_message_stay_with_it() {
     assert_eq!(
         rendered.text,
         format!(
-            "{FRAMING}\n{OPEN_TAG}\n[notification] n1\nwake\n\n[teammate message] t1\nhey\n\n[person] e2\nfirst\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e3 to e4)."
+            "{FRAMING}\n{OPEN_TAG}\n[notification] n1\nping\n\n[teammate message] t1\nhey\n\n[person] e2\nfirst\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e3 to e4)."
         )
     );
 }

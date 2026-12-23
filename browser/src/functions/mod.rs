@@ -26,6 +26,7 @@ pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
+pub mod render_pdf_page;
 pub mod resize;
 pub mod run;
 pub mod screenshot;
@@ -278,6 +279,11 @@ pub const ZOOM_DESC: &str = "Zoom the page in, out, to a level (50-200 %) or bac
 pub const PDF_ID: &str = "browser::pdf";
 pub const PDF_DESC: &str = "Print the page to a PDF (the browser's Print -> Save as PDF). Returns it base64 with a \
      file name from the title.";
+pub const RENDER_PDF_PAGE_ID: &str = "browser::render-pdf-page";
+pub const RENDER_PDF_PAGE_DESC: &str = "Draw one page of a PDF given as base64 bytes and return it as an image, like \
+     browser::screenshot. Uses a separate Chromium context without a session or file URL. \
+     Page numbers start at 1. A page past the end draws the last page again. SDK traces may \
+     include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
@@ -431,6 +437,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<zoom::ZoomInput, zoom::ZoomOutput>(ZOOM_ID, ZOOM_DESC),
         spec::<pdf::PdfInput, pdf::PdfOutput>(PDF_ID, PDF_DESC),
+        spec::<render_pdf_page::RenderPdfPageInput, render_pdf_page::RenderPdfPageOutput>(
+            RENDER_PDF_PAGE_ID,
+            RENDER_PDF_PAGE_DESC,
+        ),
         spec::<history_list::HistoryListInput, history_list::HistoryListOutput>(
             HISTORY_LIST_ID,
             HISTORY_LIST_DESC,
@@ -508,6 +518,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_find_in_page(iii, sessions);
     register_zoom(iii, sessions);
     register_pdf(iii, sessions);
+    register_render_pdf_page(iii, sessions);
     register_history_list(iii, sessions);
     register_clear_data(iii, sessions);
     register_clear_browser_data(iii, sessions);
@@ -1551,8 +1562,6 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
 }
 
 async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
-    // The agent's cursor marks an agent's action; a person's own tap from a
-    // viewer asks for none.
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -2726,6 +2735,69 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(ZOOM_DESC),
+    );
+}
+
+fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        RENDER_PDF_PAGE_ID,
+        RegisterFunction::new_async(move |req: render_pdf_page::RenderPdfPageInput| {
+            let sx = sx.clone();
+            async move {
+                let cfg = sx.config.load_full();
+                let page = render_pdf_page::check_page(req.page).map_err(handler_err)?;
+                let png = matches!(
+                    req.format.as_deref().map(str::trim),
+                    Some("png") | Some("PNG")
+                );
+                let settle = req
+                    .settle_ms
+                    .unwrap_or(render_pdf_page::DEFAULT_SETTLE_MS)
+                    .min(cfg.max_timeout_ms);
+                let (rendered, pdf_bytes) =
+                    crate::pdf_render::render(&sx, cfg.render_pdf_timeout_ms, || {
+                        Ok(crate::pdf_render::Job {
+                            pdf: render_pdf_page::decode_pdf(&req.pdf, cfg.render_pdf_max_bytes)?,
+                            page,
+                            png,
+                            quality: cfg.screenshot_quality,
+                            width: cfg.viewport_width,
+                            height: cfg.viewport_height,
+                            settle: Duration::from_millis(settle),
+                            load_timeout: Duration::from_millis(cfg.clamp_timeout(req.timeout_ms)),
+                        })
+                    })
+                    .await
+                    .map_err(|e| handler_err(format!("rendering page {page} failed: {e}")))?;
+                let size = rendered.image.len();
+                Ok::<_, Error>(render_pdf_page::RenderPdfPageOutput {
+                    content: vec![
+                        screenshot::ContentBlock {
+                            r#type: "image".to_string(),
+                            mime: Some(if png { "image/png" } else { "image/jpeg" }.to_string()),
+                            data: Some(STANDARD.encode(&rendered.image)),
+                            text: None,
+                        },
+                        screenshot::ContentBlock {
+                            r#type: "text".to_string(),
+                            mime: None,
+                            data: None,
+                            text: Some(format!("Page {page} of the PDF ({size} bytes)")),
+                        },
+                    ],
+                    details: render_pdf_page::RenderPdfPageDetails {
+                        page,
+                        pdf_bytes,
+                        width: cfg.viewport_width,
+                        height: cfg.viewport_height,
+                        requests_fulfilled: rendered.fulfilled,
+                        requests_blocked: rendered.blocked,
+                    },
+                })
+            }
+        })
+        .description(RENDER_PDF_PAGE_DESC),
     );
 }
 

@@ -41,7 +41,7 @@ connection named `shop`; use `db: "shop"`.
 
 "Save a query" means a `.sql` file in the connection's queries folder — the
 `folder` from `database::listDatabases` (or the mention's summary). Write the
-file there with the file tools (format it first with `database::formatSql`);
+file there with the file functions (format it first with `database::formatSql`);
 that folder is what the apps list as the connection's queries. A connection
 without a `folder` has nowhere to save one: say so. `database::saveQuery` is
 something else — a console-only snippet list in the `state` worker, not a
@@ -72,7 +72,11 @@ handle database passwords; connections reference them as `secret://NAME`.
   worker wrote, on commit (`capture: statements`, the default) or, on a
   `capture: native` database, any client's committed writes.
 - `database::query` is read-oriented; use `database::execute` for writes.
-  Keep reads on `query`: it runs them read-only, `execute` does not.
+  Keep reads on `query`: it runs them read-only, `execute` does not. `query`
+  takes `SELECT`, `WITH`, `VALUES`, `EXPLAIN` (plus `SHOW`, `TABLE` on
+  Postgres and MySQL, `DESCRIBE` on MySQL, `PRAGMA` on SQLite) and refuses
+  anything else, `CALL`, `SET` and a `PRAGMA` that sets a value included: use
+  `database::execute`.
 - Prepared handles pin a pool connection until TTL expiry — not transactions.
   Batch `database::transaction` / `database::executeBatch` need every
   statement up front; use the interactive surface when code must branch

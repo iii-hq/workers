@@ -376,7 +376,7 @@ describe('followChromiumInstall', () => {
       expect(reads).toHaveLength(1)
     })
 
-    it('never reads again on its own: only a new event re-arms the wait', async () => {
+    it('never reads again on its own: only a new event restarts the wait', async () => {
       const fake = bus()
       const done = followChromiumInstall({
         client: fake as never,

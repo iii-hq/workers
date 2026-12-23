@@ -191,12 +191,12 @@ export function ManualTaskForm({
 
       <Field
         label="Delivery"
-        hint="A conversation wake lets an agent perform the routine. Function calls run mechanically without starting an agent."
+        hint="Notifying a conversation lets an agent perform the routine. Function calls run mechanically without starting an agent."
       >
         <Select
           value={delivery}
           options={[
-            { value: 'notify', label: 'Wake a conversation' },
+            { value: 'notify', label: 'Notify a conversation' },
             { value: 'call', label: 'Call a function' },
           ]}
           onChange={edited(setDelivery)}

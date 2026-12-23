@@ -177,8 +177,8 @@ describe('isProseRow', () => {
 })
 
 describe('rowIndexByEntryId', () => {
-  it('finds a call inside a batch and an absorbed wake notification', () => {
-    const notification = user('wake')
+  it('finds a call inside a batch and an absorbed observer notification', () => {
+    const notification = user('observer-notification')
     const record = {
       id: 'record',
       role: 'system',
@@ -208,7 +208,7 @@ describe('rowIndexByEntryId', () => {
     expect(indexes.get('g')).toBe(1)
     expect(indexes.get('c1')).toBe(1)
     expect(indexes.get('record')).toBe(1)
-    expect(indexes.get('wake')).toBe(1)
+    expect(indexes.get('observer-notification')).toBe(1)
     expect(indexes.get('summary')).toBe(2)
     expect(indexes.get('a')).toBe(3)
     expect(indexes.get('absent')).toBeUndefined()

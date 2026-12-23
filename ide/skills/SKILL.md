@@ -173,7 +173,7 @@ them. An agent observes through `harness::observe`
   `.git` internals are filtered, and delivery is fire-and-forget. Ignored
   paths (git-ignored, or `data/`, `config/`, `.iii/`, `node_modules/`
   outside a repository) are not delivered unless the observer sets
-  `include_ignored: true`: a wake on a project root would otherwise fire on
+  `include_ignored: true`: an observer on a project root would otherwise fire on
   the engine's own data writes. Read content on demand via
   `coder::read-file`; the event carries none.
 - `shell::on-git-changed`, args `{ path }`: one call per ~200 ms batch when

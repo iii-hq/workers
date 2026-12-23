@@ -48,7 +48,7 @@ pub const LOGIN_CANCEL_ID: &str = "provider::openai-codex::login::cancel";
 pub const LOGIN_CANCEL_DESC: &str =
     "Cancel a pending device login. Does not disconnect the current account.";
 pub const AUTH_STATUS_ID: &str = "provider::openai-codex::auth::status";
-pub const AUTH_STATUS_DESC: &str = "Read Codex session status, credential source, account id, and any pending login. Never returns tokens.";
+pub const AUTH_STATUS_DESC: &str = "Read this provider's own Codex sign-in: status, credential source, account id, email, plan, and any pending login. Chats run on the default account, which may be another person's. Never returns tokens.";
 pub const AUTH_LOGOUT_ID: &str = "provider::openai-codex::auth::logout";
 pub const AUTH_LOGOUT_DESC: &str = "Disconnect this provider, cancel pending login, and persistently disable automatic use of legacy credentials. Does not sign out the Codex CLI.";
 pub const AUTH_TOKEN_ID: &str = "provider::openai-codex::auth::token";

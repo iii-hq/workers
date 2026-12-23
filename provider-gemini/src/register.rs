@@ -37,6 +37,7 @@ pub fn declaration() -> ProviderDeclaration {
         // refresh-on-config-change call, which must fire so the slice appears
         // the moment an operator adds a key.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Feeds router::provider::list `default_model`: the router ranks the
         // variants these name (`flash`, then `hydrogen`) and takes the newest
         // slice model of the best one, listed or not.
@@ -48,6 +49,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // No static slice: refresh_models discovers the catalog right after
         // registration (see declare_and_refresh), gated on a configured
         // credential — no key → empty slice, so the picker never shows
@@ -136,7 +138,7 @@ pub(crate) fn http_client() -> reqwest::Client {
     // past its idle guard until the engine kills the call at stream_timeout.
     // Keepalive comments count as reads, so upstream.rs also enforces this
     // budget until generation actually starts.
-    reqwest::Client::builder()
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(upstream_timeout())
         // x-goog-api-key is not stripped on cross-host redirects, so never follow one.

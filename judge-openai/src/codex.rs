@@ -54,6 +54,7 @@ fn describe(error: &Error) -> String {
         Error::Remote { code, .. } => match code.as_str() {
             "function_not_found" => "provider-openai-codex is not running, or older than the version with auth::token; start or upgrade it, or set auth: api_key".into(),
             "provider/auth_expired" => "the Codex session expired; sign in with ChatGPT again".into(),
+            "provider/account_changed" => "the Codex account changed; send the request again".into(),
             "provider/forbidden" => "provider-openai-codex refused judge-openai (different namespace?)".into(),
             code => unreadable(code.strip_prefix("provider/").unwrap_or(code)),
         },
@@ -76,6 +77,9 @@ pub struct CodexSource {
 #[derive(Default)]
 struct Latest {
     token: Option<Arc<str>>,
+    /// The token a renewal put `token` in place of; `None` when a lookup found
+    /// it, which may be another person's.
+    replaces: Option<Arc<str>>,
     /// Bumped by each forced refresh, so a lookup that started earlier cannot
     /// put back the token that refresh replaced.
     renewals: u64,
@@ -99,8 +103,9 @@ impl CodexSource {
         let renewals = self.lock().renewals;
         let token = self.get(None).await?;
         let mut latest = self.lock();
-        if latest.renewals == renewals {
+        if latest.renewals == renewals && latest.token.as_ref() != Some(&token) {
             latest.token = Some(token);
+            latest.replaces = None;
         }
         Ok(())
     }
@@ -115,19 +120,27 @@ impl CodexSource {
 
     /// A token to retry with after OpenAI rejected `rejected`: one a sibling call
     /// already renewed, else a forced refresh at most once per [`FORCE_INTERVAL`].
-    /// `Ok(None)` when there is nothing new to try.
+    /// `Ok(None)` when there is nothing new to try. Never another person's:
+    /// the provider refuses that, so one a lookup found is asked for again.
     pub async fn renew(&self, rejected: &str) -> Result<Option<Arc<str>>, String> {
         let mut forced_at = self.forced_at.lock().await;
-        if let Some(latest) = self.latest().filter(|latest| **latest != *rejected) {
-            return Ok(Some(latest));
-        }
-        if forced_at.is_some_and(|at| at.elapsed() < FORCE_INTERVAL) {
+        let (latest, replaces) = {
+            let latest = self.lock();
+            (latest.token.clone(), latest.replaces.clone())
+        };
+        if latest.as_deref() != Some(rejected) {
+            if replaces.as_deref() == Some(rejected) {
+                return Ok(latest);
+            }
+        } else if forced_at.is_some_and(|at| at.elapsed() < FORCE_INTERVAL) {
             return Ok(None);
+        } else {
+            *forced_at = Some(Instant::now());
         }
-        *forced_at = Some(Instant::now());
         let token = self.get(Some(rejected.to_owned())).await?;
         let mut latest = self.lock();
         latest.token = Some(token.clone());
+        latest.replaces = Some(rejected.into());
         latest.renewals += 1;
         Ok((*token != *rejected).then_some(token))
     }

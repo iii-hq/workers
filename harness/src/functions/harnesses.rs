@@ -47,7 +47,7 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
+     icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
      switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
@@ -61,7 +61,9 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
      card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
      `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32). `mark` names the \
-     provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>.";
+     provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
+     `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
+     \"codex\"), null for none.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -301,6 +303,10 @@ pub struct HarnessEntry {
     /// that carries none for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_svg: Option<String>,
+    /// The account family its turns run on (harness-hub D101): a family id
+    /// of `harness::accounts::list`, `null` for none. Always written.
+    #[serde(default)]
+    pub account_family: Option<String>,
     pub capabilities: HarnessCapabilities,
 }
 
@@ -336,6 +342,9 @@ struct Description {
     mark: Option<Value>,
     #[serde(default)]
     icon_svg: Option<Value>,
+    /// Read as any JSON value too: one that is no family id is dropped.
+    #[serde(default)]
+    account_family: Option<Value>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
 }
@@ -351,6 +360,8 @@ pub fn iii_entry() -> HarnessEntry {
         detail: None,
         mark: None,
         icon_svg: None,
+        // Its `claude-code` turns run on Claude Code's accounts (D139).
+        account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -401,7 +412,7 @@ pub(crate) async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(S
 }
 
 /// Every `<namespace>::harness::describe` the registry knows, sorted.
-fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
+pub(crate) fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
     let mut ids: Vec<String> = snapshot
         .internal_ids
         .iter()
@@ -525,6 +536,11 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         .as_ref()
         .and_then(Value::as_str)
         .and_then(accepted_icon_svg);
+    let account_family = account_family_of(
+        &description.id,
+        description.account_family.as_ref(),
+        &capabilities,
+    );
     Ok(HarnessEntry {
         id: description.id,
         name: clipped(name, MAX_NAME_CHARS),
@@ -537,8 +553,36 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
             .filter(|d| !d.is_empty()),
         mark,
         icon_svg,
+        account_family,
         capabilities,
     })
+}
+
+/// The families several harnesses share besides `claude-code` (harness-hub
+/// contract §1.1).
+const SHARED_FAMILIES: [&str; 2] = [crate::accounts_facade::tmux::CODEX, "antigravity"];
+
+/// The account family harness `id` runs on (harness-hub D101): what its
+/// description names, when that is a shared family or the harness's own id;
+/// else, for one that declares `accounts` (today's meaning: Claude Code's
+/// accounts, P43), `claude-code`; else none. `claude-code` is never taken
+/// from the name alone: only a harness with `accounts` is given one of its
+/// accounts, so the family's `runs` lists no harness that isn't on them.
+fn account_family_of(
+    id: &str,
+    declared: Option<&Value>,
+    capabilities: &HarnessCapabilities,
+) -> Option<String> {
+    let declared = declared.and_then(Value::as_str).map(str::trim);
+    if let Some(family) = declared
+        && (family == id || SHARED_FAMILIES.contains(&family))
+        && family != crate::accounts_facade::tmux::CLAUDE_CODE
+    {
+        return Some(family.to_string());
+    }
+    capabilities
+        .accounts
+        .then(|| crate::accounts_facade::tmux::CLAUDE_CODE.to_string())
 }
 
 /// The `<svg>` document a description gives, trimmed, when it is one and
@@ -1024,6 +1068,10 @@ pub struct ForeignTarget {
     pub worker: String,
     /// The harness declares `accounts`: each turn gets a Claude Code account.
     pub accounts: bool,
+    /// The account family its turns resolve an account in (harness-hub
+    /// W8): `claude-code` with `accounts`, else what it declares
+    /// (`codex`); none: no account.
+    pub account_family: Option<String>,
     /// The harness declares `retry`: `harness::retry` re-runs a failed turn.
     pub retry: bool,
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
@@ -1088,6 +1136,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 name: entry.name,
                 worker: entry.worker,
                 accounts: entry.capabilities.accounts,
+                account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
@@ -1451,6 +1500,66 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["delegation"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["delegation"], true);
         assert!(LIST_DESC.contains("one with `delegation` and"));
+    }
+
+    // Prevents: a client that must guess whose accounts a harness runs on
+    // (harness-hub D101), or a harness lost over a field it got wrong.
+    #[test]
+    fn a_harness_names_the_accounts_its_turns_run_on() {
+        let describe = |id: &str, family: Value, accounts: bool| {
+            json!({ "id": id, "name": id, "state": "ready", "account_family": family,
+                "capabilities": { "accounts": accounts } })
+        };
+        let list = catalogue(vec![
+            ("a::harness::describe", describe("a", json!("a"), false)),
+            // Before the field, `accounts` meant Claude Code's.
+            ("b::harness::describe", describe("b", Value::Null, true)),
+            ("c::harness::describe", describe("c", Value::Null, false)),
+            (
+                "d::harness::describe",
+                describe("d", json!({ "id": "x" }), false),
+            ),
+            ("e::harness::describe", describe("e", json!("codex"), true)),
+            // Not a family it runs on: another harness's, or Claude Code's
+            // with no account of it given to its turns.
+            ("f::harness::describe", describe("f", json!("a"), false)),
+            (
+                "g::harness::describe",
+                describe("g", json!("claude-code"), false),
+            ),
+            (
+                "h::harness::describe",
+                describe("h", json!("claude-code"), true),
+            ),
+        ]);
+        let families: Vec<Option<&str>> = list
+            .harnesses
+            .iter()
+            .map(|harness| harness.account_family.as_deref())
+            .collect();
+        assert_eq!(
+            families,
+            [
+                Some("claude-code"),
+                Some("a"),
+                Some("claude-code"),
+                None,
+                None,
+                Some("codex"),
+                None,
+                None,
+                Some("claude-code"),
+            ]
+        );
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][3]["account_family"], Value::Null);
+        assert!(
+            wire["harnesses"][3]
+                .as_object()
+                .unwrap()
+                .contains_key("account_family")
+        );
+        assert!(LIST_DESC.contains("`account_family` names the accounts"));
     }
 
     #[test]
@@ -1927,6 +2036,7 @@ mod tests {
                 name: "OpenCode".into(),
                 worker: "acp-client".into(),
                 accounts: false,
+                account_family: None,
                 retry: false,
                 compact: false,
                 steer: false,

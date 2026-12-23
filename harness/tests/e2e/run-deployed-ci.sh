@@ -193,7 +193,7 @@ stop_owned_orphans() {
   kill -KILL "${pids[@]}" 2>/dev/null || true
 }
 
-# Worker-level logs are the only view into wake/binding delivery; the engine
+# Worker-level logs are the only view into observer/binding delivery; the engine
 # log alone cannot explain a lost notification. Collected before teardown so
 # failed scenario jobs ship them in the diagnostics artifact.
 collect_worker_logs() {

@@ -86,7 +86,8 @@ async fn a_task_is_sent_to_its_own_harness_and_returns_at_once() {
         [
             json!({"harness": "acp-fake", "session_id": "s1", "message": "List the files",
             "model": "fake-smart", "options": {"metadata": {"fs_scope": {"root": folder}}},
-            "session": {"metadata": {"parent_session_id": "p1", "spawned_by": "agent"}}})
+            "session": {"title": "List the files", "metadata": {"parent_session_id": "p1", "spawned_by": "agent",
+                "subagent_display": {"name": "List the files"}}}})
         ]
     );
     // No turn ran: nothing is written yet.
@@ -107,8 +108,28 @@ async fn a_task_is_sent_to_its_own_harness_and_returns_at_once() {
     assert_ne!(other.as_ref().and_then(Value::as_str), Some(key));
     assert_eq!(
         sent,
-        json!({"harness": "acp-fake", "session_id": id, "message": "x"})
+        json!({"harness": "acp-fake", "session_id": id, "message": "x", "session": {"title": "x"}})
     );
+}
+
+#[tokio::test]
+async fn a_task_carries_the_name_its_caller_gave() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    accepting(&s);
+    let request = json!({"task": "Read every test and say what is missing.", "parent_session_id": "p1",
+        "display": {"name": " Test reviewer ", "icon": "test", "color": "orange"}});
+    task(&s, request).await.unwrap();
+    let blank = json!({"task": "## Read *every* test\n\nThen answer.", "parent_session_id": "p1",
+        "display": {"name": " ", "icon": "book"}});
+    task(&s, blank).await.unwrap();
+    let sent = sends(&s);
+    // An icon or a color nobody draws is left out, not refused.
+    assert_eq!(
+        sent[0]["session"],
+        json!({"title": "Test reviewer", "metadata": {"parent_session_id": "p1", "spawned_by": "agent",
+            "subagent_display": {"name": "Test reviewer", "icon": "test"}}})
+    );
+    assert_eq!(sent[1]["session"]["title"], "Read *every* test");
 }
 
 #[tokio::test]

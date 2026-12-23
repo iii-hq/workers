@@ -24,6 +24,8 @@ import {
   TYPES,
   type TypeSpec,
 } from '../generated/catalog'
+import { EVENT_PROPS } from '../generated/events'
+import * as LIMITS from '../generated/limits'
 import type { NodeRef } from '../types'
 import { dropLastEntry, ids, lastEntry, onFlush, push, schedule } from './wire'
 
@@ -60,6 +62,8 @@ export interface ListData {
   snapshot(): readonly unknown[]
   get(key: unknown): unknown
   detach(node: ElementNode): void
+  /** DataGrid: sends its own rows, in place of the items. */
+  splice?(start: number, deleteCount: number, added: readonly unknown[]): void
 }
 
 export class ElementNode implements NodeRef {
@@ -129,7 +133,7 @@ const WIDGETS_SINCE = 4
 const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
 
 /**
- * Warns once when `name` (a type, `Type.prop` or `Type.onEvent`) is newer
+ * Warns once when `name` (a type, `Type.prop`, `Type.slot` or `Type.onEvent`) is newer
  * than the declared catalogue: an iii app of that older catalogue would
  * still run the bundle, and draw a placeholder or ignore the prop. A node
  * can't tell a widget's view from a page, so in an app with widgets what
@@ -174,7 +178,7 @@ export function slotContainer(node: ElementNode, slot: number): Container {
   return s
 }
 
-function ownerOf(container: Container): ElementNode {
+export function ownerOf(container: Container): ElementNode {
   return container.kind === SLOT ? container.owner : container
 }
 
@@ -286,8 +290,8 @@ function defaultsOf(node: ElementNode): Map<number, unknown> {
   let d = defaultsByType.get(node.typeName)
   if (!d) {
     d = new Map()
-    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3])
-    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3])
+    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3] ?? null)
+    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3] ?? null)
     defaultsByType.set(node.typeName, d)
   }
   return d
@@ -418,8 +422,48 @@ export function isBinding(value: unknown): value is { $item: string } {
   return typeof value === 'object' && value !== null && typeof (value as { $item?: unknown }).$item === 'string'
 }
 
+/** What a template's `row` fields answer true to: data that happens to hold a `$item` key does not. */
+export const ROW_BINDING = Symbol('row binding')
+
+/**
+ * The worker's data as a `value` prop sends it: in a box (so null is data
+ * and an object with a `$item` key is not a binding), copied (a store's
+ * object changed in place is a change), and with what is nested past
+ * `limits.maxValueDepth` as its JSON text.
+ */
+export function boxValue(value: unknown): [unknown] {
+  return [plain(value, 1)]
+}
+
+function plain(value: unknown, level: number): unknown {
+  if (value === null || typeof value !== 'object') return value === undefined ? null : value
+  if (typeof (value as { toJSON?: unknown }).toJSON === 'function')
+    return plain(JSON.parse(JSON.stringify(value)), level)
+  if (level > LIMITS.maxValueDepth) return JSON.stringify(value)
+  if (Array.isArray(value)) return value.map((v) => plain(v, level + 1))
+  const out: Record<string, unknown> = {}
+  for (const [key, v] of Object.entries(value)) {
+    // defineProperty: a key called __proto__ is data like any other.
+    if (v !== undefined) {
+      Object.defineProperty(out, key, {
+        value: plain(v, level + 1),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+  }
+  return out
+}
+
 /** The wire value of a prop (`undefined` = the default), checked against its catalog type. */
 export function encodeProp(spec: PropSpec, value: unknown, label: string): unknown {
+  if (spec[1] === 'value') {
+    if (value === undefined) return undefined
+    const bound =
+      value !== null && typeof value === 'object' && (value as Record<symbol, unknown>)[ROW_BINDING] === true
+    return bound ? { $item: (value as { $item: string }).$item } : boxValue(value)
+  }
   if (value === undefined || value === null) return undefined
   if (isBinding(value)) return { $item: value.$item }
   const [, type, enumName] = spec
@@ -439,7 +483,8 @@ export function encodeProp(spec: PropSpec, value: unknown, label: string): unkno
     case 'icon':
       return String(value)
     case 'strings':
-      return Array.isArray(value) ? value.map(String) : undefined
+      // An entry that is null (`Meter.tones`) is no name; "null" would be a word.
+      return Array.isArray(value) ? value.map((v) => String(v ?? '')) : undefined
     case 'padding':
       if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
       if (Array.isArray(value) && (value.length === 2 || value.length === 4)) return value.map((v) => Number(v) || 0)
@@ -465,8 +510,8 @@ export function setNamedProp(node: ElementNode, name: string, value: unknown): v
     setProp(node, spec[0], encodeProp(spec, value, `${node.typeName}.${name}`))
     return
   }
-  const event = node.spec.events[name]
-  if (event !== undefined) {
+  const event = EVENT_PROPS[name]
+  if (event !== undefined && node.spec.events & (1 << event)) {
     setHandler(node, event, typeof value === 'function' ? (value as (...args: any[]) => void) : undefined)
     return
   }

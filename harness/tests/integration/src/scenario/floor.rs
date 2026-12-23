@@ -19,7 +19,7 @@ pub struct FloorExpectations<'a> {
     /// (non-terminal) completions first, terminal turns after.
     pub turn_statuses: &'a [String],
     /// How many of the TRAILING statuses are terminal turns. A parked
-    /// completion (a turn that ended with an armed wake, or whose finalize
+    /// completion (a turn that ended while its session was observing, or whose finalize
     /// reseeded the session) carries
     /// `terminal: false` in its lifecycle payload, and the floor demands the
     /// flag match the position — a run must not pass with its park missing,
@@ -324,8 +324,8 @@ fn lifecycle_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<
     let turn_count = turns.len() == expected_turns;
     // Each turn's status AND terminal flag must match its position in trace
     // order (summary turn ids are ordered by first span start): the first
-    // `parked()` completions are non-terminal — the session still owned an
-    // armed wake, or the finalize reseeded it — and every turn after them is
+    // `parked()` completions are non-terminal — the session was still
+    // observing, or the finalize reseeded it — and every turn after them is
     // terminal.
     let expected_by_turn: BTreeMap<&str, (&str, bool)> = run
         .traces
@@ -827,9 +827,9 @@ mod tests {
         );
     }
 
-    /// The park-then-wake shape: turn 1 completes with an armed wake
-    /// (`terminal: false`), the woken turn 2 is terminal. Two traces — the
-    /// send and the externally initiated wake.
+    /// The park-then-notify shape: turn 1 completes with an active observer
+    /// (`terminal: false`), turn 2, started by its notification, is terminal.
+    /// Two traces — the send and the externally initiated notification.
     #[test]
     fn a_declared_parked_completion_requires_its_terminal_false_flag() {
         let mut parked_payload = completed_lifecycle("turn-1", 1);

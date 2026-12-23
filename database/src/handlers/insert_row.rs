@@ -495,7 +495,6 @@ pub async fn handle(state: &AppState, req: InsertRowReq) -> Result<InsertRowResp
                             timeout_ms: req.timeout_ms,
                             record_history: false,
                             max_rows: None,
-                            query_only: false,
                         },
                     )
                     .await;

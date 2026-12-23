@@ -92,11 +92,11 @@ never fail an engineer for hitting a moving target. If the criteria were wrong,
 that is a planning change: bring it to the user, edit the description with them,
 then review against the revised contract.
 
-## Keeping the loop armed
+## Keeping the loop open
 
-Arm the review watch on `kanban::on-change` with `harness::observe` when you hand
+Create the review observer on `kanban::on-change` with `harness::observe` when you hand
 work off, and keep a `cron::on-tick` sweep of the `in_review` column as the
-backstop — a wake is delivered at most once, and a dropped or expired one reports
+backstop — a notification is delivered at most once, and a dropped or expired one reports
 nothing at all, so it can never be your only way back. The self-fire guard
 matters: your own move back to `in_progress` fires that observer, so the handler
 re-reads the ticket and no-ops unless the status is `in_review`. Exact args and

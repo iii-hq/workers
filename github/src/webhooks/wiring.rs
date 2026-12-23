@@ -4,6 +4,7 @@ use iii_sdk::{
 };
 
 use super::*;
+use crate::titles;
 
 /// How long a subscriber's target may take to answer one notification.
 const TARGET_TIMEOUT_MS: u64 = 8_000;
@@ -252,6 +253,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             Ok::<_, iii_sdk::Error>(event)
         })
         .description(ON_EVENT_DESCRIPTION)
+        .metadata(titles::metadata(ON_EVENT_FN))
         .args_format::<EventFilter>()
         .private(),
     );
@@ -264,7 +266,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     let result: Result<$resp> = storage_task(async move { service.$method(req $(.$field)?).await }).await;
                     result.map_err(iii_sdk::Error::from)
                 }
-            }).description($desc));
+            }).description($desc).metadata(titles::metadata($id)));
         }};
     }
     let s = service.clone();
@@ -284,7 +286,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status)."),
+        .description("Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status).")
+        .metadata(titles::metadata("github::pr::watch")),
     );
     function!(
         "github::setup::webhooks-status",
@@ -308,9 +311,9 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         enable_webhooks
     );
     let s = service.clone();
-    iii.register_function("github::pr::unwatch", RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<WatchId>| {
-        let s = s.clone(); async move { storage_task(async move { s.unwatch(&req.watch_id).await }).await.map_err(iii_sdk::Error::from) }
-    }).description("Stop a watch and clean up only installation-owned resources; failures remain cleanup_pending."));
+    iii.register_function("github::pr::unwatch", RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<UnwatchRequest>| {
+        let s = s.clone(); async move { storage_task(async move { s.unwatch(req).await }).await.map_err(iii_sdk::Error::from) }
+    }).description("Stop a watch and clean up owned resources. Use confirm_hook_removed only after an admin verifies removal of the blocked repository hook.").metadata(titles::metadata("github::pr::unwatch")));
     let s = service.clone();
     iii.register_function(
         "github::pr::watch-status",
@@ -322,16 +325,17 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Read persisted snapshot and health without secrets or polling GitHub."),
+        .description("Read persisted snapshot and health without secrets or polling GitHub.")
+        .metadata(titles::metadata("github::pr::watch-status")),
     );
     let s = service.clone();
     iii.register_function("github::pr::event-detail", RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<notifications::EventDetailRequest>| {
         let s = s.clone(); async move { storage_task(async move { s.event_detail(req) }).await.map_err(iii_sdk::Error::from) }
-    }).description("Read a retained full webhook event by id without polling GitHub; seven-day bounded retention."));
+    }).description("Read a retained full webhook event by id without polling GitHub; seven-day bounded retention.").metadata(titles::metadata("github::pr::event-detail")));
     let s = service.clone();
     iii.register_function("github::pr::recover", RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<RecoverRequest>| {
         let s = s.clone(); async move { storage_task(async move { s.recover(req.repo.as_deref()).await }).await.map_err(iii_sdk::Error::from) }
-    }).description("Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries."));
+    }).description("Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.").metadata(titles::metadata("github::pr::recover")));
     let s = service.clone();
     iii.register_function("github::webhooks::receive", RegisterFunction::new_async(move |req: ReceiveRequest| {
         let s = s.clone(); async move {
@@ -342,7 +346,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             }
             Ok::<_, iii_sdk::Error>(response)
         }
-    }).description("Internal raw-stream authenticated GitHub webhook ingress; public HTTP route only."));
+    }).description("Internal raw-stream authenticated GitHub webhook ingress; public HTTP route only.").metadata(titles::metadata("github::webhooks::receive")));
     let s = service.clone();
     iii.register_function(
         "github::webhooks::process",
@@ -354,7 +358,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Internal durable job consumer; commit effects before queue ack."),
+        .description("Internal durable job consumer; commit effects before queue ack.")
+        .metadata(json!({ "internal": true })),
     );
     let s = service.clone();
     iii.register_function(
@@ -384,7 +389,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         })
         .description(
             "Internal tunnel change acceptance; queues authoritative lifecycle reconciliation.",
-        ),
+        )
+        .metadata(titles::metadata("github::webhooks::tunnel-changed")),
     );
     let s = service.clone();
     iii.register_function(
@@ -403,7 +409,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Internal bounded cleanup, expiry and outbox recovery; never polls PRs."),
+        .description("Internal bounded cleanup, expiry and outbox recovery; never polls PRs.")
+        .metadata(titles::metadata("github::webhooks::maintain")),
     );
     if service.store.is_some() {
         activate(&service);
@@ -453,7 +460,7 @@ fn activate(s: &Arc<Service>) {
     let service = s.clone();
     tokio::spawn(async move {
         let task_service = service.clone();
-        if let Err(e) = storage_task(async move { task_service.recover(None).await }).await {
+        if let Err(e) = storage_task(async move { task_service.recover_on_startup().await }).await {
             let error = e.to_string();
             if let Err(storage_error) = storage_task(async move {
                 service.store()?.change(|d| {
@@ -723,6 +730,8 @@ mod metadata_tests {
         check::<WatchRequest>(json!({"watch_id":"test", "repo":"owner/repo", "number":1,
             "expires_at":"2030-01-01T00:00:00Z"}));
         check::<WatchId>(json!({"watch_id":"test"}));
+        check::<UnwatchRequest>(json!({"watch_id":"test"}));
+        check::<UnwatchRequest>(json!({"watch_id":"test","confirm_hook_removed":42}));
         check::<RecoverRequest>(json!({}));
     }
 }

@@ -22,7 +22,7 @@ import type { GroupStatus, GroupSummary, StatusResponse } from '../api'
 import { EVENT, PAGE_ID } from '../shared'
 import { GroupDetailView } from './detail'
 import { GroupsListView, ListStatus } from './list'
-import { OPEN_STATES, PAGE_SIZE, bulkOutcome, sinceMs } from './present.js'
+import { OPEN_STATES, PAGE_SIZE, behindNotice, bulkOutcome, sinceMs } from './present.js'
 
 type Props = { host: Host } & PageRenderProps
 
@@ -36,6 +36,9 @@ export interface Filters {
   /** `relevant`, `noise` or `all`. Absent in a pane saved before triage. */
   relevance?: string
 }
+
+/** How often it is asked whether it has caught up. */
+const BEHIND_REFRESH_MS = 5_000
 
 const INITIAL_FILTERS: Filters = {
   statuses: OPEN_STATES as GroupStatus[],
@@ -180,16 +183,22 @@ export function SentinelPage({
 
   const bulk = useBulkActions(api, () => groups.refresh(), notify)
   const [status, setStatus] = useState<StatusResponse | null>(null)
+  const behind = behindNotice(status)
   useEffect(() => {
     let live = true
-    api
-      .status()
-      .then((value) => live && setStatus(value))
-      .catch(() => live && setStatus(null))
+    const read = () =>
+      api
+        .status()
+        .then((value) => live && setStatus(value))
+        .catch(() => live && setStatus(null))
+    void read()
+    // It may catch up without a change to any group: that is asked for.
+    const again = behind ? setInterval(read, BEHIND_REFRESH_MS) : undefined
     return () => {
       live = false
+      clearInterval(again)
     }
-  }, [api, groups.data])
+  }, [api, groups.data, behind !== null])
 
   useEffect(() => {
     if (!commands) return
@@ -272,6 +281,7 @@ export function SentinelPage({
                 detail="Either the configuration switches ingest off, or the worker's store or queue has not answered yet."
               />
             ) : null}
+            {behind ? <StatusPanel variant="info" headline={behind.headline} detail={behind.detail} /> : null}
             {notice ? (
               <StatusPanel
                 variant="info"
@@ -307,6 +317,7 @@ export function SentinelPage({
               repositories={status?.repositories ?? []}
               now={now}
               onBack={() => setSelected(null)}
+              onOpen={setSelected}
               onChanged={() => groups.refresh()}
               onLoaded={setOpened}
             revision={revision}

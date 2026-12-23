@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
@@ -346,6 +347,8 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         fallback: None,
         iii_cli_env: &[],
         protocol: 1,
+        moves_sessions: false,
+        account_family: None,
     }];
     let found = Scripted::new(json!({}));
     let (shell_path, worker, shell_dir) = (
@@ -516,6 +519,80 @@ async fn a_question_opens_a_card_and_the_answer_goes_back() {
     .await;
 }
 
+// Prevents: a typing slip in a number field reaching the agent as a value its
+// field does not take, or ending the agent's question.
+#[tokio::test]
+async fn a_value_the_field_does_not_take_opens_the_card_again() {
+    let form = json!({"mode": "form", "sessionId": "fake-1", "message": "How many replicas?",
+        "requestedSchema": {"type": "object", "required": ["replicas"], "properties": {
+            "replicas": {"type": "integer", "title": "Replicas", "minimum": 1, "maximum": 10}}}});
+    let question = json!({"method": "elicitation/create", "params": form});
+    let script = json!({"prompts": [{"permission": question, "then": "end"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    let typed = |card: &str, text: &str| json!({"question_id": card, "answers": [{"header": "Replicas", "other": text}]});
+    let slip = answer(&s, typed("q_t1_1", "ten")).await;
+    assert_eq!(slip, json!({"delivered": true}));
+    has_entry(&s, "e_t1_q_t1_2").await;
+    let opened = calls_to(&s, OPEN);
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1]["question_id"], "q_t1_2");
+    let questions = json!([{"header": "Replicas",
+        "question": "Replicas (a whole number from 1 to 10)", "options": []}]);
+    assert_eq!(
+        opened[0]["request"],
+        json!({"questions": questions, "about": {"why": "How many replicas?"}})
+    );
+    // The line on what the field takes comes before the form's own.
+    assert_eq!(
+        opened[1]["request"],
+        json!({"questions": questions, "about": {"why":
+            "For “Replicas”, “ten” is not a whole number from 1 to 10. How many replicas?"}})
+    );
+    assert_eq!(row_question_id(&s), "q_t1_2");
+    // The agent still waits for its answer.
+    assert!(s.log().into_iter().all(|f| f["id"] != "perm-1"));
+
+    let three = answer(&s, typed("q_t1_2", "3")).await;
+    assert_eq!(three, json!({"delivered": true}));
+    assert_eq!(
+        answer_to(&s, "perm-1").await,
+        accept(json!({"replicas": 3}))
+    );
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+// Prevents: the person's answers vanishing without a word when the card
+// cannot open again after a typing slip.
+#[tokio::test]
+async fn a_card_that_cannot_open_again_cancels_the_question_with_a_notice() {
+    let form = json!({"mode": "form", "sessionId": "fake-1",
+        "requestedSchema": {"type": "object", "properties": {
+            "replicas": {"type": "integer", "title": "Replicas"}}}});
+    let question = json!({"method": "elicitation/create", "params": form});
+    let script = json!({"prompts": [{"permission": question, "then": "end"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    s.host
+        .answer_with(OPEN, |_| Err("stale_turn: not the running turn".into()));
+    let slip = json!({"answers": [{"header": "Replicas", "other": "ten"}]});
+    assert_eq!(answer(&s, slip).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, cancel());
+    has_entry(&s, "e_t1_unshown_2").await;
+    let notice = entry(&s, "e_t1_unshown_2").unwrap();
+    assert_eq!(
+        notice["custom"]["data"],
+        json!({"reason": "question_not_shown", "tone": "warn", "message": "Fake asked a question that could not be shown as a question card, so the agent was told it went unanswered."})
+    );
+    assert!(row_question_id(&s).is_null());
+}
+
 #[tokio::test]
 async fn the_other_text_goes_to_the_paired_field() {
     let s = boot(asks_db("end"), json!({}), fast_run()).await;
@@ -565,7 +642,7 @@ async fn auto_allow_never_answers_a_question() {
 #[tokio::test]
 async fn a_question_the_card_cannot_show_is_cancelled_with_a_notice() {
     let mut form = db_form();
-    form["requestedSchema"]["properties"]["sure"] = json!({"type": "boolean"});
+    form["requestedSchema"]["properties"]["sure"] = json!({"type": "object"});
     let question = json!({"method": "elicitation/create", "params": form});
     let script = json!({"prompts": [{"permission": question}]});
     let s = boot(script, json!({}), fast_run()).await;
@@ -1025,4 +1102,344 @@ async fn a_request_between_turns_in_a_chat_that_asks_is_cancelled_with_a_notice(
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(entry(&s, "e_t1_after_declined_1").is_none());
+}
+
+/// A request about `kind` at `paths`, with `options`.
+fn change(kind: &str, paths: &[&Path], options: Value) -> Value {
+    let locations: Vec<Value> = paths.iter().map(|p| json!({"path": p})).collect();
+    json!({"toolCall": {"toolCallId": "t1", "title": "Edit a.txt", "kind": kind, "locations": locations}, "options": options})
+}
+
+/// A file in the chat's folder.
+fn inside(s: &Started) -> PathBuf {
+    s.folder.path().join("a.txt")
+}
+
+/// Boots with `auto_allow` set to `level`; the first prompt then asks
+/// `ask(&s)`. The script is written after the boot, since the request names
+/// the chat's folder.
+async fn asks_at(level: Value, ask: impl FnOnce(&Started) -> Value) -> Started {
+    let top = json!({"auto_allow": level});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": ask(&s)}]}));
+    ask_open_echo(&s.host);
+    s
+}
+
+/// The turn's request is answered `option` with no card.
+async fn allowed(s: &Started, option: &str) {
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(permission_answer(s).await, selected(option));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(calls_to(s, OPEN).is_empty());
+    assert!(entry(s, "e_t1_q_t1_1").is_none());
+}
+
+/// The turn's request opens a card.
+async fn gets_the_card(s: &Started) {
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(s).await;
+    assert_eq!(calls_to(s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn at_edits_a_change_in_the_chats_folder_is_allowed_without_a_card() {
+    let s = asks_at(json!("edits"), |s| {
+        change("edit", &[&inside(s)], allow_reject())
+    })
+    .await;
+    allowed(&s, "allow").await;
+}
+
+#[tokio::test]
+async fn at_edits_a_read_is_allowed_without_a_card() {
+    let s = asks_at(json!("edits"), |_| {
+        change("read", &[Path::new("/etc/hosts")], allow_reject())
+    })
+    .await;
+    allowed(&s, "allow").await;
+}
+
+#[tokio::test]
+async fn at_edits_a_command_gets_the_card() {
+    let s = asks_at(json!("edits"), |s| {
+        change("execute", &[&inside(s)], allow_reject())
+    })
+    .await;
+    gets_the_card(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("allow"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn at_edits_a_change_outside_the_chats_folder_gets_the_card() {
+    let s = asks_at(json!("edits"), |s| {
+        let outside = s.uploads.path().join("a.txt");
+        change("edit", &[&inside(s), &outside], allow_reject())
+    })
+    .await;
+    gets_the_card(&s).await;
+}
+
+/// The stored row can name another folder than the one the agent runs in,
+/// after a write that failed: the one it runs in decides.
+#[tokio::test]
+async fn at_edits_the_folder_the_agent_runs_in_decides() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    // The second turn asks for a change in the agent's folder, then for one
+    // in the folder the row is about to name.
+    let elsewhere = s.uploads.path().join("a.txt");
+    let here = change("edit", &[&inside(&s)], allow_reject());
+    let mut there = change("edit", &[&elsewhere], allow_reject());
+    there["toolCall"]["toolCallId"] = json!("t2");
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": []}, {"permission": [here, there]}]}));
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // The end of the turn writes the row once more: after that write.
+    eventually("the turn left the row", || async {
+        s.host.state_value(SESSION_SCOPE, "s1").unwrap()["turn_id"].is_null()
+    })
+    .await;
+    let mut row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    row["cwd"] = json!(s.uploads.path());
+    s.host.set_state_value(SESSION_SCOPE, "s1", row);
+
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t2_q_t2_2").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t2_q_t2_1").is_none());
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    // The same process and session served both turns: nothing set the row's folder again.
+    let opened =
+        |m: &&String| ["session/new", "session/load", "session/resume"].contains(&m.as_str());
+    assert_eq!(
+        s.methods().iter().filter(opened).count(),
+        1,
+        "{:?}",
+        s.methods()
+    );
+}
+
+/// A turn starts the agent again when the chat's folder leads elsewhere than
+/// where its process started, and the level follows it there.
+#[cfg(unix)]
+#[tokio::test]
+async fn at_edits_a_folder_that_leads_elsewhere_starts_the_agent_again() {
+    use std::os::unix::fs::symlink;
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    // The chat is opened under a link to its folder.
+    let (alias, other) = (
+        s.uploads.path().join("chat"),
+        s.uploads.path().join("other"),
+    );
+    symlink(s.folder.path(), &alias).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    s.agent.rewrite(json!({"prompts": [{"updates": []}]}));
+    ask_open_echo(&s.host);
+    let at = json!({"cwd": alias});
+    s.turn("s1", "t1", at.clone()).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    // The process that starts now asks for a change where the link leads by
+    // then, then for one where the agent ran before.
+    let there = change("edit", &[&alias.join("a.txt")], allow_reject());
+    let mut before = change("edit", &[&inside(&s)], allow_reject());
+    before["toolCall"]["toolCallId"] = json!("t2");
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": [there, before]}]}));
+    s.turn("s1", "t2", at).await.unwrap();
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t2_q_t2_2").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t2_q_t2_1").is_none());
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    let opened =
+        |m: &&String| ["session/new", "session/load", "session/resume"].contains(&m.as_str());
+    assert_eq!(
+        s.methods().iter().filter(opened).count(),
+        2,
+        "{:?}",
+        s.methods()
+    );
+}
+
+/// At another level no folder decides anything, so a chat's process stays
+/// up when its folder leads elsewhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn at_another_level_a_folder_that_leads_elsewhere_keeps_the_agent() {
+    use std::os::unix::fs::symlink;
+    let s = boot_with(json!({}), json!({}), json!({}), fast_run(), None).await;
+    let (alias, other) = (
+        s.uploads.path().join("chat"),
+        s.uploads.path().join("other"),
+    );
+    symlink(s.folder.path(), &alias).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": []}, {"updates": []}]}));
+    let at = json!({"cwd": alias});
+    s.turn("s1", "t1", at.clone()).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    s.turn("s1", "t2", at).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    let opened =
+        |m: &&String| ["session/new", "session/load", "session/resume"].contains(&m.as_str());
+    assert_eq!(
+        s.methods().iter().filter(opened).count(),
+        1,
+        "{:?}",
+        s.methods()
+    );
+}
+
+/// An edit tool call named `c1`, with `lists` as its `locations` and `content`.
+fn edit_call(lists: Value) -> Value {
+    let mut call = json!({"toolCallId": "c1", "kind": "edit", "title": "Edit a.txt"});
+    let lists = lists.as_object().unwrap().clone();
+    call.as_object_mut().unwrap().extend(lists);
+    call
+}
+
+fn diff_of(path: &Path) -> Value {
+    json!([{"type": "diff", "path": path, "oldText": "", "newText": "x"}])
+}
+
+/// The way Codex's adapter asks: the diff with the tool call, then a request
+/// with the places alone.
+#[tokio::test]
+async fn at_edits_a_request_with_the_places_of_a_diff_sent_before_is_allowed() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let mut named = edit_call(json!({"content": diff_of(&inside(&s))}));
+    named["sessionUpdate"] = json!("tool_call");
+    named["status"] = json!("in_progress");
+    let places = edit_call(json!({"locations": [{"path": inside(&s)}]}));
+    let asks = json!({"toolCall": places, "options": allow_reject()});
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [named], "permission": asks}]}));
+    ask_open_echo(&s.host);
+    allowed(&s, "allow").await;
+}
+
+/// A path an earlier request named for the same call counts for a later one.
+#[tokio::test]
+async fn at_edits_a_path_an_earlier_request_named_counts() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let outside = s.uploads.path().join("a.txt");
+    // A read passes anywhere, and names the path.
+    let mut first = edit_call(json!({"locations": [{"path": outside}]}));
+    first["kind"] = json!("read");
+    let first = json!({"toolCall": first, "options": allow_reject()});
+    let second = edit_call(json!({"content": diff_of(&inside(&s))}));
+    let second = json!({"toolCall": second, "options": allow_reject()});
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": [first, second]}]}));
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t1_q_t1_2").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t1_q_t1_1").is_none());
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+/// A request is an update of its tool call: a path the call named before,
+/// in a list the request leaves out, counts too.
+#[tokio::test]
+async fn at_edits_a_path_the_tool_call_named_before_counts() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let outside = s.uploads.path().join("a.txt");
+    let named = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "edit",
+        "title": "Edit two files", "status": "pending",
+        "locations": [{"path": inside(&s)}, {"path": outside}]});
+    let asks = json!({
+        "toolCall": {"toolCallId": "c1", "kind": "edit", "title": "Edit two files",
+            "content": [{"type": "diff", "path": inside(&s), "oldText": "", "newText": "x"}]},
+        "options": allow_reject(),
+    });
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [named], "permission": asks}]}));
+    ask_open_echo(&s.host);
+    gets_the_card(&s).await;
+}
+
+#[tokio::test]
+async fn only_true_answers_with_allow_always() {
+    let always = || {
+        json!([
+            {"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ])
+    };
+    let s = asks_at(json!("edits"), |s| change("edit", &[&inside(s)], always())).await;
+    gets_the_card(&s).await;
+
+    let s = asks_at(json!(true), |s| change("edit", &[&inside(s)], always())).await;
+    allowed(&s, "always").await;
+}
+
+#[tokio::test]
+async fn at_edits_a_picked_mode_shows_the_card() {
+    let s = asks_at(json!("edits"), |s| {
+        change("edit", &[&inside(s)], allow_reject())
+    })
+    .await;
+    pick_mode(&s, "s1").await;
+    gets_the_card(&s).await;
+}
+
+#[tokio::test]
+async fn at_edits_a_failed_reload_asks_for_everything() {
+    let s = asks_at(json!("edits"), |s| {
+        change("edit", &[&inside(s)], allow_reject())
+    })
+    .await;
+    reload(&s.manager, Err("timeout".into())).await;
+    gets_the_card(&s).await;
+}
+
+#[tokio::test]
+async fn at_edits_a_request_between_turns_follows_the_level() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let file = inside(&s);
+    let later = |n: u32, kind: &str| {
+        let mut params = change(kind, &[&file], allow_reject());
+        params["sessionId"] = json!("fake-1");
+        json!({"jsonrpc": "2.0", "id": format!("bg-{n}"), "method": "session/request_permission", "params": params})
+    };
+    let later = json!([later(1, "edit"), later(2, "execute")]);
+    s.agent
+        .rewrite(json!({"prompts": [{"later_delay_ms": 50, "later": later}]}));
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    assert_eq!(answer_to(&s, "bg-1").await, selected("allow"));
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(answer_to(&s, "bg-2").await, cancelled);
+    eventually("the notice of the cancelled request is written", || async {
+        entry(&s, "e_t1_after_declined_1").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t1_after_declined_2").is_none());
+    assert!(calls_to(&s, OPEN).is_empty());
 }

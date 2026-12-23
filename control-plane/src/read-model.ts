@@ -23,6 +23,8 @@ import {
   type ControlPlaneRelease,
   type ControlPlaneRun,
   type ControlPlaneTicket,
+  activeObservers,
+  isObserving,
 } from './model.js'
 interface BoardSnapshot {
   projects: ControlPlaneProject[]
@@ -426,7 +428,7 @@ export async function fetchControlPlaneRuns(
         session_id: session.session_id,
         status: session.status,
         children: [],
-        expects_wake: false,
+        observing: false,
         open_asks: 0,
       }
       const descendants: HarnessStatus[] = []
@@ -612,6 +614,7 @@ export function projectSnapshot(
     if (!isInScope(scope, card?.project_id)) return []
     const lastProgress = newestProgress(row.session, card, row.subtasks ?? [])
     const openQuestions = (row.status.open_asks ?? 0) + row.childOpenAsks
+    const observing = isObserving(row.status)
     const stalled =
       row.subtasks !== null &&
       isStalled(
@@ -619,8 +622,8 @@ export function projectSnapshot(
           status: row.session.status,
           runningChildren: row.runningChildren,
           openQuestions,
-          expectsWake: row.status.expects_wake,
-          armedWakes: row.status.armed_wakes,
+          observing,
+          observers: activeObservers(row.status),
           lastProgress,
         },
         now,
@@ -631,7 +634,7 @@ export function projectSnapshot(
       ['running', 'awaiting_functions'].includes(row.status.status) ||
       row.runningChildren > 0
     const linkedRecently = Boolean(card) && now - row.session.updated_at < 24 * 60 * 60_000
-    if (!active && !openQuestions && !row.status.expects_wake && !linkedRecently) return []
+    if (!active && !openQuestions && !observing && !linkedRecently) return []
     const profile = row.session.metadata?.agent_profile
     return [
       {
@@ -646,9 +649,9 @@ export function projectSnapshot(
           turn_id: row.status.turn_id,
           status: row.status.status,
           children: row.status.children.map(({ session_id }) => ({ session_id })),
-          expects_wake: row.status.expects_wake,
+          observing,
           open_asks: row.status.open_asks,
-          armed_wakes: row.status.armed_wakes?.map(({ created_at, expires_at }) => ({
+          observers: activeObservers(row.status)?.map(({ created_at, expires_at }) => ({
             created_at,
             expires_at,
           })),
@@ -671,7 +674,7 @@ export function projectSnapshot(
             ? ('failed' as const)
             : active
               ? ('working' as const)
-              : openQuestions || row.status.expects_wake
+              : openQuestions || observing
                 ? ('waiting' as const)
                 : ('done' as const),
         profile:
@@ -762,7 +765,7 @@ export function projectSnapshot(
         blockedCards: run.card ? 1 : 0,
         createdAt: run.lastProgress,
         lastProgress: run.lastProgress,
-        armedWakes: run.status.armed_wakes,
+        observers: activeObservers(run.status),
         card: run.card,
         urgency: 'now' as const,
       })),
@@ -1115,8 +1118,8 @@ export class ControlPlaneReadModel {
           run.lastProgress + this.config().stall_after_min * 60000,
           run.session.updated_at + 86400000,
         )
-        for (const wake of run.status.armed_wakes ?? [])
-          if (wake.expires_at) boundaries.push(wake.expires_at)
+        for (const observer of activeObservers(run.status) ?? [])
+          if (observer.expires_at) boundaries.push(observer.expires_at)
       }
     const next = Math.min(...boundaries.filter((at) => at > now))
     this.deadline = setTimeout(() => {

@@ -7,7 +7,7 @@ hidden: true
 
 This file is data for the workflow kit, not an agent: the Workflow agent reads it before it writes the request of a review run or a judge panel, and before it reads that run's result. A session started on this profile only answers that `workflow-patterns` is not an agent.
 
-Both are lean runs, with no ticket and no board. `workflow-authoring` gives all that is not said here (the request rules, the models, the token ceiling, the deadline timer, a refused start), and `workflow-wake` reads the run: the rules here stand in place of its **Then**. End the waiting line with `, read by workflow-patterns`: when this text is no longer in view on that run's wake, load it again before you read the result.
+Both are lean runs, with no ticket and no board. `workflow-authoring` gives all that is not said here (the request rules, the models, the token ceiling, the deadline timer, a refused start), and `workflow-result` reads the run: the rules here stand in place of its **Then**. End the waiting line with `, read by workflow-patterns`: when this text is no longer in view on that run's notification, load it again before you read the result.
 
 **When.** Only as Review's last line says, and only when Runs lets a run start: the person's own words ask for an audit, a thorough pass or a second opinion (a review run), or the goal is a costly choice between designs (a judge panel). Never under `runs=off`, and never because the work looks risky: that is Review's one independent check. With `approve=on`, `critic=on`, `votes=`, `judges=on` or `design=on` in the args, the program runs these, not this file. One such run per delivery: what it leaves undecided is reported, never run again.
 
@@ -21,7 +21,7 @@ A task is its template with the slots filled and nothing added: `Goal:` is the p
 ## Review run: votes, lenses, a completeness critic
 
 The findings have one of two sources:
-- **A completeness critic**, for work this session delivered (a change, an answer), after your own check: a `critic` node lists what the goal still needs, at most 5 findings. `"input"` is your claim, and the run also holds the `check` node of a check of your own work (`workflow-authoring`), in `output`, read by `workflow-wake`'s **Then**: it is Review's one independent check.
+- **A completeness critic**, for work this session delivered (a change, an answer), after your own check: a `critic` node lists what the goal still needs, at most 5 findings. `"input"` is your claim, and the run also holds the `check` node of a check of your own work (`workflow-authoring`), in `output`, read by `workflow-result`'s **Then**: it is Review's one independent check.
 - **Your own**, for an audit you did alone: `"input"` is your findings, `[{"title":"<≤80 chars, no two alike>","card":"<what is wrong, at which <file>:<line>, and the input or call that shows it>"}]`, at most 10: with more, the 10 a wrong one would cost most, and the rest are reported as `not voted`. With none, no run. A fix you then make gets its check from Review, as any change does.
 
 `<Lenses>`, one voter each: for findings about code, `"correctness","security","reproduction"`; otherwise, or when the person names a number of votes (2 to 5), `"any"` once per vote, 3 by default.
@@ -43,7 +43,7 @@ With your own findings: no `critic` node; `findings` has no `reads`, so it takes
 
 At most 7 sessions: the check, the critic and 5 voters. Longest chain, in minutes: (⌈2 ÷ K⌉ + ⌈voters ÷ K⌉) × (verify_deadline_min + 2), without the ⌈2 ÷ K⌉ when the findings are your own.
 
-**Reading it.** In `status.result`, `tally.value` is the count, never your own reading of `refute`: its keys are `<n>:<verdict>`, n a finding's place in `findings.value` from 1 (`{"1:pass":2,"1:fail":1,"2:fail":3}`), and a voter's `pass` means the finding held. With no `result`, read `tally`, `findings` and each voter `refute#<i>` as `workflow-wake` says. Of the voters you started:
+**Reading it.** In `status.result`, `tally.value` is the count, never your own reading of `refute`: its keys are `<n>:<verdict>`, n a finding's place in `findings.value` from 1 (`{"1:pass":2,"1:fail":1,"2:fail":3}`), and a voter's `pass` means the finding held. With no `result`, read `tally`, `findings` and each voter `refute#<i>` as `workflow-result` says. Of the voters you started:
 - more than half vote `<n>:pass`: finding n is **kept**;
 - more than half vote `<n>:fail`: it is **refuted**, its reason the first reason in `refute` that opens `<n>: `;
 - any other count: **undecided**. A voter that was lost casts no vote, never a `pass`; with a null `tally`, every finding is undecided, for the node error.

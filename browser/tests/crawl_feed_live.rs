@@ -29,6 +29,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/required.rs"]
+mod required;
 
 struct Live {
     iii: Child,
@@ -117,7 +119,7 @@ async fn boot() -> Option<Live> {
 
 /// An engine on `port` and the worker binary connected to it.
 async fn boot_on(port: u16) -> Option<Live> {
-    let iii_bin = which::which("iii").ok()?;
+    let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     if !private_home::in_child() {
         return None;
     }

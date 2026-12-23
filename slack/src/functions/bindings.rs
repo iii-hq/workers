@@ -97,7 +97,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             if let Err(e) = stream::finalize(&d, &evt.session_id).await {
                 tracing::warn!(error = %e, "finalize stream failed");
             }
-            // Non-terminal completion (armed wake): the run continues in a
+            // Non-terminal completion (the session is observing): the run continues in a
             // later turn — flush the stream above but hold outcome reporting
             // for the terminal turn.
             if evt.terminal
@@ -125,7 +125,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         iii,
         deps,
         ON_PENDING_CREATED_ID,
-        "Post an inline Block Kit approval when a tool call is held.",
+        "Post an inline Block Kit approval when a function call is held.",
         |d, rec: PendingApprovalRecord| async move {
             if bridge_off(&d, ON_PENDING_CREATED_ID, &rec.session_id).await {
                 return Ok(BindingAck { ok: true });
@@ -185,7 +185,7 @@ async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), E
     let token = &rec.function_call_id;
     let blocks = json!([
         { "type": "section", "text": { "type": "mrkdwn",
-            "text": format!("*Approve tool call* {}?", approval_label(rec)) } },
+            "text": format!("*Approve function call* {}?", approval_label(rec)) } },
         { "type": "actions", "elements": [
             { "type": "button", "text": { "type": "plain_text", "text": "Approve" },
               "style": "primary", "action_id": "slack_approve", "value": token },
@@ -199,7 +199,7 @@ async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), E
         deps,
         "chat.postMessage",
         json!({ "channel": target.channel, "thread_ts": target.thread_ts,
-            "text": format!("Approve tool call {}?", approval_label(rec)), "blocks": blocks }),
+            "text": format!("Approve function call {}?", approval_label(rec)), "blocks": blocks }),
     )
     .await?;
     let message_ts = resp

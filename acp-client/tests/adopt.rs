@@ -376,14 +376,21 @@ async fn the_first_turn_resumes_the_adopted_session() {
 
 #[tokio::test]
 async fn the_resume_runs_in_the_chats_folder() {
-    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let s = boot(says("ok"), json!({}), idle(300)).await;
     let folder = folder(&s);
     let sub = format!("{folder}/sub");
     std::fs::create_dir(&sub).unwrap();
     assert_eq!(adopt(&s, "s1", "fake-7", &sub).await, ADOPTED);
     run_turn(&s, "t1", json!({})).await;
-    // The row's folder is a record; a turn runs where the chat is.
+    // The person asked for this session: its turn runs where the chat is.
     assert_eq!(logged(&s, "session/resume")[0]["cwd"], folder);
+    assert_eq!(row(&s)["cwd"], folder);
+
+    // The chat did not move since, so the next start resumes it again.
+    idle_stopped(&s).await;
+    run_turn(&s, "t2", json!({})).await;
+    assert_eq!(logged(&s, "session/resume").len(), 2);
+    assert!(logged(&s, "session/new").is_empty());
 }
 
 #[tokio::test]

@@ -147,7 +147,7 @@ async fn execute_playground(
     };
 
     let outcome = async {
-        runner.arm_booted(&mut booted).await?;
+        runner.observe_booted(&mut booted).await?;
         run_playground_phases(runner, &mut booted, console_bin, ready_file).await
     }
     .await;
@@ -196,15 +196,15 @@ async fn run_playground_phases(
         .await
         .map_err(|error| {
             RunError::setup(
-                RunPhase::Arm,
+                RunPhase::Observe,
                 "ensure playground session",
                 anyhow::anyhow!(error),
             )
         })?;
 
-    let console_url = stack
-        .spawn_console(console_bin)
-        .map_err(|error| RunError::setup(RunPhase::Arm, "spawn production ADE worker", error))?;
+    let console_url = stack.spawn_console(console_bin).map_err(|error| {
+        RunError::setup(RunPhase::Observe, "spawn production ADE worker", error)
+    })?;
     wait_for_console(stack, &console_url, prepared.setup_deadline).await?;
 
     // Capture the trace baseline before publishing readiness: once the ready
@@ -296,7 +296,7 @@ async fn wait_for_console(
         .and_then(|value| value.parse::<u16>().ok())
         .ok_or_else(|| {
             RunError::new(
-                RunPhase::Arm,
+                RunPhase::Observe,
                 RunErrorKind::Runner,
                 format!("invalid Console URL {console_url:?}"),
             )
@@ -316,7 +316,7 @@ async fn wait_for_console(
         }
         if deadline.is_expired() {
             return Err(RunError::new(
-                RunPhase::Arm,
+                RunPhase::Observe,
                 RunErrorKind::Setup,
                 "ADE HTTP port did not become ready",
             ));

@@ -19,6 +19,8 @@ use serde_json::Value;
 pub struct Config {
     /// Persistent PR webhook monitoring. Disabled by default; activation requires restart.
     pub webhooks: crate::webhooks::WebhookConfig,
+    /// Where the pictures and videos of pull requests are kept once read.
+    pub media: MediaConfig,
     /// Path to the `gh` binary. Empty = resolve `gh` on PATH.
     pub gh_executable: String,
     /// GitHub token set as GH_TOKEN on every child gh process: a
@@ -27,6 +29,12 @@ pub struct Config {
     /// the token itself. Empty = the child inherits the worker's environment
     /// (ambient `gh auth login` state or an already-exported GH_TOKEN).
     pub token: String,
+    /// Other hosts that a call may name, as in `ghe.example.com/owner/name`:
+    /// each as gh takes it, with its port when it has one. Empty = a call
+    /// names `owner/name` only, on the host gh itself uses (github.com, or
+    /// `GH_HOST` of the worker's environment). gh sends its enterprise token
+    /// (`GH_ENTERPRISE_TOKEN`) to every host listed here.
+    pub allowed_hosts: Vec<String>,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,
     /// Upper clamp for any per-call `timeout_ms`, in ms.
@@ -36,12 +44,35 @@ pub struct Config {
     pub max_output_bytes: usize,
 }
 
+/// The disk cache of `github::pr::artifact-media`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct MediaConfig {
+    /// A folder of its own: the worker keeps it readable by its user alone and
+    /// deletes files in it.
+    pub path: String,
+    /// The most it holds, in MB (200 at most). The files read longest ago
+    /// leave first.
+    pub max_mb: u64,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            path: "./data/github-media".into(),
+            max_mb: crate::reads::media::KEPT_MB,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             webhooks: Default::default(),
+            media: Default::default(),
             gh_executable: String::new(),
             token: String::new(),
+            allowed_hosts: Vec::new(),
             default_timeout_ms: 30_000,
             max_timeout_ms: 120_000,
             max_output_bytes: 1_048_576,

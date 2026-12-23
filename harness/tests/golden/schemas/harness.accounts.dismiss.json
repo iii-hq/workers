@@ -1,0 +1,26 @@
+{
+  "function_id": "harness::accounts::dismiss",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "type": "string"
+      },
+      "suggestion": {
+        "description": "The suggestion's `id`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "suggestion"
+    ],
+    "title": "DismissRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Empty",
+    "type": "object"
+  }
+}

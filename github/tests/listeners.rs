@@ -74,7 +74,7 @@ fn stopped_or_never_listened_watches_are_not_selected() {
     let mut data = data();
     data.watches.get_mut("chat-a").unwrap().status = WatchState::Stopped;
     assert!(orphaned(&data, &[by_watch("chat-a")]).is_empty());
-    // Removing a binding for chat-a never touches chat-b, which nobody armed.
+    // Removing a binding for chat-a never touches chat-b, which nobody observed.
     assert!(!orphaned(&data, &[by_watch("chat-a")]).contains(&"chat-b".to_string()));
 }
 

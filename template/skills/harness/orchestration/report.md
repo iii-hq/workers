@@ -3,8 +3,8 @@ name: report
 type: how-to
 description: >-
   Deliver the result of a task you were spawned for: write one document to
-  the state key your brief named, then stop. No parent to find, no wake to
-  arm, no chat to summarise in.
+  the state key your brief named, then stop. No parent to find, nothing to
+  observe, no chat to summarise in.
 ---
 
 # Reporting a result upstream
@@ -14,7 +14,7 @@ your outcome is read. Nothing you say in chat reaches anyone; a summary
 there is a result nobody receives.
 
 You do not need to know who is waiting, or whether anyone is. Do not look
-for a parent, do not arm a wake for a reply, do not poll. Do the work,
+for a parent, do not observe for a reply, do not poll. Do the work,
 verify it the way your profile requires, write the key, stop. If more is
 wanted from you, a new task arrives in this same session with the answer,
 the rejection or the next step, and your transcript is kept.
@@ -63,7 +63,7 @@ change it.
 
 ## After the write
 
-Stop. Do not wait, do not poll the key, do not register a wake for a reply.
+Stop. Do not wait, do not poll the key, do not observe for a reply.
 When a new task lands in this session, read it as the answer to your last
 result: fix what it names, verify again, write the same key again.
 

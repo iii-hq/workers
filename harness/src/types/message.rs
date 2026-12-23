@@ -183,7 +183,7 @@ impl AgentMessage {
         }
     }
 
-    fn content_mut(&mut self) -> &mut Vec<ContentBlock> {
+    pub(crate) fn content_mut(&mut self) -> &mut Vec<ContentBlock> {
         match self {
             AgentMessage::User(m) => &mut m.content,
             AgentMessage::Assistant(m) => &mut m.content,
@@ -198,9 +198,15 @@ impl AgentMessage {
     /// blocks lose their `attachment_id` link (see
     /// [`ContentBlock::strip_files`]). Call it on the MODEL-BOUND copy only —
     /// the persisted transcript keeps its references. A no-op (no allocation)
-    /// when the message carries no reference.
+    /// when the message carries no reference. What a person sent also loses
+    /// its blank text ([`ContentBlock::drop_blank_text`]): a session whose
+    /// transcript already holds such a block goes on working.
     pub fn strip_file_blocks(&mut self, session_id: Option<&str>) {
+        let sent = matches!(self, AgentMessage::User(_) | AgentMessage::Custom(_));
         let content = self.content_mut();
+        if sent {
+            ContentBlock::drop_blank_text(content);
+        }
         if ContentBlock::contains_attachment_refs(content) {
             *content = ContentBlock::strip_files(content, session_id);
         }

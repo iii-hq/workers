@@ -658,7 +658,7 @@ describe('when the check cannot finish', () => {
     expect(text()).toContain('The local run starts a database and your workers in containers.')
     expect(text()).toContain('How to install Docker')
     await click(btn('Run again'))
-    // The person asked for it here: the worker may wake a waiting agent for it.
+    // The person asked for it here: the worker may notify a waiting agent for it.
     expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::check', payload: { from_page: true } })
   })
 
@@ -2087,15 +2087,15 @@ describe('small things the review found', () => {
   })
 })
 
-describe('an agent that ended its turn waiting on a wake', () => {
-  const WAKE = 'test environment values/deploy'
+describe('an agent that ended its turn observing', () => {
+  const AWAITED = 'test environment values/deploy'
   // A failed run is itself one more thing for the agent: these tests want nothing open for it.
   const passedRun = (st: Status) => ({
     ...st,
     check: { ...st.check!, run: { ...st.check!.run!, status: 'passed' as const, error: null } },
   })
   const waiting = (none = false) => {
-    const w = { ...rcFixing, agent: { ...rcFixing.agent!, state: 'waiting' as const, waiting_for: WAKE } }
+    const w = { ...rcFixing, agent: { ...rcFixing.agent!, state: 'waiting' as const, waiting_for: AWAITED } }
     return none ? { ...w, check: { ...w.check!, problems: [] } } : w
   }
 
@@ -2103,7 +2103,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     await stage(waiting())
     expect(title()).not.toMatch(/is fixing|checking its fix/)
     const note = region('Your agent')?.textContent ?? ''
-    expect(note).toContain(`Your agent waits: "${WAKE}"`)
+    expect(note).toContain(`Your agent waits: "${AWAITED}"`)
     expect(note).toMatch(/waiting \d+ min/)
     expect(note).not.toMatch(/working \d+ min/)
     expect(note).not.toContain('is fixing')
@@ -2111,7 +2111,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
 
   it('with nothing for it to fix: "Your agent waits for …"', async () => {
     await stage(passedRun(waiting(true)))
-    expect(region('Your agent')?.textContent).toContain(`Your agent waits: "${WAKE}"`)
+    expect(region('Your agent')?.textContent).toContain(`Your agent waits: "${AWAITED}"`)
     expect(region('Your agent')?.textContent).toMatch(/waiting \d+ min/)
   })
 
@@ -2173,7 +2173,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
   it("the line follows what the agent waits for: a running check goes on by itself, a missing value is the values card's, no chat means check again", async () => {
     const openScreen = vi.fn()
     const w = waiting()
-    // a. a check is running: the wake fires by itself
+    // a. a check is running: the observer fires by itself
     await stage(
       { ...w, check: { ...w.check!, run: { ...w.check!.run!, status: 'running' as const } } },
       {},
@@ -2206,7 +2206,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     expect(region('Your agent')?.textContent).not.toMatch(/waiting \d+ min/)
   })
 
-  it('the worker\'s own wake texts read "waits for …", a long label is cut at 80 characters', async () => {
+  it('the worker\'s own observer texts read "waits for …", a long label is cut at 80 characters', async () => {
     const w = passedRun(waiting(true))
     const barTitle = () => region('Your agent')?.querySelector('.iii-cloud-mini-note > span')?.textContent
     await stage({ ...w, agent: { ...w.agent!, waiting_for: 'the check to end' } })
@@ -2248,7 +2248,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
   it('a stalled agent is not told it goes on by itself, says no minutes it cannot know, and names the chat only when one opens', async () => {
     const openScreen = vi.fn()
     const st = { ...rcFixing, agent: { ...rcFixing.agent!, state: 'stalled' as const, question: null } }
-    // a check running: a stalled agent has no wake, so no "goes on"
+    // a check running: a stalled agent has no observer, so no "goes on"
     await stage(
       { ...st, check: { ...st.check!, run: { ...st.check!.run!, status: 'running' as const } } },
       {},

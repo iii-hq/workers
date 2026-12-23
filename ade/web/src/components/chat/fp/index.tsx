@@ -12,7 +12,7 @@ import {
 import { UtilView } from './UtilView'
 
 /**
- * fp tool family — the standalone fp worker: `fp::pipe` (the
+ * fp function family — the standalone fp worker: `fp::pipe` (the
  * worker-side pipeline) and the ten pure `fp::*` transforms
  * (get/pick/omit/take/drop/map/filter/split/join/uniq).
  */
@@ -87,7 +87,7 @@ function tryRenderPreview(
   return <PipeView input={message.input} />
 }
 
-export const FpToolView = {
+export const FpFunctionView = {
   isFpFunction,
   tryRender,
   /** Running state is handled inside the views. */

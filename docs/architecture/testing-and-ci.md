@@ -22,6 +22,15 @@ Outputs:
 | `source_changed` | Workers with non-metadata file changes |
 | `rust` / `node` / `python` | Language buckets from `.deploy/workers.yaml` artifact kinds |
 
+**What already passed is not repeated.** On a pull request, `discover` leaves
+out of `rust` every worker whose content passed its lint, tests and boot smoke
+on a pull request in the last seven days, and the run's summary links the run
+where each one passed. The content is everything those checks read: the worker
+with its tests, its path dependencies, the files they name elsewhere, and the
+CI itself (`ci.yml`, `.github/actions`, `.github/scripts`). The push to `main`
+runs every changed worker, whatever passed before. To repeat a worker anyway,
+rerun its job in the run the summary links: `discover` would skip it again.
+
 **Harness fan-out:** when `harness/` changes, in-repo deps listed in
 `harness/worker-compose.yaml` `dependencies` join the rust matrix (version-bump
 gates still apply only to workers the PR author edited).
@@ -30,7 +39,7 @@ gates still apply only to workers the PR author edited).
 `.deploy/workers.yaml`, `iii.worker.yaml`, `README.md`, `Cargo.toml`, `Cargo.lock`, `AGENTS*.md`,
 `screenshots/**`, version/tests/README gates downgrade to GitHub notices.
 
-## pr-checks (per changed worker)
+## pr-checks (one job for every changed worker)
 
 [`validate_worker.py`](../../.github/scripts/validate_worker.py):
 
@@ -54,8 +63,10 @@ Skill documentation is optional and is not part of this validation gate.
 | Node | `biome ci` | `npm test` (if `tests/` exists) |
 | Python | `ruff check`, `ruff format --check` | `pytest` (if `tests/` exists) |
 
-Workers with `web/package.json` (e.g. `ade`) pre-build the SPA before cargo
-in both `rust` and `interface-smoke` jobs.
+Workers with a frontend (`web/`, `ui/` or `native-ui/`) pre-build it before
+cargo. On a pull request the `rust` job ends with the interface boot smoke
+below, on the binary its tests already compiled; the `interface-smoke` job
+covers Go workers and Voice, which boots its release archive.
 
 ### Rust reproducibility and caches
 
@@ -65,35 +76,87 @@ in both `rust` and `interface-smoke` jobs.
 - CI compilation and tests use committed lockfiles via `--locked`.
 - Pull requests restore Rust caches but do not save branch-scoped copies. The
   trusted push after merge advances caches for changed Rust workspaces.
-- The `rust` job also wraps rustc in [sccache](https://github.com/mozilla/sccache)
-  on the GitHub Actions cache backend (`SCCACHE_GHA_VERSION` namespace
-  `ci-rust-v1`). One compile cache serves every worker, so a dependency that
-  resolves to the same crate, features and flags compiles once for all of
-  them. Pull requests run it `READ_ONLY`; only the push after merge writes.
-  GitHub scopes cache entries by ref, and release builds use their own S3
-  cache (`_deploy-build.yml`), so pull request code can never place entries a
-  release build reads. `rust-cache` still restores each worker's `target/`;
+- The `rust` and `interface-smoke` jobs and the harness stack also wrap rustc
+  in [sccache](https://github.com/mozilla/sccache) on the CI bucket (see "The
+  CI cache on Cloudflare R2" below). One compile cache serves every worker, so
+  a dependency that resolves to the same crate, features and flags compiles
+  once for all of them. `rust-cache` still restores each worker's `target/`;
   sccache covers the jobs where that restore misses. When sccache cannot
-  start (for example an unavailable cache service) the job compiles without
-  it, and a lookup the cache service rate-limits (HTTP 429) compiles as a
-  miss. Each job prints `sccache --show-stats` at the end.
+  start, the job compiles without it. Each job prints `sccache --show-stats`
+  at the end.
 - `rust-version` is a package-level MSRV promise, not an alias for the CI
   toolchain. Add or change it only when that package is actually tested on the
   claimed minimum compiler; the repository does not infer an MSRV from the
   pinned CI version.
 
-## Interface registration checks and release capture (Rust)
+### The CI cache on Cloudflare R2
+
+The harness stack ([`_harness-integration.yml`](../../.github/workflows/_harness-integration.yml))
+builds through a bucket shared by the organization's repositories; each one
+keeps its entries under its own name (`workers/v1/...`). Two granular layers,
+so a changed line costs what depends on it and nothing else:
+
+| Layer | One entry per | Key |
+|---|---|---|
+| Prebuilt binaries ([`ci_cache.py`](../../.github/scripts/ci_cache.py)) | worker and build profile | The git content the worker is built from: its folder without its tests, its Cargo path dependencies, the files its sources name elsewhere, its UI's workspace packages and only the part of `pnpm-lock.yaml` they install, plus the toolchain, recipe and runner image |
+| Compiled crates ([`.github/actions/sccache`](../../.github/actions/sccache/action.yml)) | rustc invocation | sccache's own: the crate's sources, dependencies, features and flags |
+
+A worker whose content did not change is downloaded; a changed one recompiles
+its own crates and takes every other crate from sccache. `python3
+.github/scripts/ci_cache.py key --profile ci <worker>` prints a key and the
+inputs behind it: compare two commits to see why a worker was rebuilt.
+
+- **Trust.** The push to `main` reads and writes the `main` entries only. A
+  pull request reads them, and writes its binaries under `pr` and its compiled
+  crates to its own GitHub Actions cache. A fork's pull request has no
+  credentials: it compiles everything and stores nothing. Release builds never
+  read this bucket. The split is a convention of the scripts, not of the key:
+  R2 limits a key to a bucket, not to a prefix, so a branch pushed to this
+  repository could write to `main` on purpose. Enforcing it takes a second
+  bucket whose write key only a GitHub environment limited to `main` holds.
+- **Profiles.** Pull requests build the stack in the `ci` profile: the release
+  profile without LTO and with sixteen codegen units, at the same optimization
+  level. The push to `main` tests the `release` profile, the one that ships,
+  and the `harness-stack-cache` job publishes the `ci` binaries the next pull
+  requests start from.
+- **Credentials.** Secrets `CI_CACHE_ENDPOINT`, `CI_CACHE_ACCESS_KEY_ID` and
+  `CI_CACHE_SECRET_ACCESS_KEY`, and the variable `CI_CACHE_BUCKET`. To rotate
+  the key, replace the two key secrets. The cache is an accelerator: with a
+  missing, expired or unreachable one, jobs compile and stay green.
+- **Expiry.** An entry is never updated, only replaced by another key. Keep a
+  lifecycle rule on the bucket that deletes objects after 30 days.
+
+## Fixed ports
+
+The engine's port, 49134, and the other fixed ports CI listens on (49200 for
+rbac-proxy, 49234, 49271 and 49771 in the suites) are inside the range Linux
+takes the port of an outgoing connection from (32768-60999). A download or a
+test client may get the engine's, and holds it for another minute after it
+closes (`TIME-WAIT`): the engine then logs `address 0.0.0.0:49134 is already in
+use` and keeps running without it.
+
+So the first step of every job that starts an engine on one of them is
+"Reserve the fixed ports" (`net.ipv4.ip_local_reserved_ports`). It has to be the
+first: a reservation keeps a port from new connections and doesn't free one
+that is taken, so the step also prints who has the engine's port (`ss -tanp`;
+nothing, as a rule). In a job container it is an option of the container
+(`--sysctl`). Suites that pick a free port need none.
+
+## Interface registration checks and release capture
 
 **Why it exists:** Registry discovery is generated from the functions a worker
 registers: their request and response schemas, and for its event sources the
 `args_format` observers pass and the `private` flag. A successful build cannot
 prove that this metadata is present or typed.
 
-**Flow:**
+**Flow** ([`.github/actions/interface-smoke`](../../.github/actions/interface-smoke/action.yml)):
 
 1. `cargo build --locked` (default features — same as release binary)
-2. Install `iii` CLI + start engine
-3. Start worker from `./target/debug/<bin>` (with `--config config.collect.yaml` when shipped)
+2. Install `iii` CLI + start engine; when its port is taken, the step fails at
+   once and names who holds it
+3. Start the worker's binary from a clean copy of its folder, so nothing its
+   tests left behind hides a crash (with `--config config.collect.yaml` when
+   shipped)
 4. `collect_worker_interface.py` — 120 s wait; reads the worker's functions
    (`engine::functions::list|info`) and the observers it created
    (`engine::observers::list`); asserts a non-empty, typed interface and no
@@ -122,6 +185,7 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
+| `mesh-e2e.yml` | `mesh`, with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 
 Add a dedicated workflow when integration with the full harness stack is
 release-blocking and too slow for the per-PR matrix.
@@ -134,7 +198,7 @@ cost, isolation and performance measurements.
 
 | Label | Infrastructure | Capacity | Current use |
 |---|---|---:|---|
-| `ubuntu-latest` | Standard GitHub-hosted Linux | GitHub-managed | PR checks, normal E2E, Harness validation/execution shards and PR stack builds |
+| `ubuntu-latest` | Standard GitHub-hosted Linux | GitHub-managed | PR checks, normal E2E, Harness stack builds, validation and execution shards |
 | `workers-ci-linux-8core` | Larger GitHub-hosted Linux | 2 concurrent | Manual Harness benchmark only |
 | `workers-release-linux-8core` | Larger GitHub-hosted Linux | 8 concurrent | Linux release builds and, until migrated, release control jobs |
 | `windows-latest` | Standard GitHub-hosted Windows | GitHub-managed | Windows release builds |
@@ -156,24 +220,26 @@ self-hosted label is not part of the Workers routing contract.
 ### Harness integration recovery and benchmark
 
 [`_harness-integration.yml`](../../.github/workflows/_harness-integration.yml)
-builds the complete stack once. Pull requests and the trusted `main` push build
-the stack on `ubuntu-latest` (see "Back to the standard runner" below). The
-build produces a checksummed bundle tied to the
-checked-out commit and containing the freshly downloaded latest `iii @rc` plus
-every compiled stack binary. Independent Integration and Playwright jobs verify
-that bundle and run in parallel on `ubuntu-latest`; scenario validation also
-runs there while the stack builds. Callers can override `runner` for the build
-or `execution-runner` for the other jobs without changing this dependency
-graph.
+builds the complete stack once, on `ubuntu-latest` unless the repository
+variable `CI_LINUX_RUNNER` names another label. The build takes unchanged
+workers from the CI cache, compiles the others side by side, and produces a
+checksummed bundle tied to the checked-out commit and containing the freshly
+downloaded latest `iii @rc` plus every stack binary. Independent
+Integration and Playwright jobs verify
+that bundle and run in parallel; scenario validation and the Workers settings
+suite need no bundle and start with the build.
 
-The stack build keys its `rust-cache` entry on every installed toolchain, and
-the larger-runner image ships a different preinstalled stable than
-`ubuntu-latest`. The build therefore uninstalls every toolchain except the
-pinned one before restoring the cache, so the entry the trusted `main` push
-publishes from `ubuntu-latest` is the one PR builds restore, and a benchmark
-build on `workers-ci-linux-8core` restores it too. A build that logs
-`No cache found.` on a PR while `main` is publishing means the keys have
-drifted again.
+`CI_LINUX_RUNNER` moves the build and every execution job of this workflow to
+a larger machine without a code change, and deleting it moves them back.
+Parallelism follows the machine: the build uses every core, Integration runs
+one scenario per core, the Workers settings suite one test per core, and the
+Console suite one test per four cores (each boots a whole stack and a
+browser). A pull request from a fork always runs on `ubuntu-latest`. Add the
+label to `.github/actionlint.yaml` only when a workflow names it literally.
+
+The Playwright suites are also split across machines (`--shard`): three parts
+for the Console and two for the Workers settings. To change the number, edit
+the job's `matrix.shard` and the total in its name and in its `--shard`.
 
 Use
 [`harness-integration-benchmark.yml`](../../.github/workflows/harness-integration-benchmark.yml)
@@ -183,8 +249,9 @@ job while keeping execution on the standard runner:
 1. Select one immutable `source-ref` SHA for the entire cohort.
 2. Run ten candidate executions: seven `warm` and three `cold`. Run matched
    standard-runner baselines with both cache states on the same source SHA.
-3. `warm` uses the production cache keys. Each `cold` run gets a unique key
-   and cannot save it, so it neither restores nor pollutes the warm cache.
+3. `warm` uses the production cache. A `cold` run reaches no bucket, so it
+   compiles everything and publishes nothing; the source SHA must contain
+   `.github/actions/harness-stack`.
 4. Record queue time and execution time from the job API, cache hits from the
    job summary, and billed minutes for the larger runner.
 5. Keep the 8-core pool only when build p95 is below 10 minutes and the

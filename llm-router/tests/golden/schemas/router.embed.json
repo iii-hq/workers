@@ -11,6 +11,11 @@
         },
         "type": "array"
       },
+      "local_only": {
+        "default": false,
+        "description": "Only call a provider whose locality is `local`. A named provider that is not is refused, an automatic pick skips it. A router without `router::embed::providers` ignores this field.",
+        "type": "boolean"
+      },
       "model": {
         "default": null,
         "description": "Embedding model id; the provider's default when omitted.",

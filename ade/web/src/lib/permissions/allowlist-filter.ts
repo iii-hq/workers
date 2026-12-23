@@ -1,7 +1,7 @@
 /**
  * Visibility filter for the auto-mode allowlist tree. The functions
  * catalog includes the entire iii bus, including orchestration plumbing
- * (state::*, turn::*, approval::*, …) and runtime services
+ * (state::*, turn::*, approval::*, …) and runtime workers
  * (models-catalog::*, provider-*::*, …) the agent never calls via
  * `agent_call`. Showing them in the allowlist is noise and
  * actively misleading — checking `state::set` does nothing useful since
@@ -25,13 +25,13 @@ const HIDDEN_PREFIXES: ReadonlyArray<string> = [
   'approval::',
   'iii::durable::',
   'ui::',
-  // Tier 2 — runtime services / introspection.
+  // Tier 2 — runtime workers / introspection.
   'engine::',
   'functions::',
   'directory::',
   'auth::',
   // Provider workers — any registered ids under a provider-* worker
-  // are wiring (config, status, capability probes), not agent tools.
+  // are wiring (config, status, capability probes), not functions an agent calls.
   'provider-',
 ]
 
@@ -42,6 +42,9 @@ const HIDDEN_PREFIXES: ReadonlyArray<string> = [
  * lifecycle events under `agent::` do not).
  */
 const HIDDEN_EXACT: ReadonlySet<string> = new Set([
+  // The queue worker's own name for `iii::durable::publish`, hidden by prefix
+  // above.
+  'queue::publish',
   'agent::before_function_call',
   'agent::after_function_call',
   'agent::turn_end',

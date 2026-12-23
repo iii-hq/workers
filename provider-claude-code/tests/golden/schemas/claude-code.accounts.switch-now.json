@@ -1,0 +1,106 @@
+{
+  "description": "Internal: \"Switch now\" for one claude-code conversation (harness-hub D393), which the harness calls: moves its Claude Code to the chosen account at once instead of with the next message that finds it idle. The target account (account, as a turn names it; default: the last turn's) is checked first: tmux lists it (unknown_target), signed in (not_signed_in), with no switch of the global account or sign-in of it under way (busy). Only then does it stop the answer under way (ended as the person's Stop ends it), its sub-agents (Claude Code's own stop of background agents) and the background commands and monitors that end with Claude Code, and starts Claude Code on that account, idle: the conversation goes on with the person's next message, and its metadata.account_in_use says the account. Answers { state: moved | unchanged, account (an account id, or global for the default account's place), stopped: { answer, sub_agents, commands } }; unchanged when it already runs there. Errors are one JSON object { code, message, retry? }: those above, and failed (nothing moved; or Claude Code stopped and did not start on the account: the message says so, and the person's next message starts it there). Two at once make one move; the second gets the first's answer.",
+  "function_id": "claude-code::accounts::switch-now",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SessAccount": {
+        "description": "The account a conversation runs on: the one the harness named for its last turn.",
+        "properties": {
+          "id": {
+            "description": "The tmux account id.",
+            "type": "string"
+          },
+          "source": {
+            "description": "`session`, `project` or `global`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`claude-code::accounts::switch-now`'s request.",
+    "properties": {
+      "account": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SessAccount"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The account it is to run on, as a turn names it (`{ id, source }`); default: the one its last turn named."
+      },
+      "session_id": {
+        "description": "The conversation's iii session.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "SwitchNowRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Stopped": {
+        "description": "What \"Switch now\" stopped (D393).",
+        "properties": {
+          "answer": {
+            "description": "The answer under way was stopped.",
+            "type": "boolean"
+          },
+          "commands": {
+            "description": "Background commands and monitors that ended with Claude Code.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sub_agents": {
+            "description": "Sub-agents stopped.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer",
+          "commands",
+          "sub_agents"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`claude-code::accounts::switch-now`'s answer.",
+    "properties": {
+      "account": {
+        "description": "The account in use now: an account id, or `global`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "state": {
+        "description": "moved | unchanged",
+        "type": "string"
+      },
+      "stopped": {
+        "$ref": "#/definitions/Stopped"
+      }
+    },
+    "required": [
+      "state",
+      "stopped"
+    ],
+    "title": "SwitchNowAnswer",
+    "type": "object"
+  }
+}

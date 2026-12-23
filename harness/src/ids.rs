@@ -87,7 +87,7 @@ pub fn function_result_entry_id(turn_id: &str, function_call_id: &str) -> String
     format!("e_{turn_id}_{}", sanitize(function_call_id))
 }
 
-/// The report wake an in-turn spawn arms for its parent. The turn id makes it
+/// The report observer an in-turn spawn adds for its parent. The turn id makes it
 /// unique per spawn, because call ids are unique only per turn.
 pub fn child_report_binding_id(turn_id: &str, function_call_id: &str) -> String {
     format!("cr_{turn_id}_{}", sanitize(function_call_id))

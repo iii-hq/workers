@@ -712,6 +712,15 @@ impl NeedsYou {
         self.index().revision
     }
 
+    /// Whether something waits for the person in the tree of `root`.
+    pub(crate) fn waits(&self, root: &str) -> bool {
+        let index = self.index();
+        index
+            .items
+            .values()
+            .any(|item| item.root_session_id == root)
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Item> {
         self.index().items.get(id).cloned()
     }
@@ -924,7 +933,12 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     if events.is_empty() {
         return;
     }
+    let mut looked = std::collections::BTreeSet::new();
     for event in &events {
+        // Before anybody can answer it, and once for the whole conversation.
+        if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
+            crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
+        }
         deps.events.emit_needs_you(event).await;
     }
     persist_revision(deps).await;
@@ -1082,10 +1096,10 @@ fn note_retry_id(session_id: &str, question_id: &str) -> String {
     format!("needs-you-note:{}", ask_item_id(session_id, question_id))
 }
 
-/// Note the entry again after `wait`, unless a retry is already armed.
+/// Note the entry again after `wait`, unless a retry is already scheduled.
 /// Each try reads the entry as it is then, so a card settled meanwhile
-/// clears and never comes back; one that still cannot finish arms the
-/// next, its wait twice the last. Called under the item's note lock.
+/// clears and never comes back; one that still cannot finish schedules
+/// the next, its wait twice the last. Called under the item's note lock.
 // ponytail: in-process like the ask timers; a restart rebuilds every item.
 fn retry_note(deps: &Deps, session_id: &str, question_id: &str, wait: std::time::Duration) {
     let key = note_retry_id(session_id, question_id);
@@ -1117,10 +1131,10 @@ enum Unread {
     Fail,
 }
 
-/// One note ([`note_ask`]): read the entry, set its item, and arm or
+/// One note ([`note_ask`]): read the entry, set its item, and schedule or
 /// cancel its retry ([`retry_note`], `wait` away), all under the item's
 /// note lock, so the retry follows the read it is about: an older note
-/// can neither cancel the retry a newer one armed nor arm one after a
+/// can neither cancel the retry a newer one scheduled nor schedule one after a
 /// newer note finished. An error only for an entry it cannot read with
 /// [`Unread::Fail`].
 async fn note_ask_now(

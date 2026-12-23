@@ -141,7 +141,7 @@ pub async fn status(deps: &Deps, req: StatusRequest) -> Result<Option<Snapshot>,
 }
 
 /// The deletion owner tombstoning `session_id` or one of its durable
-/// ancestors, for regular session work (steps, dispatch, send, spawn, wake).
+/// ancestors, for regular session work (steps, dispatch, send, spawn, notification).
 /// A "live" answer is memoized per session until this process writes or
 /// releases any tombstone (see [`crate::liveness`]); an owner is always read
 /// from state.
@@ -486,7 +486,7 @@ pub async fn run(deps: &Deps, req: StatusRequest) -> Result<Option<Snapshot>, Ha
 
 async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    // Only creation/append admission holds topology, never a running tool or
+    // Only creation/append admission holds topology, never a running function call or
     // a wait on the session lock. Existing spawns finish their metadata write
     // before this enumeration; subsequent spawns see the ancestor guard.
     let topology = deps.topology.lock().await;
@@ -585,7 +585,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         return Err(failure(cancellation_errors.join("; ")));
     }
     loop {
-        // Arm before reading terminal state: covers completion racing the read.
+        // Register the waiter before reading terminal state: covers completion racing the read.
         let notified = deps.deletion_changed.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -603,7 +603,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
                     .any(|c| c.state == CallState::Dispatched)
                 {
                     return Err(failure(format!(
-                        "{id} has a tool with unknown completion; data retained"
+                        "{id} has a function call with unknown completion; data retained"
                     )));
                 }
             }
@@ -917,7 +917,9 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         message: AgentMessage::user_text(notification(op)),
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
+        written_at: None,
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -925,7 +927,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
     let latest = state::get_turn(&deps.iii, parent, cfg.session_timeout_ms).await?;
     if latest.as_ref().is_some_and(|r| !r.status.is_terminal()) {
         // The active parent keeps its execution and consumes the durable queue.
-        // Do not wait behind its in-flight tools merely to park a notification.
+        // Do not wait behind its in-flight function calls merely to park a notification.
         if let Some(latest) =
             latest.filter(|r| r.status != crate::types::turn::TurnStatus::AwaitingFunctions)
         {
@@ -965,7 +967,10 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                 parent,
                 prior.options.clone(),
                 Some(prior),
-                Some("User cancelled a child subtree".into()),
+                super::send::Opening {
+                    preview: Some("User cancelled a child subtree".into()),
+                    ..Default::default()
+                },
                 &super::send::TurnLineage::continuing(prior),
             )
             .await?;

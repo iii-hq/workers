@@ -45,6 +45,7 @@ use crate::events::{
 };
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
+use crate::pdf_render::{RenderGuard, RenderSlots};
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -813,6 +814,7 @@ impl Tab {
 /// lazily by the first tab that needs a page and closed again when the last
 /// live tab sleeps, which also flushes the profile to disk.
 pub struct SharedBrowser {
+    renders: Mutex<RenderActivity>,
     browser: tokio::sync::Mutex<Browser>,
     pub engine: BrowserEngine,
     pub headless: bool,
@@ -841,11 +843,102 @@ pub struct SharedBrowser {
 }
 
 impl SharedBrowser {
+    fn new(
+        browser: Browser,
+        engine: BrowserEngine,
+        headless: bool,
+        frame_density: f64,
+        child: Option<tokio::process::Child>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            renders: Mutex::new(RenderActivity::default()),
+            browser: tokio::sync::Mutex::new(browser),
+            engine,
+            headless,
+            frame_density,
+            user_agent: Mutex::new(String::new()),
+            handler: Mutex::new(None),
+            child: tokio::sync::Mutex::new(child),
+            live_loaded: AtomicBool::new(false),
+            live_host: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    async fn kill_after_loss(&self) {
+        let mut browser = self.browser.lock().await;
+        if let Some(Err(error)) = browser.kill().await {
+            tracing::warn!(%error, "browser kill failed after connection loss");
+        }
+        self.wait_for_exit(&mut browser).await;
+    }
+
+    async fn wait_for_exit(&self, browser: &mut Browser) {
+        match browser.wait().await {
+            Ok(Some(_)) => self
+                .renders
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .exited(),
+            Ok(None) => {} // Connected to an external engine.
+            Err(error) => tracing::warn!(%error, "waiting for browser exit failed"),
+        }
+    }
+
     fn user_agent(&self) -> String {
         self.user_agent
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    pub(crate) async fn websocket_address(&self) -> String {
+        self.browser.lock().await.websocket_address().clone()
+    }
+
+    /// A new browser context, for a page that must share nothing with the
+    /// tabs: no profile, no cookies, no cache.
+    pub(crate) async fn create_context(
+        &self,
+        params: cdp_target::CreateBrowserContextParams,
+        guard: RenderGuard,
+    ) -> Result<(cdp_browser::BrowserContextId, RenderGuard), String> {
+        let result = self
+            .browser
+            .lock()
+            .await
+            .create_browser_context(params)
+            .await;
+        self.renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .created(guard, result)
+    }
+
+    /// Dispose a context from [`Self::create_context`], closing its pages.
+    pub(crate) async fn dispose_context(
+        &self,
+        context: cdp_browser::BrowserContextId,
+        guard: RenderGuard,
+    ) -> Result<(), String> {
+        let result = self
+            .browser
+            .lock()
+            .await
+            .dispose_browser_context(context)
+            .await
+            .map_err(|e| format!("failed to dispose render context: {e}"));
+        self.renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .disposed(guard, result)
+    }
+
+    /// Open a page target in this browser.
+    pub(crate) async fn open_page(
+        &self,
+        params: cdp_target::CreateTargetParams,
+    ) -> Result<Page, String> {
+        open_page(self, params).await.map_err(|e| e.to_string())
     }
 
     async fn close(&self) {
@@ -862,7 +955,7 @@ impl SharedBrowser {
             {
                 tracing::warn!(error = %e, "browser kill failed");
             }
-            let _ = browser.wait().await;
+            self.wait_for_exit(&mut browser).await;
         }
         if let Some(handler) = self
             .handler
@@ -872,6 +965,137 @@ impl SharedBrowser {
         {
             handler.abort();
         }
+    }
+}
+
+/// How long the shared browser outlives the last tab-less render when no
+/// tab is open: long enough for a caller rendering a document page by page
+/// to reuse one launch.
+pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Each idle period has a unique token. A new render invalidates the old
+/// deadline, and a replacement browser never inherits its predecessor's token.
+#[derive(Default)]
+struct RenderActivity {
+    // An unconfirmed creation or disposal may leave a context alive.
+    // A sleeping tab can keep the browser handle long after process exit.
+    undisposed: Vec<RenderGuard>,
+    exited: bool,
+    active: usize,
+    idle: Option<Arc<()>>,
+}
+
+impl RenderActivity {
+    fn created(
+        &mut self,
+        guard: RenderGuard,
+        result: Result<cdp_browser::BrowserContextId, CdpError>,
+    ) -> Result<(cdp_browser::BrowserContextId, RenderGuard), String> {
+        match result {
+            Ok(id) => Ok((id, guard)),
+            Err(error) => {
+                // Only a CDP error response confirms rejection. A timeout
+                // or a lost reply can leave a context whose id we never saw.
+                if !matches!(error, CdpError::Chrome(_)) {
+                    self.retain(guard, &error);
+                }
+                Err(format!("failed to open a render context: {error}"))
+            }
+        }
+    }
+
+    fn disposed(&mut self, guard: RenderGuard, result: Result<(), String>) -> Result<(), String> {
+        if let Err(error) = &result {
+            self.retain(guard, error);
+        }
+        result
+    }
+
+    fn retain(&mut self, guard: RenderGuard, error: &impl std::fmt::Display) {
+        // A command can report failure after the loss handler reaped Chromium.
+        if !self.exited {
+            tracing::warn!(%error, "keeping PDF render reservation until browser exit");
+            self.undisposed.push(guard);
+        }
+    }
+
+    fn exited(&mut self) {
+        self.exited = true;
+        self.undisposed.clear();
+    }
+
+    fn start(&mut self) {
+        self.active += 1;
+        self.idle = None;
+    }
+
+    fn finish(&mut self) -> Option<Arc<()>> {
+        self.active -= 1;
+        if self.active != 0 {
+            return None;
+        }
+        let token = Arc::new(());
+        self.idle = Some(token.clone());
+        Some(token)
+    }
+
+    fn can_close(&self, deadline: Option<&Arc<()>>) -> bool {
+        self.active == 0
+            && deadline.is_none_or(|token| {
+                self.idle
+                    .as_ref()
+                    .is_some_and(|idle| Arc::ptr_eq(idle, token))
+            })
+    }
+}
+
+pub(crate) struct ActiveRender {
+    sessions: Arc<Sessions>,
+    shared: Arc<SharedBrowser>,
+}
+
+impl Drop for ActiveRender {
+    fn drop(&mut self) {
+        let deadline = self
+            .shared
+            .renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .finish();
+        let (Some(deadline), Ok(runtime)) = (deadline, tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        let sessions = Arc::downgrade(&self.sessions);
+        runtime.spawn(async move {
+            tokio::time::sleep(RENDER_LINGER).await;
+            if let Some(sessions) = sessions.upgrade() {
+                sessions.shutdown_browser_if_idle(Some(&deadline)).await;
+            }
+        });
+    }
+}
+
+/// A wake owns this lock from before it acquires the browser until the tab
+/// is live. Check the tab list only after that handoff, and hold the lock
+/// through the render check and close.
+async fn lock_if_no_tabs(
+    activate_lock: &tokio::sync::Mutex<()>,
+    has_live_tab: impl FnOnce() -> bool,
+) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+    let guard = activate_lock.lock().await;
+    (!has_live_tab()).then_some(guard)
+}
+
+/// Refuse to render a PDF on an engine without Chromium's PDF viewer.
+fn render_engine_check(engine: BrowserEngine) -> Result<(), String> {
+    match engine {
+        BrowserEngine::Chromium => Ok(()),
+        other => Err(format!(
+            "rendering a PDF needs the chromium engine, which has a PDF viewer; this worker runs \
+             {}",
+            other.as_str()
+        )),
     }
 }
 
@@ -1815,6 +2039,7 @@ pub struct OpenRequest {
 /// The browser: the tab list, the live pages, the shared Chromium process,
 /// and everything a pump task needs.
 pub struct Sessions {
+    pub(crate) render_slots: RenderSlots,
     /// Every tab in strip order, live or asleep.
     tabs: Mutex<Vec<Arc<Tab>>>,
     /// Tabs with a page open, by id.
@@ -1847,6 +2072,7 @@ impl Sessions {
     ) -> Arc<Self> {
         let data_dir = iii_worker_paths::resolve_path(&config.load().data_dir);
         let sessions = Arc::new(Self {
+            render_slots: RenderSlots::new(config.load().render_pdf_max_concurrent),
             tabs: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
@@ -1908,6 +2134,8 @@ impl Sessions {
     /// `inactive_after_ms` may have changed: every live tab's idle timer
     /// re-reads its deadline. Called by the configuration-change handler.
     pub fn config_changed(&self) {
+        self.render_slots
+            .resize(self.config.load().render_pdf_max_concurrent);
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
@@ -2456,18 +2684,7 @@ impl Sessions {
                 (browser, handler, Some(child), true, None)
             }
         };
-        let shared = SharedBrowser {
-            browser: tokio::sync::Mutex::new(browser),
-            engine: cfg.engine,
-            headless,
-            frame_density,
-            user_agent: Mutex::new(String::new()),
-            handler: Mutex::new(None),
-            child: tokio::sync::Mutex::new(child),
-            live_loaded: AtomicBool::new(false),
-            live_host: tokio::sync::Mutex::new(None),
-        };
-        let shared = Arc::new(shared);
+        let shared = SharedBrowser::new(browser, cfg.engine, headless, frame_density, child);
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
         // us, in which case every live tab goes to sleep so the next call
@@ -2488,6 +2705,8 @@ impl Sessions {
                     tracing::debug!(error = %e, "cdp handler event error");
                 }
             }
+            // Wake pending commands before waiting for the browser lock.
+            drop(handler);
             if let (Some(sessions), Some(mine)) = (sessions.upgrade(), mine.upgrade()) {
                 sessions.on_browser_lost(&mine).await;
             }
@@ -2530,11 +2749,11 @@ impl Sessions {
         }
         // The socket can drop while the process lives on (a reset
         // connection): end it, so its profile lock is free for the relaunch.
-        // Bounded: a call stuck holding the browser must not hold this up.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            lost.browser.lock().await.kill().await
-        })
-        .await;
+        // Bound the wait for tab cleanup, but let the reaper finish even
+        // when a pending command holds the browser lock past that deadline.
+        let browser = lost.clone();
+        let reaper = tokio::spawn(async move { browser.kill_after_loss().await });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), reaper).await;
         tracing::warn!("browser connection lost; live tabs are asleep until used again");
         for session in self.live_sessions() {
             if session.kind != SessionKind::Launched {
@@ -2554,22 +2773,51 @@ impl Sessions {
         }
     }
 
+    /// The shared browser for a render that belongs to no tab, launching it
+    /// when no tab has. The guard keeps the browser up while the render
+    /// runs; once the last guard drops with no tab live, the browser closes
+    /// after [`RENDER_LINGER`], so pages rendered one after another share
+    /// one launch. Chromium only: the other engines have no PDF viewer.
+    pub(crate) async fn render_browser(
+        self: &Arc<Self>,
+    ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
+        let _activation = self.activate_lock.lock().await;
+        let running = self.browser.lock().await.as_ref().map(|b| b.engine);
+        render_engine_check(running.unwrap_or(self.config.load().engine))?;
+        let shared = self.ensure_browser(None).await?;
+        render_engine_check(shared.engine)?;
+        shared
+            .renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .start();
+        let guard = ActiveRender {
+            sessions: self.clone(),
+            shared: shared.clone(),
+        };
+        Ok((shared, guard))
+    }
+
     /// Close the shared browser once no launched tab has a page open, which
     /// also flushes the profile (cookies, storage) to disk.
-    async fn shutdown_browser_if_idle(&self) {
-        let still_live = self
-            .live_sessions()
-            .iter()
-            .any(|s| s.kind == SessionKind::Launched);
-        if still_live {
+    async fn shutdown_browser_if_idle(&self, deadline: Option<&Arc<()>>) {
+        let Some(_activation) = lock_if_no_tabs(&self.activate_lock, || {
+            self.live_sessions()
+                .iter()
+                .any(|s| s.kind == SessionKind::Launched)
+        })
+        .await
+        else {
             return;
-        }
-        // The slot stays locked until the process is gone: a tab woken
-        // meanwhile waits in `ensure_browser` instead of launching a second
-        // Chromium on the profile this one still holds (it exits at once,
-        // "profile in use").
+        };
         let mut slot = self.browser.lock().await;
-        if let Some(shared) = slot.take() {
+        if let Some(shared) = slot.take_if(|shared| {
+            shared
+                .renders
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .can_close(deadline)
+        }) {
             shared.close().await;
             tracing::info!("browser closed (no live tabs)");
         }
@@ -2636,7 +2884,7 @@ impl Sessions {
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
         if close_browser {
-            self.shutdown_browser_if_idle().await;
+            self.shutdown_browser_if_idle(None).await;
         }
     }
 
@@ -2946,7 +3194,7 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle().await;
+            self.shutdown_browser_if_idle(None).await;
         }
         true
     }
@@ -5044,6 +5292,19 @@ async fn spawn_event_pumps(
             // old renderer; restart it so the stream never blanks.
             while to_recast.recv().await.is_some() {
                 sx.nudge_screencast(&s).await;
+                // A commit can drop the view size of the tab's device-metrics
+                // override while the page still lays out at it (Chrome 159
+                // does, under its automation infobar): the cast then streams
+                // the window, and a capped cast drops every such frame as
+                // stale, until the override is sent again. Only a Chromium
+                // of the worker's own has an override to lose. After the
+                // nudge: on a loading page this waits on the renderer, and
+                // the nudge must not.
+                if matches!(s.backing, Backing::Shared(_)) && s.engine() == BrowserEngine::Chromium
+                {
+                    let _emulation = s.emulation.lock().await;
+                    let _ = s.page.execute(s.device_metrics()).await;
+                }
             }
         }));
     }
@@ -5581,6 +5842,154 @@ fn log_level(l: &cdp_log::LogEntryLevel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_shutdown_waits_for_a_waking_tab_to_go_live() {
+        let lock = tokio::sync::Mutex::new(());
+        let waking = lock.lock().await;
+        let live = AtomicBool::new(false);
+        let shutdown = lock_if_no_tabs(&lock, || live.load(Ordering::SeqCst));
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        live.store(true, Ordering::SeqCst);
+        drop(waking);
+        assert!(shutdown.await.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_disposal_reserves_proxy_and_slot_while_another_tab_is_live() {
+        let slots = RenderSlots::new(1);
+        let guard = RenderGuard::reserve(slots.acquire().await).unwrap();
+        let url = guard.proxy.context_params().unwrap().proxy_server.unwrap();
+        let address = url.strip_prefix("http://").unwrap();
+        let mut renders = RenderActivity::default();
+        renders.start();
+        let error = renders.disposed(guard, Err("rejected".into())).unwrap_err();
+        assert_eq!(error, "rejected");
+        let deadline = renders.finish().unwrap();
+        let lock = tokio::sync::Mutex::new(());
+        let live_tab = AtomicBool::new(true);
+        let has_live_tab = || live_tab.load(Ordering::SeqCst);
+        assert!(lock_if_no_tabs(&lock, has_live_tab).await.is_none());
+        assert_eq!(
+            std::net::TcpListener::bind(address).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        let waiting = slots.acquire();
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+
+        live_tab.store(false, Ordering::SeqCst);
+        let _activation = lock_if_no_tabs(&lock, has_live_tab).await.unwrap();
+        assert!(renders.can_close(Some(&deadline)));
+    }
+
+    #[tokio::test]
+    async fn render_reservations_release_on_exit_even_with_a_stale_browser_reference() {
+        let cfg = WorkerConfig::default();
+        if crate::chromium::resolve_executable(&cfg).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        for lost in [false, true] {
+            let profile =
+                create_private_temp_dir("iii-browser-test", "render", temp_nonce()).unwrap();
+            let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None).await.unwrap();
+            let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+            let stale = shared.clone();
+            let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+            let slots = RenderSlots::new(1);
+            let guard = RenderGuard::reserve(slots.acquire().await).unwrap();
+            let url = guard.proxy.context_params().unwrap().proxy_server.unwrap();
+            let address = url.strip_prefix("http://").unwrap();
+            assert!(
+                shared
+                    .dispose_context("missing".to_string().into(), guard)
+                    .await
+                    .is_err()
+            );
+            let waiting = slots.acquire();
+            tokio::pin!(waiting);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            if lost {
+                shared.kill_after_loss().await;
+            } else {
+                shared.close().await;
+            }
+            pump.abort();
+            std::fs::remove_dir_all(profile).unwrap();
+            assert!(futures::poll!(&mut waiting).is_ready(), "lost={lost}");
+            assert!(std::net::TcpListener::bind(address).is_ok());
+            assert!(stale.browser.lock().await.try_wait().unwrap().is_some());
+            let late = RenderGuard::reserve(slots.acquire().await).unwrap();
+            let _ = stale
+                .renders
+                .lock()
+                .unwrap()
+                .disposed(late, Err("lost".into()));
+            assert!(futures::poll!(std::pin::pin!(slots.acquire())).is_ready());
+        }
+    }
+
+    #[tokio::test]
+    async fn render_creation_releases_only_a_definite_rejection() {
+        let rejection = CdpError::Chrome(chromiumoxide::types::Error {
+            code: -32602,
+            message: "invalid parameters".into(),
+        });
+        for (error, released) in [
+            (rejection, true),
+            (CdpError::Timeout, false),
+            (CdpError::NoResponse, false),
+        ] {
+            let slots = RenderSlots::new(1);
+            let guard = RenderGuard::reserve(slots.acquire().await).unwrap();
+            let mut renders = RenderActivity::default();
+            let expected = error.to_string();
+            let message = renders.created(guard, Err(error)).err().unwrap();
+            assert!(message.contains(&expected));
+            assert_eq!(
+                futures::poll!(std::pin::pin!(slots.acquire())).is_ready(),
+                released,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn consecutive_renders_restart_the_idle_period() {
+        let mut renders = RenderActivity::default();
+        renders.start();
+        let first = renders.finish().unwrap();
+        renders.start();
+        assert!(!renders.can_close(Some(&first)));
+        let last = renders.finish().unwrap();
+        assert!(!renders.can_close(Some(&first)));
+        assert!(renders.can_close(Some(&last)));
+    }
+
+    #[test]
+    fn overlapping_renders_only_schedule_shutdown_after_the_last_one() {
+        let mut renders = RenderActivity::default();
+        renders.start();
+        renders.start();
+        assert!(renders.finish().is_none());
+        assert!(!renders.can_close(None));
+        let deadline = renders.finish().unwrap();
+        assert!(renders.can_close(Some(&deadline)));
+    }
+
+    #[test]
+    fn a_render_deadline_cannot_close_a_replacement_browser() {
+        let mut old = RenderActivity::default();
+        old.start();
+        let deadline = old.finish().unwrap();
+        let mut replacement = RenderActivity::default();
+        replacement.start();
+        let own = replacement.finish().unwrap();
+        assert!(!replacement.can_close(Some(&deadline)));
+        assert!(replacement.can_close(Some(&own)));
+    }
 
     #[test]
     fn a_capture_waits_longer_for_a_bigger_picture() {

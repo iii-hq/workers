@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-state"
-version = "0.23.6"
+version = "0.24.3"
 edition = "2024"
 description = "State worker for iii — key-value state (state::* functions) with an observable change event (state::on-changed)"
 license = "Apache-2.0"
@@ -26,6 +26,8 @@ iii-helpers = "=0.27.0"
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
+# The native app for the iii app (state::native-ui serves native-ui/'s bundle).
+iii-native-ui = { path = "../crates/native-ui" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "fs"] }
 serde = { version = "1", features = ["derive", "rc"] }
@@ -46,6 +48,7 @@ redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs

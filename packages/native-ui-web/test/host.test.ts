@@ -51,4 +51,23 @@ describe('WebHost', () => {
     expect(text.props.get(16)).toBe('Count 1')
     host.dispose()
   })
+
+  it('refuses a question while no page is open, as when the script asks it as it loads', async () => {
+    const asking = "iii.ui.confirm({ title: 'Go on?' }).catch((e) => console.warn(e.code))\ndefineApp({"
+    const host = await start(COUNTER.replace('import {', 'import { iii,').replace('defineApp({', asking))
+    expect(host.getState().dialog).toBeNull()
+    expect(host.getState().deck).toHaveLength(1)
+    expect(host.logs.filter((l) => l.level === 'warn').map((l) => l.text)).toEqual(['forbidden'])
+    host.dispose()
+  })
+
+  it.each([5, 6])('draws catalogue 4: an app that needs %i fails to load as on an older iii app', async (catalog) => {
+    const host = await start(COUNTER.replace('defineApp({', `defineApp({ catalog: ${catalog},`))
+    expect(host.getState().failure).toEqual({
+      kind: 'catalog',
+      message: `Needs a newer iii app: the bundle needs catalogue ${catalog}`,
+    })
+    expect(host.wire.filter((w) => w.dir === 'toVm')).toEqual([])
+    host.dispose()
+  })
 })

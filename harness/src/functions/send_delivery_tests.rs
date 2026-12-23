@@ -5,12 +5,17 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
+#[path = "send_held_tests.rs"]
+mod held;
+
 #[derive(Default)]
 struct Data {
     state: BTreeMap<(String, String), Value>,
     messages: BTreeMap<String, Vec<Value>>,
     calls: Vec<(String, Value)>,
     fail_appends: usize,
+    /// Failures for the next steps put on the queue.
+    fail_enqueues: usize,
     /// Failures for the next binding-store lists.
     fail_lists: usize,
     /// Binding-store lists that pass before `fail_lists` applies.
@@ -27,11 +32,19 @@ struct Data {
     fail_turn_gets: std::collections::BTreeSet<String>,
     /// Reads of `fail_turn_gets` sessions that pass before they fail.
     pass_turn_gets: usize,
+    /// The next read of a turn record fails, and no other.
+    fail_turn_get: bool,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// A function that fails for as long as it is named here.
+    down: Option<&'static str>,
+    /// The conversation each fork was copied from.
+    forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
     metadata: Value,
+    /// What `session::patch-meta` wrote, by session, over `metadata`.
+    patched: BTreeMap<String, serde_json::Map<String, Value>>,
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
@@ -42,8 +55,22 @@ struct Data {
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
+    /// What happens elsewhere while the next call of this function is on its way.
+    meanwhile: Option<(&'static str, Meanwhile)>,
 }
+type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
+    /// `metadata`, with the parent of a session that is somebody's child.
+    fn of_child(&self, session: &str, metadata: &Value) -> Value {
+        let mut metadata = metadata.clone();
+        let is_child =
+            |(_, children): &(&String, &Vec<String>)| children.iter().any(|child| child == session);
+        if let Some((parent, _)) = self.children.iter().find(is_child) {
+            metadata["parent_session_id"] = json!(parent);
+        }
+        metadata
+    }
+
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -52,12 +79,26 @@ impl Data {
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
+        if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
+            happens(self);
+        }
+        if self.down == Some(function) {
+            return Err(format!("{function} unavailable"));
+        }
         if action["type"] == "enqueue" {
+            if self.fail_enqueues > 0 {
+                self.fail_enqueues -= 1;
+                return Err("queue unavailable".into());
+            }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        let gets_turn = function == "state::get" && scope == crate::state::TURN_SCOPE;
+        if gets_turn && std::mem::take(&mut self.fail_turn_get) {
+            return Err("turn read unavailable".into());
+        }
         match function {
             "state::get" | "harness::state::get"
                 if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
@@ -139,11 +180,24 @@ impl Data {
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.gone => Ok(Value::Null),
-            "session::get" => Ok(
-                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness}}),
-            ),
+            "session::get" => {
+                let mut metadata = self.of_child(session, &self.metadata);
+                if let Some(patched) = self.patched.get(session) {
+                    for (key, value) in patched {
+                        metadata[key] = value.clone();
+                    }
+                }
+                Ok(
+                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)}}),
+                )
+            }
+            "session::patch-meta" => {
+                let patched = self.patched.entry(session.into()).or_default();
+                patched.extend(p["set"].as_object().cloned().unwrap_or_default());
+                Ok(json!({}))
+            }
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
             ),
             "session::create" => Ok(json!({"session_id":"created-child"})),
             "session::list" => {
@@ -203,6 +257,8 @@ impl Data {
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            // No approval-gate on this stack.
+            "approval::evaluate" => Err(format!("function_not_found: {function}")),
             _ => Err(format!("unexpected isolated delivery RPC {function}")),
         }
     }
@@ -1135,10 +1191,13 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
+            keyed: false,
             inherits_prompt,
             budget_ledger: None,
+            voice: None,
         };
-        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d)
+        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
             .unwrap();
         let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
@@ -1173,10 +1232,13 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         lineage: &TurnLineage::default(),
         caller_holds_session_lock: false,
         skills_explicit: false,
+        written_at: None,
+        keyed: false,
         inherits_prompt: true,
         budget_ledger: None,
+        voice: None,
     };
-    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d)
+    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
         .unwrap();
     let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
@@ -3273,8 +3335,11 @@ async fn deliver_on_ledger(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
+            keyed: false,
             inherits_prompt: false,
             budget_ledger: Some(id),
+            voice: None,
         },
     )
     .await
@@ -3366,7 +3431,7 @@ mod child_reports {
     use crate::child_report::{ChildEnded, Mode};
 
     /// A report `owner` holds on `child`, stored and counted like a spawn's.
-    async fn arm_report(stack: &Stack, id: &str, owner: &str, child: &str, mode: Mode) {
+    async fn observe_report(stack: &Stack, id: &str, owner: &str, child: &str, mode: Mode) {
         let mut b = report_binding(id, owner, child, mode);
         b.created_at = AgentMessage::now_ms();
         b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
@@ -3378,8 +3443,8 @@ mod child_reports {
         assert!(matches!(outcome, crate::bindings::ReserveOutcome::Reserved));
     }
 
-    /// The owner's own once wake on a state change, which parks it.
-    async fn arm_own_wake(stack: &Stack, id: &str, owner: &str) {
+    /// The owner's own once observer on a state change, which notifies and parks it.
+    async fn observe_own_session(stack: &Stack, id: &str, owner: &str) {
         let mut b = report_binding(id, owner, "unused", Mode::All);
         b.source = Some(crate::bindings::SourceSpec {
             function_id: crate::bindings::STATE_ON_CHANGED_FN.into(),
@@ -3393,7 +3458,7 @@ mod child_reports {
         reserve(stack, b).await;
     }
 
-    /// A finished turn of `session` that parks on its wakes.
+    /// A finished turn of `session` that parks on its observers.
     async fn park(stack: &Stack, session: &str) {
         stack.reset(session, TurnStatus::Completed).await;
     }
@@ -3498,7 +3563,7 @@ mod child_reports {
         r
     }
 
-    /// The wake messages `session` got, once `n` came or after 8 s.
+    /// The notifications `session` got, once `n` came or after 8 s.
     async fn fires_after_retry(stack: &Stack, session: &str, n: usize) -> Vec<(String, String)> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         while fires(stack, session).len() < n && tokio::time::Instant::now() < deadline {
@@ -3514,7 +3579,7 @@ mod child_reports {
             .to_string()
     }
 
-    /// The wake messages a session got, by entry id.
+    /// The notifications a session got, by entry id.
     fn fires(stack: &Stack, session: &str) -> Vec<(String, String)> {
         stack
             .data
@@ -3565,10 +3630,10 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_finished_child_wakes_its_parked_parent_with_the_reply() {
+    async fn a_finished_child_notifies_its_parked_parent_with_the_reply() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3588,7 +3653,7 @@ mod child_reports {
     async fn a_redelivered_child_end_reports_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         assert!(
@@ -3605,12 +3670,12 @@ mod child_reports {
     async fn a_retasked_child_reports_on_a_new_entry() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "one").await;
         observe_end(&stack, &c).await;
-        // The woken turn ran and parked again before the re-task.
+        // The notified turn ran and parked again before the re-task.
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "two").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3621,13 +3686,13 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_retask_armed_after_the_child_ended_is_left_for_its_own_turn() {
+    async fn a_retask_observed_after_the_child_ended_is_left_for_its_own_turn() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::Failures).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::Failures).await;
         let first = store_end(&stack, "p", "c", "completed", "one").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
         observe_end(&stack, &first).await;
         assert!(fires(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
@@ -3639,7 +3704,7 @@ mod child_reports {
     async fn a_retask_merged_into_a_display_child_still_reports() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         // A direct spawn that names `p` runs with no parent link of its own.
         let mut c = crate::types::turn::tests::record();
         c.session_id = "c".into();
@@ -3658,9 +3723,9 @@ mod child_reports {
     async fn a_merged_retask_is_reported_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3674,7 +3739,7 @@ mod child_reports {
     async fn a_cancelled_childs_report_closes_its_parked_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "cancelled", "").await;
         observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
@@ -3686,20 +3751,20 @@ mod child_reports {
     async fn a_cancelled_child_whose_parent_cannot_be_read_leaves_the_report_to_expire() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_turn_gets.insert("p".into());
         let c = store_end(&stack, "p", "c", "cancelled", "").await;
         observe_end(&stack, &c).await;
-        // Its expiry still wakes or closes the parent; a silent retirement would strand it.
+        // Its expiry still notifies or closes the parent; a silent retirement would strand it.
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_cancelled_child_leaves_a_parent_with_other_wakes_parked() {
+    async fn a_cancelled_child_leaves_a_parent_with_other_observers_parked() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c1", Mode::All).await;
-        arm_report(&stack, "cr_t_call-2", "p", "c2", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c1", Mode::All).await;
+        observe_report(&stack, "cr_t_call-2", "p", "c2", Mode::All).await;
         let c = store_end(&stack, "p", "c1", "cancelled", "").await;
         observe_end(&stack, &c).await;
         let record = stored(&stack, "p").await;
@@ -3715,7 +3780,7 @@ mod child_reports {
         let mut record = stored(&stack, "p").await;
         record.abort = true;
         put(&stack, &record).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
@@ -3728,7 +3793,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         let before = stored(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         let ids = entry_ids(&stack, "p");
@@ -3746,8 +3811,8 @@ mod child_reports {
     async fn a_failures_only_failure_reaches_a_waiting_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_own_wake(&stack, "w_own", "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        observe_own_session(&stack, "w_own", "p").await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
         let c = store_end(&stack, "p", "c", "failed", "").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3768,7 +3833,7 @@ mod child_reports {
         let mut record = stored(&stack, "p").await;
         record.exchange_finished = true;
         put(&stack, &record).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
         let c = store_end(&stack, "p", "c", "failed", "").await;
         observe_end(&stack, &c).await;
         assert!(entry_ids(&stack, "p").is_empty());
@@ -3779,7 +3844,7 @@ mod child_reports {
     async fn a_fired_report_payload_is_capped() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let reply = "y".repeat(50_000);
         let c = store_end(&stack, "p", "c", "completed", &reply).await;
         observe_end(&stack, &c).await;
@@ -3822,7 +3887,7 @@ mod child_reports {
         assert!(
             fired[0]
                 .1
-                .ends_with("one\n[Still running: Beta. Each wakes you when it ends.]"),
+                .ends_with("one\n[Still running: Beta. Each notifies you when it ends.]"),
             "{}",
             fired[0].1
         );
@@ -3839,7 +3904,7 @@ mod child_reports {
     async fn a_stopped_running_parent_completes_once_and_terminal() {
         let stack = Stack::new().await;
         stack.reset("p", TurnStatus::Running).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         // A cancel that skips `harness::stop` (a fired token, a deletion): no drop ran first.
         let mut record = stored(&stack, "p").await;
         let session = stack.deps.session().await;
@@ -3864,7 +3929,7 @@ mod child_reports {
             .insert("p".into(), vec!["c".into()]);
         park(&stack, "p").await;
         stack.reset("c", TurnStatus::Running).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         crate::functions::stop::handle(
             &stack.deps,
             crate::functions::stop::StopRequest {
@@ -3892,8 +3957,8 @@ mod child_reports {
             .insert("p".into(), vec!["c".into()]);
         park(&stack, "p").await;
         park(&stack, "c").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        arm_own_wake(&stack, "w_c", "c").await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_own_session(&stack, "w_c", "c").await;
         crate::functions::stop::handle(
             &stack.deps,
             crate::functions::stop::StopRequest {
@@ -3920,7 +3985,7 @@ mod child_reports {
             .insert("p".into(), vec!["c".into()]);
         park(&stack, "p").await;
         stack.reset("c", TurnStatus::Running).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
         let result = crate::functions::stop::handle(
             &stack.deps,
@@ -3939,10 +4004,10 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_child_wake_read_that_fails_once_is_retried_after_delivery() {
+    async fn a_child_observer_read_that_fails_once_is_retried_after_delivery() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_lists = 1;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
@@ -3953,10 +4018,10 @@ mod child_reports {
     async fn a_report_lookup_that_fails_once_is_retried_in_the_gate() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         {
-            // The child wake read passes; the report lookup after it fails once.
+            // The child observer read passes; the report lookup after it fails once.
             let mut data = stack.data.lock().unwrap();
             data.pass_lists = 1;
             data.fail_lists = 1;
@@ -3971,7 +4036,7 @@ mod child_reports {
     async fn a_report_read_that_fails_once_at_delivery_still_delivers() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_binding_gets = 1;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
@@ -3982,11 +4047,11 @@ mod child_reports {
     async fn a_report_claim_that_fails_once_still_delivers() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_binding_cas = 1;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
-        // The claim-failure notice wakes the parent, so the retried report is queued to
+        // The claim-failure notice notifies the parent, so the retried report is queued to
         // its running turn: its fired record's `delivered` outcome is the proof.
         let fired = "e_obsfired_cr_t_call-1_1".to_string();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -4015,7 +4080,7 @@ mod child_reports {
     async fn a_retired_report_disposes_its_observer() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "cancelled", "").await;
         observe_end(&stack, &c).await;
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
@@ -4035,11 +4100,11 @@ mod child_reports {
     async fn a_failed_parked_parent_closed_by_a_cancelled_child_reports_failed() {
         let stack = Stack::new().await;
         park(&stack, "r").await;
-        arm_report(&stack, "cr_r_call-1", "r", "m", Mode::All).await;
+        observe_report(&stack, "cr_r_call-1", "r", "m", Mode::All).await;
         stack.reset("m", TurnStatus::Failed).await;
         let mut m = stored(&stack, "m").await;
         m.result_error = Some("boom".into());
-        // It failed after its own parent armed the report on it.
+        // It failed after its own parent added the report on it.
         m.updated_at = AgentMessage::now_ms();
         m.parent = Some(crate::types::turn::ParentLink {
             session_id: "r".into(),
@@ -4047,7 +4112,7 @@ mod child_reports {
             function_call_id: "call-1".into(),
         });
         put(&stack, &m).await;
-        arm_report(&stack, "cr_m_call-1", "m", "g", Mode::All).await;
+        observe_report(&stack, "cr_m_call-1", "m", "g", Mode::All).await;
         let c = store_end(&stack, "m", "g", "cancelled", "").await;
         observe_end(&stack, &c).await;
         let m = stored(&stack, "m").await;
@@ -4071,19 +4136,19 @@ mod child_reports {
     async fn a_deleted_parked_child_releases_its_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         crate::child_report::child_gone(&stack.deps, "c").await;
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         assert_closed_cancelled(&stack, "p").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_report_armed_after_the_ending_waits_for_the_next() {
+    async fn a_report_added_after_the_ending_waits_for_the_next() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
         assert_eq!(result.gate.as_deref(), Some("child-report"), "{result:?}");
@@ -4098,9 +4163,9 @@ mod child_reports {
     async fn a_non_leader_activation_retires_itself_and_delivers_its_leader() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         // Only the non-leader's activation comes: the leader's observer may be refused.
@@ -4117,7 +4182,12 @@ mod child_reports {
                 .delivered
         );
         assert_eq!(fires(&stack, "p").len(), 1);
-        assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+        // The retry removes it once its message has landed.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while stored_binding(&stack, "cr_t1_call-1").await.is_some() {
+            assert!(tokio::time::Instant::now() < deadline, "it stays");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4125,7 +4195,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         for id in ["cr_t1_call-1", "cr_t1_call-2", "cr_t1_call-3"] {
-            arm_report(&stack, id, "p", "c", Mode::All).await;
+            observe_report(&stack, id, "p", "c", Mode::All).await;
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let c = store_end(&stack, "p", "c", "completed", "42").await;
@@ -4148,7 +4218,7 @@ mod child_reports {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_claim_on_a_report_moved_to_another_child_finds_it_gone() {
         let stack = Stack::new().await;
-        arm_report(&stack, "cr_t_call-1", "p", "a", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "a", Mode::All).await;
         let sent = stored_binding(&stack, "cr_t_call-1").await.unwrap();
         let mut moved = sent.clone();
         moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
@@ -4169,7 +4239,7 @@ mod child_reports {
     async fn concurrent_activations_report_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         futures_util::future::join_all(
@@ -4183,7 +4253,7 @@ mod child_reports {
     async fn an_ending_for_another_parent_is_refused() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "q", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
@@ -4199,7 +4269,7 @@ mod child_reports {
     async fn a_forged_ending_does_not_reach_the_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         // Another ending than the stored one.
         let mut forged = crate::child_report::ended(&c, true).unwrap();
@@ -4229,7 +4299,7 @@ mod child_reports {
     async fn catch_up_delivers_a_child_that_ended_while_unobserved() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
         assert!(result.unwrap().delivered);
@@ -4242,7 +4312,7 @@ mod child_reports {
         park(&stack, "p").await;
         store_end(&stack, "p", "c", "completed", "42").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         assert!(
             crate::child_report::catch_up(&stack.deps, "cr_t_call-1")
                 .await
@@ -4255,7 +4325,7 @@ mod child_reports {
     async fn catch_up_delivers_an_ending_whose_finished_mark_was_lost() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         // Its best-effort `exchange_finished` write failed, or a restart cut it.
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         c.exchange_finished = false;
@@ -4269,7 +4339,7 @@ mod child_reports {
     async fn catch_up_skips_a_child_that_continues() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         c.exchange_finished = false;
         c.continues = true;
@@ -4288,7 +4358,7 @@ mod child_reports {
         // `retry` keeps going only on a store stop: `None` would end it.
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         stack.data.lock().unwrap().fail_binding_gets = 1;
         let r = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
@@ -4316,7 +4386,7 @@ mod child_reports {
     async fn an_observer_added_after_the_end_catches_it_up() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         list_report_observer(&stack, "cr_t_call-1", "c");
         crate::child_report::register(&stack.deps.iii, &stack.deps);
@@ -4329,7 +4399,7 @@ mod child_reports {
     async fn a_catch_up_on_activation_that_hits_the_store_is_retried() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         // Longer than the child read's own 1 s and 2 s retries.
         stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
@@ -4346,9 +4416,9 @@ mod child_reports {
     async fn catch_up_skips_a_parked_child() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
-        arm_own_wake(&stack, "w_c", "c").await;
+        observe_own_session(&stack, "w_c", "c").await;
         let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
         assert!(!result.is_some_and(|r| r.delivered));
         assert!(fires(&stack, "p").is_empty());
@@ -4362,7 +4432,7 @@ mod child_reports {
     async fn catch_up_after_a_live_fire_is_a_no_op() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         assert_eq!(fires(&stack, "p").len(), 1);
@@ -4447,7 +4517,7 @@ mod child_reports {
         assert_eq!(b.observer_id.as_deref(), Some("cr_t_p_call-1"));
 
         let calls = stack.data.lock().unwrap().calls.clone();
-        let armed = calls
+        let added = calls
             .iter()
             .position(|(f, p)| {
                 f == "harness::state::compare-and-set"
@@ -4464,8 +4534,8 @@ mod child_reports {
             })
             .unwrap();
         assert!(
-            armed < seeded,
-            "report at {armed}, child seeded at {seeded}"
+            added < seeded,
+            "report at {added}, child seeded at {seeded}"
         );
 
         let rows = crate::functions::observers_list::list(
@@ -4513,9 +4583,9 @@ mod child_reports {
     }
 
     // Prevents: an agent outside any iii turn (one another harness runs, through the
-    // CLI) that names itself as the parent and is never woken when the child ends.
+    // CLI) that names itself as the parent and is never notified when the child ends.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_direct_spawn_naming_a_parent_wakes_it_once_with_the_reply() {
+    async fn a_direct_spawn_naming_a_parent_notifies_it_once_with_the_reply() {
         let stack = Stack::new().await;
         park(&stack, "parent").await;
         let child = direct_spawn(
@@ -4564,7 +4634,7 @@ mod child_reports {
         assert!(report_keys(&stack).is_empty());
     }
 
-    // A session another harness runs has no iii turn, and a wake still starts one there.
+    // A session another harness runs has no iii turn, and a notification still starts one there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_direct_spawn_reports_to_a_parent_another_harness_runs() {
         let stack = Stack::new().await;
@@ -4582,11 +4652,11 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_direct_spawn_reports_nothing_without_a_parent_that_takes_a_wake() {
+    async fn a_direct_spawn_reports_nothing_without_a_parent_that_takes_a_notification() {
         let stack = Stack::new().await;
         let child = direct_spawn(&stack, json!({"task": "say hi", "model": "m"})).await;
         assert_eq!(child.report, crate::child_report::Report::Off);
-        // An iii session that never ran a turn has no model to run a wake on.
+        // An iii session that never ran a turn has no model to run a notification on.
         let child = direct_spawn(
             &stack,
             json!({"task": "say hi", "model": "m", "parent_session_id": "never-ran"}),
@@ -4611,7 +4681,7 @@ mod child_reports {
     }
 
     // Prevents: a task merged into another parent's running turn, whose end never reports
-    // to the parent the spawn named, leaving a report armed until its expiry.
+    // to the parent the spawn named, leaving a report observer active until its expiry.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_direct_spawn_merged_into_a_running_turn_of_another_parent_reports_nothing() {
         let stack = Stack::new().await;
@@ -4629,7 +4699,7 @@ mod child_reports {
     }
 
     // Prevents: a report kept on an unreadable running turn that may never send it,
-    // parking the named parent with `expects_wake` until the report expires.
+    // parking the named parent with `observing` until the report expires.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_direct_spawn_merged_reports_off_when_the_running_turn_is_unreadable() {
         async fn merged(fail_last_read: bool) -> (Stack, crate::subagent::ChildIds) {
@@ -4716,7 +4786,7 @@ mod child_reports {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
         // The first run created another child session, then died before seeding it.
-        arm_report(&stack, "cr_t_p_call-1", "parent", "s_first", Mode::All).await;
+        observe_report(&stack, "cr_t_p_call-1", "parent", "s_first", Mode::All).await;
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
             .await
             .unwrap();
@@ -4736,10 +4806,10 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_spawn_after_an_own_wake_reports_failures_only() {
+    async fn a_spawn_after_an_own_observer_reports_failures_only() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
-        arm_own_wake(&stack, "w_own", "parent").await;
+        observe_own_session(&stack, "w_own", "parent").await;
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
             .await
             .unwrap();
@@ -4756,7 +4826,7 @@ mod child_reports {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
         for i in 0..crate::bindings::MAX_BINDINGS_PER_SESSION {
-            arm_own_wake(&stack, &format!("w_{i}"), "parent").await;
+            observe_own_session(&stack, &format!("w_{i}"), "parent").await;
         }
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
             .await
@@ -4766,7 +4836,7 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_own_wake_armed_after_a_spawn_makes_its_report_failures_only() {
+    async fn an_own_observer_added_after_a_spawn_makes_its_report_failures_only() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
@@ -4789,5 +4859,962 @@ mod child_reports {
         crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
         let b = stored_binding(&stack, "cr_t_old_call-0").await.unwrap();
         assert_eq!(b.source.unwrap().args.unwrap()["report"], "all");
+    }
+}
+
+/// A message sent while its turn is being stopped.
+mod after_a_stop {
+    use super::*;
+    use crate::functions::stop::{self, StopRequest};
+
+    /// The turn `Stack::reset` leaves running.
+    pub(super) const FIRST: &str = "t-s";
+
+    pub(super) async fn running() -> Stack {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Running).await;
+        stack
+    }
+
+    /// What a person sends: through the registered function, with a key.
+    pub(super) async fn person_says(stack: &Stack, text: &str) -> SendResponse {
+        let req = request("s", text, Some(text), None);
+        Box::pin(handle_call(&stack.deps, req)).await.unwrap()
+    }
+
+    /// A message that came at `at` and took until now to get here.
+    async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
+        let mut req = request("s", text, Some(text), None);
+        // A new chat has no turn to take it from.
+        req.model = Some("m".into());
+        let direct = DeliveryChannel::Direct;
+        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        Box::pin(send).await.unwrap()
+    }
+
+    pub(super) async fn stop(stack: &Stack) -> bool {
+        let req = StopRequest {
+            session_id: "s".into(),
+            ..Default::default()
+        };
+        let stopped = Box::pin(stop::handle(&stack.deps, req)).await;
+        stopped.unwrap().stopping
+    }
+
+    /// A stop that was asked for at `asked_at` and only now looks at the turn.
+    async fn stop_from(stack: &Stack, asked_at: i64) -> bool {
+        let req = StopRequest {
+            session_id: "s".into(),
+            ..Default::default()
+        };
+        let outcome = stop::stop_one_at(&stack.deps, req, asked_at).await;
+        outcome.unwrap().stopping
+    }
+
+    /// The turn waits for a function of another worker.
+    async fn waits_for_a_function(stack: &Stack) {
+        let mut record = turn(stack).await;
+        record.status = TurnStatus::AwaitingFunctions;
+        let call = json!({"state": "pending", "function_id": "test::slow"});
+        record
+            .calls
+            .insert("call_1".into(), serde_json::from_value(call).unwrap());
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+    }
+
+    /// The step in which the turn finds out that it was stopped.
+    pub(super) async fn step(stack: &Stack, turn_id: &str) {
+        let at = turn(stack).await.step;
+        let payload = json!({"session_id": "s", "turn_id": turn_id, "step": at});
+        let payload = serde_json::from_value(payload).unwrap();
+        let step = crate::turn_loop::run_step(&stack.deps, payload);
+        Box::pin(step).await.unwrap();
+    }
+
+    pub(super) async fn turn(stack: &Stack) -> TurnRecord {
+        crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The turns that started after the first one.
+    pub(super) fn started(stack: &Stack) -> Vec<String> {
+        let data = stack.data.lock().unwrap();
+        let steps = data.calls.iter().filter(|(id, _)| id == "harness::turn");
+        steps
+            .filter_map(|(_, step)| step["turn_id"].as_str())
+            .filter(|turn_id| *turn_id != FIRST)
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The transcript: each text, and `(stopped)`.
+    pub(super) fn transcript(stack: &Stack) -> Vec<String> {
+        let data = stack.data.lock().unwrap();
+        let entries = data.messages.get("s").into_iter().flatten();
+        entries
+            .map(|entry| {
+                let text = entry["message"]["content"][0]["text"].as_str();
+                text.unwrap_or("(stopped)").to_string()
+            })
+            .collect()
+    }
+
+    /// The last turn ended as stopped before it asked the model anything.
+    async fn assert_stopped(stack: &Stack, turn_id: &str) {
+        step(stack, turn_id).await;
+        let ended = turn(stack).await;
+        assert_eq!(
+            (&*ended.turn_id, ended.status),
+            (turn_id, TurnStatus::Cancelled)
+        );
+        assert!(!ended.continues && ended.exchange_finished, "{ended:?}");
+        let data = stack.data.lock().unwrap();
+        assert!(!data.calls.iter().any(|(id, _)| id == "router::chat"));
+    }
+
+    /// The first turn ended by the stop, with nothing after it.
+    async fn assert_silent(stack: &Stack) {
+        assert_eq!(started(stack), [] as [String; 0]);
+        let ended = turn(stack).await;
+        assert_eq!(ended.turn_id, FIRST);
+        assert_eq!(ended.status, TurnStatus::Cancelled);
+        assert!(!ended.continues && ended.exchange_finished, "{ended:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_of_a_person_gets_a_turn_of_its_own() {
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let sent = person_says(&stack, "What is left?").await;
+        assert_eq!((sent.queued, sent.turn_id.as_str()), (Some(true), FIRST));
+        step(&stack, FIRST).await;
+
+        let next = turn(&stack).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+        assert_eq!(next.status, TurnStatus::Running);
+        assert!(!next.abort);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+
+        // The queue delivers a step at least once.
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+    }
+
+    /// While a function of another worker runs, a message joins the turn
+    /// instead of waiting in the queue.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_that_joins_the_stopped_turn_gets_one_too() {
+        let stack = running().await;
+        waits_for_a_function(&stack).await;
+        assert!(stop(&stack).await);
+        let sent = person_says(&stack, "What is left?").await;
+        assert_eq!((sent.merged, sent.queued), (Some(true), None));
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_already_waited_is_dropped_with_the_turn() {
+        let stack = running().await;
+        let sent = person_says(&stack, "And the tests?").await;
+        assert_eq!(sent.queued, Some(true));
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        assert_eq!(transcript(&stack), ["And the tests?", "(stopped)"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_or_an_observer_starts_nothing() {
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        // A send no person made: `handle` is what an agent's own send runs.
+        let key = Some("agent-1");
+        handle(&stack.deps, request("s", "Report.", key, None))
+            .await
+            .unwrap();
+        // A script, with no key.
+        handle_call(&stack.deps, request("s", "Nightly.", None, None))
+            .await
+            .unwrap();
+        // An observer, and the report of a sub-agent, which is one too.
+        let fire = async |entry_id: &str, binding: &str| {
+            let fired = AgentMessage::user_text("[notification] fired");
+            let origin = json!({"notification": true, "binding": binding});
+            inject(&stack.deps, "s", fired, Some(entry_id), Some(&origin))
+                .await
+                .unwrap();
+        };
+        let report = "cr_1";
+        assert!(crate::child_report::is_report_id(report));
+        fire("e_fire_sub_1", "sub").await;
+        fire("e_fire_cr_1_1", report).await;
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        assert_eq!(transcript(&stack).len(), 5);
+        // One that fires once the turn has ended starts a turn, stop or not.
+        fire("e_fire_sub_2", "sub").await;
+        assert_eq!(started(&stack).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_stop_ends_the_new_turn() {
+        // While the first turn still ends: the message waited by then.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        person_says(&stack, "What is left?").await;
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // And once the new one runs.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert!(stop(&stack).await);
+        let next = started(&stack);
+        assert!(turn(&stack).await.abort);
+        step(&stack, &next[0]).await;
+        assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+        assert_eq!(turn(&stack).await.turn_id, next[0]);
+    }
+
+    /// A send takes a while to start its turn. A stop that comes meanwhile is
+    /// about that message, whatever the stop found.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_message_still_on_its_way() {
+        // Nothing ran yet, in a chat that has turns and in a new one.
+        for new in [false, true] {
+            let stack = Stack::new().await;
+            if !new {
+                stack.reset("s", TurnStatus::Completed).await;
+            }
+            let at = stack.deps.cancels.tick(None);
+            // The chat may not be there yet either.
+            stack.data.lock().unwrap().gone = new;
+            assert!(!stop(&stack).await);
+            stack.data.lock().unwrap().gone = false;
+            let sent = arrives_late(&stack, "What is left?", at).await;
+            assert!(turn(&stack).await.abort);
+            assert_stopped(&stack, &sent.turn_id).await;
+            assert_eq!(transcript(&stack), ["What is left?", "(stopped)"]);
+            // What comes after the stop runs.
+            let next = person_says(&stack, "And now?").await;
+            let running = turn(&stack).await;
+            assert_eq!(running.turn_id, next.turn_id);
+            assert!(!running.abort);
+        }
+
+        // It ended the turn that ran, before the message was here.
+        let stack = running().await;
+        let at = stack.deps.cancels.tick(None);
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        let sent = arrives_late(&stack, "What is left?", at).await;
+        assert_ne!(sent.turn_id, FIRST);
+        assert_stopped(&stack, &sent.turn_id).await;
+
+        // The turn still ends.
+        for merges in [false, true] {
+            let stack = running().await;
+            if merges {
+                waits_for_a_function(&stack).await;
+            }
+            let at = stack.deps.cancels.tick(None);
+            assert!(stop(&stack).await);
+            let sent = arrives_late(&stack, "What is left?", at).await;
+            assert_eq!(sent.turn_id, FIRST);
+            step(&stack, FIRST).await;
+            assert_silent(&stack).await;
+        }
+
+        // It was not the first stop: the message came between the two.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let at = stack.deps.cancels.tick(None);
+        stop(&stack).await;
+        step(&stack, FIRST).await;
+        let sent = arrives_late(&stack, "What is left?", at).await;
+        assert_stopped(&stack, &sent.turn_id).await;
+    }
+
+    /// So is a message to a sub-agent, when its parent is stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_message_on_its_way_to_a_sub_agent() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let children = [("parent".into(), vec!["s".into()])];
+        stack.data.lock().unwrap().children = children.into();
+        let at = stack.deps.cancels.tick(None);
+        let req = StopRequest {
+            session_id: "parent".into(),
+            ..Default::default()
+        };
+        stop::handle(&stack.deps, req).await.unwrap();
+        arrives_late(&stack, "What is left?", at).await;
+        assert!(turn(&stack).await.abort);
+    }
+
+    /// But a stop that ended the compaction after a turn ended nothing else:
+    /// what waited for it gets its turn, and so does what was on its way. Any
+    /// other stop is about that too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_of_the_compaction_leaves_what_waited_for_it() {
+        for waits in [true, false] {
+            for (compaction_stopped, again) in [(true, false), (true, true), (false, false)] {
+                let stack = running().await;
+                let cancels = &stack.deps.cancels;
+                let at = cancels.tick(None);
+                let asked_at = cancels.tick(None);
+                cancels.note_stop("s", asked_at);
+                if again {
+                    cancels.note_stop("s", cancels.tick(None));
+                }
+                let mut record = turn(&stack).await;
+                record.status = TurnStatus::Completed;
+                record.compaction_stopped = compaction_stopped;
+                let answered = match (compaction_stopped, waits) {
+                    // As the end of the compaction left it.
+                    (true, _) => asked_at,
+                    (false, true) => at,
+                    // What it answered was written after that stop.
+                    (false, false) => cancels.tick(None),
+                };
+                record.written_at = Some(answered);
+                record.continues = waits;
+                crate::state::put_turn(&stack.deps.iii, &record, 1000)
+                    .await
+                    .unwrap();
+                if waits {
+                    step(&stack, FIRST).await;
+                } else {
+                    arrives_late(&stack, "What is left?", at).await;
+                }
+                let next = turn(&stack).await;
+                assert_eq!(started(&stack), [next.turn_id.as_str()]);
+                let stopped = again || !compaction_stopped;
+                assert_eq!(next.abort, stopped, "{waits} {again}");
+                assert_eq!(cancels.is_fired(&next.turn_id), stopped);
+                if !stopped {
+                    // The same stop, that looks again once the turn began.
+                    assert!(!stop_from(&stack, asked_at).await);
+                    assert!(!turn(&stack).await.abort);
+                }
+            }
+        }
+    }
+
+    /// A message written after a second stop of the compaction is not about it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_after_the_stops_of_the_compaction_gets_its_turn() {
+        let stack = running().await;
+        let cancels = &stack.deps.cancels;
+        let mut record = turn(&stack).await;
+        record.status = TurnStatus::Completed;
+        record.compaction_stopped = true;
+        record.written_at = Some(cancels.tick(None));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        cancels.note_stop("s", record.written_at.unwrap());
+        cancels.note_stop("s", cancels.tick(None));
+        let at = cancels.tick(None);
+        arrives_late(&stack, "What is left?", at).await;
+        let next = turn(&stack).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+        assert!(!next.abort);
+        assert_eq!(next.written_at, Some(at));
+    }
+
+    /// A stop that was refused stopped nothing: the turn goes on, and so does
+    /// what came before the stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_stop_leaves_what_came_before_it() {
+        // Its sub-agents can't be read, or they can and its turn can't.
+        for down in ["session::list", "state::get"] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Completed).await;
+            let at = stack.deps.cancels.tick(None);
+            // One before it was not refused, and still counts.
+            let earlier = stack.deps.cancels.tick(None);
+            stack.deps.cancels.note_stop("s", earlier);
+            let after = stack.deps.cancels.tick(None);
+            let fails = move |data: &mut Data| data.down = Some(down);
+            stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
+            let req = StopRequest {
+                session_id: "s".into(),
+                ..Default::default()
+            };
+            let refused = Box::pin(stop::handle(&stack.deps, req)).await;
+            assert!(refused.is_err(), "{down}");
+            stack.data.lock().unwrap().down = None;
+            let counts = stack.deps.cancels.stopped_since("s", Some(at));
+            assert_eq!(counts, Some(earlier), "{down}");
+            arrives_late(&stack, "What is left?", after).await;
+            assert!(!turn(&stack).await.abort, "{down}");
+        }
+
+        // One that reached its turn counts, whatever failed: the write after
+        // that, or the first look at the turn as well.
+        for looks_twice in [false, true] {
+            let stack = running().await;
+            let at = stack.deps.cancels.tick(None);
+            let fails = move |data: &mut Data| {
+                data.down = Some("state::set");
+                data.fail_turn_get = looks_twice;
+            };
+            stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
+            let req = StopRequest {
+                session_id: "s".into(),
+                ..Default::default()
+            };
+            assert!(Box::pin(stop::handle(&stack.deps, req)).await.is_err());
+            assert!(!stack.data.lock().unwrap().fail_turn_get);
+            assert!(stack.deps.cancels.is_fired(FIRST));
+            assert!(stack.deps.cancels.stopped_since("s", Some(at)).is_some());
+        }
+    }
+
+    /// It comes when the turn is being written, and finds the one before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_turn_that_is_just_starting() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let cancels = stack.deps.cancels.clone();
+        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None));
+        stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(comes)));
+        let sent = person_says(&stack, "What is left?").await;
+        assert!(!turn(&stack).await.abort);
+        assert!(stack.deps.cancels.is_fired(&sent.turn_id));
+    }
+
+    /// The turn it was asked for ends, and the next one begins, before the
+    /// stop looks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_does_not_signal_the_turn_of_a_later_message() {
+        let stack = running().await;
+        let mut next = turn(&stack).await;
+        next.turn_id = "t-next".into();
+        let cancels = stack.deps.cancels.clone();
+        let begins = move |data: &mut Data| {
+            next.written_at = Some(cancels.tick(None));
+            next.opened_at = next.written_at;
+            let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+            data.state.insert(key, serde_json::to_value(next).unwrap());
+        };
+        stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(begins)));
+        assert!(!stop(&stack).await);
+        assert_eq!(turn(&stack).await.turn_id, "t-next");
+        assert!(!turn(&stack).await.abort);
+        assert!(!stack.deps.cancels.is_fired("t-next"));
+    }
+
+    /// The message has its row in the queue once the stopped turn has read it
+    /// for the last time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_queued_as_the_turn_ends_gets_one_too() {
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        let row = {
+            let mut data = stack.data.lock().unwrap();
+            let queue = crate::state::QUEUE_SCOPE;
+            let key = data.state.keys().find(|(scope, _)| scope == queue);
+            let key = key.unwrap().clone();
+            let row = data.state.remove(&key).unwrap();
+            (key, row)
+        };
+        assert!(stop(&stack).await);
+        let at = stack.deps.cancels.tick(None);
+        let lands = move |data: &mut Data| {
+            let (key, mut row) = row;
+            row["written_at"] = json!(at);
+            data.state.insert(key, row);
+        };
+        // The notice that it stopped follows the turn's last write.
+        stack.data.lock().unwrap().meanwhile = Some(("session::append", Box::new(lands)));
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+    }
+
+    /// Its send may wait for the turn that runs, as with another folder. The
+    /// queue holds the message by then, and the person can take it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_message_counts_once_and_only_while_it_waits() {
+        let elsewhere = async |stack: &Stack| {
+            let mut req = request("s", "What is left?", Some("k"), None);
+            let metadata = json!({"fs_scope": {"root": "/tmp/elsewhere"}});
+            req.options.as_mut().unwrap().metadata = Some(metadata);
+            let sent = handle_call(&stack.deps, req).await.unwrap();
+            assert_eq!(sent.queued, Some(true));
+            let refreshed = turn(stack).await;
+            let root = refreshed.options.filesystem_root();
+            assert_eq!(root, Some("/tmp/elsewhere"));
+            assert_eq!(refreshed.written_at, None);
+        };
+        // Taken back.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        elsewhere(&stack).await;
+        let queue = crate::state::QUEUE_SCOPE;
+        let waits = |(scope, _): &(String, String), _: &mut Value| scope != queue;
+        stack.data.lock().unwrap().state.retain(waits);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // Left there.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        elsewhere(&stack).await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+    }
+
+    /// The turn may end by itself, and the next one begin, while a stop is on
+    /// its way: the stop came for the one before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_leaves_the_turn_of_a_later_message_alone() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let before = stack.deps.cancels.tick(None);
+        let sent = person_says(&stack, "What is left?").await;
+        assert!(!stop_from(&stack, before).await);
+        assert!(!turn(&stack).await.abort);
+        // What nobody typed is what the stop came for.
+        let mut record = turn(&stack).await;
+        assert_eq!(record.turn_id, sent.turn_id);
+        record.opened_at = None;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert!(stop_from(&stack, before).await);
+        assert!(turn(&stack).await.abort);
+
+        // The same when a stopped turn gave the message its own.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let before = stack.deps.cancels.tick(None);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert!(!stop_from(&stack, before).await);
+        assert!(!turn(&stack).await.abort);
+
+        // The same for a turn that ended and still promises the next one.
+        for (written_at, kept) in [(before + 1, true), (before - 1, false)] {
+            let stack = running().await;
+            let mut record = turn(&stack).await;
+            record.status = TurnStatus::Completed;
+            record.continues = true;
+            record.written_at = Some(written_at);
+            crate::state::put_turn(&stack.deps.iii, &record, 1000)
+                .await
+                .unwrap();
+            assert!(stop_from(&stack, before).await);
+            assert_eq!(turn(&stack).await.continues, kept);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harness_that_dies_in_between_runs_it_once() {
+        // Right after the stop: only the record knows of it.
+        let stack = running().await;
+        stop(&stack).await;
+        person_says(&stack, "What is left?").await;
+        stack.deps.cancels.clear(FIRST);
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+        // The message left the queue only once the record knew of it.
+        {
+            let data = stack.data.lock().unwrap();
+            let first = |found: &dyn Fn(&str, &Value) -> bool| {
+                let mut calls = data.calls.iter();
+                calls.position(|(id, p)| found(id, p)).unwrap()
+            };
+            let noted = first(&|id, p| {
+                id == "state::set"
+                    && p["value"]["turn_id"] == FIRST
+                    && p["value"]["written_at"] != Value::Null
+            });
+            let shown = first(&|id, p| {
+                id == "session::append" && p["message"]["content"][0]["text"] == "What is left?"
+            });
+            assert!(noted < shown, "{noted} {shown}");
+        }
+
+        // Once the message was out of the queue, before the turn's last write.
+        let stack = running().await;
+        stop(&stack).await;
+        person_says(&stack, "What is left?").await;
+        let mut record = turn(&stack).await;
+        record.written_at = Some(AgentMessage::now_ms());
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert_eq!(stack.drain("s").await, 1);
+        stack.deps.cancels.clear(FIRST);
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+
+        // After that write, before the next turn's.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        record.status = TurnStatus::Cancelled;
+        record.abort = true;
+        record.continues = true;
+        record.stopped_at = Some(1);
+        record.written_at = Some(2);
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+    }
+
+    /// The harness died with the message in the queue and before the send noted
+    /// its key: the client heard nothing and sends it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_again_after_that_is_known() {
+        // Typed, and said aloud to a side chat, that waits or is at rest: that
+        // one gets its turn too, but answers no card.
+        for (voice, waits) in [(false, true), (true, true), (true, false)] {
+            let voice = voice.then(|| json!({}));
+            let stack = running().await;
+            if voice.is_some() {
+                let of = crate::side_chat::SIDE_CHAT_OF;
+                let side_chat = json!({of: "main", "title_manual": true});
+                stack.data.lock().unwrap().metadata = side_chat;
+            }
+            if waits {
+                stop(&stack).await;
+            } else {
+                stack.reset("s", TurnStatus::Completed).await;
+            }
+            let says = async || {
+                let text = "What is left?";
+                let mut req = request("s", text, Some(text), None);
+                let spoken = voice.clone().map(|v| serde_json::from_value(v).unwrap());
+                req.options.get_or_insert_default().voice = spoken;
+                Box::pin(handle_call(&stack.deps, req)).await.unwrap()
+            };
+            let first = says().await;
+            let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+            let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
+            if waits {
+                step(&stack, FIRST).await;
+            }
+            let again = says().await;
+            assert_eq!(again.deduplicated, Some(true));
+            assert_eq!(again.turn_id, first.turn_id);
+            assert_eq!(started(&stack).len(), 1);
+            let said = transcript(&stack);
+            assert_eq!(said.last().unwrap(), "What is left?");
+            assert_eq!(said.len(), 1 + usize::from(waits));
+            // As the send itself would have noted it.
+            let kept = stack.data.lock().unwrap().state[&key].clone();
+            for field in ["session_id", "turn_id", "entry_id", "person"] {
+                assert_eq!(kept[field], noted[field], "{field}");
+            }
+            assert_eq!(kept["person"].as_bool(), voice.is_none().then_some(true));
+        }
+    }
+
+    /// The harness started again, and the system's clock is an hour behind what
+    /// it had written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clock_set_back_loses_no_stop_and_no_message() {
+        let ahead = AgentMessage::now_ms() + 3_600_000;
+        // The turn's own message was not sent after the stop.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        (record.written_at, record.opened_at) = (Some(ahead), Some(ahead));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert!(stop(&stack).await);
+        assert!(turn(&stack).await.abort);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // One sent after a stop that only the record knows of.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let mut record = turn(&stack).await;
+        record.stopped_at = Some(ahead);
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        stack.deps.cancels.clear(FIRST);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        // The new turn can be stopped.
+        assert!(stop(&stack).await);
+        let next = turn(&stack).await;
+        assert!(next.abort && next.turn_id == started(&stack)[0]);
+        step(&stack, &next.turn_id).await;
+        let ended = turn(&stack).await;
+        assert_eq!(ended.turn_id, next.turn_id);
+        assert_eq!(ended.status, TurnStatus::Cancelled);
+        assert!(!ended.continues);
+    }
+
+    /// The harness died with a stop and a message on their way: neither the
+    /// stop's stamp nor the send's key was noted, and the client sends again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_nobody_confirmed_is_never_lost() {
+        let forget_key = |stack: &Stack| {
+            let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+            stack.data.lock().unwrap().state.remove(&key).unwrap();
+        };
+        // It waited when the stop came, so it was dropped with the turn.
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        assert!(stop(&stack).await);
+        forget_key(&stack);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, None);
+        assert_eq!(started(&stack), [again.turn_id.as_str()]);
+        assert_eq!(transcript(&stack), ["What is left?", "(stopped)"]);
+
+        // Only the provider heard of the stop: the turn ends as cancelled, and
+        // nothing says when that was asked for.
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        forget_key(&stack);
+        let mut record = turn(&stack).await;
+        record.abort = true;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(started(&stack).len(), 1);
+
+        // The same, but the turn had taken it in long before.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        record.abort = true;
+        (record.opened_at, record.written_at) = (Some(1), Some(2));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_being_deleted_starts_nothing() {
+        let stack = running().await;
+        stop(&stack).await;
+        person_says(&stack, "What is left?").await;
+        let guard = crate::functions::delete_session_tree::GUARDS;
+        let key = (guard.to_string(), "s".to_string());
+        stack.data.lock().unwrap().state.insert(key, json!("s"));
+        stack.deps.liveness.invalidate();
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+    }
+}
+
+/// The harness dies after it started the turn of a message and before it noted
+/// the send's key. The client heard nothing and sends the message again.
+mod sent_again_after_a_crash {
+    use super::after_a_stop::{FIRST, person_says, running, started, step, stop, transcript, turn};
+    use super::*;
+
+    const TEXT: &str = "What is left?";
+
+    /// A chat whose last turn is over.
+    async fn idle() -> Stack {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        stack
+    }
+
+    /// A turn that waits for a function: a message joins it.
+    async fn in_a_function() -> Stack {
+        let stack = running().await;
+        set(&stack, |record| {
+            let call = json!({"state": "pending", "function_id": "test::slow"});
+            let call = serde_json::from_value(call).unwrap();
+            record.status = TurnStatus::AwaitingFunctions;
+            record.calls.insert("call_1".into(), call);
+        })
+        .await;
+        stack
+    }
+
+    /// What the crash leaves: the turn, without the send's own note.
+    fn forget_key(stack: &Stack) -> Value {
+        let key = (crate::state::IDEM_SCOPE.to_string(), TEXT.to_string());
+        stack.data.lock().unwrap().state.remove(&key).unwrap()
+    }
+
+    async fn set(stack: &Stack, change: impl FnOnce(&mut TurnRecord)) {
+        let mut record = turn(stack).await;
+        change(&mut record);
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+    }
+
+    /// The second send is answered as the first one was, and runs nothing.
+    async fn assert_known(stack: &Stack, first: &SendResponse, turns: usize) {
+        let again = person_says(stack, TEXT).await;
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(again.turn_id, first.turn_id);
+        assert_eq!(again.session_id, first.session_id);
+        assert_eq!((again.queued, again.merged), (None, None));
+        assert_eq!(started(stack).len(), turns);
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        assert!(rows.await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_it_started_knows_it() {
+        // While that turn runs, and once it answered.
+        for status in [TurnStatus::Running, TurnStatus::Completed] {
+            let stack = idle().await;
+            let first = person_says(&stack, TEXT).await;
+            let noted = forget_key(&stack);
+            set(&stack, |record| record.status = status).await;
+            assert_known(&stack, &first, 1).await;
+            assert_eq!(transcript(&stack), [TEXT]);
+            // From here on as the send itself would have noted it.
+            let kept = forget_key(&stack);
+            for field in ["session_id", "turn_id", "entry_id", "person"] {
+                assert_eq!(kept[field], noted[field], "{field}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_it_joined_knows_it() {
+        let stack = in_a_function().await;
+        let first = person_says(&stack, TEXT).await;
+        assert_eq!(first.merged, Some(true));
+        forget_key(&stack);
+        set(&stack, |record| record.status = TurnStatus::Completed).await;
+        assert_known(&stack, &first, 0).await;
+    }
+
+    /// It joined a turn that was stopped by then: the next one answers it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_turn_with_one_after_it_knows_it() {
+        let stack = in_a_function().await;
+        assert!(stop(&stack).await);
+        let first = person_says(&stack, TEXT).await;
+        assert_eq!(first.merged, Some(true));
+        // While it ends, and once the next one took the record.
+        forget_key(&stack);
+        assert_known(&stack, &first, 0).await;
+        forget_key(&stack);
+        step(&stack, FIRST).await;
+        assert_ne!(turn(&stack).await.turn_id, FIRST);
+        assert_known(&stack, &first, 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_is_still_known_after_the_next_turn_took_the_record() {
+        let stack = idle().await;
+        let first = person_says(&stack, TEXT).await;
+        forget_key(&stack);
+        set(&stack, |record| record.status = TurnStatus::Completed).await;
+        person_says(&stack, "And the tests?").await;
+        set(&stack, |record| record.status = TurnStatus::Completed).await;
+        assert_ne!(turn(&stack).await.turn_id, first.turn_id);
+        assert_known(&stack, &first, 2).await;
+    }
+
+    /// Two copies on their way at once: both looked before either was taken in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_second_of_two_copies_starts_nothing() {
+        for status in [TurnStatus::Running, TurnStatus::Completed] {
+            let stack = idle().await;
+            let first = person_says(&stack, TEXT).await;
+            set(&stack, |record| record.status = status).await;
+            let message = normalize_message(MessageInput::Text(TEXT.into())).unwrap();
+            let entry_id = ids::idem_user_entry_id(TEXT);
+            let options = turn(&stack).await.options;
+            let cfg = stack.deps.cfg().await;
+            let copy = Delivery {
+                channel: DeliveryChannel::Direct,
+                continuation_entry_id: None,
+                message: &message,
+                entry_id: Some(&entry_id),
+                origin: None,
+                lineage: &TurnLineage::default(),
+                caller_holds_session_lock: false,
+                skills_explicit: false,
+                written_at: Some(1),
+                keyed: true,
+                inherits_prompt: true,
+                budget_ledger: None,
+                voice: None,
+            };
+            let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
+                .await
+                .unwrap();
+            assert!(outcome.deduplicated);
+            assert_eq!(outcome.turn_id, first.turn_id);
+            assert_eq!(started(&stack).len(), 1);
+            assert_eq!(transcript(&stack), [TEXT]);
+        }
+    }
+
+    /// The other way around: a turn that gave the message no answer, and never
+    /// will, does not know it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_without_an_answer_gets_one() {
+        // Its turn was stopped.
+        let stack = idle().await;
+        let first = person_says(&stack, TEXT).await;
+        forget_key(&stack);
+        assert!(stop(&stack).await);
+        step(&stack, &first.turn_id).await;
+        assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+        let again = person_says(&stack, TEXT).await;
+        assert_eq!(again.deduplicated, None);
+        assert_ne!(again.turn_id, first.turn_id);
+        assert_eq!(turn(&stack).await.turn_id, again.turn_id);
+
+        // It joined a turn that was stopped, and then another turn started.
+        let stack = in_a_function().await;
+        assert_eq!(person_says(&stack, TEXT).await.merged, Some(true));
+        forget_key(&stack);
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+        person_says(&stack, "And the tests?").await;
+        set(&stack, |record| record.status = TurnStatus::Completed).await;
+        assert_eq!(person_says(&stack, TEXT).await.deduplicated, None);
+        assert_eq!(started(&stack).len(), 2);
+
+        // Its turn could not start: the send failed, and so may be repeated.
+        let stack = idle().await;
+        stack.data.lock().unwrap().fail_enqueues = 5;
+        let refused = handle_call(&stack.deps, request("s", TEXT, Some(TEXT), None)).await;
+        assert!(refused.is_err());
+        assert_eq!(turn(&stack).await.status, TurnStatus::Failed);
+        assert_eq!(stack.data.lock().unwrap().fail_enqueues, 0);
+        let again = person_says(&stack, TEXT).await;
+        assert_eq!(again.deduplicated, None);
+        assert_eq!(turn(&stack).await.turn_id, again.turn_id);
+        assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+        assert_eq!(transcript(&stack)[0], TEXT);
     }
 }

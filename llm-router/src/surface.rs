@@ -59,15 +59,32 @@ pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provide
      or discovers the first embed-capable one from the live registry, then from embed-only \
      workers; one vector per input, order preserved.";
 
+pub const EMBED_PROVIDERS_ID: &str = "router::embed::providers";
+pub const EMBED_PROVIDERS_DESC: &str = "List the providers with a live embed surface, where each one runs (local, remote or \
+     unknown), and the one a router::embed call that names none reaches now. Calls no provider.";
+
 pub const TRANSCRIBE_ID: &str = "router::transcribe";
 pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transcribe: {model?, provider?, audio_base64, \
      mime?, language?} to {provider, model, text, segments?}. Resolves the provider from the \
      catalog's stt models when none is named.";
 
+pub const TRANSCRIBE_LIVE_ID: &str = "router::transcribe_live";
+pub const TRANSCRIBE_LIVE_DESC: &str = "Speech to text while it is said, through provider::<id>::transcribe_live: {model?, \
+     provider?, audio, sample_rate?, partials, language?}. audio is a stream of mono pcm16 to read, \
+     partials a stream to write {text} messages into; the reply, once audio ends, is \
+     router::transcribe's. The service is paid for all the sound sent, silence too.";
+
 pub const SPEAK_ID: &str = "router::speak";
-pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?} \
-     to {provider, model, audio_base64, mime}. Resolves the provider from the catalog's tts \
+pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, \
+     language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, \
+     duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts \
      models when none is named.";
+
+pub const VOICES_LIST_ID: &str = "router::voices::list";
+pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {provider?, model?, language?, search?} to {voices: \
+     [{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, \
+     category?}], errors?, more?}, gathered from \
+     provider::<id>::voices on providers that declare supports_voice_listing.";
 
 pub const COUNT_TOKENS_ID: &str = "router::count_tokens";
 pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, \
@@ -96,6 +113,12 @@ pub const PROVIDER_LIST_DESC: &str = "List registered providers with their confi
      and the provider's starting point (default_model: the newest model of the best-ranked variant \
      its preferences name, else its first declared preference present in the catalog, else the \
      closest same-family model; default_thinking_level).";
+
+pub const PROVIDER_CHECK_ID: &str = "router::provider::check";
+pub const PROVIDER_CHECK_DESC: &str = "What a provider's key may do, one line per permission: {provider, spend?} to \
+     {provider, supported, checks: [{id, name, state: yes|no|unknown, says, how?, proof?}], \
+     credits?, manage_url?}, from provider::<id>::check. Spends nothing unless spend is true; \
+     never returns the key.";
 
 pub const ROUTE_ID: &str = "router::route";
 pub const ROUTE_DESC: &str = "Read-only routing preview: resolve {model, provider?} to the chosen \
@@ -177,12 +200,24 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::embed::RouterEmbedRequest, crate::embed::RouterEmbedResponse>(
             EMBED_ID, EMBED_DESC,
         ),
+        spec::<crate::embed::EmbedProvidersRequest, crate::embed::EmbedProvidersResponse>(
+            EMBED_PROVIDERS_ID,
+            EMBED_PROVIDERS_DESC,
+        ),
         spec::<crate::speech::RouterTranscribeRequest, crate::speech::RouterTranscribeResponse>(
             TRANSCRIBE_ID,
             TRANSCRIBE_DESC,
         ),
+        spec::<crate::speech::RouterTranscribeLiveRequest, crate::speech::RouterTranscribeResponse>(
+            TRANSCRIBE_LIVE_ID,
+            TRANSCRIBE_LIVE_DESC,
+        ),
         spec::<crate::speech::RouterSpeakRequest, crate::speech::RouterSpeakResponse>(
             SPEAK_ID, SPEAK_DESC,
+        ),
+        spec::<crate::voices::VoicesListRequest, crate::voices::VoicesListResponse>(
+            VOICES_LIST_ID,
+            VOICES_LIST_DESC,
         ),
         spec::<
             crate::count_tokens::RouterCountTokensRequest,
@@ -199,6 +234,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             MODELS_SUPPORTS_DESC,
         ),
         spec::<ProviderListRequest, ProviderListResponse>(PROVIDER_LIST_ID, PROVIDER_LIST_DESC),
+        spec::<crate::check::ProviderCheckRequest, crate::check::ProviderCheckResponse>(
+            PROVIDER_CHECK_ID,
+            PROVIDER_CHECK_DESC,
+        ),
         spec::<RouteRequest, RouteResponse>(ROUTE_ID, ROUTE_DESC),
         spec::<ProviderRegisterRequest, ProviderRegisterResponse>(
             PROVIDER_REGISTER_ID,

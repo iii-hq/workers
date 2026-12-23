@@ -1,0 +1,218 @@
+{
+  "name": "catalog5-grid",
+  "description": "Catalogue 5, DataGrid (34) in a wide window: rows {key, cells} by listSplice (8), one cell per column in order: a list as its length, an object as its keys in one line, a missing number as null. Columns carry a summary of each kind (split, bars, text). Titles sort (20, [column]): the script answers with the sort prop and the rows in the new order; a tap on the split's \"paid\" filters (21, [column, value]) and the summary says selected 1; again, and it is back. A row is selected by its key, the end loads a fifth order, and an observed event changes one row: one splice of one row.",
+  "catalog": 5,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog5-grid.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"wide\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[8,1,1,null]]",
+    "[[2,2,20,[\"total\"]]]",
+    "[[2,2,21,[\"status\",\"paid\"]]]",
+    "[[2,2,21,[\"status\",\"paid\"]]]",
+    "[[2,2,5,[\"order_1041\"]]]",
+    "[[2,2,9,[]]]",
+    "[[9,1,{\"key\":\"order_1040\",\"status\":\"shipped\",\"total\":149.9,\"paid\":true,\"updated\":1797603960000,\"items\":[{\"sku\":\"SKU-0\",\"qty\":1}],\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\",\"since\":2024,\"vip\":false}}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":5,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[20,1,2,{\"sub\":1,\"fn\":\"demo::on-order-changed\",\"args\":{},\"filters\":{}}],[1,1,40],[2,1,16,\"Grid\"],[1,2,34],[2,2,16,[{\"id\":\"key\",\"title\":\"Key\",\"width\":160},{\"id\":\"status\",\"title\":\"status\",\"detail\":\"choice\",\"type\":\"choice\",\"options\":[{\"value\":\"shipped\",\"hue\":\"green\"},{\"value\":\"paid\",\"hue\":\"blue\"},\"packed\"],\"summary\":{\"kind\":\"split\",\"parts\":[{\"value\":2,\"label\":\"shipped\",\"hue\":\"green\"},{\"value\":1,\"label\":\"paid\",\"hue\":\"blue\"},{\"value\":1,\"label\":\"packed\",\"hue\":\"amber\"}],\"selected\":-1}},{\"id\":\"total\",\"title\":\"total\",\"detail\":\"number\",\"type\":\"number\",\"decimals\":2,\"empty\":\"not yet\",\"summary\":{\"kind\":\"bars\",\"hue\":\"purple\",\"parts\":[{\"value\":1,\"label\":\"0 to 150\",\"filter\":{\"gte\":0,\"lt\":150}},{\"value\":2,\"label\":\"150 to 300\",\"filter\":{\"gte\":150,\"lt\":300}}]}},{\"id\":\"paid\",\"title\":\"paid\",\"type\":\"toggle\",\"sortable\":false},{\"id\":\"updated\",\"title\":\"updated\",\"type\":\"time\",\"summary\":{\"kind\":\"text\",\"text\":\"last 4 hours\"}},{\"id\":\"items\",\"title\":\"items\"},{\"id\":\"customer\",\"title\":\"customer\"},{\"id\":\"city\",\"title\":\"city\"}]],[2,2,17,{\"id\":\"key\",\"dir\":\"desc\"}],[2,2,2,3146272],[2,2,3,\"grid\"],[2,2,5,1],[1,3,10],[2,3,16,\"No orders\"],[3,2,1,0,3],[1,4,10],[2,4,16,\"4 orders\"],[2,4,3,\"count\"],[3,2,2,0,4],[8,2,0,0,[{\"key\":\"order_1042\",\"cells\":[\"order_1042\",\"shipped\",189.9,true,1797603960000,0,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1041\",\"cells\":[\"order_1041\",\"paid\",169.9,false,1797600360000,1,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1040\",\"cells\":[\"order_1040\",\"packed\",null,true,1797596760000,2,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1039\",\"cells\":[\"order_1039\",\"shipped\",129.9,false,1797593160000,3,\"{ name, city, since, … }\",\"Recife\"]}]],[3,1,0,0,2],[7,1,1]]",
+    "[[8,2,0,4,[{\"key\":\"order_1040\",\"cells\":[\"order_1040\",\"packed\",null,true,1797596760000,2,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1039\",\"cells\":[\"order_1039\",\"shipped\",129.9,false,1797593160000,3,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1041\",\"cells\":[\"order_1041\",\"paid\",169.9,false,1797600360000,1,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1042\",\"cells\":[\"order_1042\",\"shipped\",189.9,true,1797603960000,0,\"{ name, city, since, … }\",\"Recife\"]}]],[2,2,17,{\"id\":\"total\",\"dir\":\"asc\"}]]",
+    "[[8,2,0,4,[{\"key\":\"order_1041\",\"cells\":[\"order_1041\",\"paid\",169.9,false,1797600360000,1,\"{ name, city, since, … }\",\"Recife\"]}]],[2,2,16,[{\"id\":\"key\",\"title\":\"Key\",\"width\":160},{\"id\":\"status\",\"title\":\"status\",\"detail\":\"choice\",\"type\":\"choice\",\"options\":[{\"value\":\"shipped\",\"hue\":\"green\"},{\"value\":\"paid\",\"hue\":\"blue\"},\"packed\"],\"summary\":{\"kind\":\"split\",\"parts\":[{\"value\":2,\"label\":\"shipped\",\"hue\":\"green\"},{\"value\":1,\"label\":\"paid\",\"hue\":\"blue\"},{\"value\":1,\"label\":\"packed\",\"hue\":\"amber\"}],\"selected\":1}},{\"id\":\"total\",\"title\":\"total\",\"detail\":\"number\",\"type\":\"number\",\"decimals\":2,\"empty\":\"not yet\",\"summary\":{\"kind\":\"bars\",\"hue\":\"purple\",\"parts\":[{\"value\":1,\"label\":\"0 to 150\",\"filter\":{\"gte\":0,\"lt\":150}},{\"value\":2,\"label\":\"150 to 300\",\"filter\":{\"gte\":150,\"lt\":300}}]}},{\"id\":\"paid\",\"title\":\"paid\",\"type\":\"toggle\",\"sortable\":false},{\"id\":\"updated\",\"title\":\"updated\",\"type\":\"time\",\"summary\":{\"kind\":\"text\",\"text\":\"last 4 hours\"}},{\"id\":\"items\",\"title\":\"items\"},{\"id\":\"customer\",\"title\":\"customer\"},{\"id\":\"city\",\"title\":\"city\"}]],[2,4,16,\"1 orders\"]]",
+    "[[8,2,0,1,[{\"key\":\"order_1040\",\"cells\":[\"order_1040\",\"packed\",null,true,1797596760000,2,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1039\",\"cells\":[\"order_1039\",\"shipped\",129.9,false,1797593160000,3,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1041\",\"cells\":[\"order_1041\",\"paid\",169.9,false,1797600360000,1,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1042\",\"cells\":[\"order_1042\",\"shipped\",189.9,true,1797603960000,0,\"{ name, city, since, … }\",\"Recife\"]}]],[2,2,16,[{\"id\":\"key\",\"title\":\"Key\",\"width\":160},{\"id\":\"status\",\"title\":\"status\",\"detail\":\"choice\",\"type\":\"choice\",\"options\":[{\"value\":\"shipped\",\"hue\":\"green\"},{\"value\":\"paid\",\"hue\":\"blue\"},\"packed\"],\"summary\":{\"kind\":\"split\",\"parts\":[{\"value\":2,\"label\":\"shipped\",\"hue\":\"green\"},{\"value\":1,\"label\":\"paid\",\"hue\":\"blue\"},{\"value\":1,\"label\":\"packed\",\"hue\":\"amber\"}],\"selected\":-1}},{\"id\":\"total\",\"title\":\"total\",\"detail\":\"number\",\"type\":\"number\",\"decimals\":2,\"empty\":\"not yet\",\"summary\":{\"kind\":\"bars\",\"hue\":\"purple\",\"parts\":[{\"value\":1,\"label\":\"0 to 150\",\"filter\":{\"gte\":0,\"lt\":150}},{\"value\":2,\"label\":\"150 to 300\",\"filter\":{\"gte\":150,\"lt\":300}}]}},{\"id\":\"paid\",\"title\":\"paid\",\"type\":\"toggle\",\"sortable\":false},{\"id\":\"updated\",\"title\":\"updated\",\"type\":\"time\",\"summary\":{\"kind\":\"text\",\"text\":\"last 4 hours\"}},{\"id\":\"items\",\"title\":\"items\"},{\"id\":\"customer\",\"title\":\"customer\"},{\"id\":\"city\",\"title\":\"city\"}]],[2,4,16,\"4 orders\"]]",
+    "[[2,2,18,\"order_1041\"]]",
+    "[[8,2,1,0,[{\"key\":\"order_1038\",\"cells\":[\"order_1038\",\"paid\",109.9,true,1797589560000,4,\"{ name, city, since, … }\",\"Recife\"]}]],[2,4,16,\"5 orders\"]]",
+    "[[8,2,0,3,[{\"key\":\"order_1038\",\"cells\":[\"order_1038\",\"paid\",109.9,true,1797589560000,4,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1039\",\"cells\":[\"order_1039\",\"shipped\",129.9,false,1797593160000,3,\"{ name, city, since, … }\",\"Recife\"]},{\"key\":\"order_1040\",\"cells\":[\"order_1040\",\"shipped\",149.9,true,1797603960000,1,\"{ name, city, since, … }\",\"Recife\"]}]]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Grid"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "DataGrid",
+            "id": 2,
+            "props": {
+              "events": ["select", "endReached", "sort", "filter"],
+              "testTag": "grid",
+              "weight": 1,
+              "columns": [
+                {
+                  "id": "key",
+                  "title": "Key",
+                  "width": 160
+                },
+                {
+                  "id": "status",
+                  "title": "status",
+                  "detail": "choice",
+                  "type": "choice",
+                  "options": [
+                    {
+                      "value": "shipped",
+                      "hue": "green"
+                    },
+                    {
+                      "value": "paid",
+                      "hue": "blue"
+                    },
+                    "packed"
+                  ],
+                  "summary": {
+                    "kind": "split",
+                    "parts": [
+                      {
+                        "value": 2,
+                        "label": "shipped",
+                        "hue": "green"
+                      },
+                      {
+                        "value": 1,
+                        "label": "paid",
+                        "hue": "blue"
+                      },
+                      {
+                        "value": 1,
+                        "label": "packed",
+                        "hue": "amber"
+                      }
+                    ],
+                    "selected": -1
+                  }
+                },
+                {
+                  "id": "total",
+                  "title": "total",
+                  "detail": "number",
+                  "type": "number",
+                  "decimals": 2,
+                  "empty": "not yet",
+                  "summary": {
+                    "kind": "bars",
+                    "hue": "purple",
+                    "parts": [
+                      {
+                        "value": 1,
+                        "label": "0 to 150",
+                        "filter": {
+                          "gte": 0,
+                          "lt": 150
+                        }
+                      },
+                      {
+                        "value": 2,
+                        "label": "150 to 300",
+                        "filter": {
+                          "gte": 150,
+                          "lt": 300
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "paid",
+                  "title": "paid",
+                  "type": "toggle",
+                  "sortable": false
+                },
+                {
+                  "id": "updated",
+                  "title": "updated",
+                  "type": "time",
+                  "summary": {
+                    "kind": "text",
+                    "text": "last 4 hours"
+                  }
+                },
+                {
+                  "id": "items",
+                  "title": "items"
+                },
+                {
+                  "id": "customer",
+                  "title": "customer"
+                },
+                {
+                  "id": "city",
+                  "title": "city"
+                }
+              ],
+              "sort": {
+                "id": "total",
+                "dir": "asc"
+              },
+              "selected": "order_1041"
+            },
+            "slots": {
+              "empty": [
+                {
+                  "type": "Text",
+                  "id": 3,
+                  "props": {
+                    "text": "No orders"
+                  }
+                }
+              ],
+              "footer": [
+                {
+                  "type": "Text",
+                  "id": 4,
+                  "props": {
+                    "testTag": "count",
+                    "text": "5 orders"
+                  }
+                }
+              ]
+            },
+            "items": [
+              {
+                "key": "order_1038",
+                "cells": ["order_1038", "paid", 109.9, true, 1797589560000, 4, "{ name, city, since, … }", "Recife"]
+              },
+              {
+                "key": "order_1039",
+                "cells": ["order_1039", "shipped", 129.9, false, 1797593160000, 3, "{ name, city, since, … }", "Recife"]
+              },
+              {
+                "key": "order_1040",
+                "cells": ["order_1040", "shipped", 149.9, true, 1797603960000, 1, "{ name, city, since, … }", "Recife"]
+              },
+              {
+                "key": "order_1041",
+                "cells": ["order_1041", "paid", 169.9, false, 1797600360000, 1, "{ name, city, since, … }", "Recife"]
+              },
+              {
+                "key": "order_1042",
+                "cells": ["order_1042", "shipped", 189.9, true, 1797603960000, 0, "{ name, city, since, … }", "Recife"]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

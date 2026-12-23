@@ -3,7 +3,7 @@
 //! that harness, through the foreign-turn path `harness::send` takes
 //! (`ext_turn`). It is a sub-agent like an iii child: the dispatcher's parent
 //! link (never the model's arguments), the depth and fan-out guards, the
-//! report that wakes the parent with the child's final reply, the stop
+//! report that notifies the parent with the child's final reply, the stop
 //! cascade and the tree delete. Its agent works with its own permissions,
 //! so only a harness that declares `permissions` (its agent's questions
 //! reach the person as cards) and `delegation` (its worker runs a sub-agent
@@ -14,7 +14,7 @@
 
 use serde_json::{Value, json};
 
-use crate::child_report::Armed;
+use crate::child_report::AddedReport;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -24,6 +24,8 @@ use crate::functions::send;
 use crate::functions::spawn::SpawnRequest;
 use crate::prompt::SystemPromptStrategy;
 use crate::subagent::{self, ChildIds};
+use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
 use crate::types::turn::{ParentLink, TurnRecord, fs_scope_metadata};
 
 /// The harness a spawn names, when it is not `iii`.
@@ -78,6 +80,8 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
 ///   did not hold and release is refused, so a gate that fails to hold it
 ///   (one older than this harness) starts nothing. Where no approval gate
 ///   runs, it goes by the engine's trust, as every other agent call does;
+/// - the parent session is not held to its folder: neither that nor its
+///   functions would hold a sub-agent there;
 /// - the parent turn is not stopping, so no child starts after the stop
 ///   cascade went by;
 /// - a `session_id` the agent names is one the harness could have made;
@@ -100,6 +104,19 @@ pub(crate) fn admit(
                  reached the harness without their approval: the approval gate is older than \
                  this harness, or its hook does not cover this call. Tell the person; do not \
                  retry it."
+            ),
+            json!({ "harness": harness }),
+        ));
+    }
+    // That harness runs its own tools under the person's permissions: neither
+    // the folder nor the functions this session is held to reach it.
+    if parent.options.keeps_to_folder() {
+        return Err(HarnessError::rejected(
+            "session_held",
+            format!(
+                "This chat is held to its folder and to what it was opened with, and a sub-agent \
+                 in {harness} would be held to neither. Drop `harness` to start an iii sub-agent, \
+                 or open a new chat to change things."
             ),
             json!({ "harness": harness }),
         ));
@@ -254,6 +271,12 @@ pub(crate) async fn spawn(
     }
     let task = send::normalize_message(req.task.clone())?;
     let display = subagent::normalize_display(req.display.as_ref())?;
+    let display = display.or_else(|| match &task {
+        AgentMessage::User(user) => {
+            subagent::named_by_task(&ContentBlock::join_text(&user.content))
+        }
+        _ => None,
+    });
     let options = req.options.clone().unwrap_or_default();
     let cwd = child_root(cfg, parent, options.filesystem_root.as_deref())?;
     let (route, _) =
@@ -380,11 +403,12 @@ pub(crate) async fn spawn(
     };
     drop(topology);
 
-    // Armed before the turn starts, so no end can miss it.
-    let armed = {
+    // Added before the turn starts, so no end can miss it.
+    let added = {
         let _topology = deps.topology.lock().await;
         crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
-        crate::child_report::arm(deps, link, Some(parent), &child, title.unwrap_or(&child)).await?
+        crate::child_report::add_report(deps, link, Some(parent), &child, title.unwrap_or(&child))
+            .await?
     };
     let opts = TurnOpts {
         model,
@@ -401,8 +425,8 @@ pub(crate) async fn spawn(
     let turn_id = match started {
         Ok(turn_id) => turn_id,
         Err(error) => {
-            if let Armed::Created(b) = &armed {
-                crate::child_report::disarm(deps, b).await;
+            if let AddedReport::Created(b) = &added {
+                crate::child_report::roll_back_report(deps, b).await;
             }
             return Err(error);
         }
@@ -415,7 +439,7 @@ pub(crate) async fn spawn(
         session_id: child,
         turn_id,
         reused,
-        report: armed.report(),
+        report: added.report(),
     })
 }
 

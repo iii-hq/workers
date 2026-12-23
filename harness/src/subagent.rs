@@ -1,10 +1,10 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
 //! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn,
-//! or a direct one naming `parent_session_id`, first arms a harness-owned once
-//! wake for the parent (`child_report`), so the child's end wakes the parent
-//! with its final reply, or only with a failure when the parent armed its own
-//! wake in that turn. The `ParentLink` serves event filters, console nesting
+//! or a direct one naming `parent_session_id`, first adds a harness-owned once
+//! observer that notifies the parent (`child_report`), so the child's end
+//! notifies the parent with its final reply, or only with a failure when the
+//! parent created an observer of its own in that turn. The `ParentLink` serves event filters, console nesting
 //! and the stop cascade.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::call::ResultData;
-use crate::child_report::{Armed, Mode, Report};
+use crate::child_report::{AddedReport, Mode, Report};
 use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -160,7 +160,7 @@ fn enforce_fanout(
             "{created} child sessions created this turn at or above max_children \
              {max_children} — the cap is PER TURN. Consolidate the remaining work into the \
              children already running (one child can cover several parts), or start the \
-             remainder from a later turn (e.g. your next notification-woken one); do not \
+             remainder from a later turn (e.g. the one your next notification starts); do not \
              retry this spawn in this turn."
         ),
     ))
@@ -180,28 +180,28 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     };
     let wait = match child.report {
         Report::On(Mode::All) => {
-            "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
+            "\nWhen it ends, its final reply notifies you as `[notification] child <name> finished: …` \
              (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
              every child is spawned; do not poll, and do not state its result before that \
              notification. `harness::status` gives child health; its transcript is partial \
              while status is running."
         }
         Report::On(Mode::Failures) => {
-            "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
-             you, as `[notification] child ended: …`. End your turn once every child is spawned. \
+            "\nThe observer you created carries its result; only a failed or max_turns end also \
+             notifies you, as `[notification] child ended: …`. End your turn once every child is spawned. \
              `harness::status` gives child health; its transcript is partial while status is \
              running."
         }
         Report::Capacity => {
             "\nNo report will come: this session already holds 64 observers. To wait for its \
-             result, arm a wake on the destination its task writes and read it once, or \
+             result, observe the destination its task writes and read it once, or \
              unobserve one you no longer need. `harness::status` gives child health; its \
              transcript is partial while status is running."
         }
         Report::Off => {
-            "\nTo wait for its result: arm a wake on the destination its task \
+            "\nTo wait for its result: observe the destination its task \
              writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+             observe it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
              child health; its transcript is partial while status is running."
         }
     };
@@ -700,6 +700,7 @@ async fn seed_child(
         AgentMessage::User(user) => ContentBlock::join_text(&user.content),
         _ => String::new(),
     };
+    let display = display.or_else(|| named_by_task(&task_text));
     let (seeded_contracts, seeded_digests) = seed_contracts(
         deps,
         child_contract_ids(
@@ -730,20 +731,23 @@ async fn seed_child(
         .as_ref()
         .and_then(|o| o.filesystem_root.as_deref());
     // Under a `workspace` boundary the parent may write only its root and
-    // grants, so an in-turn spawn cannot root its child anywhere else.
-    let confine_to = match (
-        explicit_root,
-        parent,
-        parent_record.and_then(|r| r.options.filesystem_root()),
-    ) {
-        (Some(_), Some(p), Some(root))
-            if deps.filesystem_boundary("shell::exec").await
-                == crate::filesystem_scope::FilesystemBoundary::Workspace =>
+    // grants, so an in-turn spawn cannot root its child anywhere else. A held
+    // parent can't leave a reused child elsewhere either, nor root one when it
+    // has no folder itself.
+    let held = parent_record.is_some_and(|r| r.options.keeps_to_folder());
+    let parent_root = parent_record.and_then(|r| r.options.filesystem_root());
+    let confine_to = match parent {
+        Some(p)
+            if (held || explicit_root.is_some() && parent_root.is_some())
+                && deps
+                    .filesystem_boundary("shell::exec", parent_record.map(|r| &r.options))
+                    .await
+                    == crate::filesystem_scope::FilesystemBoundary::Workspace =>
         {
             let mut roots =
                 crate::filesystem_grants::roots(&deps.iii, &p.session_id, cfg.session_timeout_ms)
                     .await?;
-            roots.push(root.to_string());
+            roots.extend(parent_root.map(str::to_string));
             Some(roots)
         }
         _ => None,
@@ -808,6 +812,10 @@ async fn seed_child(
             .unwrap_or(cfg.max_validation_retries),
         max_transient_resumes: cfg.max_transient_resumes,
     };
+    // The child of a session held to its folder is held to its own.
+    if let Some(parent) = parent_record {
+        options.keep_to_folder_as(&parent.options);
+    }
     // A child continuing the parent's profile takes the profiles the parent
     // added to it too (`harness::agent::extend`), resolved for the child like
     // its own profile: under its policy, after its own contracts.
@@ -978,6 +986,14 @@ async fn seed_child(
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
         options.metadata = None;
+        // Held like a new child of this parent, in the folder it has.
+        if let Some(parent) = parent_record.filter(|_| held) {
+            let own = previous_child
+                .as_ref()
+                .and_then(|child| child.options.filesystem_root());
+            options.metadata = child_filesystem_scope(own, Some(parent), confine_to.as_deref())?;
+            options.keep_to_folder_as(&parent.options);
+        }
     }
     // A sub-agent of a live turn keeps the folders its parent was granted, or
     // it could not reach them under a `workspace` boundary.
@@ -1026,16 +1042,16 @@ async fn seed_child(
     };
 
     // The shared seeding tail: mid-stream parking, the CAS seed, and the merge
-    // double-check — identical for a user message, a wake, and a child's
+    // double-check — identical for a user message, an observer's notification, and a child's
     // opening task. Seeding by hand here is what let a spawn into an ALREADY
     // RUNNING session overwrite that session's turn record; the merge path
     // steers it instead.
-    let armed = match (parent, parent_record) {
+    let added = match (parent, parent_record) {
         (Some(link), Some(record)) => {
             let _topology = deps.topology.lock().await;
             crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
             Some(
-                crate::child_report::arm(
+                crate::child_report::add_report(
                     deps,
                     link,
                     Some(record),
@@ -1050,7 +1066,7 @@ async fn seed_child(
             Some(display) => {
                 let _topology = deps.topology.lock().await;
                 crate::functions::delete_session_tree::ensure_live(deps, &display).await?;
-                if takes_wake(deps, cfg, &display).await? {
+                if takes_notification(deps, cfg, &display).await? {
                     // No parent call id: the spawn's own entry id keeps the report id unique.
                     let link = ParentLink {
                         session_id: display,
@@ -1058,7 +1074,7 @@ async fn seed_child(
                         function_call_id: child_session_id.clone(),
                     };
                     Some(
-                        crate::child_report::arm(
+                        crate::child_report::add_report(
                             deps,
                             &link,
                             None,
@@ -1075,7 +1091,7 @@ async fn seed_child(
         },
         _ => None,
     };
-    let mut report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
     let delivered = send::deliver(
         deps,
         cfg,
@@ -1090,16 +1106,19 @@ async fn seed_child(
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
+            written_at: None,
+            keyed: false,
             inherits_prompt: false,
             budget_ledger: None,
+            voice: None,
         },
     )
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
         Err(e) => {
-            if let Some(Armed::Created(b)) = &armed {
-                crate::child_report::disarm(deps, b).await;
+            if let Some(AddedReport::Created(b)) = &added {
+                crate::child_report::roll_back_report(deps, b).await;
             }
             return Err(e);
         }
@@ -1107,7 +1126,7 @@ async fn seed_child(
     // A merge or queue joins the running turn, whose end reports to its own parent.
     if parent.is_none()
         && (outcome.merged || outcome.queued)
-        && let Some(Armed::Created(b)) = &armed
+        && let Some(AddedReport::Created(b)) = &added
     {
         let same_parent = match crate::state::get_turn_unhydrated(
             &deps.iii,
@@ -1129,7 +1148,7 @@ async fn seed_child(
             }
         };
         if !same_parent {
-            crate::child_report::disarm(deps, b).await;
+            crate::child_report::roll_back_report(deps, b).await;
             report = Report::Off;
         }
     }
@@ -1173,10 +1192,10 @@ async fn seed_child(
     })
 }
 
-/// Whether a wake reaches `session_id`: a session another harness runs, or an
+/// Whether a notification reaches `session_id`: a session another harness runs, or an
 /// iii one with a turn to run it on (`send::inject`) that was not stopped (the
 /// report gate drops a report to a stopped parent).
-async fn takes_wake(
+async fn takes_notification(
     deps: &Deps,
     cfg: &WorkerConfig,
     session_id: &str,
@@ -1229,6 +1248,9 @@ fn merged_display(
     }
 }
 
+/// The most characters of a sub-agent's display name.
+pub(crate) const DISPLAY_NAME_CHARS: usize = 48;
+
 pub(crate) fn normalize_display(
     display: Option<&SubagentDisplay>,
 ) -> Result<Option<SubagentDisplay>, HarnessError> {
@@ -1244,12 +1266,40 @@ pub(crate) fn normalize_display(
     // Display-only, like the colour: a long name is cut, not refused. A
     // refused spawn cost live orchestrators a step per lead whose
     // `<KEY> · <title>` ran past the cap.
-    let name: String = name.chars().take(48).collect();
+    let name: String = name.chars().take(DISPLAY_NAME_CHARS).collect();
     Ok(Some(SubagentDisplay {
         name: name.trim_end().to_string(),
         icon: display.icon,
         color: display.color,
     }))
+}
+
+/// The name of a child its caller did not name: the start of its task's first
+/// line, so no sub-agent is listed without one. `None` for a task with no
+/// words (a picture alone).
+pub(crate) fn named_by_task(task: &str) -> Option<SubagentDisplay> {
+    let markdown = |c: char| c.is_whitespace() || matches!(c, '#' | '*' | '-' | '>' | '`' | '_');
+    let line = task
+        .lines()
+        .map(|line| line.trim_matches(markdown))
+        .find(|line| !line.is_empty())?;
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = if line.chars().count() <= DISPLAY_NAME_CHARS {
+        line
+    } else {
+        let cut: String = line.chars().take(DISPLAY_NAME_CHARS).collect();
+        // At a word, unless that leaves too little of a long one.
+        let name = match cut.rfind(' ').filter(|at| *at >= cut.len() / 2) {
+            Some(at) => cut[..at].to_string(),
+            None => cut.chars().take(DISPLAY_NAME_CHARS - 1).collect(),
+        };
+        format!("{name}…")
+    };
+    Some(SubagentDisplay {
+        name,
+        icon: None,
+        color: None,
+    })
 }
 
 /// The `model` key of a child's session metadata: the model the child runs
@@ -1418,25 +1468,32 @@ fn child_filesystem_scope(
             "spawn filesystem_root must be an absolute path, got {root:?}"
         )));
     }
-    if let Some(allowed) = confine_to {
-        let resolve = |path: &str| resolve_confined(std::path::Path::new(path));
-        let inside = resolve(root).is_some_and(|child| {
-            allowed
-                .iter()
-                .filter_map(|a| resolve(a))
-                .any(|a| child.starts_with(a))
-        });
-        if !inside {
-            return Err(HarnessError::InvalidRequest(format!(
-                "spawn filesystem_root {root:?} is outside this session's folder and grants \
-                 ({}); under the `workspace` filesystem boundary a child is rooted inside them — \
-                 pick a folder there, or omit filesystem_root (a new child inherits the \
-                 parent's root, a reused child keeps its own)",
-                allowed.join(", ")
-            )));
-        }
+    if let Some(allowed) = confine_to
+        && !is_within(root, allowed)
+    {
+        return Err(HarnessError::InvalidRequest(format!(
+            "spawn filesystem_root {root:?} is outside this session's folder and grants \
+             ({}); under the `workspace` filesystem boundary a child is rooted inside them — \
+             pick a folder there, or omit filesystem_root (a new child inherits the \
+             parent's root, a reused child keeps its own)",
+            allowed.join(", ")
+        )));
     }
     Ok(Some(fs_scope_metadata(root)))
+}
+
+/// Whether `path` leads into one of `folders`.
+pub(crate) fn is_within(path: &str, folders: &[impl AsRef<str>]) -> bool {
+    let resolve = |path: &str| {
+        let path = std::path::Path::new(path);
+        path.is_absolute().then(|| resolve_confined(path)).flatten()
+    };
+    resolve(path).is_some_and(|path| {
+        folders
+            .iter()
+            .filter_map(|folder| resolve(folder.as_ref()))
+            .any(|folder| path.starts_with(folder))
+    })
 }
 
 /// Where `path` leads, symlinks resolved the way the shell worker resolves
@@ -1546,7 +1603,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
-            took_wakes: Vec::new(),
+            fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: TurnOptions {
@@ -1594,6 +1651,10 @@ mod tests {
             autocompact: None,
             compacting: None,
             compaction_stopped: false,
+            stopped_at: None,
+            written_at: None,
+            opened_at: None,
+            sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,
@@ -1832,6 +1893,23 @@ mod tests {
         let spaced = format!("{} tail", "a".repeat(47));
         let cut = normalize_display(Some(&display(&spaced))).unwrap().unwrap();
         assert_eq!(cut.name, "a".repeat(47));
+    }
+
+    #[test]
+    fn a_child_nobody_named_is_named_by_the_start_of_its_task() {
+        let name = |task: &str| named_by_task(task).map(|d| d.name);
+        assert_eq!(
+            name("\n## Count the files\n\nThen answer."),
+            Some("Count the files".into())
+        );
+        let long = "Review the acp-client worker for places where a sub-agent is lost";
+        assert_eq!(
+            name(long).as_deref(),
+            Some("Review the acp-client worker for places where a…")
+        );
+        let unbroken = name(&"é".repeat(60)).unwrap();
+        assert_eq!(unbroken.chars().count(), 48);
+        assert_eq!(name(" \n---\n"), None);
     }
 
     #[test]
@@ -2213,7 +2291,7 @@ mod tests {
 
     #[test]
     fn parentless_child_defaults() {
-        // The parentless arms child_functions owns: an explicit request
+        // The parentless branches child_functions owns: an explicit request
         // applies as-is, and no request falls back to the configured default
         // (`*` as shipped).
         let cfg = WorkerConfig::default();
@@ -2252,7 +2330,7 @@ mod tests {
         // control-plane shapes of it. See MOT-4766.
         assert!(
             compiled.allows("harness::observe"),
-            "a leaf must be able to arm its own wake"
+            "a leaf must be able to observe its own work"
         );
     }
 
@@ -2609,7 +2687,7 @@ mod tests {
 
     #[test]
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
-        const WAIT: &str = "\nWhen it ends, its final reply wakes you as `[notification] child <name> \
+        const WAIT: &str = "\nWhen it ends, its final reply notifies you as `[notification] child <name> \
              finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your \
              turn once every child is spawned; do not poll, and do not state its result before \
              that notification. `harness::status` gives child health; its transcript is partial \
@@ -2654,17 +2732,17 @@ mod tests {
     #[test]
     fn spawned_result_tail_follows_the_report() {
         const IDS: &str = r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#;
-        const FAILURES: &str = "\nThe wake you armed carries its result; only a failed or \
-             max_turns end also wakes you, as `[notification] child ended: …`. End your turn once \
+        const FAILURES: &str = "\nThe observer you created carries its result; only a failed or \
+             max_turns end also notifies you, as `[notification] child ended: …`. End your turn once \
              every child is spawned. `harness::status` gives child health; its transcript is \
              partial while status is running.";
         const CAPACITY: &str = "\nNo report will come: this session already holds 64 \
-             observers. To wait for its result, arm a wake on the destination its task writes and \
+             observers. To wait for its result, observe the destination its task writes and \
              read it once, or unobserve one you no longer need. `harness::status` gives child \
              health; its transcript is partial while status is running.";
-        const OFF: &str = "\nTo wait for its result: arm a wake on the destination its task \
+        const OFF: &str = "\nTo wait for its result: observe the destination its task \
              writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             observe it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
              gives child health; its transcript is partial while status is running.";
         for (report, tail, key) in [
             (Report::On(Mode::Failures), FAILURES, "failures"),

@@ -1,6 +1,6 @@
 //! `browser::pick::start` / `stop` — DevTools inspect mode for the human in
 //! the console UI. Both are registered `internal`: picking is a human
-//! gesture, not an agent function, so they stay out of agent tool lists.
+//! gesture, not an agent function, so they stay out of agent function lists.
 //! The result arrives as a call of `browser::on-picked`.
 
 use schemars::JsonSchema;

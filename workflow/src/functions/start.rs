@@ -1167,11 +1167,11 @@ pub struct StartResponse {
     pub budget: Option<crate::budget::BudgetStatus>,
 }
 
-/// How long the `next` wake waits: an hour under the run's retention, so a wake
-/// that expires always finds its run still stored.
+/// How long the `next` observer waits: an hour under the run's retention, so an
+/// observer that expires always finds its run still stored.
 const NEXT_EXPIRES_IN_MS: i64 = super::sweep::TERMINAL_RETENTION_MS - 3_600_000;
 
-/// What the `next` wake's delivery says to a person: the run's title when it
+/// What the `next` observer's notification says to a person: the run's title when it
 /// has one, never its id (the `label` keeps the id for the agent). Pure.
 fn next_action(title: Option<&str>) -> String {
     match title.map(str::trim).filter(|t| !t.is_empty()) {
@@ -1204,7 +1204,7 @@ fn start_response(
                  for this run. A second notification for this run is a duplicate: ignore it. \
                  If the observe is refused with UNKNOWN_RUN, the run was collected: say so \
                  and do not retry. If this call was never made (an interrupted turn), make it \
-                 now. If the wake expires unfired, make this call again as given instead of \
+                 now. If the observer expires without firing, make this call again as given instead of \
                  reading workflow::status: a finished run replays at once."
             ),
         })
@@ -2761,13 +2761,18 @@ pub async fn enqueue_tick(
     enqueue_tick_payload(iii, json!({"run_id": run_id, "step": step})).await
 }
 
-/// A wake tick runs even below the run's step floor (see `tick_is_stale`).
-pub async fn enqueue_wake_tick(
+/// An observer tick (from `workflow::advance`) runs even below the run's step floor
+/// (see `tick_is_stale`).
+pub async fn enqueue_observer_tick(
     iii: &iii_sdk::IIIClient,
     run_id: &str,
     step: u64,
 ) -> Result<(), WorkflowError> {
-    enqueue_tick_payload(iii, json!({"run_id": run_id, "step": step, "wake": true})).await
+    enqueue_tick_payload(
+        iii,
+        json!({"run_id": run_id, "step": step, "observer": true}),
+    )
+    .await
 }
 
 async fn enqueue_tick_payload(
@@ -3677,7 +3682,7 @@ mod tests {
             "{then}"
         );
         assert!(
-            then.contains("If the wake expires unfired, make this call again as given"),
+            then.contains("If the observer expires without firing, make this call again as given"),
             "{then}"
         );
     }

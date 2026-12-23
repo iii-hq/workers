@@ -485,7 +485,7 @@ wait_for_terminal_turns() {
     for ((attempt = 0; attempt < wait_seconds; attempt++)); do
       response=$("$iii_bin" call harness::status --port "$engine_port" \
         --json "{\"session_id\":\"$session_id\",\"verbose\":true}" 2>>"$log_dir/terminal-status.log" || true)
-      if jq -e '.status == "completed" and (.expects_wake // false) == false' \
+      if jq -e '.status == "completed" and ((.observing // false) or (.expects_wake // false)) == false' \
         <<<"$response" >/dev/null 2>&1; then
         statuses=$(jq -c \
           --arg session_id "$session_id" \
@@ -520,7 +520,7 @@ verify_first_capability() {
     response=$("$iii_bin" call harness::status --port "$engine_port" \
       --json "{\"session_id\":\"$session_id\",\"verbose\":true}" \
       2>>"$log_dir/first-capability-terminal.log" || true)
-    if jq -e '.status == "completed" and (.expects_wake // false) == false' \
+    if jq -e '.status == "completed" and ((.observing // false) or (.expects_wake // false)) == false' \
       <<<"$response" >/dev/null 2>&1; then
       completed=1
       break
@@ -576,13 +576,13 @@ verify_first_capability() {
     --arg function "$capability_function" \
     --arg output_marker "$capability_output_marker" \
     --arg status "$(jq -r '.status' <<<"$response")" \
-    --argjson expects_wake "$(jq -c '.expects_wake // false' <<<"$response")" \
+    --argjson observing "$(jq -c '(.observing // false) or (.expects_wake // false)' <<<"$response")" \
     --argjson call_count "$call_count" \
     --argjson successful_result_count "$result_count" \
     '{
       schema_version: 1,
       session_id: $session_id,
-      terminal: {status: $status, expects_wake: $expects_wake},
+      terminal: {status: $status, observing: $observing},
       function: $function,
       output_marker: $output_marker,
       call_count: $call_count,

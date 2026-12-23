@@ -232,7 +232,7 @@ const observerFiredOnce: SystemMessage = {
   createdAt: 1_785_948_999_879,
 }
 
-/** A workflow run's wake, as `workflow::start`'s `next` armed it. */
+/** A workflow run's observer, as `workflow::start`'s `next` created it. */
 function workflowRunFired(action?: string): SystemMessage {
   return {
     id: `e_obsfired_obs_workflow_${action ? 'action' : 'bare'}`,
@@ -673,14 +673,14 @@ export const ObserverFiredOnceConsumed: Story = {
 }
 
 export const ObserverFiredWorkflowRun: Story = {
-  name: 'system, observer fired · workflow run (armed with its title)',
+  name: 'system, observer fired · workflow run (created with its title)',
   args: {
     message: workflowRunFired('Workflow finished: Fix login redirect (KAN-27)'),
   },
 }
 
 export const ObserverFiredWorkflowRunNoAction: Story = {
-  name: 'system, observer fired · workflow run (older wake, no action)',
+  name: 'system, observer fired · workflow run (older observer, no action)',
   args: { message: workflowRunFired() },
 }
 

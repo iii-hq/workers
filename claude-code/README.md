@@ -96,7 +96,7 @@ Long turns: use `claude::start` to return immediately, then observe `claude::on-
 | --- | --- |
 | `claude::run` | Run one turn, wait, return the final result and its `turn_id` |
 | `claude::start` | Fire-and-forget turn; returns `session_id` and `turn_id` at once, progress arrives on `claude::on-agent-event`, the end in `claude_turns` (see [Waiting for a turn to finish](#waiting-for-a-turn-to-finish)) |
-| `claude::task` | Delegate one task as a SUB-AGENT: hand it off with a call or an observer, get the session id back at once, pass `parent_session_id` to nest it under the session that delegated it, and be woken by its settle in `claude_turns` (see [Waiting for a turn to finish](#waiting-for-a-turn-to-finish)). The outcome is also written to `agent_tasks/<session id>`, the shape every agent worker shares, but only by the run itself: a worker restart settles `claude_turns` alone |
+| `claude::task` | Delegate one task as a SUB-AGENT: hand it off with a call or an observer, get the session id back at once, pass `parent_session_id` to nest it under the session that delegated it, and be notified by its settle in `claude_turns` (see [Waiting for a turn to finish](#waiting-for-a-turn-to-finish)). The outcome is also written to `agent_tasks/<session id>`, the shape every agent worker shares, but only by the run itself: a worker restart settles `claude_turns` alone |
 | `claude::stop` | Interrupt a live run |
 | `claude::status` | Session state, live flag, usage, cost |
 | `claude::sessions::list` | All sessions this worker has run |
@@ -187,7 +187,7 @@ plugin (the console terminal) under its Claude Code session id, from the
 plugin's `Stop` and `SessionEnd` activity hooks (`claude::terminal::activity`
 also settles a `StopFailure`, the event Claude Code sends instead of `Stop`
 when a turn ends on an API error, once the published plugin reports it).
-Observe `state::on-changed` once and be woken by it; no polling.
+Observe `state::on-changed` once and be notified by it; no polling.
 
 ```jsonc
 {
@@ -207,7 +207,7 @@ Observe `state::on-changed` once and be woken by it; no polling.
 Choose the `session_id` and the `turn_id` yourself, register the observer
 BEFORE starting the turn, and pass both: an id you leave out is minted, and
 the observer never fires. The `turn_id` keeps a settle of an earlier turn on
-the same session from waking you:
+the same session from notifying you:
 
 ```ts
 iii.registerFunction('my::on-claude-turn', ({ output: event }) => {
@@ -231,7 +231,7 @@ await iii.call({ function_id: 'claude::start', payload: { session_id, turn_id, p
 ```
 
 The settle is written after the session's final status and after its run
-slot is released, so the woken observer can call `claude::start` on the same
+slot is released, so the observer that fires can call `claude::start` on the same
 session at once. For a terminal session, use the Claude Code session id as
 the key and no `turn_id` filter. `claude::terminal::activity` accepts any
 caller, so confirm a settle before acting on it. A headless one:

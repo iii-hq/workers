@@ -393,7 +393,7 @@ async fn a_second_instance_under_the_same_worker_name_is_refused() {
     let first_boot = iii_cron::boot::start(first.clone());
 
     let second = Arc::new(iii_sdk::register_worker(
-        &engine::ws_url(),
+        &engine::ws_url().expect("the first connection had one"),
         iii_sdk::InitOptions {
             metadata: Some(iii_sdk::runtime::WorkerMetadata {
                 name: "cron-e2e-same-name".to_string(),

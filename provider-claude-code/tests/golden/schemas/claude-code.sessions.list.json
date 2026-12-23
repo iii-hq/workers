@@ -33,6 +33,12 @@
               "null"
             ]
           },
+          "commands": {
+            "description": "Its background shells and monitors that run now (D395: they end with a move).",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "cwd": {
             "description": "The conversation's folder.",
             "type": "string"
@@ -44,6 +50,12 @@
           "session_id": {
             "type": "string"
           },
+          "sub_agents": {
+            "description": "Its sub-agents that run now (harness-hub D395: what \"Switch now\" would stop).",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "turn_id": {
             "description": "The Chat turn running in it.",
             "type": [
@@ -53,9 +65,11 @@
           }
         },
         "required": [
+          "commands",
           "cwd",
           "running",
-          "session_id"
+          "session_id",
+          "sub_agents"
         ],
         "type": "object"
       }

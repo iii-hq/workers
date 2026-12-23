@@ -1,6 +1,6 @@
 {
   "name": "openwiki",
-  "version": "0.2.5",
+  "version": "0.2.7",
   "private": true,
   "description": "Source-grounded markdown wiki for code repositories, as an iii worker: generated and refreshed from the repo itself, with a browser UI and JSON API under /openwiki.",
   "license": "Apache-2.0",
@@ -15,6 +15,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "node --test",
+    "test:browser": "node --test tests/outside.browser.mjs",
     "start": "node src/index.mjs"
   },
   "dependencies": {
@@ -22,6 +23,8 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.4.10",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "mermaid": "11.16.1",
+    "playwright": "1.61.1"
   }
 }

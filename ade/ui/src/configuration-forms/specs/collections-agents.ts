@@ -85,16 +85,34 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'Agents learn to call iii functions with `iii call`. Applies to agents started after the change.',
             { defaultValue: true },
           ),
-          toggle(
+          select(
             'auto_allow',
-            'Allow every permission request',
-            'Agents run commands and change files on this computer without asking you.',
-            { defaultValue: true },
+            'Permission requests',
+            [
+              {
+                value: 'true',
+                label: 'Allow every request',
+                description: 'Agents run commands and change files on this computer without asking you.',
+              },
+              {
+                value: '"edits"',
+                label: "Allow file changes in the chat's folder, ask for the rest",
+                description:
+                  "Agents read files, and change files in the chat's folder, without asking you. A command and anything else asks first.",
+              },
+              {
+                value: 'false',
+                label: 'Ask for every request',
+                description: 'Each request shows in the chat for you to answer.',
+              },
+            ],
+            'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking. A chat where you picked a mode asks for every request.',
+            { json: true, defaultValue: 'true', rawFallback: 'false' },
           ),
           toggle(
             'protocol_v2',
             'Speak ACP version 2 with Codex',
-            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the tool card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
+            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the call card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
             { defaultValue: true },
           ),
         ],

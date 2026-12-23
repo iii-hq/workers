@@ -36,12 +36,12 @@ const REACTIVE_AGGREGATES: AssessmentSpec = AssessmentSpec::hard_gated(
 const OBSERVER_ORCHESTRATION: AssessmentSpec = AssessmentSpec::hard_gated(
     "observer_orchestration",
     25,
-    "The aggregate call and barrier wake are armed before writers start and proven by delivery records.",
+    "The aggregate call and barrier observer are in place before writers start and proven by delivery records.",
 );
 const FINALIZATION_CLEANUP: AssessmentSpec = AssessmentSpec::hard_gated(
     "finalization_cleanup",
     20,
-    "The barrier-woken root directly spawns one finalizer, which writes a passing report before cleanup.",
+    "The root, notified by the barrier, directly spawns one finalizer, which writes a passing report before cleanup.",
 );
 const ASSESSMENTS: &[AssessmentSpec] = &[
     PARALLEL_WRITES,
@@ -54,7 +54,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let names = ScenarioNames::new(run_id);
     ScenarioSpec {
         id: ID,
-        version: 4,
+        version: 5,
         prompt: prompt::build(&names, STUCK_WATCHDOG_SECONDS),
         filesystem_root: None,
         execution: ExecutionPolicy {

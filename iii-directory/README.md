@@ -7,7 +7,7 @@ kit install and update. Every public function sits under a single
 
 | Surface | What clients see | When to use it |
 |---|---|---|
-| **Skills** (`directory::skills::*`) | Enriched listing via `directory::skills::list` (`{ id, title, type, function_id, disable_model_invocation, description, bytes, modified_at }` per row), a single-skill reader `directory::skills::get { id }` returning `{ id, title, type, function_id, disable_model_invocation, path, body, modified_at }` (the full body instead of the list teaser), and `directory::skills::index` which renders a short per-worker overview document (one `## <title>` + first paragraph + `read more` link per `type: index` skill). Authored by `create`, edited by `update`, removed by `delete`. `title` prefers the YAML frontmatter `title:` (then `name:`) over the body H1; `type` is lifted from frontmatter `type:` (e.g. `index`, `how-to`, `reference`) and serialised as `null` when absent. System-installed agent skills under the read-only `agents_skills_folder` are served too (see [On-disk layout](#on-disk-layout)). | Orientation: "when and why to use my worker's tools" |
+| **Skills** (`directory::skills::*`) | Enriched listing via `directory::skills::list` (`{ id, title, type, function_id, disable_model_invocation, description, bytes, modified_at }` per row), a single-skill reader `directory::skills::get { id }` returning `{ id, title, type, function_id, disable_model_invocation, path, body, modified_at }` (the full body instead of the list teaser), and `directory::skills::index` which renders a short per-worker overview document (one `## <title>` + first paragraph + `read more` link per `type: index` skill). Authored by `create`, edited by `update`, removed by `delete`. `title` prefers the YAML frontmatter `title:` (then `name:`) over the body H1; `type` is lifted from frontmatter `type:` (e.g. `index`, `how-to`, `reference`) and serialised as `null` when absent. System-installed agent skills under the read-only `agents_skills_folder` are served too (see [On-disk layout](#on-disk-layout)). | Orientation: "when and why to use my worker's functions" |
 | **System prompts** (`directory::system-prompts::*`) | Identity prompts listed by `list`, read by `get`, authored by `create`, edited by `update`, and removed by `delete`. The list response keeps its `prompts` field name. Stored under any `system-prompts/` path segment; `create` writes `<skills_folder>/system-prompts/<name>.md`. | What the chat's system-prompt picker offers as an identity prompt (enrich or replace) |
 | **Agent Profiles** (`directory::agents::*`) | Reusable session identities whose file body is the system prompt, with display `name`, emoji `logo`, preloaded `skills` and `functions` (bodies and contracts the harness freezes into every session's prompt), and optional `model` + `reasoning_effort` in required frontmatter. `list` rows carry the display/configuration metadata and `get` adds `system_prompt` and `unknown_skills`. Stored as direct `<agents_folder>/<id>.md` files. See [Agent profile storage](../docs/architecture/agent-profile-storage.md). | A named identity selected with `harness::send { options: { agent } }` |
 | **Search** (`directory::search_functions`) | One to six external capabilities → compact function-id candidates (installed, plus registry workers under `installable`), with a conditional pre-generate hint pointing agents at it. The response also carries `skills` (installed how-to documents) and `observers` (existing observers that already run a function on an event, schedule, or hook, minus ephemeral console listeners), ranked in the same mode as the functions; `search_mode` reports the mode that actually ranked. | "Which functions do I call for this task?" |
@@ -71,7 +71,7 @@ iii call compose::add worker=iii-directory
 exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 
 For container settings, fetch `compose::schema { function_id: "compose::add" }` and use
-its `workers` list. For example, after arming the completion wake described below:
+its `workers` list. For example, after observing the completion described below:
 
 ```json
 {
@@ -140,7 +140,7 @@ skills_folder: skills                  # under III_COMPOSE_DIR, or the process c
 local_skills_folder: skills/iii        # project-scoped overrides (whole-namespace local-wins)
 agents_folder: agents                  # direct <id>.md agent profiles
 agents_skills_folder: .agents/skills   # READ-ONLY agent skills, with the same relative-path base
-auto_download: true                   # boot reconcile, rerun whenever a worker connects (observed)
+auto_download: true                   # boot reconcile, rerun whenever a worker connects (observed), and the base kit (iii/base) by itself
 # function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-<revision> # pinned Hybrid bundle, also router::embed's local fallback (loads on first use in every mode); null disables both
 function_search_model_download: true   # download the pinned bundle at boot in Hybrid mode
 
@@ -150,7 +150,8 @@ registry_url: https://api.workers.iii.dev   # workers registry base URL (workers
 download_timeout_ms: 60000                   # per git-clone / HTTP request timeout (ms)
 registry_cache_ttl_ms: 60000                 # in-process TTL for registry::workers::* responses
 filter_unregistered: true                    # hide skills whose namespace isn't an installed worker
-claude_skills_folder: ~/.claude/skills       # where kits copy their Claude Code skills; null or "" turns the copy off
+claude_skills_folder: ~/.claude/skills       # where kits copy their skills for Claude Code; null or "" turns the copy off
+kit_agents_skills_folder: ~/.agents/skills   # where kits copy them for the other coding agents (Codex, OpenCode, …); null or "" turns the copy off
 inject_hint: false                           # observe harness::hook::on-pre-generate with the directory::pre-generate search hint (off: the harness identity prompt already teaches directory-first discovery)
 hint_min_workers: 2                          # minimum surface width before the hint fires (0 = always)
 registry_search: true                        # include installable registry workers in every search
@@ -286,9 +287,12 @@ agents_folder/                 # ← where agents::create writes
 Three agent profiles ship inside the worker binary:
 
 - `default` — shown as **Default** in the chat's new-session gallery: the
-  minimal directory-first identity (the same text as the bundled
-  `iii-minimal` system prompt), with a composer example. New sessions in the
-  ADE start on it.
+  minimal directory-first identity (it opens with the bundled `iii-minimal`
+  system prompt) and how it runs sub-agents in other harnesses, with a
+  composer example. New sessions in the ADE start on it. Its text is the
+  [`iii/base` kit's](../kits/base/agents/default.md), the only copy of it: the
+  kit [installs by itself](#the-base-kit) and its file shadows the bundled
+  one, which serves until then and after the kit is removed.
 - `iii` — the harness default identity, verbatim. `hidden: true` keeps it
   out of the gallery; it stays a valid `extends` parent and runs by id.
 - `iii-minimal` — the previous id of `default`, kept as a hidden alias
@@ -298,7 +302,8 @@ Three agent profiles ship inside the worker binary:
 
 Each is always listed (`builtin: true`), a local `agents_folder/<id>.md`
 shadows it, `update` on it copy-on-writes that local file, and deleting the
-file falls back to the bundled copy. No file is ever seeded on disk.
+file falls back to the bundled copy. None is ever written to disk from the
+binary.
 
 An optional `composer_placeholder:` frontmatter string is the example request
 the chat shows in an EMPTY composer while that profile is selected. It is
@@ -347,7 +352,9 @@ refused by `update`/`delete` — edit them with their owning tool, or
 copy one into `skills_folder` on disk to fork it. Precedence is
 `local_skills_folder` > `skills_folder` > `agents_skills_folder`,
 namespace-wise: a top-level namespace directory in a higher root
-shadows the same namespace below.
+shadows the same namespace below. A folder a kit installed for the coding
+agents (it has the kit's marker, `.iii-kit.json`) is left out of every such
+root: the project already sees that skill through the kit.
 
 A few rules:
 
@@ -494,7 +501,7 @@ blocking it and no file that needs a decision.
 |---|---|
 | `agents/<id>.md` | `<agents_folder>/<id>.md` (flat ids, like every profile) |
 | `skills/<path>.md` | `<skills_folder>/<handle>/<kit>/<path>.md` — skill id `<handle>/<kit>/<path>` (`SKILL.md` / `index.md` → `index`) |
-| `skills/claude-code/<name>/**.md` | both the iii skill above **and** `<claude_skills_folder>/<name>/…` for Claude Code (see [Claude Code skills](#claude-code-skills)) |
+| `skills/claude-code/<name>/**.md` | the iii skill above, **and** `<claude_skills_folder>/<name>/…` for Claude Code **and** `<kit_agents_skills_folder>/<name>/…` for the other coding agents on the machine (see [Skills for coding agents](#skills-for-coding-agents)) |
 | `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range |
 
 Kit skill namespaces have two segments. They pass `filter_unregistered`
@@ -504,24 +511,68 @@ the author's other kits. A kit installed inside `local_skills_folder` (the
 default `skills/iii` with an author handle `iii`) is the kit itself, not an
 override.
 
-### Claude Code skills
+### The base kit
 
-A kit can ship skills for Claude Code too: every folder
-`skills/claude-code/<name>/` with a `SKILL.md` is installed twice — as an
-ordinary iii skill (`<handle>/<kit>/claude-code/<name>`) and as a Claude Code
-skill folder `<claude_skills_folder>/<name>/` (`~/.claude/skills/<name>/` by
-default, so every Claude Code session on the machine that runs this worker
-loads it; `~` is the worker process's home). `claude_skills_folder: null` (or
-`""`) turns the second copy off; a relative path such as `.claude/skills`
-makes it project-scoped. The key hot-reloads.
+Every project starts from [`iii/base`](../kits/base): the `default` profile
+and the skills that go with it. A few seconds after boot, in a project
+Compose runs and with `auto_download` on, this worker installs its latest
+version if `kits.lock` does not have the kit. Nobody reviews that plan, so it
+only writes what is free:
+
+- A file that is already there (your own `agents/default.md`, a user-global
+  `default`, another kit's or your own skill folder), readable or not, is kept
+  and recorded `skipped`. One that appears or changes while the kit downloads
+  stops that try, and the next one keeps it.
+- A file already identical to the kit's becomes the kit's, as in a reviewed
+  install.
+- The coding agents' copies that another project's `iii/base` installed and
+  nobody edited are shared, and follow the newest version.
+
+If the registry does not answer, it tries again, waiting from one minute up to
+an hour; the bundled `default` serves meanwhile. A kit with a plan waiting for
+review is left to that review.
+
+From there on it is a kit like any other. It is never updated by itself: a new
+version waits for "Review update". Removing it is remembered in `kits.lock`
+(`removed: [iii/base]`), so it does not come back; installing it again forgets
+that.
+
+### Skills for coding agents
+
+A kit can ship skills for the coding agents on the machine too. Every folder
+`skills/claude-code/<name>/` with a `SKILL.md` is installed as an ordinary iii
+skill (`<handle>/<kit>/claude-code/<name>`) and copied as a skill folder to:
+
+| Setting | Default folder | Who reads it | Install path |
+|---|---|---|---|
+| `claude_skills_folder` | `~/.claude/skills` | Claude Code | `claude-skills/<name>/…` |
+| `kit_agents_skills_folder` | `~/.agents/skills` | Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi | `agents-skills/<name>/…` |
+
+Every session of those agents on the machine that runs this worker loads it
+(`~` is the worker process's home).
+
+- **Only for agents that are there.** A default folder is used when an agent
+  that reads it is found on the machine: `~/.claude` for Claude Code;
+  `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/.copilot`, `~/.pi` or
+  `~/.agents` itself for the other. An agent that is not there is not listed
+  and gets no copy. When one arrives later, the kits already installed copy
+  their skills for it by themselves within a minute, only into free folders.
+- **Settings.** `null` (or `""`) turns a copy off. A folder you set yourself is
+  always used; a relative path such as `.claude/skills` makes it
+  project-scoped. When both settings lead to the same folder (one is a link to
+  the other), only Claude Code's is used. Both keys hot-reload.
+
+The rest works the same for both folders, each on its own: a decision about
+one says nothing about the other.
 
 - A folder is copied only when `<name>` matches `^[a-z0-9]+(-[a-z0-9]+)*$`
   (at most 64 characters, without `anthropic` or `claude`) and its
   `SKILL.md` frontmatter has `name: <name>` and a non-empty `description` of
   at most 1024 characters. Otherwise the plan warns `claude_skill_invalid`
   and only the iii copy is installed.
-- `kits.lock` records the copies as `claude-skills/<name>/<file>`; their
-  states, merges, updates and removal work like any kit file.
+- `kits.lock` records the copies as `claude-skills/<name>/<file>` and
+  `agents-skills/<name>/<file>`; their states, merges, updates and removal
+  work like any kit file.
 - Each installed folder gets a marker `<name>/.iii-kit.json`
   (`{ kit, owners: [<absolute kits.lock paths>], pending? }`). Every change
   to it holds an OS file lock on `<name>/.iii-kit.json.lock` (on unix the
@@ -580,16 +631,17 @@ makes it project-scoped. The key hot-reloads.
   `apply: true` stops there.
 - A folder is decided as a whole: its files share one `overwrite` / `keep`
   decision, given per file or once as `decisions: { "claude-skills/<name>/":
-  "keep" }`. Every file of a folder under a decision, those already
+  "keep" }` (`agents-skills/<name>/` for the other folder). Every file of a folder under a decision, those already
   identical on disk included, offers both and takes the folder's default;
   `keep` writes nothing in the folder, leaves its marker as it is and records
   the skill's files `skipped`. A file the version drops keeps its own
   `remove` / `keep` choice under a folder `overwrite`. A folder without this kit's marker (yours, or another kit's), or
   one holding a file that no owner installed (you edited it), never has a
   default: `claude_skill_exists` / `claude_skill_edited` /
-  `claude_skill_shared`. Content an overwrite replaces is saved first under
+  `claude_skill_shared` (these codes serve both folders; the issue's `path`
+  says which). Content an overwrite replaces is saved first under
   `.iii/directory/claude-replaced/<plan_id>/` next to the compose file (never
-  inside the skills folder, where Claude Code would load it) and listed in the
+  inside the skills folder, where the agent would load it) and listed in the
   apply report's `backups`. Right before the rename, the file is read again,
   and it is replaced only if it still holds the bytes that decision was made
   on: an edit seen then is judged and saved again. A file that was absent is
@@ -600,7 +652,7 @@ makes it project-scoped. The key hot-reloads.
   portable OS operation renames or deletes only if the content is unchanged,
   and editors take no lock the apply could wait on. Close the file in your
   editor before applying a kit that replaces it.
-- Links below `claude_skills_folder` (the folder itself may be a link),
+- Links below the skills folder (the folder itself may be a link),
   folders or unreadable files in a skill file's place, and skill folders whose
   marker cannot be read are never followed, written or removed: the plan
   offers only `keep` (`claude_skill_blocked`). A folder holding only a marker
@@ -609,20 +661,22 @@ makes it project-scoped. The key hot-reloads.
   Install paths read back from `kits.lock` are checked like the kit's own:
   a name that is not a valid skill name, or a path with `..` or an absolute
   part, is ignored.
-- A kit installed while the copy was off, or whose Claude Code files went
-  missing, gets a repair plan of the same version (`Repair <kit> <version>:
-  add its Claude Code skills`). With the copy off, updates leave the recorded
-  Claude Code files alone, `directory::kits::list` / `get` count them only in
-  `claude_skills` / `claude_files` (never as missing, and not in `get`'s file
-  list), and `directory::kits::diff` on one answers `D510`.
-- Plans carry `claude_code: { enabled, folder, display, detected }` (`display`
-  is `~/.claude/skills`-style for messages; `detected`: the folder, or the
-  folder it would be created in, exists) and
-  count `claude_skills` / `claude_files`; their files carry `target:
-  "claude_code"` and `claude_skill: <name>`. `directory::kits::list` adds
-  `claude_code` and per-kit `claude_skills`, `claude_files`, `claude_missing`;
-  `get` marks each Claude Code file with `target` and, when another project's
-  install changed it, `written_by: { project, version }`.
+- A kit whose copies went missing gets a repair plan of the same version
+  (`Repair <kit> <version>: add its skills for Claude Code and other coding
+  agents`). With a copy off, updates leave its recorded files alone,
+  `directory::kits::list` / `get` only count them (never as missing, and not
+  in `get`'s file list), and `directory::kits::diff` on one answers `D510`.
+- Plans carry `claude_code` and `agents_skills`: `{ enabled, folder, display,
+  detected, readers? }` (`display` is `~/.claude/skills`-style for messages;
+  `detected`: the folder, or the folder it would be created in, exists;
+  `readers`: the agents found on the machine) and count `claude_skills` /
+  `claude_files` and `agents_skills` / `agents_skills_files`; their files
+  carry `target: "claude_code" | "agents_skills"`, and Claude Code's also
+  `claude_skill: <name>`. `directory::kits::list` adds both folders and per-kit
+  counts (`claude_skills`, `claude_files`, `claude_missing`, `agents_skills`,
+  `agents_skills_files`, `agents_skills_missing`); `get` marks each copy with
+  `target` and, when another project's install changed it, `written_by:
+  { project, version }`.
 
 ### `kits.lock`
 
@@ -649,10 +703,12 @@ kits:
       skills/acme/kanban-team/tickets/flow.md:
         sha256: 9a3e…
     ignored_versions: [1.4.0]
+removed: [iii/base]            # the base kit you removed: not installed by itself again
 ```
 
 Paths are install paths: `agents/…` under `agents_folder`, `skills/…` under
-`skills_folder`, `claude-skills/…` under `claude_skills_folder`. A file's state is computed on demand — **intact** (on-disk
+`skills_folder`, `claude-skills/…` under `claude_skills_folder`,
+`agents-skills/…` under `kit_agents_skills_folder`. A file's state is computed on demand — **intact** (on-disk
 sha = base), **edited**, **missing**, or **skipped**. Bases are fetched back
 from the registry (`GET /blobs/<sha256>`); no copies are kept. An exact
 version request installs that version and records its caret range
@@ -666,7 +722,10 @@ update check is cached in `.iii/directory/kit-updates.json`.
 ### Precedence and collisions
 
 Kit profiles take precedence over profiles workers ship, but an install or
-update never replaces an existing file silently. Every `agents/<id>.md` has an
+update never replaces an existing file silently. A project file that appeared
+or changed after the plan was made stops the apply, and planning again shows
+it (**limit:** an edit saved in the instant between the last read and the
+rename is still replaced, as below for the coding agents' folders). Every `agents/<id>.md` has an
 owner: a kit (`kits.lock`), a worker (its completion marker records the
 profiles it wrote, with their sha256), or the project itself (`local`).
 
@@ -676,7 +735,7 @@ profiles it wrote, with their sha256), or the project itself (`local`).
 | another kit owns | `agent_overwrite_kit`; replacing moves the file to this kit and marks it `skipped` in the other kit's lock | replace |
 | was created in this project | `agent_overwrite_local` (the strongest) | replace |
 | a user-global profile (`~/.iii/agents`) has | `agent_shadows_global` | replace |
-| is `default`, `iii` or `iii-minimal` | `builtin_override` — replaces a built-in profile project-wide | replace |
+| is `default`, `iii` or `iii-minimal` | `builtin_override` — replaces a built-in profile project-wide (not for `iii/base`'s `default`, which is that profile) | replace |
 | exists under the kit's skills folder but is not in the lock | `file_overwrite_local` | replace |
 
 Every collision can be answered **keep**: the kit's file is not written and
@@ -785,13 +844,16 @@ its badge counts plans waiting for review plus available updates.
   update state; "Check for updates".
 - **An installed kit** — Overview (README), Profiles and Skills (the files on
   disk, read-only, with "Edit in Agents" or "Edit in Skills"), Workers (as Compose has them),
-  Files (intact / edited / missing / kept, with "View my changes" for edited
-  ones), Remove, and a registry link.
+  Files (the coding agents' copies too: intact / edited / missing / kept, with
+  "View my changes" for edited ones), Remove, and a registry link.
 - **Install review** — the collisions on top (never collapsible) with
   replace / keep and a split diff for each, the permissions the kit asks for
   (workers and binaries it adds or moves, functions its profiles preload), the
   contents in three columns with a preview that shows frontmatter as fields
-  and the prompt as markdown, and a button that says what will happen
+  and the prompt as markdown (a coding agent's copy of a skill is listed
+  apart, under the folder it is copied to, `~/.claude/skills/` or
+  `~/.agents/skills/`), and a button
+  that says what will happen
   ("Install and replace 2 profiles"). A blocked plan shows the block instead.
   While it runs, the three steps (workers → files → kits.lock) report live; a
   failure offers "Try again".
@@ -859,7 +921,7 @@ other adapter.
 | Function | Description |
 |---|---|
 | `directory::download-kit` | `{ kit: "<author>/<kit>[@version\|tag\|range]", apply? }` → `{ status: planned \| applied \| up_to_date, kit, message, plan?, report? }`. Builds an install plan (an update plan when the kit is installed; without `@…` an installed kit keeps its `requested`) and stores it; writes nothing unless `apply: true` and the plan has no warnings, blocks or pending decisions. |
-| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` decides a whole Claude Code skill folder); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its Claude Code skills (`claude_skills`, `claude_skills_folder`), the `backups` of replaced Claude Code files and any `warnings` (`claude_marker_not_updated`: a Claude Code skill's ownership marker could not be updated after the write). |
+| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` or `agents-skills/<name>/` decides a whole skill folder of the coding agents); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its skills for coding agents (`claude_skills`, `claude_skills_folder`, `agents_skills`, `agents_skills_folder`), the `backups` of replaced files of theirs and any `warnings` (`claude_marker_not_updated`: such a skill's ownership marker could not be updated after the write). |
 | `directory::kits::plan-update` | `{ kit, version? }` — plan an update (default target: the newest release matching `requested`). `up_to_date` when there is nothing newer. |
 | `directory::kits::remove` | `{ kit }` — plan a removal; apply it with `apply` (`remove_workers` to remove the kit's workers too). |
 | `directory::kits::check-updates` | `{ kit? }` → `{ checked_at, available, kits: [{ kit, current, available, latest, major, ignored?, deprecation? }], error? }`. |
@@ -874,7 +936,7 @@ Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
 expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked
 plan (Compose not running, deprecated kit), `D515` Compose operation failed,
 `D516` the registry served different content than the plan reviewed, `D517`
-a Claude Code skill's ownership marker was held by another apply for 5 s (no
+the ownership marker of a coding agent's skill was held by another apply for 5 s (no
 plan was made, or nothing was written: try again in a moment) or could not be
 written (nothing was written: fix the problem the message names, then try
 again),

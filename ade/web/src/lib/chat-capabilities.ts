@@ -274,7 +274,7 @@ function scheduleRefresh(): void {
 
 /**
  * Start watching the engine (real backend only). Idempotent: the first call
- * reads the catalogue and arms the two observers for the life of the tab.
+ * reads the catalogue and creates the two observers for the life of the tab.
  */
 export function startChatCapabilities(): void {
   if (started || frozen) return

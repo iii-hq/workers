@@ -8,11 +8,21 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::process::Command;
 
+use crate::address::program_missing;
 use crate::config::{PiperDevice, TtsBackend, WorkerConfig};
 use crate::events::Emitter;
+use crate::problem::{Problem, Side, WayOut};
 
 const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SYNTHESIS_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What to do about a machine that cannot speak by itself.
+pub const HOST_MISSING: &str = if cfg!(target_os = "macos") {
+    "This computer's `say` command was not found, so it cannot read aloud by itself."
+} else {
+    "Install espeak-ng on the engine's machine to use the computer's own voice."
+};
+pub const PIPER_MISSING: &str = "Piper is not installed: install piper-tts on the engine's machine, and set tts.piper.command when it is not on the PATH.";
 
 /// The host command this platform speaks with, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,13 +108,24 @@ fn file_output_args(kind: HostKind, output: &std::path::Path) -> Vec<std::ffi::O
     }
 }
 
+/// Where the voice of a reading comes from, for an error that must not repeat
+/// what was `asked`.
+fn voice_setting(asked: Option<&str>, name: &str, kept: &str) -> String {
+    match (asked, kept.trim()) {
+        (Some(_), _) => "the `voice` of the request".to_string(),
+        (None, "") => format!("{name} (not set)"),
+        (None, kept) => format!("{name} (`{kept}`)"),
+    }
+}
+
 async fn local_speech(
     command: &HostCommand,
     text: &str,
     voice: &str,
     rate: u32,
+    setting: &str,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav(command.program, text, |path| {
+    synthesize_wav(command.program, text, voice, setting, |path| {
         let mut args = file_output_args(command.kind, path);
         args.extend(
             host_args(command.kind, voice, rate)
@@ -117,17 +138,20 @@ async fn local_speech(
 }
 
 /// Resolve both executable and installed weights without silently falling back to eSpeak.
-pub fn piper_paths(cfg: &WorkerConfig) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+pub fn piper_paths(
+    cfg: &WorkerConfig,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), Problem> {
     let command = which::which(&cfg.tts.piper.command)
-        .map_err(|_| "Piper is not installed; install piper-tts and set tts.piper.command to its executable path".to_string())?;
+        .map_err(|_| program_missing(Side::Reading, PIPER_MISSING))?;
     let model = crate::models::find(&cfg.tts.piper.model)
         .filter(|m| m.kind == crate::models::ModelKind::PiperOnnx)
-        .ok_or("Choose a Piper voice from Voice → Models")?;
+        .ok_or_else(|| {
+            let message = "Choose a Piper voice to read aloud.";
+            Problem::new("voice_gone", message, &[WayOut::Voice, WayOut::Choose])
+        })?;
     if !model.is_installed(&cfg.models_path()) {
-        return Err(format!(
-            "Piper voice {} is missing; download it in Voice → Models",
-            model.id
-        ));
+        let language = model.languages.first().copied().unwrap_or("en");
+        return Err(crate::language_choice::missing(language, model));
     }
     Ok((
         command,
@@ -175,14 +199,18 @@ where
 async fn synthesize_wav(
     program: impl AsRef<std::ffi::OsStr>,
     text: &str,
+    voice: &str,
+    setting: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav_with_timeout(program, text, args, SYNTHESIS_TIMEOUT).await
+    synthesize_wav_with_timeout(program, text, voice, setting, args, SYNTHESIS_TIMEOUT).await
 }
 
 async fn synthesize_wav_with_timeout(
     program: impl AsRef<std::ffi::OsStr>,
     text: &str,
+    voice: &str,
+    setting: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
@@ -190,6 +218,7 @@ async fn synthesize_wav_with_timeout(
     // on success, error, timeout or cancellation.
     let dir = tempfile::tempdir().map_err(|e| format!("create speech directory: {e}"))?;
     let path = dir.path().join("speech.wav");
+    let program = program.as_ref();
     let mut child = Command::new(program)
         .args(args(&path))
         .stdin(std::process::Stdio::piped())
@@ -200,11 +229,19 @@ async fn synthesize_wav_with_timeout(
         .map_err(|e| format!("spawn speech synthesizer: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("speech command has no stdin")?;
     let operation = async {
+        use std::io::ErrorKind;
         use tokio::io::AsyncWriteExt;
         let write = async move {
-            stdin.write_all(text.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.shutdown().await
+            let written = async {
+                stdin.write_all(text.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.shutdown().await
+            };
+            match written.await {
+                // It ended without reading it all: how it ended says why.
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+                written => written,
+            }
         };
         // Drain diagnostics while writing so neither pipe can block the other.
         let (_, output) = tokio::try_join!(write, child.wait_with_output())
@@ -213,10 +250,12 @@ async fn synthesize_wav_with_timeout(
             return Err(format!(
                 "speech synthesizer failed ({}): {}",
                 output.status,
-                String::from_utf8_lossy(&output.stderr)
-                    .chars()
-                    .take(300)
-                    .collect::<String>()
+                crate::refusal::printed(
+                    &output.stderr,
+                    &[text, voice],
+                    &program.to_string_lossy(),
+                    setting,
+                )
             ));
         }
         let size = tokio::fs::metadata(&path)
@@ -262,7 +301,7 @@ pub fn clip_text(text: &str, max_chars: usize) -> Result<String, String> {
 }
 
 /// What a speak call produced.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, serde::Serialize, schemars::JsonSchema)]
 pub struct Spoken {
     /// `host`, `piper`, `openai`, or `router`.
     pub backend: String,
@@ -276,6 +315,14 @@ pub struct Spoken {
     /// MIME type of `audio_base64`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
+    /// Voice that read the text, when the worker knows it: on Piper, the id
+    /// of the voice in `voice::models::list`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Length of the audio in seconds, on every backend whose audio is WAV
+    /// or MP3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
 }
 
 pub struct Speaker;
@@ -296,36 +343,38 @@ impl Speaker {
         let text = clip_text(text, cfg.tts.max_speak_chars)?;
         let speech_id = format!("s_{}", uuid::Uuid::new_v4().simple());
         match cfg.tts.backend {
-            TtsBackend::Off => Err("read-aloud is disabled (tts.backend is off)".to_string()),
+            TtsBackend::Off => Err(Problem::off(Side::Reading).into()),
             TtsBackend::Host => {
-                let command = host_command().ok_or_else(|| {
-                    if cfg!(target_os = "macos") {
-                        "no `say` command on PATH".to_string()
-                    } else {
-                        "no `espeak-ng` or `espeak` command on PATH; install one or set tts.backend to openai".to_string()
-                    }
-                })?;
+                let command =
+                    host_command().ok_or_else(|| program_missing(Side::Reading, HOST_MISSING))?;
+                let setting = voice_setting(voice, "tts.voice", &cfg.tts.voice);
                 let voice = voice.unwrap_or(&cfg.tts.voice);
                 let rate = rate_wpm.unwrap_or(cfg.tts.rate_wpm);
-                let audio = local_speech(&command, &text, voice, rate).await?;
+                let audio = local_speech(&command, &text, voice, rate, &setting).await?;
                 Ok(Spoken {
+                    duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "host".into(),
                     speech_id,
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Piper => {
                 let (command, model) = piper_paths(cfg)?;
+                let setting = format!("tts.piper.model (`{}`)", cfg.tts.piper.model);
                 let audio = piper_with_fallback(cfg.tts.piper.device, |cuda, timeout| {
                     let command = &command;
                     let model = &model;
                     let text = &text;
+                    let setting = &setting;
                     async move {
                         synthesize_wav_with_timeout(
                             command,
                             text,
+                            "",
+                            setting,
                             |path| piper_args(model, path, cuda),
                             timeout,
                         )
@@ -334,6 +383,8 @@ impl Speaker {
                 })
                 .await?;
                 Ok(Spoken {
+                    voice: Some(cfg.tts.piper.model.clone()),
+                    duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "piper".into(),
                     speech_id,
                     played: false,
@@ -344,11 +395,13 @@ impl Speaker {
             TtsBackend::Openai => {
                 let (audio, mime) = remote_speech(cfg, &text, voice).await?;
                 Ok(Spoken {
+                    duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "openai".into(),
                     speech_id,
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some(mime),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Router => {
@@ -382,10 +435,8 @@ async fn remote_speech(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
-    let voice = voice
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(remote.voice.as_str());
+    let asked = voice.map(str::trim).filter(|v| !v.is_empty());
+    let voice = asked.unwrap_or(remote.voice.as_str());
     let body = serde_json::json!({
         "model": remote.model,
         "input": text,
@@ -398,10 +449,9 @@ async fn remote_speech(
         crate::config::check_bearer_transport(&remote.base_url, api_key)?;
         request = request.bearer_auth(api_key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
+    let server = crate::address::Server::of(cfg, Side::Reading);
+    let offline = |e: reqwest::Error| crate::address::unreachable(&server, &e);
+    let response = request.send().await.map_err(offline)?;
     let status = response.status();
     let mime = response
         .headers()
@@ -412,18 +462,15 @@ async fn remote_speech(
         .next()
         .unwrap_or("audio/mpeg")
         .to_string();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("read {url}: {e}"))?;
+    let bytes = response.bytes().await.map_err(offline)?;
     if !status.is_success() {
-        return Err(format!(
-            "{url} answered {status}: {}",
-            String::from_utf8_lossy(&bytes)
-                .chars()
-                .take(300)
-                .collect::<String>()
-        ));
+        let settings = format!(
+            "tts.openai.base_url, tts.openai.model (`{}`) and {}",
+            remote.model,
+            voice_setting(asked, "tts.openai.voice", &remote.voice)
+        );
+        let detail = crate::refusal::service_error(&url, status, &bytes, text, &settings);
+        return Err(crate::address::refused(&server, status, &bytes, &detail).into());
     }
     Ok((bytes.to_vec(), mime))
 }
@@ -498,6 +545,57 @@ mod tests {
         }
         assert_eq!(speaker.playing().await, 0);
         assert_eq!(speaker.stop(None).await, 0);
+    }
+
+    /// A command that prints the text it reads, as a real one may.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_text_a_command_prints_is_not_in_its_error() {
+        let fails = async |script: &str, voice: &str, setting: &str| {
+            let args = |_: &std::path::Path| vec!["-c".into(), script.into()];
+            let text = "Refund the order of Norte deliveries";
+            let spoken = synthesize_wav("sh", text, voice, setting, args);
+            spoken.await.expect_err("it failed")
+        };
+        let settings = [
+            voice_setting(None, "tts.voice", " Mira "),
+            voice_setting(Some("Mira"), "tts.voice", "Ana"),
+        ];
+        assert_eq!(settings[0], "tts.voice (`Mira`)");
+        assert_eq!(settings[1], "the `voice` of the request");
+        for script in [
+            "cat >&2; exit 1",
+            "read a b c d rest; echo \"unknown word: $c\" >&2; exit 1",
+        ] {
+            let error = fails(script, "", &settings[0]).await;
+            assert!(
+                !error.contains("Norte") && !error.contains("order"),
+                "{error}"
+            );
+            assert!(error.contains("Check tts.voice (`Mira`); "), "{error}");
+            assert!(error.contains("run `sh` by hand"), "{error}");
+        }
+        let script = "echo \"no voice Mira\" >&2; exit 1";
+        let error = fails(script, "Mira", &settings[1]).await;
+        assert!(!error.contains("Mira"), "{error}");
+        assert!(
+            error.contains("Check the `voice` of the request; "),
+            "{error}"
+        );
+        let error = fails("echo no sound library >&2; exit 1", "", &settings[0]).await;
+        assert!(error.ends_with(": no sound library"), "{error}");
+    }
+
+    /// More text than a pipe holds, so that the write always finds it broken.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_dies_before_it_reads_says_why() {
+        let script = "echo no sound library >&2; exit 1";
+        let args = |_: &std::path::Path| vec!["-c".into(), script.into()];
+        let text = "Five tries. ".repeat(20_000);
+        let spoken = synthesize_wav("sh", &text, "", "tts.voice", args);
+        let error = spoken.await.expect_err("it failed");
+        assert!(error.ends_with(": no sound library"), "{error}");
     }
 
     #[test]
@@ -600,6 +698,7 @@ mod tests {
         assert!(
             piper_paths(&cfg)
                 .unwrap_err()
+                .message
                 .contains("Piper is not installed")
         );
     }
@@ -615,11 +714,14 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        assert!(piper_paths(&cfg).unwrap_err().contains("download it"));
+        let missing = piper_paths(&cfg).unwrap_err();
+        assert_eq!(missing.code, "model_missing");
+        assert!(missing.size_bytes.is_some());
         cfg.tts.piper.model = "whisper-tiny".into();
         assert!(
             piper_paths(&cfg)
                 .unwrap_err()
+                .message
                 .contains("Choose a Piper voice")
         );
     }
@@ -646,6 +748,6 @@ mod tests {
             .speak(&cfg, "hello", None, None)
             .await
             .unwrap_err();
-        assert!(err.contains("disabled"));
+        assert!(err.contains("reading_off"), "{err}");
     }
 }

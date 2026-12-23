@@ -1789,7 +1789,7 @@ impl App {
     /// message waits for a permission mode chosen in this run (see
     /// `ModeWrites::await_pick`), until its read says it has messages.
     /// Conversations this run created keep their own rules, and a side
-    /// chat's tool policy belongs to the engine.
+    /// chat's function policy belongs to the engine.
     fn await_first_choice(&mut self, session_id: &str) {
         let has_messages = self
             .sessions
@@ -2522,7 +2522,7 @@ impl App {
             title = "Message actions";
             match item {
                 Item::Call(_) | Item::Group { .. } => {
-                    actions.push(("result", "Show tool result", "Enter"))
+                    actions.push(("result", "Show function result", "Enter"))
                 }
                 Item::Thinking { .. } => actions.push(("result", "Show details", "Enter")),
                 _ if self.transcript.has_image(item.entry_id()) => {

@@ -87,7 +87,7 @@ beforeEach(() => {
 })
 
 // The investigated parent spent most of the night waiting on sub-agents or
-// waking up to their notifications. `/compact` used to be refused there as
+// starting turns on their notifications. `/compact` used to be refused there as
 // "another compaction is in progress"; now the harness takes the command
 // whatever the turn is doing and reports to every client.
 it('/compact goes to the harness as a send, with no local verdict', async () => {

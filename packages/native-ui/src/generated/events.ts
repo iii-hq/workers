@@ -18,6 +18,17 @@ export const EVENTS = {
   link: 14,
   drop: 15,
   startReached: 16,
+  end: 17,
+  commit: 18,
+  edit: 19,
+  sort: 20,
+  filter: 21,
+  open: 22,
+  hold: 23,
+  shortcut: 24,
+  region: 25,
+  check: 26,
+  time: 27,
 } as const
 
 export type EventName = keyof typeof EVENTS
@@ -40,4 +51,15 @@ export const EVENT_PROPS: Readonly<Record<string, number>> = {
   onLink: 14,
   onDrop: 15,
   onStartReached: 16,
+  onEnd: 17,
+  onCommit: 18,
+  onEdit: 19,
+  onSort: 20,
+  onFilter: 21,
+  onOpen: 22,
+  onHold: 23,
+  onShortcut: 24,
+  onRegion: 25,
+  onCheck: 26,
+  onTime: 27,
 }

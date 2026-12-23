@@ -129,7 +129,7 @@ describe('the sidebar', () => {
     expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::project::use', payload: { environment_id: ENV.id } })
   })
 
-  it('an agent waiting on a wake it armed does not wait on you: no guard', async () => {
+  it('an agent that is observing does not wait on you: no guard', async () => {
     const waiting = { ...home, agent: { ...agent('waiting'), waiting_for: 'the local run to end' } }
     const h = await showHome(waiting)
     await click(envItem('production'))

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { addWorkersWithProgress, type StepProgress } from '@/lib/onboarding/api'
 import { awaitFunctions } from '@/lib/onboarding/functions'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { followOperation } from '@/pages/Workers/follow-operation'
@@ -143,20 +144,16 @@ function withFile(
 }
 
 /**
- * Add harness to the active Compose project and wait for reconciliation.
+ * Follow Compose to completion and wait for the engine to list the harness.
  * The daemon may still be registering `compose::add` right after the
  * project started: the add waits for it (`report` says so) instead of
  * failing with "function not found".
  */
-export async function addHarnessToCompose(
-  client: Pick<IiiClient, 'call'>,
-  report?: (progress: { note: string }) => void,
+async function addHarnessToCompose(
+  report: (progress: StepProgress) => void,
 ): Promise<void> {
   await awaitFunctions(['compose::add'], { report })
-  report?.({ note: '' })
-  await client.call('compose::add', {
-    workers: [HARNESS_WORKER_NAME],
-  })
+  await addWorkersWithProgress([HARNESS_WORKER_NAME], report)
 }
 
 /** Start the declared harness container; `compose::up` answers once it is up or failed. */
@@ -233,10 +230,12 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
 
   // Overlapping reads can resolve out of order: a reply older than one
   // already applied is dropped so it never overwrites newer presence.
-  const reads = useRef({ issued: 0, applied: 0 })
+  const reads = useRef({ issued: 0, applied: 0, found: !enabled })
   const applyPresence = useCallback((seq: number, found: boolean) => {
     if (seq <= reads.current.applied) return
     reads.current.applied = seq
+    reads.current.found = found
+    if (found) setError(null)
     setPresent(found)
   }, [])
 
@@ -349,7 +348,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
       next: HarnessAction,
       perform: (
         client: IiiClient,
-        report: (progress: { note: string }) => void,
+        report: (progress: StepProgress) => void,
       ) => Promise<void>,
     ) => {
       if (!enabled) return
@@ -357,34 +356,26 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
       setNote(null)
       setAction(next)
       setBusy(true)
-      const report = ({ note }: { note: string }) => setNote(note || null)
+      const report = ({ note }: StepProgress) => setNote(note || null)
       void (async () => {
         const client = await getIiiClient()
         try {
           await perform(client, report)
-          // Terminal success. A workers-changed event may have already set
-          // present; setting it again is harmless. Reads still in flight are
-          // older than this and must not undo it.
+          // Add has confirmed registration; start/update wait for Compose to
+          // bring the container up. Older presence reads must not undo that.
           applyPresence(++reads.current.issued, true)
-          setBusy(false)
         } catch (err) {
-          setBusy(false)
-          // The action may have actually landed even though the call
-          // rejected (e.g. a late timeout) — re-check before surfacing the
-          // error. Numbered before the read, so a re-read issued meanwhile
-          // wins.
+          // A late timeout can hide a successful action. Reconcile it with
+          // the same ordering as events, including a newer external recovery.
           const seq = ++reads.current.issued
           try {
-            if (await checkHarnessPresent(client)) {
-              applyPresence(seq, true)
-              setError(null)
-              return
-            }
+            applyPresence(seq, await checkHarnessPresent(client))
           } catch {
-            // ignore; fall through to the original error
+            // Keep the last known presence.
           }
-          setError(normalizeErrorMessage(err))
+          if (!reads.current.found) setError(normalizeErrorMessage(err))
         } finally {
+          setBusy(false)
           setNote(null)
           recheckCompose()
         }
@@ -394,7 +385,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
   )
 
   const install = useCallback(
-    () => run('add', (client, report) => addHarnessToCompose(client, report)),
+    () => run('add', (_, report) => addHarnessToCompose(report)),
     [run],
   )
   const start = useCallback(

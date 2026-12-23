@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
 use crate::cli::util::now_ms;
@@ -136,12 +137,12 @@ impl Pane {
         Ok(())
     }
 
-    /// Pastes `text` as one bracketed paste, then presses Enter, unless
-    /// `stopped` says the turn was stopped while the paste settled: the
-    /// draft is erased instead. Answers whether Enter was pressed.
+    /// Pastes `text` as one bracketed paste, as [`typed_text`] has it, then
+    /// presses Enter, unless `stopped` says the turn was stopped while the
+    /// paste settled: the draft is erased instead. Answers whether Enter was
+    /// pressed.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
-        // The terminal must not read the end-of-paste marker inside the text.
-        let text = text.replace("\u{1b}[201~", "");
+        let text = typed_text(text);
         let mut bytes = b"\x1b[200~".to_vec();
         bytes.extend_from_slice(text.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~");
@@ -186,6 +187,196 @@ fn screen_text(screen: &vt100::Screen) -> String {
     rows.join("\n")
 }
 
+/// What Claude Code closes on, when it is the whole message.
+const CLOSING_WORDS: [&str; 6] = ["exit", "quit", ":q", ":q!", ":wq", ":wq!"];
+
+/// `text` as it is typed into Claude Code: without what the terminal reads as
+/// keys, without the characters nobody sees that Claude Code takes out itself,
+/// and with an end where the Enter sends. The same text again gives the same.
+///
+/// - What [`seen`] says of its characters.
+/// - A `!` that only comes first once the unseen before it is gone stays text,
+///   behind a space: Claude Code runs what follows a first `!` in the shell,
+///   with no permission question. So does one with nothing after it: the
+///   Enter sends nothing, and the next message would run in the shell. And a
+///   `/` with no letter after it: Claude Code would answer how a command is
+///   written, and send nothing.
+/// - One of the [`CLOSING_WORDS`] alone gets a full stop: the model reads the
+///   word, and Claude Code doesn't close.
+/// - An end the Enter would pick from a list, or go on after, gets a space,
+///   and a `/name` alone a new line ([`ends_open`]). Claude Code trims both.
+pub fn typed_text(text: &str) -> String {
+    let mut typed = seen(text);
+    let shell = typed.starts_with('!') && (!text.starts_with('!') || typed.trim() == "!");
+    let nameless = typed
+        .strip_prefix('/')
+        .is_some_and(|name| !name.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if shell || nameless {
+        typed.insert(0, ' ');
+    }
+    if CLOSING_WORDS.contains(&typed.trim()) {
+        typed.truncate(typed.trim_end().len());
+        typed.push('.');
+    }
+    if let Some(end) = ends_open(&typed) {
+        typed.truncate(typed.trim_end_matches([' ', '\t']).len());
+        typed.push(end);
+    }
+    typed
+}
+
+/// What has to follow `typed` for the Enter to send it as it is, if anything:
+///
+/// - after a last `\`, the Enter makes a new line;
+/// - after an unfinished `:name` or `@./path`, it picks an emoji or a file;
+/// - after a `/name` alone, it runs the command that is most like it:
+///   `/ex` closes Claude Code, and `/cl` clears the conversation.
+fn ends_open(typed: &str) -> Option<char> {
+    let command = typed.trim_end_matches([' ', '\t']);
+    if command.starts_with('/') && !command.contains(char::is_whitespace) {
+        return Some('\n');
+    }
+    let last = typed.rsplit(char::is_whitespace).next()?;
+    (last.ends_with('\\') || last.contains([':', '@'])).then_some(' ')
+}
+
+/// `text` without what doesn't show:
+///
+/// - Every control character but the ends of lines and a tab: an Escape
+///   begins the marker that ends the paste, and what follows it is typed as
+///   keys. All go at once, so what is left never makes up another marker.
+/// - What draws nothing, such as the marks around a phone number copied on a
+///   phone. Claude Code drops it at the Enter and then may wait for a second
+///   one ("review your prompt"), which never comes: 2.1.355 for a mark that
+///   sets a direction and in a command, 2.1.277 to 2.1.315 for any of them.
+///   In front of a `/` or a `!` it would also hide a command from whoever
+///   looks for one here.
+/// - It stays where it shapes what is beside it ([`shapes`]): 👩‍🚀 is whole.
+///
+/// Each of Unicode's ends of a line becomes a new line, as Claude Code makes
+/// them: U+000B is the one Word puts inside a paragraph.
+pub fn seen(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut unseen = String::new();
+    let mut before = None;
+    let lines = text.replace(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
+    for after in lines.chars().map(Some).chain([None]) {
+        if let Some(c) = after.filter(|c| !draws(*c)) {
+            unseen.push(c);
+            continue;
+        }
+        // A flag's letters, which mean nothing one by one.
+        if before == Some('\u{1f3f4}') && FLAG.is_match(&unseen) {
+            shown.push_str(&unseen);
+        } else {
+            // One, or an emoji's selector and its joiner: the rest repeats it.
+            let mut last = None;
+            for c in unseen.chars().filter(|c| shapes(*c, before, after)) {
+                if last.is_none()
+                    || c == '\u{200d}' && matches!(last, Some('\u{fe0e}' | '\u{fe0f}'))
+                {
+                    shown.push(c);
+                    last = Some(c);
+                }
+            }
+        }
+        unseen.clear();
+        shown.extend(after);
+        before = after;
+    }
+    shown
+}
+
+/// Whether `c` shows: neither a control character, but for the ends of lines
+/// and a tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark
+/// of a note between lines (U+FFF9 to U+FFFB) or of how hieroglyphs are laid
+/// out.
+pub(crate) fn draws(c: char) -> bool {
+    match c {
+        '\n' | '\t' | '\r' => true,
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{13430}'..='\u{1343f}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}' => false,
+        _ => !c.is_control(),
+    }
+}
+
+/// The letters of England's, Scotland's or Wales's flag, after its 🏴.
+static FLAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"^\x{E0067}\x{E0062}(\x{E0065}\x{E006E}\x{E0067}|\x{E0073}\x{E0063}\x{E0074}|\x{E0077}\x{E006C}\x{E0073})\x{E007F}$",
+    )
+    .unwrap()
+});
+
+/// The letters and marks that U+200C and U+200D join, or keep apart: Arabic
+/// and Persian (but for the stretch U+0640), Syriac, the scripts of India,
+/// Burmese, Khmer.
+static JOINED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"[\p{L}\p{M}&&[\x{600}-\x{63F}\x{641}-\x{77F}\x{8A0}-\x{DFF}\x{1000}-\x{109F}\x{1780}-\x{17FF}]]",
+    )
+    .unwrap()
+});
+
+/// An emoji, but for the digits and a flag's two letters.
+static EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[\p{Emoji}&&[^0-9#*\x{1F1E6}-\x{1F1FF}]]").unwrap()
+});
+
+/// Whether `c`, which draws nothing, shapes what is `before` or `after` it.
+/// Never more than what Claude Code leaves there: it waits for the rest.
+fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
+    let is = |side: Option<char>, class: &regex::Regex| {
+        side.is_some_and(|c| class.is_match(c.encode_utf8(&mut [0; 4])))
+    };
+    let within = |side: Option<char>, script: fn(char) -> bool| side.is_some_and(script);
+    match c {
+        // Between the emoji of one, or after a letter that joins.
+        '\u{200d}' => is(before, &JOINED) || is(before, &EMOJI) && is(after, &EMOJI),
+        // Also before one, for a Persian ending on a Latin word.
+        '\u{200c}' => {
+            is(before, &JOINED) || is(after, &JOINED) && before.is_some_and(|c| !c.is_whitespace())
+        }
+        // An emoji drawn as one, or as text; a keycap.
+        '\u{fe0e}' | '\u{fe0f}' => {
+            is(before, &EMOJI)
+                || matches!(before, Some('0'..='9' | '#' | '*')) && after == Some('\u{20e3}')
+        }
+        // Where a text written from right to left begins or ends.
+        '\u{61c}' | '\u{200e}' | '\u{200f}' => {
+            let rtl = |c| {
+                matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+                    | '\u{1e800}'..='\u{1efff}')
+            };
+            within(before, rtl) != within(after, rtl)
+        }
+        // Where a word ends: Thai, Lao, Burmese and Khmer have no space there.
+        '\u{200b}' => {
+            let spaceless = |c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}');
+            within(before, spaceless) && within(after, spaceless)
+        }
+        '\u{17b4}' | '\u{17b5}' => within(before, |c| matches!(c, '\u{1780}'..='\u{17ff}')),
+        '\u{180b}'..='\u{180f}' => within(before, |c| matches!(c, '\u{1800}'..='\u{18af}')),
+        _ => false,
+    }
+}
+
 /// The Backspaces that erase a pasted draft: one per character, eight per
 /// tab (which may be drawn as spaces). Extra ones on an empty prompt do
 /// nothing, and a long paste shown as "[Pasted text …]" is shorter still.
@@ -197,6 +388,26 @@ fn erase_draft(text: &str) -> Vec<u8> {
 /// Claude Code draws its prompt: ready for a message.
 pub fn shows_prompt(screen: &str) -> bool {
     screen.contains('❯') || screen.contains("? for shortcuts")
+}
+
+/// What Claude Code points at last on the screen is a numbered option, not
+/// its prompt: a dialog waits, whatever stands in its footer's place.
+pub fn points_at_option(screen: &str) -> bool {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"❯ \d+\.").unwrap());
+    screen
+        .lines()
+        .rfind(|l| l.contains('❯'))
+        .is_some_and(|l| OPTION.is_match(l))
+}
+
+/// Claude Code's prompt takes a message: no dialog, menu or command's screen
+/// over it, whatever the conversation above it says.
+pub fn free_prompt(screen: &str) -> bool {
+    shows_prompt(screen)
+        && open_dialog(screen).is_none()
+        && !points_at_option(screen)
+        && screen_of(screen).is_none()
 }
 
 /// Claude Code shows a dialog or a menu (a permission question without the
@@ -252,6 +463,143 @@ pub fn open_dialog(screen: &str) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// A dialog that is one plain list: what it says, and its options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Select {
+    pub text: String,
+    pub options: Vec<Choice>,
+}
+
+/// An option of a [`Select`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// Its words, as a card's option takes them.
+    pub label: String,
+    /// All of its words, when the label does not hold them.
+    pub description: Option<String>,
+    /// As [`selected_option`] reads it while `❯` points at it.
+    pub drawn: String,
+}
+
+/// The most a card's option label takes (the harness's `MAX_LABEL_CHARS`).
+const LABEL_MAX: usize = 80;
+/// The options `owner::choose` can walk through.
+const OPTIONS_MAX: usize = 6;
+
+/// The dialog `screen` shows ([`open_dialog`]) as its text and options, when
+/// the person can answer it by choosing one: a list with `❯` at one of its
+/// options, all drawn from the same column with no blank row between, each
+/// told from the others, numbered from 1 or not at all. A row drawn further
+/// in belongs to the option above it. None for a list that takes more than a
+/// choice (boxes to check, words to type) or does not show whole.
+pub fn select(screen: &str) -> Option<Select> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(\d+)\.\s+(\S.*)$").unwrap());
+    static MORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(\[.?\]|[☐☑☒◯◉○●✔✓↑↓])|^(type something|other\b|chat about)")
+            .unwrap()
+    });
+    let rows: Vec<&str> = screen.split('\n').map(str::trim_end).collect();
+    let footer = rows.iter().rposition(|l| !l.is_empty()).and_then(|last| {
+        (last.saturating_sub(5)..=last)
+            .rev()
+            .find(|i| DIALOG_FOOTER.is_match(rows[*i]))
+    })?;
+    // Its body, as `open_dialog` takes it.
+    let top = rows[..footer]
+        .iter()
+        .rposition(|l| DIALOG_RULE.is_match(l) || DIALOG_FRAME.is_match(l))
+        .map(|i| i + 1)
+        .or_else(|| {
+            let drawn = (0..rows.len()).rev().filter(|i| !rows[*i].is_empty());
+            drawn.take(16).last()
+        })?;
+    // Where the words of a row start, the marker aside.
+    let column =
+        |row: &str| -> Option<usize> { row.chars().position(|c| !c.is_whitespace() && c != '❯') };
+    let pointed = (top..footer)
+        .rev()
+        .find(|i| rows[*i].trim_start().starts_with('❯'))?;
+    let at = column(rows[pointed])?;
+    let listed = |i: &usize| {
+        column(rows[*i]).is_some_and(|c| c >= at)
+            && (*i == pointed || !rows[*i].trim_start().starts_with('❯'))
+    };
+    let first = (top..pointed)
+        .rev()
+        .take_while(listed)
+        .last()
+        .unwrap_or(pointed);
+    let end = (pointed..footer).take_while(listed).last()? + 1;
+    // All of its options, not the first of a list drawn in parts.
+    if rows[end..footer].iter().any(|l| !l.is_empty()) {
+        return None;
+    }
+    let words = |i: usize| rows[i].trim_start_matches(|c: char| c.is_whitespace() || c == '❯');
+    let number = |i: usize| -> Option<usize> { NUMBER.captures(words(i))?[1].parse().ok() };
+    // Numbered: from its "1.", whatever is drawn right above it.
+    let numbered = number(pointed).is_some();
+    let first = if numbered {
+        (first..=pointed)
+            .rev()
+            .find(|i| number(*i) == Some(1) && column(rows[*i]) == Some(at))?
+    } else {
+        first
+    };
+    let mut read: Vec<(String, String)> = Vec::new();
+    for (i, row) in rows.iter().enumerate().take(end).skip(first) {
+        // A row further in is about the option above it, whatever it says.
+        let option = column(row) == Some(at)
+            && match number(i).filter(|_| numbered) {
+                Some(n) if n == read.len() + 1 => true,
+                Some(_) => return None,
+                None => !numbered,
+            };
+        if option {
+            let all = NUMBER
+                .captures(words(i))
+                .map_or(words(i), |c| c.get(2).unwrap().as_str());
+            let drawn = all.split("  ").next().unwrap_or(all).trim();
+            read.push((drawn.to_string(), all.to_string()));
+        } else {
+            // Its words went on to another row, or a row about it.
+            let (_, all) = read.last_mut()?;
+            all.push(' ');
+            all.push_str(words(i));
+        }
+    }
+    let text = rows[top..first]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let options: Vec<Choice> = read
+        .into_iter()
+        .map(|(drawn, all)| {
+            let all = all.split_whitespace().collect::<Vec<_>>().join(" ");
+            let label = crate::cli::labels::sanitize(&drawn, false);
+            let label = crate::cli::js::clip(&label, LABEL_MAX);
+            Choice {
+                description: (all != label).then_some(all),
+                label,
+                drawn,
+            }
+        })
+        .collect();
+    let told = |of: fn(&Choice) -> &str| {
+        let mut all: Vec<&str> = options.iter().map(of).collect();
+        all.sort_unstable();
+        all.windows(2).all(|w| w[0] != w[1])
+    };
+    ((2..=OPTIONS_MAX).contains(&options.len())
+        && !text.is_empty()
+        && !options.iter().any(|o| MORE.is_match(&o.drawn))
+        && told(|o| &o.label)
+        && told(|o| &o.drawn))
+    .then_some(Select { text, options })
 }
 
 /// Whether `screen` still shows `dialog` (as [`open_dialog`] or
@@ -588,12 +936,6 @@ pub fn permission_dialog(screen: &str) -> Option<String> {
 /// Claude Code names an MCP tool by its words ("Read All Comments" for
 /// `mcp__claude-artifacts__read_all_comments`), a built-in one by its kind.
 pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
-    fn letters(s: &str) -> String {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    }
     let short = tool.rsplit("__").next().unwrap_or(tool);
     // A Write asks "Create file" for a new file, "Overwrite file" for one
     // that is there.
@@ -604,11 +946,117 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
         "NotebookEdit" => &["notebook"],
         other => &[other],
     };
-    let shown = letters(dialog);
+    // An MCP tool's words are in the title: an argument may say another's.
+    let title = dialog
+        .find("(MCP)")
+        .filter(|_| tool.starts_with("mcp__"))
+        .map_or(dialog, |end| &dialog[..end]);
+    let shown = letters(title);
     words
         .iter()
         .map(|w| letters(w))
         .any(|w| !w.is_empty() && shown.contains(&w))
+}
+
+/// Whether the permission dialog `dialog` asks about the call of `tool`
+/// with `input`: it names the tool ([`dialog_names_tool`]), or it shows this
+/// very MCP call ([`dialog_shows_call`]).
+pub fn dialog_asks(dialog: &str, tool: &str, input: &Value) -> bool {
+    dialog_names_tool(dialog, tool) || dialog_shows_call(dialog, tool, input)
+}
+
+/// Whether `dialog` shows the MCP call of `tool` with `input`: the same
+/// server and the same arguments, all of them, whole, and no other. Which of
+/// the server's tools it is does not show for certain: Claude Code writes
+/// the title the server gives one ("Claude Artifacts — Read this artifact"
+/// for `mcp__claude-artifacts__read_shared_artifact`, 2.1.356), so two tools
+/// called with the same arguments read the same here (`permit.rs` minds
+/// it). Arguments are drawn between two `╌` rules, one `key: value` each (no
+/// rules without any); a text of several lines, or a long one, is drawn as
+/// it is under its key, each row after a `│`. One with a list or an object
+/// is never known.
+pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
+    static KEY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^([\w$][\w.$-]*):(?:\s|$)").unwrap());
+    let server = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .map(|(server, _)| letters(server));
+    let (Some(server), Some(args)) = (server, input.as_object()) else {
+        return false;
+    };
+    let lines: Vec<&str> = dialog.lines().map(str::trim).collect();
+    let parts: Vec<&[&str]> = lines
+        .split(|l| l.chars().count() >= 8 && l.chars().all(|c| c == '╌'))
+        .collect();
+    let named = parts[0]
+        .iter()
+        .find(|l| l.contains("(MCP)"))
+        .and_then(|l| l.split_once(" — "))
+        .is_some_and(|(name, _)| !server.is_empty() && letters(name) == server);
+    if !named {
+        return false;
+    }
+    let body = match parts.len() {
+        1 => return args.is_empty(),
+        2 => return false,
+        _ => parts[1],
+    };
+    // Each argument as drawn: beside its key, and the rows under it. A row
+    // that starts as a key does is one of the text above it, unless it is an
+    // argument of this call not seen yet.
+    let mut shown: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in body {
+        let key = KEY.captures(line).map(|c| c.get(1).unwrap().as_str());
+        match key.filter(|k| args.contains_key(*k) && shown.iter().all(|(seen, _)| seen != k)) {
+            Some(key) => shown.push((key, vec![&line[key.len() + 1..]])),
+            None => match shown.last_mut() {
+                Some((_, rows)) => rows.push(line),
+                None => return false,
+            },
+        }
+    }
+    shown.len() == args.len()
+        && shown
+            .iter()
+            .all(|(key, rows)| shows_value(rows, &args[*key]))
+}
+
+/// Whether `rows` (beside a key, then under it) show `value`, the spaces and
+/// the line breaks aside: the terminal wraps.
+fn shows_value(rows: &[&str], value: &Value) -> bool {
+    fn solid(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    match value {
+        Value::String(text) if rows[0].trim().is_empty() => {
+            let drawn: Option<String> = rows[1..]
+                .iter()
+                .map(|r| r.strip_prefix('│').map(solid))
+                .collect();
+            rows.len() > 1 && drawn == Some(solid(text))
+        }
+        Value::String(text) => {
+            let drawn = solid(&rows.concat());
+            // Over several rows, a quote inside may end it: another argument
+            // can follow then.
+            let plain = rows.len() == 1 || !text.contains('"');
+            drawn == solid(&value.to_string()) || (plain && drawn == format!("\"{}\"", solid(text)))
+        }
+        Value::Number(_) | Value::Bool(_) | Value::Null => {
+            let value = value.to_string();
+            solid(&rows.concat()) == value
+        }
+        Value::Array(_) | Value::Object(_) => false,
+    }
+}
+
+/// The letters and digits of `s`, in lower case.
+fn letters(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// A dialog as compared with another: every line trimmed, an option row
@@ -623,16 +1071,11 @@ pub fn dialog_identity(dialog: &str) -> String {
 /// Claude Code blinks the one of "● Calling …" while a dialog waits, and a
 /// dialog with no frame is read with the lines above it.
 fn identity_lines(text: &str) -> Vec<String> {
-    static OPTION: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
     text.lines()
         .map(str::trim)
-        .map(|l| l.strip_prefix(['●', '⏺']).map_or(l, str::trim_start))
-        .map(|l| match OPTION.captures(l) {
-            Some(option) => option[1].to_string(),
-            None => l.to_string(),
-        })
+        .map(|l| l.strip_prefix(['●', '⏺', '❯']).map_or(l, str::trim_start))
         .filter(|l| !l.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -720,6 +1163,7 @@ pub fn screen_of(capture: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
 
     // Prevents: an answer for an overwrite of `draft  final.txt` given to
     // one of `draft final.txt` (spaces folded), while another selected
@@ -760,11 +1204,240 @@ pub(crate) mod tests {
         assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
     }
 
+    // Prevents: a pasted text that ends its own paste, whose rest is typed as
+    // keys, by a marker put together again once the one inside it is taken out.
+    #[test]
+    fn a_pasted_text_never_ends_its_own_paste() {
+        for text in [
+            "fix\u{1b}[201~\r!touch pwned\r",
+            "fix\u{1b}[20\u{1b}[201~1~\r!touch pwned\r",
+            "fix\u{1b}\u{1b}[201~[201~\r!touch pwned\r",
+            "fix\u{9b}201~\r!touch pwned\r",
+        ] {
+            let typed = typed_text(text);
+            assert!(!typed.contains(['\u{1b}', '\u{9b}']), "{typed:?}");
+        }
+        assert_eq!(typed_text("a\u{0}b\u{7}\u{7f}\u{84}\tc\r\nd"), "ab\tc\r\nd");
+    }
+
+    // Prevents: words that stick together where a line ended, as in a text
+    // copied from Word, whose line ends inside a paragraph are U+000B.
+    #[test]
+    fn every_end_of_a_line_is_typed_as_one() {
+        for end in ['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            assert_eq!(typed_text(&format!("one{end}two")), "one\ntwo", "{end:?}");
+        }
+    }
+
+    // Prevents: a turn that never begins, because Claude Code took an unseen
+    // character out of the prompt and waits for a second Enter.
+    #[test]
+    fn what_nobody_sees_is_not_typed() {
+        for (text, typed) in [
+            // A phone number as a phone's contacts copy it.
+            (
+                "Call \u{202a}+55 11 5555-0100\u{202c} today",
+                "Call +55 11 5555-0100 today",
+            ),
+            ("see \u{2068}Mira\u{2069} now", "see Mira now"),
+            ("\u{feff}Hello\u{200b} world", "Hello world"),
+            ("Do\u{ad}nau 10\u{2060}km", "Donau 10km"),
+            ("a\u{200d}b auf\u{200c}lage shop\u{fe0f}", "ab auflage shop"),
+            ("Hi\u{e0061}\u{e0062} there\u{3164}\u{ffa0}", "Hi there"),
+            ("a\u{61c}b\u{1bca0}c\u{1d173}d", "abcd"),
+            // Beside what it doesn't shape.
+            ("Shipped 🎉\u{200b} by Mira", "Shipped 🎉 by Mira"),
+            ("🎉\u{200d} café\u{200d} да\u{200c}м", "🎉 café дам"),
+            ("a\u{200d}👩 🇧🇷\u{200d}🎉 ـ\u{200d}م", "a👩 🇧🇷🎉 ـم"),
+            (
+                "🎉\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+                "🎉",
+            ),
+            ("ok —\u{200f} 日本\u{200b}語 é\u{fe0f}", "ok — 日本語 é"),
+            ("ש\u{34f}ל\u{200f}ש \u{1100}\u{1160}", "שלש \u{1100}"),
+            ("ok ✓\u{fe0f} a →\u{fe0f} b 1\u{fe0f}", "ok ✓ a → b 1"),
+            ("ใช้\u{200b}GitHub ก\u{200b} ข", "ใช้GitHub ก ข"),
+            ("می \u{200c}خواهم a\u{200d}م", "می خواهم aم"),
+            // Twice, where once does.
+            (
+                "م\u{200c}\u{200c}ن ❤\u{fe0f}\u{fe0f}\u{200d}\u{200d}🔥",
+                "م\u{200c}ن ❤\u{fe0f}\u{200d}🔥",
+            ),
+            ("م\u{200d}\u{200c}ن", "م\u{200d}ن"),
+            // Flags it leaves as a black one: Texas, Northern Ireland.
+            ("a\u{17b4}b x\u{180b}y 🏴\u{e0067}\u{e007f}", "ab xy 🏴"),
+            (
+                "🏴\u{e0075}\u{e0073}\u{e0074}\u{e0078}\u{e007f} 🏴\u{e0067}\u{e0062}\u{e006e}\u{e0069}\u{e0072}\u{e007f}",
+                "🏴 🏴",
+            ),
+            (
+                "Mira\u{fff9}shop\u{fffb} \u{13000}\u{13430}\u{13000}",
+                "Mirashop \u{13000}\u{13000}",
+            ),
+            // A command shows as one, to Claude Code and to who looks for it.
+            ("\u{200b}/cost now", "/cost now"),
+            ("/co\u{ad}st now", "/cost now"),
+            ("\u{200b}\u{2060}", ""),
+        ] {
+            assert_eq!(typed_text(text), typed, "{text:?}");
+        }
+    }
+
+    // Prevents: an emoji taken apart, or a word that reads as another.
+    #[test]
+    fn what_shapes_an_emoji_or_a_word_is_typed() {
+        for text in [
+            "👩‍🚀 👨‍👩‍👧 ❤️‍🔥 ✍🏽 1️⃣ #️⃣ ©️ 🏴‍☠️ ☎\u{fe0e}",
+            "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} won",
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} 🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+            "می\u{200c}خواهم PDF\u{200c}ها را ببینم ه\u{200d} م",
+            "क\u{94d}\u{200d}ष क\u{94d}\u{200c}ष",
+            "ශ්\u{200d}\u{dbb}ී",
+            "abc \u{200f}שלום\u{200f} 5\u{200f}שח",
+            "ᠪ\u{180b}ᠠ ᠨ\u{180e}ᠠ",
+            "ก\u{200b}ข ក\u{200b}ខ",
+            "ក\u{17b4} ក\u{17b5}ខ",
+            "olá, ação — “ok” … \u{a0}日本",
+        ] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    // Prevents: a message that closes the person's Claude Code.
+    #[test]
+    fn a_word_that_closes_claude_code_is_typed_as_a_sentence() {
+        for word in CLOSING_WORDS {
+            let said = |text: &str| typed_text(text).trim_end().to_string();
+            assert_eq!(said(word), format!("{word}."));
+            assert_eq!(said(&format!(" {word}\u{200b}\n")), format!(" {word}."));
+        }
+        for text in ["exit now", "Exit", "please quit", "exit.", "/exit now", "q"] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    // Prevents: a message that Claude Code obeys, or answers itself, though
+    // nobody wrote a command: only a `!` that was the first character runs
+    // in the shell. And a `!` alone, which is never sent: its turn doesn't
+    // end, and the next message runs in the shell.
+    #[test]
+    fn what_only_looks_like_a_command_is_typed_as_text() {
+        for (text, typed) in [
+            ("!ls", "!ls"),
+            ("\u{200b}!ls", " !ls"),
+            ("\u{7}\u{202a}!ls", " !ls"),
+            ("!", " !"),
+            ("! \n\u{200b}", " ! \n"),
+            ("!!", "!!"),
+            ("/", " /"),
+            ("/ or \\ here", " / or \\ here"),
+            ("//todo", " //todo"),
+            ("/cost now", "/cost now"),
+        ] {
+            assert_eq!(typed_text(text), typed, "{text:?}");
+        }
+    }
+
+    // Prevents: a message that stays in the field, with a line more or with
+    // an emoji or a file picked in it, and one that runs another command
+    // than the one written (`/ex` closed Claude Code).
+    #[test]
+    fn the_end_of_a_message_lets_the_enter_send_it() {
+        for text in [
+            "see dir\\",
+            "nice :tada",
+            "(nice :tada",
+            "one\n:tada",
+            "in @./sr",
+            "in @/usr/li",
+            "in @\"./sr",
+        ] {
+            assert_eq!(typed_text(text), format!("{text} "));
+            assert_eq!(typed_text(&format!("{text}\u{200b}")), format!("{text} "));
+        }
+        for (text, typed) in [
+            ("/ex", "/ex\n"),
+            ("/hel ", "/hel\n"),
+            ("\u{200b}/cost", "/cost\n"),
+            ("/review @./sr", "/review @./sr "),
+        ] {
+            assert_eq!(typed_text(text), typed);
+        }
+        for text in [
+            "a\\ b",
+            "at 10:30 we",
+            "in @./src and",
+            "nice :tada\n",
+            "ok",
+        ] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    #[test]
+    fn typing_a_text_again_changes_nothing() {
+        let parts = [
+            "a",
+            "é",
+            "日",
+            "👩",
+            "🏴",
+            " ",
+            "\n",
+            "\t",
+            "/",
+            "!",
+            "1",
+            ":",
+            "@",
+            "\\",
+            "\u{20e3}",
+            "\u{200b}",
+            "\u{200c}",
+            "\u{200d}",
+            "\u{fe0f}",
+            "\u{202a}",
+            "\u{2060}",
+            "\u{e0067}",
+            "\u{e007f}",
+            "\u{1b}",
+            "[201~",
+            "\u{ad}",
+            "\u{b}",
+            "ก",
+            "ک",
+            "exit",
+            ":q",
+        ];
+        let mut seed = 20_261_222u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text.push_str(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            let typed = typed_text(&text);
+            assert_eq!(typed_text(&typed), typed, "{text:?}");
+        }
+    }
+
     #[test]
     fn a_stopped_draft_is_erased_key_by_key() {
         assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
         assert_eq!(erase_draft("a\tb").len(), 10);
         assert!(erase_draft("").is_empty());
+    }
+
+    #[test]
+    fn a_numbered_option_pointed_at_is_no_prompt() {
+        assert!(points_at_option(
+            "Run it?\n ❯ 1. Yes\n   2. No\n ctrl+d again"
+        ));
+        // One above, chosen before, and the prompt under it.
+        assert!(!points_at_option(
+            "❯ 1. fix it\n● Done\n❯ \n ? for shortcuts"
+        ));
+        assert!(!points_at_option("nothing"));
     }
 
     #[test]
@@ -1227,6 +1900,231 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(permission_dialog(BELONGS), None);
+    }
+
+    // Prevents: the dialog of an MCP tool whose server gives it a title
+    // (Claude Code 2.1.356 on read_shared_artifact, 2026-12-22) taken for
+    // another tool's, so the Chat's answer never reached it; and another
+    // call's dialog taken for it.
+    #[test]
+    fn a_dialog_under_a_tool_s_title_is_known_by_its_call() {
+        const TOOL: &str = "mcp__claude-artifacts__read_shared_artifact";
+        let titled = |args: &str| {
+            permission_dialog(
+                &READ_ALL
+                    .replace("Read All Comments", "Read this artifact")
+                    .replace(" slug: \"0000-demo\"", args),
+            )
+            .expect("a permission dialog")
+        };
+        let dialog = titled(" slug: \"0000-demo\"\n limit: 60");
+        let call = json!({ "slug": "0000-demo", "limit": 60 });
+        assert!(!dialog_names_tool(&dialog, TOOL));
+        assert!(dialog_asks(&dialog, TOOL, &call));
+        // Another value, one argument more or less, another server, a tool
+        // of Claude Code's own.
+        for other in [
+            json!({ "slug": "1111-demo", "limit": 60 }),
+            json!({ "slug": "0000-demo", "limit": 50 }),
+            json!({ "slug": "0000-demo", "limit": 6 }),
+            json!({ "slug": "0000", "limit": 60 }),
+            json!({ "slug": "0000/demo", "limit": 60 }),
+            json!({ "slug": "0000-Demo", "limit": 60 }),
+            json!({ "slug": "0000-demo", "limit": "60" }),
+            json!({ "slug": "0000-demo" }),
+            json!({ "slug": "0000-demo", "limit": 60, "offset": 1 }),
+            json!({}),
+        ] {
+            assert!(!dialog_asks(&dialog, TOOL, &other), "{other}");
+        }
+        for tool in [
+            "mcp__tracker__read_shared",
+            "mcp__artifacts__get_shared",
+            "Bash",
+        ] {
+            assert!(!dialog_asks(&dialog, tool, &call), "{tool}");
+        }
+        // As 2.1.356 draws them: a value the terminal wraps, a text of
+        // several lines (one reads as a key), one that is long.
+        let long = "note: a word and ".repeat(20);
+        let rows = |text: &str| {
+            text.as_bytes()
+                .chunks(150)
+                .map(|row| format!("   │ {}", std::str::from_utf8(row).unwrap()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let drawn = |body: &str, text: &str| {
+            titled(&format!(
+                " slug: \"0000-\n demo\"\n body:\n{body}\n text:\n{}\n deep: true",
+                rows(text)
+            ))
+        };
+        let body = "   │ Hi team,\n   │ slug: looks \"good\" \\ ok";
+        let call = json!({
+            "slug": "0000-demo", "body": "Hi team,\nslug: looks \"good\" \\ ok", "text": long, "deep": true,
+        });
+        assert!(dialog_asks(&drawn(body, &long), TOOL, &call));
+        // Another text after the same start, one cut, one with more to it.
+        for (body, text) in [
+            ("   │ Hi team,\n   │ please delete it", long.as_str()),
+            (body, &long[..120]),
+            (body, &format!("{long}and more")),
+        ] {
+            assert!(
+                !dialog_asks(&drawn(body, text), TOOL, &call),
+                "{body} {text}"
+            );
+        }
+        // An argument whose text goes on as another one would.
+        assert!(!dialog_asks(
+            &titled(&format!(" body:\n{}\n edits: 5", rows(&long))),
+            TOOL,
+            &json!({ "body": format!("{long}\nedits: 5") })
+        ));
+        // One whose text closes its quotes and goes on as another would, and
+        // one whose key starts with a digit.
+        let two = titled(" slug: \"0000-demo\"\n 2fa: \"on\"");
+        assert!(dialog_asks(
+            &two,
+            TOOL,
+            &json!({ "slug": "0000-demo", "2fa": "on" })
+        ));
+        assert!(!dialog_asks(
+            &two,
+            TOOL,
+            &json!({ "slug": "0000-demo\"2fa:\"on" })
+        ));
+        // An argument with the words of another tool of the server.
+        assert!(!dialog_names_tool(
+            &titled(" slug: \"read all comments\""),
+            "mcp__claude-artifacts__read_all_comments"
+        ));
+        // A list or an object is not compared: never known by it.
+        assert!(!dialog_asks(
+            &titled(" slug: \"0000-demo\"\n edits: [{ old: \"a\" }]"),
+            TOOL,
+            &json!({ "slug": "0000-demo", "edits": [{ "old": "a" }] })
+        ));
+        // No arguments: no rules.
+        let bare = dialog
+            .lines()
+            .filter(|l| !l.starts_with('╌') && !l.starts_with("slug") && !l.starts_with("limit"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(dialog_asks(&bare, TOOL, &json!({})));
+        assert!(!dialog_asks(&bare, TOOL, &json!({ "slug": "0000-demo" })));
+        // By its name still, whatever the arguments.
+        let named = permission_dialog(READ_ALL).unwrap();
+        assert!(dialog_asks(
+            &named,
+            "mcp__claude-artifacts__read_all_comments",
+            &json!({})
+        ));
+    }
+
+    // Prevents: a question of Claude Code's that a card could ask sending
+    // the person to the terminal (an old session's resume, devserver,
+    // 2026-12-23), and an option read for another, or one that takes more
+    // than a choice.
+    #[test]
+    fn a_plain_list_of_options_is_read() {
+        let labels = |dialog: &str| -> Option<Vec<String>> {
+            select(dialog).map(|s| s.options.into_iter().map(|o| o.label).collect())
+        };
+        let frame = "─".repeat(60);
+        let dialog = |body: &str| {
+            format!("● Working…\n{frame}\n{body}\n\n enter to confirm · esc to cancel\n")
+        };
+        let resume = dialog(
+            " This session is 3h 1m old and 333.1k tokens.\n\n Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n\n ❯ 1. Resume from summary (instant, recommended)\n   2. Resume full session as-is\n   3. Don't ask again",
+        );
+        assert_eq!(
+            labels(&resume).unwrap(),
+            [
+                "Resume from summary (instant, recommended)",
+                "Resume full session as-is",
+                "Don't ask again"
+            ]
+        );
+        let read = select(&resume).unwrap();
+        assert!(read.text.starts_with("This session is"), "{}", read.text);
+        assert!(read.text.ends_with("uses less."), "{}", read.text);
+        // The option the terminal points at is told by the same words.
+        assert_eq!(
+            open_dialog(&resume).as_deref().and_then(selected_option),
+            Some(read.options[0].drawn.clone())
+        );
+        let permission = PERMISSION
+            .replace("{frame}", &frame)
+            .replace("{dashes}", &"╌".repeat(60));
+        assert_eq!(labels(&permission).unwrap().len(), 4);
+        // No numbers, the last one chosen at first (2.1.357, a project's MCP
+        // server), and the same dialog whichever it points at.
+        let server = dialog(
+            " New MCP server found in this project: acme-db\n\n   Use this MCP server\n   Use this and all future MCP servers in this project\n ❯ Continue without using this MCP server",
+        );
+        assert_eq!(
+            labels(&server).unwrap(),
+            [
+                "Use this MCP server",
+                "Use this and all future MCP servers in this project",
+                "Continue without using this MCP server"
+            ]
+        );
+        let moved = server
+            .replace(" ❯ Continue", "   Continue")
+            .replace("   Use this MCP", " ❯ Use this MCP");
+        assert_eq!(labels(&moved), labels(&server));
+        assert_eq!(
+            dialog_identity(&open_dialog(&moved).unwrap()),
+            dialog_identity(&open_dialog(&server).unwrap())
+        );
+        // A numbered list in the command is no option; a long one is whole
+        // in its description.
+        let long = "Yes, and don't ask again for ".to_string() + &"npm run build ".repeat(6);
+        let read = select(&dialog(&format!(
+            " Bash command\n   1. Yes\n   2. No\n Do you want to proceed?\n   1. Yes\n ❯ 2. {long}\n      in /home/dev/app\n   3. No"
+        )))
+        .unwrap();
+        assert!(
+            read.text.ends_with("Do you want to proceed?"),
+            "{}",
+            read.text
+        );
+        assert_eq!(read.options.len(), 3);
+        assert!(read.options[1].label.chars().count() <= LABEL_MAX);
+        let whole = read.options[1].description.as_deref().unwrap();
+        assert!(whole.ends_with("npm run build in /home/dev/app"), "{whole}");
+        // Rows a command draws inside an option are no options.
+        let read = select(&dialog(
+            " Run it?\n   1. Yes\n   2. Yes, and don't ask again for run\n      1. Cancel this\n      2. Only print help\n ❯ 3. No",
+        ))
+        .unwrap();
+        assert_eq!(read.options.len(), 3);
+        assert_eq!(read.options[1].label, "Yes, and don't ask again for run");
+        // With no rule over it, only the end of what is above.
+        let bare = (0..40).map(|n| format!("● Line {n}\n")).collect::<String>()
+            + " Pick\n ❯ 1. One\n   2. Two\n\n esc to cancel";
+        assert!(!select(&bare).unwrap().text.contains("Line 9\n"));
+        for not in [
+            // One option, none pointed at, two alike, nothing asked.
+            " Pick\n ❯ 1. One",
+            " Pick\n   1. One\n   2. Two",
+            " Pick\n ❯ 1. One\n   2. One",
+            " ❯ 1. One\n   2. Two",
+            // Boxes to check, words to type, a list that goes on.
+            " Pick\n ❯ 1. [ ] One\n   2. [ ] Two",
+            " Pick\n ❯ 1. One\n   2. Type something.",
+            " Pick\n   3. Three\n ❯ 4. Four",
+            " Pick\n ❯ 1. One\n   2. Two\n   4. Four",
+            " Pick\n ❯ One\n   Two\n   ↓ 3 more",
+            " Pick\n ❯ 1. One\n   2. Two\n\n   3. Three",
+        ] {
+            assert_eq!(select(&dialog(not)), None, "{not}");
+        }
+        // No footer: no dialog.
+        assert_eq!(select(" Pick\n ❯ 1. One\n   2. Two"), None);
     }
 
     /// What `claude attach` receives while Claude Code 2.1.346 waits on an

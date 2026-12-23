@@ -35,7 +35,7 @@
             "type": "string"
           },
           {
-            "description": "The turn ended on a wake the agent armed (an observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
+            "description": "The turn ended while the agent is observing (an active observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
             "enum": [
               "waiting"
             ],
@@ -44,7 +44,7 @@
         ]
       },
       "AgentState": {
-        "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, tool input or result is ever copied here.",
+        "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, call input or result is ever copied here.",
         "properties": {
           "chat_unsupported": {
             "description": "This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.",

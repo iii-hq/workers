@@ -46,7 +46,7 @@ const CONVERSATIONS: Conversation[] = [
     workingDir: '/home/me/harness',
     title: 'Harness post launch',
     updatedAt: NOW - 25 * MIN,
-    // Its turn finished with a live observer armed: waiting, not idle.
+    // Its turn finished while observing: waiting, not idle.
     status: 'done',
     waitingOn: { observers: 1, labels: ['PR #2627 checks finish'] },
     agentProfile: {

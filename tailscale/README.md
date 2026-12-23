@@ -41,7 +41,7 @@ iii call tailscale::share mode=serve https_port=443 path=/
 iii call tailscale::file::send --json '{"paths":["/Users/me/report.pdf"],"target":"phone"}'
 ```
 
-`tailscale::share` returns the HTTPS link and its QR code; `mode=funnel` publishes to the internet and needs `allow_funnel: true` in the configuration plus `confirm_public: true` on the request. `tailscale::serve::add` publishes any local port, loopback URL, or directory the same way. Stopping a Funnel route (`share::stop` / `serve::remove` with `mode=funnel`) removes public access and keeps the tailnet route; `mode=serve` removes the route. The worker never resets routes it did not create unless `serve::reset` is called with `confirm=true`.
+`tailscale::share` returns the HTTPS link and its QR code. The Console answers a host name only when its origin is listed: add the link's origin (`https://<node>.ts.net`, with `:<port>` unless it is 443) to the Console's `allowed_origins` (its `console` configuration entry); it applies without a restart. Also, `mode=funnel` publishes to the internet and needs `allow_funnel: true` in the configuration plus `confirm_public: true` on the request. `tailscale::serve::add` publishes any local port, loopback URL, or directory the same way. Stopping a Funnel route (`share::stop` / `serve::remove` with `mode=funnel`) removes public access and keeps the tailnet route; `mode=serve` removes the route. The worker never resets routes it did not create unless `serve::reset` is called with `confirm=true`.
 
 The full catalogue lives in [`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/tailscale/skills/SKILL.md) and in `iii call engine::workers::info name=tailscale`.
 

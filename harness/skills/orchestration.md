@@ -1,7 +1,7 @@
 # Orchestrating a fan-out run (opt-in guidance)
 
 This is **not** part of any system prompt. The built-in identity prompts teach
-the tools and nothing else; how to structure a multi-agent run
+the functions and nothing else; how to structure a multi-agent run
 is the operator's choice. To use this guidance, paste it (or the parts that
 fit) into the task prompt you give a top-level agent, or pass it via
 `harness::send` / `harness::spawn` `options.system_prompt` (the default
@@ -30,22 +30,22 @@ Pin the medium's exact name once and use that identical string everywhere: in
 every worker task and in every observer's args and filters. A gate watching `results_v2`
 while workers write `results` never fires.
 
-## 2. Arm notifications first
+## 2. Observe first
 
 Observe with `harness::observe` before any producer starts — events do not
-replay, so a write that lands before its observer is armed is lost to it.
+replay, so a write that lands before its observer exists is lost to it.
 
-- **Completion**: one wake on the medium's change function
+- **Completion**: one observer on the medium's change function
   (`state::on-changed` filtered on the run's scope, `database::on-row-changed`
   with the run's table as args). Define completion YOUR way, per medium: a
   `state::barrier` condition over the N expected keys (skips until every
-  arrival is in, then wakes you once with all of them), a wake per row change
+  arrival is in, then notifies you once with all of them), a notification per row change
   that you count yourself, or a completion key the last writer sets.
-- **Deadline**: a `harness::on-timer` wake (args `{ "in_ms": <ms> }`) so silence becomes a
+- **Deadline**: a `harness::on-timer` observer (args `{ "in_ms": <ms> }`) so silence becomes a
   notification instead of an eternal park. A `lifecycle.expires_in_ms` on
-  the completion wake does the same from the other side — an expired unfired wake
-  wakes you with a notice. Set it to how long the work should take: a one-shot
-  wake without one expires after 10 minutes.
+  the completion observer does the same from the other side — an observer that
+  expires without firing notifies you with a notice. Set it to how long the work
+  should take: a one-shot observer without one expires after 10 minutes.
 
 ## 3. Spawn workers directly
 
@@ -55,17 +55,17 @@ destination to write, and the status vocabulary this run uses (e.g. write
 `{ "status": "pending" | "running" | "done" | "error", ... }` — the format is
 YOURS to define; the platform does not prescribe one). Workers are LEAF
 agents by capability: they cannot spawn, remove observers, or message
-sessions; they may arm wakes for themselves. Pass `options: { orchestrator: true }` only for a sub-coordinator,
+sessions; they may observe for themselves. Pass `options: { orchestrator: true }` only for a sub-coordinator,
 and hand it this same discipline in its task.
 
-## 4. Wake, decide, act
+## 4. Get notified, decide, act
 
-Your observers wake you with the medium's events. On each wake you hold the
+Your observers notify you with the medium's events. On each notification you hold the
 full control plane again: read the medium, judge progress, respawn a failed
-item, extend the deadline, or finish. A worker spawned in a turn where you armed a
-once wake on the medium wakes you itself only when it ends failed or at its turn
+item, extend the deadline, or finish. A worker spawned in a turn where you created a
+once observer on the medium notifies you itself only when it ends failed or at its turn
 limit, with `[notification] child ended: …`; one spawned in any other turn (a
-respawn, or under a standing observer) also wakes you with its final reply when
+respawn, or under a standing observer) also notifies you with its final reply when
 it ends. Any other silence is caught by your deadline. `harness::status { session_id: <child> }` answers a direct
 health question about a specific worker.
 

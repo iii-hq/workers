@@ -1,11 +1,13 @@
 //! `rbac-proxy` worker entry point.
 //!
 //! Boot order (binary-worker SOP §4c; spec *Boot order*):
-//!   1. parse CLI (`--url` engine seed, `--config` optional one-time seed, `--manifest`)
+//!   1. parse CLI (`--url` engine seed, `--config` optional one-time seed, `--manifest`,
+//!      `--instance`); a bad instance name stops the worker here
 //!   2. `register_worker(--url)`               — control connection
 //!   3. `register_config(seed)` + `fetch_config()`   — REQUIRED boot dependency (fatal)
 //!   4. build `ProxyState`; bind the public listener on `host:port`
-//!   5. register `rbac-proxy::status`; observe `engine::on-functions-changed` for the catalog cache
+//!   5. register `rbac-proxy::status` (`rbac-proxy::<instance>::status`); observe
+//!      `engine::on-functions-changed` for the catalog cache
 //!   6. (the axum server is spawned by the bind in step 4)
 //!   7. `observe_config_changes`               — LAST, so the handler closes over fully-built state
 //!   8. wait for SIGINT/SIGTERM → drain → `iii.shutdown_async()`
@@ -20,6 +22,7 @@ use tokio::sync::RwLock;
 
 use rbac_proxy::config::{self, WorkerConfig};
 use rbac_proxy::configuration::{self, ConfigCell};
+use rbac_proxy::instance::FunctionIds;
 use rbac_proxy::server::{ProxyState, ServerHandle};
 use rbac_proxy::{functions, manifest};
 
@@ -42,6 +45,14 @@ struct Cli {
     /// Print the publish manifest as JSON and exit (no engine connection).
     #[arg(long)]
     manifest: bool,
+
+    /// Instance name for a proxy that shares its engine with another one:
+    /// its functions register as `rbac-proxy::<instance>::status` and so on,
+    /// so the engine does not refuse them. It needs a worker name of its own
+    /// too (`III_WORKER_NAME`). Lowercase kebab-case. Unset:
+    /// `rbac-proxy::status`, as before.
+    #[arg(long, env = "RBAC_PROXY_INSTANCE")]
+    instance: Option<String>,
 }
 
 #[tokio::main]
@@ -67,6 +78,14 @@ async fn main() -> Result<()> {
         let m = manifest::build_manifest();
         println!("{}", serde_json::to_string_pretty(&m).unwrap());
         return Ok(());
+    }
+
+    // Refused before anything connects: a bad name never registers anything.
+    let ids = FunctionIds::for_instance(cli.instance.as_deref())
+        .map_err(anyhow::Error::msg)
+        .context("--instance / RBAC_PROXY_INSTANCE")?;
+    if ids != FunctionIds::default() {
+        tracing::info!(status = %ids.status, "registering this instance's functions under their own ids");
     }
 
     // 2. Control connection.
@@ -147,11 +166,11 @@ async fn main() -> Result<()> {
     );
 
     // 5. Public function + catalog-cache feed.
-    functions::register_all(&iii, &state);
-    configuration::observe_catalog_changes(&iii, state.catalog.clone());
+    functions::register_all(&iii, &state, &ids);
+    configuration::observe_catalog_changes(&iii, state.catalog.clone(), &ids);
 
     // 7. Config-change observer LAST (closes over the fully-built server handle).
-    configuration::observe_config_changes(&iii, cell, server.clone(), cli.url.clone());
+    configuration::observe_config_changes(&iii, cell, server.clone(), cli.url.clone(), &ids);
 
     tracing::info!("rbac-proxy ready");
 

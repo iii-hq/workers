@@ -90,14 +90,16 @@ function wireBlock({ offset, ...block }: PlacedFileBlock): FileBlock {
  * No text block is blank (a provider refuses one): words between two chips
  * that are only spaces stay with the words after them, so the second chip
  * moves up to the first. A prompt that cannot be cut that way goes whole,
- * every reference in `rest`, exactly as a send without offsets.
+ * every reference in `rest`, exactly as a send without offsets. A prompt
+ * with no words (a picture sent alone) has no text block at all.
  */
 export function placeFileBlocks(
   prompt: string,
   files: readonly PlacedFileBlock[],
 ): { lead: Array<TextBlock | FileBlock>; rest: FileBlock[] } {
+  const blank = prompt.trim() === ''
   const whole = {
-    lead: [{ type: 'text' as const, text: prompt }],
+    lead: blank ? [] : [{ type: 'text' as const, text: prompt }],
     rest: files.map(wireBlock),
   }
   const inside = files
@@ -110,7 +112,7 @@ export function placeFileBlocks(
         (a.block.offset as number) - (b.block.offset as number) ||
         a.index - b.index,
     )
-  if (inside.length === 0 || prompt.trim() === '') return whole
+  if (inside.length === 0 || blank) return whole
   const lead: Array<TextBlock | FileBlock> = []
   let cursor = 0
   for (const { block } of inside) {

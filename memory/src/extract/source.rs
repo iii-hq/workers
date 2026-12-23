@@ -381,13 +381,14 @@ mod tests {
             ]
         );
 
-        // A turn woken without a user line starts at its first entry.
+        // A turn an observer's notification started without a user line starts
+        // at its first entry.
         let mut walk = TurnWalk::new("t1");
         walk.feed(&[
             item("a0", "assistant", "an earlier reply", Some("t0")),
-            item("a1", "assistant", "woken", Some("t1")),
+            item("a1", "assistant", "notified", Some("t1")),
         ]);
-        assert_eq!(texts(&walk.finish().unwrap()), ["woken"]);
+        assert_eq!(texts(&walk.finish().unwrap()), ["notified"]);
 
         // An injected memory block between the request and the turn keeps
         // the request; a text-less earlier reply still ends it.
@@ -410,9 +411,9 @@ mod tests {
         walk.feed(&[
             item("u0", "user", "an earlier request", None),
             item("a0", "assistant", "", Some("t0")),
-            item("a1", "assistant", "woken", Some("t1")),
+            item("a1", "assistant", "notified", Some("t1")),
         ]);
-        assert_eq!(texts(&walk.finish().unwrap()), ["woken"]);
+        assert_eq!(texts(&walk.finish().unwrap()), ["notified"]);
 
         let mut walk = TurnWalk::new("unknown");
         assert!(walk.feed(&[item("u0", "user", "hello", None)]));

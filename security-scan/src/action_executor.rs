@@ -104,7 +104,7 @@ where
     ) -> Result<TurnCompletedResponseV1, SecurityScanError> {
         if !event.terminal {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: None,
             });
         }
@@ -114,26 +114,26 @@ where
             .await?
         else {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: None,
             });
         };
         // Any turn of the action's session, as for a run's analysis.
         if action.status != SecurityActionStatusV1::AwaitingApproval || action.harness.is_none() {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: None,
             });
         }
         let Some(authoritative) = self.runtime.completed_action(&action).await? else {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: None,
             });
         };
         self.finish_action(action, authoritative).await?;
         Ok(TurnCompletedResponseV1 {
-            woke: true,
+            advanced: true,
             status: None,
         })
     }

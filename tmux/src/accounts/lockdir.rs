@@ -391,6 +391,8 @@ fn release(id: &LockId) {
                 tracing::warn!(lock = %id.path.display(), %error, "lock not released");
             }
         }
+        // Deleted with its folder (an account removed with its files).
+        None if id.path.parent().is_some_and(|dir| !dir.exists()) => {}
         _ => tracing::warn!(lock = %id.path.display(), "lock taken over before its release"),
     }
 }

@@ -1,7 +1,7 @@
 //! INT-005 — the parent-owned control plane, end to end over the state
-//! medium: the top-level agent observes with a barrier-gated wake, DIRECTLY
+//! medium: the top-level agent observes with a barrier-gated observer, DIRECTLY
 //! spawns a leaf worker, and parks; the leaf writes the shared state keys;
-//! the barrier admits the final arrival and ONE notification wakes the
+//! the barrier admits the final arrival and ONE notification reaches the
 //! parent, which completes the run.
 //!
 //! It pins the three claims of a parent-owned control plane:
@@ -16,7 +16,7 @@
 //!
 //! The leaf runs in its own session (untracked by the probe), so its turns
 //! appear nowhere in the primary floor; its generations being consumed and
-//! the parent actually WAKING are the evidence it ran and wrote.
+//! the parent actually being NOTIFIED are the evidence it ran and wrote.
 //!
 //! A successful leaf in barrier mode is silent: its report is failures-only.
 
@@ -35,8 +35,8 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     let model = Model::scripted("fixture-model");
 
-    // ONE barrier-gated once-wake over both item keys: skip at 1/2, allow at
-    // 2/2 with the accumulated arrivals as the wake payload. The completion
+    // ONE barrier-gated once observer over both item keys: skip at 1/2, allow at
+    // 2/2 with the accumulated arrivals as the notification payload. The completion
     // condition is the PARENT's choice, expressed as data — the spec's
     // "barrier, or another explicit aggregate".
     let register_args = json!({
@@ -62,7 +62,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         ID,
         "direct-spawn-leaf-pipeline",
-        "The parent observes with a barrier wake, spawns a leaf directly, parks, and is woken \
+        "The parent observes with a barrier, spawns a leaf directly, parks, and is notified \
          exactly once by the leaf's state writes.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -72,9 +72,9 @@ pub(super) fn scenario() -> ScenarioFixture {
             .idempotency_key("{{run_id}}:integration-005")
             .allow_id(OBSERVE)
             .allow_id(SPAWN)
-            // The barrier is a CONDITION on the wake below, and a binding may
+            // The barrier is a CONDITION on the observer below, and a binding may
             // only gate itself with functions its registrant could call
-            // directly — so the arming session must hold `state::barrier`
+            // directly — so the observing session must hold `state::barrier`
             // itself or `harness::observe` refuses the binding.
             // Declared in sorted order: the harness renders the policy prompt
             // line sorted, while this list is joined in insertion order.
@@ -86,14 +86,14 @@ pub(super) fn scenario() -> ScenarioFixture {
     // Parent and child turns are independently scheduled. Match each request
     // by its strict contract instead of relying on queue arrival order.
     .match_any_dispatch()
-    // The arm-and-spawn turn completes PARKED (the barrier wake is armed);
-    // the woken turn is the single terminal one.
+    // The observe-and-spawn turn completes PARKED (the barrier observer is active);
+    // the notified turn is the single terminal one.
     .terminal_turn_statuses(["completed", "completed"])
     .parked_completions(1)
     // One trace: the leaf's turn is queued from the parent's, the state
     // worker calls `state::on-changed` inside the leaf's `state::set`, and
-    // iii delivers that call to the wake observer in the same trace, so the
-    // woken parent turn continues the trace its first turn opened.
+    // iii delivers that call to the observer in the same trace, so the
+    // notified parent turn continues the trace its first turn opened.
     .expect_traces(1)
     .generation(
         Generation::new(1)
@@ -105,7 +105,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_subset([]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 register_args,
                 8,
@@ -121,9 +121,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_subset([]),
@@ -166,9 +166,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                         json!({ "role": "assistant", "content": [
                             { "type": "function_call", "id": "call-spawn", "function_id": SPAWN }
@@ -225,7 +225,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("both items written", 10, 2)),
     )
-    // The barrier-admitted wake: the parent's woken turn. Binding retirement
+    // The barrier-admitted notification: the parent's notified turn. Binding retirement
     // (once) races the turn start, so match the prompt loosely (INT-008 way).
     .generation(
         Generation::new(7)
@@ -249,12 +249,12 @@ pub(super) fn scenario() -> ScenarioFixture {
     .verify(|run| {
         run.expect_assistant_texts(["wired and spawned", "pipeline complete"])?;
 
-        // The wake set no deadline, so it got the default and its result says so.
-        let armed =
+        // The observer set no deadline, so it got the default and its result says so.
+        let observed =
             Value::Array(run.function_results(OBSERVE).into_iter().cloned().collect()).to_string();
         anyhow::ensure!(
-            armed.contains("one-shot wake expires in 10 minutes"),
-            "a wake armed without a deadline must get the default one: {armed}"
+            observed.contains("one-shot observer expires in 10 minutes"),
+            "an observer created without a deadline must get the default one: {observed}"
         );
 
         // Exactly one notification, carrying the barrier's aggregate — both
@@ -262,12 +262,12 @@ pub(super) fn scenario() -> ScenarioFixture {
         let notifications = run.notifications();
         anyhow::ensure!(
             notifications.len() == 1,
-            "the barrier must admit exactly ONE wake, got {}: {notifications:?}",
+            "the barrier must admit exactly ONE notification, got {}: {notifications:?}",
             notifications.len()
         );
         anyhow::ensure!(
             notifications[0].contains("items-1") && notifications[0].contains("items-2"),
-            "the wake must carry the barrier's accumulated arrivals: {}",
+            "the notification must carry the barrier's accumulated arrivals: {}",
             notifications[0]
         );
 
@@ -280,7 +280,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         }
 
         // Two delivery records: the 1/2 arrival skipped by the barrier, and
-        // the delivered 2/2 wake that retired the once binding.
+        // the delivered 2/2 notification that retired the once binding.
         let records: Vec<&Value> = run
             .transcript
             .iter()
@@ -312,10 +312,10 @@ pub(super) fn scenario() -> ScenarioFixture {
             "expected one barrier skip + one retiring delivery"
         );
 
-        // The park resolved: nothing armed, nothing expected.
+        // The park resolved: no observer left, nothing expected.
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "the session must not expect a wake after the barrier fired: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "the session must not be observing after the barrier fired: {}",
             run.status
         );
         run.expect_no_duplicate_messages()
@@ -338,7 +338,7 @@ mod tests {
             fixture.script.dispatch,
             crate::types::script::RouterDispatchV1::MatchAny
         );
-        // Seven generations: three parent, three leaf, one woken parent. The
+        // Seven generations: three parent, three leaf, one notified parent. The
         // leaf's are consumed in its own session — the floor's
         // all-generations-consumed check is what proves the leaf ran.
         assert_eq!(fixture.script.generations.len(), 7);

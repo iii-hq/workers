@@ -1,0 +1,136 @@
+{
+  "name": "catalog5-maps",
+  "description": "Catalogue 5, Treemap (86) and Flow (87): a tap on a tile selects it, then opens it (22, [id]): the script shows the keys inside. \"empty\" has value 0, so it has no tile and stays for the screen reader. A tap on a Flow node selects it.",
+  "catalog": 5,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog5-maps.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,5,[\"orders\"]]]",
+    "[[2,3,22,[\"orders\"]]]",
+    "[[2,4,5,[\"s:orders\"]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":5,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Maps\"],[1,2,1],[2,2,16,16],[2,2,8,16],[1,3,86],[2,3,16,[{\"id\":\"orders\",\"label\":\"orders\",\"detail\":\"214 keys, 96 writes/h\",\"value\":420000,\"heat\":1},{\"id\":\"sessions\",\"label\":\"sessions\",\"detail\":\"1,204 keys\",\"value\":260000,\"heat\":0.4},{\"id\":\"cron\",\"label\":\"cron\",\"value\":9000,\"heat\":0,\"hue\":\"amber\"},{\"id\":\"empty\",\"label\":\"empty\",\"value\":0}]],[2,3,17,2],[2,3,2,4194336],[2,3,3,\"space\"],[2,3,7,220],[3,2,0,0,3],[1,4,87],[2,4,16,[[{\"id\":\"w:orders-api\",\"label\":\"orders-api\",\"detail\":\"96 writes/h\"},{\"id\":\"w:cron\",\"label\":\"cron\"}],[{\"id\":\"s:orders\",\"label\":\"orders\"},{\"id\":\"s:cron\",\"label\":\"cron\"}],[{\"id\":\"l:mailer\",\"label\":\"mailer\",\"detail\":\"mailer::on-order\"}]]],[2,4,17,[{\"from\":\"w:orders-api\",\"to\":\"s:orders\",\"value\":96,\"hue\":\"blue\"},{\"from\":\"w:cron\",\"to\":\"s:cron\",\"value\":4},{\"from\":\"s:orders\",\"to\":\"l:mailer\",\"value\":90,\"hue\":\"blue\"}]],[2,4,19,[\"Who writes\",\"Scopes\",\"Who listens\"]],[2,4,2,32],[2,4,3,\"flow\"],[3,2,0,1,4],[1,5,10],[2,5,16,\"all - -\"],[2,5,3,\"last\"],[3,2,0,2,5],[3,1,0,0,2],[7,1,1]]",
+    "[[2,3,18,\"orders\"],[2,5,16,\"all orders -\"]]",
+    "[[2,3,16,[{\"id\":\"order_1042\",\"label\":\"order_1042\",\"value\":2100},{\"id\":\"order_1041\",\"label\":\"order_1041\",\"value\":1900}]],[2,5,16,\"orders - -\"],[2,3,18,null]]",
+    "[[2,4,18,\"s:orders\"],[2,5,16,\"orders - s:orders\"]]"
+  ],
+  "order": ["fromVm", "toVm", "fromVm", "toVm", "fromVm", "toVm", "fromVm", "toVm", "fromVm"],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Maps"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "props": {
+              "padding": 16,
+              "gap": 16
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Treemap",
+                  "id": 3,
+                  "props": {
+                    "events": ["select", "open"],
+                    "testTag": "space",
+                    "height": 220,
+                    "items": [
+                      {
+                        "id": "order_1042",
+                        "label": "order_1042",
+                        "value": 2100
+                      },
+                      {
+                        "id": "order_1041",
+                        "label": "order_1041",
+                        "value": 1900
+                      }
+                    ],
+                    "hue": "purple"
+                  }
+                },
+                {
+                  "type": "Flow",
+                  "id": 4,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "flow",
+                    "columns": [
+                      [
+                        {
+                          "id": "w:orders-api",
+                          "label": "orders-api",
+                          "detail": "96 writes/h"
+                        },
+                        {
+                          "id": "w:cron",
+                          "label": "cron"
+                        }
+                      ],
+                      [
+                        {
+                          "id": "s:orders",
+                          "label": "orders"
+                        },
+                        {
+                          "id": "s:cron",
+                          "label": "cron"
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l:mailer",
+                          "label": "mailer",
+                          "detail": "mailer::on-order"
+                        }
+                      ]
+                    ],
+                    "links": [
+                      {
+                        "from": "w:orders-api",
+                        "to": "s:orders",
+                        "value": 96,
+                        "hue": "blue"
+                      },
+                      {
+                        "from": "w:cron",
+                        "to": "s:cron",
+                        "value": 4
+                      },
+                      {
+                        "from": "s:orders",
+                        "to": "l:mailer",
+                        "value": 90,
+                        "hue": "blue"
+                      }
+                    ],
+                    "selected": "s:orders",
+                    "titles": ["Who writes", "Scopes", "Who listens"]
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 5,
+                  "props": {
+                    "testTag": "last",
+                    "text": "orders - s:orders"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -237,7 +237,7 @@ it('moves the chat here with two arguments once the switch is done', async () =>
 it('writes a switch notice as a warn row and announces it', async () => {
   const { onAppendMessage } = await open(started)
   const text =
-    'This chat has observers that would wake it: wake. Remove them, then switch.'
+    'This chat has observers that would notify it: deploy finished. Remove them, then switch.'
   act(() => mocks.switchOptions?.onNotice(text))
   expect(onAppendMessage).toHaveBeenCalledWith(
     's-1',

@@ -353,7 +353,7 @@ export type FsSedResponse = z.infer<typeof fsSedResponseSchema>
 // ---------------------------------------------------------------------------
 
 /**
- * The harness's agent call wrapper (`agent_call`) wraps every tool result in a
+ * The harness's agent call wrapper (`agent_call`) wraps every function result in a
  * `{ content: ContentBlock[], details: unknown, terminate: boolean }`
  * envelope before relaying it to the agent. The console receives the
  * same shape via the engine's function_call output stream.

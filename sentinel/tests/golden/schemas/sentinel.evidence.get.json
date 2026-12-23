@@ -7,6 +7,11 @@
     "properties": {
       "occurrence_id": {
         "type": "string"
+      },
+      "with_message": {
+        "default": false,
+        "description": "Answer with what the error said too, whole.",
+        "type": "boolean"
       }
     },
     "required": [
@@ -280,6 +285,13 @@
           }
         ],
         "description": "Absent when retention has pruned it: the row stays, the bundle goes."
+      },
+      "message": {
+        "description": "What the error said, whole; only when `with_message` asked for it.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "pruned": {
         "type": "boolean"

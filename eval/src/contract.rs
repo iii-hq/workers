@@ -981,7 +981,7 @@ pub struct StepResponseV1 {
 
 /// The `harness::on-turn-completed` event; extra fields are tolerated.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-pub struct WakeEventV1 {
+pub struct TurnCompletedEventV1 {
     #[serde(default)]
     pub session_id: String,
     #[serde(default)]
@@ -998,7 +998,7 @@ pub struct WakeEventV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum WakeOutcomeV1 {
+pub enum TurnCompletedOutcomeV1 {
     Ignored,
     Progress,
     Descendant,
@@ -1019,8 +1019,8 @@ pub enum WakeOutcomeV1 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WakeResponseV1 {
-    pub outcome: WakeOutcomeV1,
+pub struct TurnCompletedResponseV1 {
+    pub outcome: TurnCompletedOutcomeV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_id: Option<String>,
 }
@@ -1974,8 +1974,8 @@ mod tests {
     }
 
     #[test]
-    fn wake_event_tolerates_additional_fields() {
-        let event: WakeEventV1 = serde_json::from_value(json!({
+    fn turn_completed_event_tolerates_additional_fields() {
+        let event: TurnCompletedEventV1 = serde_json::from_value(json!({
             "session_id": "s", "turn_id": "t", "terminal": true, "timestamp": 5,
             "status": "completed", "result": {"ok": true}, "context": {}
         }))

@@ -1,4 +1,6 @@
-/* The tool group: one raised card per phase of agent activity. A header
+/* The call group: one raised card per phase of agent activity. (The
+   `chat-tool-*` names stay: the same card renders ACP agents' tool calls and
+   tool calls imported from Claude Code or Codex, not only iii functions.) A header
    names the batch ("Calling 3 functions" while live, "Called 3 functions" once settled,
    with a failure count when any call errored) and the rows under it are the
    calls themselves, each a 40px line with its status at the trailing edge.

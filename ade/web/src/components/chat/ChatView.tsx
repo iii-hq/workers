@@ -51,6 +51,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -163,11 +164,15 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
-import { preferredStartingModel } from '@/lib/models-catalog'
+import {
+  preferredStartingModel,
+  type ProviderListEntry,
+} from '@/lib/models-catalog'
 import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
@@ -247,6 +252,7 @@ import type {
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
+import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
   optionChanges,
@@ -477,6 +483,7 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
+const NO_PROVIDERS: ProviderListEntry[] = []
 
 /**
  * The Stops of each chat so far: a send compares the count before and after
@@ -1112,7 +1119,7 @@ export function ChatView({
   const serverWorking = conversation.status === 'working'
   // A stop is honoured on the spot: the moment the reader asks, the turn
   // reads as over here — composer back to Send, waiting indicator gone —
-  // while the harness winds the real turn down (a running tool can take it
+  // while the harness winds the real turn down (a running call can take it
   // a while). The override lifts once the server reports idle, or when the
   // stop RPC itself fails and the turn is genuinely still running.
   const [stopRequested, setStopRequested] = useState(false)
@@ -1717,6 +1724,28 @@ export function ChatView({
         parentTurnAccount: readsParentTurn ? parentTurnAccount : null,
       })
     : null
+  // The account every model surface in this chat names for Claude Code
+  // (the picker's rows and trigger, the reply header): the chat's own, also
+  // while the chat runs on another provider, so a switch shows where it lands.
+  const modelSurfaceClaudeAccount =
+    claudeAccounts.gate === 'full'
+      ? (
+          accountResolution ??
+          chatAccountResolution({
+            conversation,
+            sideChat: Boolean(side),
+            projects: chatProjects.projects,
+            global: claudeAccounts.claude?.global ?? null,
+            conversations: listedConversations,
+          })
+        ).account
+      : null
+  const providerAccounts = useProviderAccountsValue(
+    ownModelList
+      ? ownModels.presentProviders
+      : (conversationsCtx?.presentProviders ?? NO_PROVIDERS),
+    modelSurfaceClaudeAccount,
+  )
   const chipAccount =
     !side && wideHeader && accountResolution?.account
       ? {
@@ -4876,7 +4905,12 @@ export function ChatView({
                           spawnContext={{
                             title: conversation.title,
                             model: effectiveModel,
-                            appearance: conversation.subagentAppearance,
+                            appearance: conversation.subagentAppearance && {
+                              ...conversation.subagentAppearance,
+                              name:
+                                subagentName(conversation) ??
+                                conversation.subagentAppearance.name,
+                            },
                           }}
                           transcriptHydrated={conversation.hydrated !== false}
                           isThinking={isThinking || showWaitingOnAnswer}
@@ -5048,6 +5082,18 @@ export function ChatView({
                   conversation.
                   {!workingDirEnabled &&
                     ' The working-directory picker requires the shell worker.'}
+                </p>
+              )}
+              {/* The harness holds the session to the functions it was opened
+                  with, so nothing typed here brings back another. A fork
+                  carries the id of the chat it came from: it isn't held. */}
+              {conversation.sessionMetadata?.held_to_reads ===
+                conversation.id && (
+                <p
+                  data-held-to-reads=""
+                  className="mb-1 px-1 font-inter text-xs text-ink-faint"
+                >
+                  This chat only reads. Open a new chat to change things.
                 </p>
               )}
               {side?.metaLine ? (
@@ -5268,50 +5314,58 @@ export function ChatView({
       ) : null}
     </section>
   )
-  if (!asideAvailable) return view
+  if (!asideAvailable) {
+    return (
+      <ProviderAccountsProvider value={providerAccounts}>
+        {view}
+      </ProviderAccountsProvider>
+    )
+  }
   // The frame stays from the first render, so the panel arriving with the
   // first send does not remount the chat under it.
   return (
-    <div
-      className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
-    >
-      {view}
-      {asideEnabled ? (
-        <>
-          <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
-          <ChatAside
-            conversation={conversation}
-            side={asideSide}
-            phone={phoneViewport}
-            sheetOpen={asideSheetOpen}
-            onSheetOpenChange={setAsideSheetOpen}
-            request={asideRequest}
-            hideRequest={asideHideSeq}
-            observers={mergedObservers}
-            observerEvents={observerEvents}
-            observersListed={observersSnapshotSessionId === conversation.id}
-            onDisposeObserver={handleDisposeObserver}
-            landBlocked={worktreeInfo?.lifecycle === 'land-blocked'}
-            pendingQuote={pendingQuote}
-            onPendingQuoteChange={setPendingQuote}
-            contextItems={contextItems.items}
-            finishedChecklists={checklists.finished}
-            itemCount={contextCount}
-            engineSideChats={engineSideChats}
-            onSideChatsChanged={contextItems.refresh}
-            onShowInConversation={showInConversation}
-            onVisibleChange={setAsideVisible}
-            onJumpToMessage={(id) => {
-              // A source outside the loaded history would leave the jump
-              // pending until some later page happened to load it.
-              if (messagesRef.current.some((message) => message.id === id)) {
-                setQuoteFocusId(id)
-              }
-            }}
-            onAskAgent={askAgent}
-          />
-        </>
-      ) : null}
-    </div>
+    <ProviderAccountsProvider value={providerAccounts}>
+      <div
+        className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
+      >
+        {view}
+        {asideEnabled ? (
+          <>
+            <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
+            <ChatAside
+              conversation={conversation}
+              side={asideSide}
+              phone={phoneViewport}
+              sheetOpen={asideSheetOpen}
+              onSheetOpenChange={setAsideSheetOpen}
+              request={asideRequest}
+              hideRequest={asideHideSeq}
+              observers={mergedObservers}
+              observerEvents={observerEvents}
+              observersListed={observersSnapshotSessionId === conversation.id}
+              onDisposeObserver={handleDisposeObserver}
+              landBlocked={worktreeInfo?.lifecycle === 'land-blocked'}
+              pendingQuote={pendingQuote}
+              onPendingQuoteChange={setPendingQuote}
+              contextItems={contextItems.items}
+              finishedChecklists={checklists.finished}
+              itemCount={contextCount}
+              engineSideChats={engineSideChats}
+              onSideChatsChanged={contextItems.refresh}
+              onShowInConversation={showInConversation}
+              onVisibleChange={setAsideVisible}
+              onJumpToMessage={(id) => {
+                // A source outside the loaded history would leave the jump
+                // pending until some later page happened to load it.
+                if (messagesRef.current.some((message) => message.id === id)) {
+                  setQuoteFocusId(id)
+                }
+              }}
+              onAskAgent={askAgent}
+            />
+          </>
+        ) : null}
+      </div>
+    </ProviderAccountsProvider>
   )
 }

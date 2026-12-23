@@ -172,6 +172,15 @@ The host reuses an existing page or places it beside chat, and delivers a
 react to repeated clicks. Context is ephemeral; fetch large bodies from the
 worker by opaque id.
 
+The console keeps inactive pane tabs mounted. Use `PageRenderProps.visible`
+to pause work or dismiss a portal when the page is hidden. The prop is
+`true` for the selected tab in each displayed column and for a standalone
+page. It becomes `false` behind another pane tab, in a hidden phone column
+or when a column starts closing. Older consoles omit it, so check
+`visible === false` before dismissing a portal. Handle browser tab changes
+separately with `document.visibilityState`. A modal or a change of focus
+leaves the page's layout visibility unchanged.
+
 Any workspace screen, a built-in one like `traces` included, opens the same
 local way, placed beside a screen of your choice in the tab the operator is
 looking at, with no bus round trip:

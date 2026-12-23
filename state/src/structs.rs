@@ -101,6 +101,123 @@ pub struct StateListKeysResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StateEntriesInput {
+    /// Namespace whose entries to read.
+    pub scope: String,
+    /// The previous page's `next_cursor`, passed back as it came. Omit it for
+    /// the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Entries per page: 100 when omitted, at most 500 (more is read as 500).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Read only the keys that start with this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Read only these keys, at most 500, without going over the others. The
+    /// ones that are not there are left out; `prefix` and `limit` do not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
+    /// The greatest keys first; the cursor goes on below the last key given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
+}
+
+/// One key of a scope with its value.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct StateEntry {
+    pub key: String,
+    /// The stored value, whole.
+    pub value: StateValue,
+    /// Set only when the value is too large to send (over 8 MB): its size in
+    /// bytes of JSON. `value` is `null` then, and is not what is stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateEntriesResult {
+    /// The page, in byte order of the keys, or the reverse with `reverse`.
+    pub entries: Vec<StateEntry>,
+    /// Pass it as `cursor` for the next page. Absent on the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Keys in the scope now, or those that match `prefix`, on every page.
+    pub total: u64,
+    /// The last change that is surely in this page, as the `order` of its
+    /// event: one with a greater `order` may be newer than what is here.
+    /// Absent where the events have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
+}
+
+/// A scope and how many keys it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct StateScope {
+    pub name: String,
+    pub keys: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StateScopesInput {}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateScopesResult {
+    /// Sorted by name. Private scopes are left out.
+    pub scopes: Vec<StateScope>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateScopeOption {
+    /// The scope's name.
+    pub value: String,
+    pub label: String,
+    /// How many keys it holds, in words.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateScopeOptionsResult {
+    pub options: Vec<StateScopeOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StateWatchersInput {
+    /// Namespace of the key.
+    pub scope: String,
+    /// The key. Omit it for whoever listens to any key of the scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// A function that observes the changes of a key, or the functions that write.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct StateWatcher {
+    /// The function its observer calls. For an agent's observer
+    /// (`harness::observe`) this is always `harness::observer::deliver`.
+    pub target: String,
+    /// The worker that observes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// What to call it where `target` says nothing to a person: an agent's
+    /// observer. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether every write of the key reaches it. False when that depends on
+    /// what is written, how or by whom, or on conditions only the harness
+    /// knows.
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+pub struct StateWatchersResult {
+    /// One per function, the ones every write reaches first: at most 100.
+    pub watchers: Vec<StateWatcher>,
+    /// How many there are, those past the 100 included.
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub enum StateEventType {
     #[serde(rename = "state:created")]
     Created,
@@ -108,6 +225,19 @@ pub enum StateEventType {
     Updated,
     #[serde(rename = "state:deleted")]
     Deleted,
+}
+
+/// Who called the state function that made a change. Either field may be
+/// missing: a call made outside any function (a script, the iii app, `iii
+/// call`) has only its worker's name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StateWriter {
+    /// The function the write was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
+    /// The worker that function runs in, as the engine knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
 }
 
 /// One committed state change: the input and output of `state::on-changed`.
@@ -126,6 +256,18 @@ pub struct StateEventData {
     pub old_value: Option<Value>,
     /// The value after the change; `null` for a deleted key.
     pub new_value: Value,
+    /// Who wrote. Absent when the engine did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<StateWriter>,
+    /// The place of the change among all of the store's: a later one has a
+    /// greater number, whatever order their events arrive in, and whatever
+    /// the clock does: the store keeps the last one. Microseconds since the
+    /// epoch, or one more than the last. Not kept past what a store loses: a kv
+    /// store that died before a save, a Redis that failed over to a replica
+    /// that missed writes. Absent when the store could not tell (a Redis user
+    /// that may not run `TIME`, or not touch the key `iii-state:order`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
 }
 
 #[cfg(test)]
@@ -187,11 +329,14 @@ mod tests {
             key: "user-1".to_string(),
             old_value: None,
             new_value: json!({"name": "Alice"}),
+            writer: None,
+            order: None,
         };
 
         let json = serde_json::to_value(data).unwrap();
         assert_eq!(json["type"], "state");
         assert_eq!(json["event_type"], "state:created");
+        assert!(json.get("writer").is_none(), "an unknown writer is absent");
     }
 
     #[test]

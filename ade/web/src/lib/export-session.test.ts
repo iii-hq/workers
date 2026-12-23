@@ -171,7 +171,7 @@ describe('conversationToMarkdown', () => {
     expect(out).not.toContain('a_1')
   })
 
-  it('falls back to String(value) for non-serialisable tool input', () => {
+  it('falls back to String(value) for non-serialisable function call input', () => {
     const circular: { self?: unknown } = {}
     circular.self = circular
     const fcall: FunctionCallMessage = {

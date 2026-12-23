@@ -539,6 +539,8 @@ describe('runStep wait-models', () => {
   let configured: boolean
   /** What Codex's `refresh_models` rejects with, when set. */
   let codexRefusal: { code: string; message: string } | null = null
+  /** What DeepSeek's `refresh_models` rejects with, when set. */
+  let deepseekRefusal: { code: string; message: string } | null = null
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -566,6 +568,7 @@ describe('runStep wait-models', () => {
         }
       }
       if (fn === 'provider::deepseek::refresh_models') {
+        if (deepseekRefusal) throw deepseekRefusal
         models = refreshCount
         return { count: refreshCount }
       }
@@ -581,6 +584,7 @@ describe('runStep wait-models', () => {
   afterEach(() => {
     vi.useRealTimers()
     codexRefusal = null
+    deepseekRefusal = null
   })
 
   const step: PlanStep = {
@@ -647,6 +651,43 @@ describe('runStep wait-models', () => {
     expect(calls('provider::deepseek::refresh_models')).toBe(1)
     emit('router::models::on-changed', { provider: 'deepseek', count: 0 })
     await failed
+    expect(calls('provider::deepseek::refresh_models')).toBe(2)
+  })
+
+  it('says the provider was not reached, not that the key is wrong, when no answer came back', async () => {
+    // A rejected key answers with no models; `models fetch failed` means no HTTP answer at all.
+    deepseekRefusal = {
+      code: 'provider/upstream_unavailable',
+      message:
+        'models fetch failed: error sending request for url (https://api.deepseek.com/models).',
+    }
+    const done = runStep(step, context).catch((e: unknown) => e)
+    await settle()
+    expect(calls('provider::deepseek::refresh_models')).toBe(1)
+    emit('router::provider::on-changed', { provider: 'deepseek' })
+    const error = await done
+    expect(error).toBeInstanceOf(Error)
+    const message = (error as Error).message
+    expect(message).toBe(
+      "Could not reach DeepSeek to list its models: models fetch failed: error sending request for url (https://api.deepseek.com/models). Check this machine's connection (a proxy or firewall can block it), then connect again.",
+    )
+    expect(message).not.toContain('for this key')
+    expect(calls('provider::deepseek::refresh_models')).toBe(2)
+  })
+
+  it('names the API error, blaming neither the key nor the connection, when the API answered', async () => {
+    // The API answered (a rate limit): neither the key nor the network is the cause.
+    deepseekRefusal = {
+      code: 'provider/upstream_unavailable',
+      message: 'models fetch http 429 Too Many Requests',
+    }
+    const done = runStep(step, context).catch((e: unknown) => e)
+    await settle()
+    emit('router::provider::on-changed', { provider: 'deepseek' })
+    const error = await done
+    expect((error as Error).message).toBe(
+      'DeepSeek did not list its models: models fetch http 429 Too Many Requests. Try connecting again in a moment.',
+    )
     expect(calls('provider::deepseek::refresh_models')).toBe(2)
   })
 

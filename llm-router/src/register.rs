@@ -155,6 +155,17 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .metadata(internal_meta()),
     );
     iii.register_function(
+        surface::EMBED_PROVIDERS_ID,
+        RegisterFunction::new_async(crate::embed::make_embed_providers(
+            iii.clone(),
+            registry.clone(),
+            config.clone(),
+            secrets.clone(),
+        ))
+        .description(surface::EMBED_PROVIDERS_DESC)
+        .metadata(internal_meta()),
+    );
+    iii.register_function(
         surface::TRANSCRIBE_ID,
         RegisterFunction::new_async(crate::speech::make_transcribe(
             iii.clone(),
@@ -162,6 +173,16 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
             catalog.clone(),
         ))
         .description(surface::TRANSCRIBE_DESC)
+        .metadata(internal_meta()),
+    );
+    iii.register_function(
+        surface::TRANSCRIBE_LIVE_ID,
+        RegisterFunction::new_async(crate::speech::make_transcribe_live(
+            iii.clone(),
+            registry.clone(),
+            catalog.clone(),
+        ))
+        .description(surface::TRANSCRIBE_LIVE_DESC)
         .metadata(internal_meta()),
     );
     iii.register_function(
@@ -173,6 +194,15 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         ))
         .description(surface::SPEAK_DESC)
         .metadata(internal_meta()),
+    );
+    iii.register_function(
+        surface::VOICES_LIST_ID,
+        RegisterFunction::new_async(crate::voices::make_voices_list(
+            iii.clone(),
+            registry.clone(),
+            catalog.clone(),
+        ))
+        .description(surface::VOICES_LIST_DESC),
     );
     iii.register_function(
         surface::COUNT_TOKENS_ID,
@@ -219,6 +249,16 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
             catalog.clone(),
         ))
         .description(surface::PROVIDER_LIST_DESC),
+    );
+    iii.register_function(
+        surface::PROVIDER_CHECK_ID,
+        RegisterFunction::new_async(crate::check::make_provider_check(
+            iii.clone(),
+            config.clone(),
+            registry.clone(),
+            secrets.clone(),
+        ))
+        .description(surface::PROVIDER_CHECK_DESC),
     );
     iii.register_function(
         surface::ROUTE_ID,

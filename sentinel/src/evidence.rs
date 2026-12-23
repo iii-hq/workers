@@ -425,6 +425,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_whose_spans_form_a_loop_is_cut_from_its_far_side() {
+        let kept = crate::iii_runtime::nest_tests::ended(|| {
+            let mut bundle = bundle(
+                vec![
+                    span("far", Some("b"), 0),
+                    span("b", Some("a"), 0),
+                    span("a", Some("b"), 0),
+                    span("origin", Some("a"), 0),
+                ],
+                "origin",
+            );
+            let budget = serde_json::to_string(&bundle).unwrap().len() - 1;
+            bundle.fit_within(budget);
+            let kept = bundle.spans.into_iter().map(|span| span.span_id);
+            kept.collect::<Vec<_>>()
+        });
+        assert_eq!(kept, ["b", "a", "origin"]);
+    }
+
+    #[test]
     fn an_impossible_budget_keeps_the_origin_rather_than_emptying_the_bundle() {
         let mut bundle = bundle(
             vec![span("root", None, 0), span("origin", Some("root"), 1)],
