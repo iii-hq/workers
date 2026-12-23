@@ -75,7 +75,8 @@ export function Footed(props: {
   testTag?: string
 }) {
   return (
-    <>
+    // One column of its own: a page may stand beside the list of projects, and there its foot would stand beside it.
+    <Column weight={1}>
       <Scroll weight={1}>
         <Column gap={props.gap} padding={props.padding} testTag={props.testTag}>
           {props.children}
@@ -83,7 +84,7 @@ export function Footed(props: {
         <Show when={low()}>{props.foot}</Show>
       </Scroll>
       <Show when={!low()}>{props.foot}</Show>
-    </>
+    </Column>
   )
 }
 
