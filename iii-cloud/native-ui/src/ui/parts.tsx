@@ -39,6 +39,7 @@ import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
 import { high, inHand } from './field'
 import { Keeps, useKeeps } from './kept'
+import { Unread } from './until'
 
 /** A page of the app: it hears the worker's news, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => (
@@ -533,23 +534,12 @@ export function Silence(props: { world: World }) {
         />
       </Show>
       <Show when={!offline() && old().length > 0}>
-        <Row gap={12} align="center" padding={[8, 16]} testTag="silent">
-          <Icon name="circle-alert" tone="warning" />
-          <Column weight={1}>
-            <Text role="smallStrong" maxLines={2}>
-              {`Couldn’t read ${old().length === 1 ? old()[0].team.name : `${old().length} teams`}: ${why(old()[0].error)}`}
-            </Text>
-            <Show when={old()[0]?.at}>
-              <Row gap={4}>
-                <Small>What is here was read</Small>
-                <Timestamp at={old()[0].at} style="relative" role="small" tone="muted" />
-              </Row>
-            </Show>
-          </Column>
-          <Button testTag="again" small kind="outline" onPress={() => again((k) => k.startsWith('summary'))}>
-            Try again
-          </Button>
-        </Row>
+        <Unread
+          testTag="silent"
+          text={`Couldn’t read ${old().length === 1 ? old()[0].team.name : `${old().length} teams`}: ${why(old()[0].error)}`}
+          at={old()[0].at}
+          onAgain={() => again((k) => k.startsWith('summary'))}
+        />
       </Show>
     </Column>
   )
