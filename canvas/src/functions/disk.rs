@@ -73,8 +73,9 @@ pub fn from_path(path: &str, what: For, reach: &Reach) -> Res<Vec<u8>> {
             Ok(real) => folder
                 .canonicalize()
                 .is_ok_and(|folder| real.starts_with(folder)),
-            // Outside, what isn't there says the same as what is.
-            Err(_) => place.starts_with(folder) && !climbs,
+            // Outside, what isn't there says the same as what is, also at the
+            // end of a link.
+            Err(_) => place.starts_with(folder) && !climbs && !has_link(folder, place),
         };
         if !inside {
             return Err(reach.refuses(&short, folder));
@@ -116,6 +117,13 @@ pub fn from_path(path: &str, what: For, reach: &Reach) -> Res<Vec<u8>> {
         }));
     }
     Ok(bytes)
+}
+
+/// Whether there is a link on the way from `folder` to `place`.
+fn has_link(folder: &Path, place: &Path) -> bool {
+    let is_link = |part: &Path| part.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+    let on_the_way = place.ancestors().take_while(|part| *part != folder);
+    on_the_way.into_iter().any(is_link)
 }
 
 /// Whether a file is one of those a page is made with: its own name says so,
@@ -257,6 +265,28 @@ mod tests {
             let link = shop.join("img/link.png");
             std::os::unix::fs::symlink(&outside, &link).unwrap();
             assert_eq!(read(&link.display().to_string()), Err(codes::FORBIDDEN));
+        }
+        // Whether the end of a link is there is nobody's to know: the words are
+        // the same too, of a file and through a folder.
+        #[cfg(unix)]
+        for reach in [Reach::Held(vec![shop.clone()]), Reach::Canvas(shop.clone())] {
+            let link = shop.join("img/there.png");
+            let folder = shop.join("other");
+            let refused = |path: &Path| {
+                let path = path.display().to_string();
+                let refusal = from_path(&path, For::Asset, &reach).unwrap_err();
+                (refusal.code, refusal.message)
+            };
+            let mut said = Vec::new();
+            for to in ["plan.png", "none.png"] {
+                let _ = (std::fs::remove_file(&link), std::fs::remove_file(&folder));
+                std::os::unix::fs::symlink(disk.path().join("shop-2").join(to), &link).unwrap();
+                std::os::unix::fs::symlink(disk.path().join("shop-2"), &folder).unwrap();
+                let through = refused(&folder.join(to));
+                said.push((refused(&link), through.0, through.1.replace(to, "")));
+            }
+            assert_eq!(said[0], said[1]);
+            assert_eq!(said[0].0.0, codes::FORBIDDEN);
         }
         // The folder itself can be named through a link, as /tmp is on a Mac.
         #[cfg(unix)]
