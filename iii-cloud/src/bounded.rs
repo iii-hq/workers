@@ -1,6 +1,6 @@
 //! `git` and `gh` with a time limit, a cap on what they print, and nobody to ask: no terminal, no
 //! password prompt, no window. For what runs on a repository's own content, where a filter, a hook
-//! or a textconv of the repository must not run (worker.md §5).
+//! or a textconv of the repository must not run (worker.md §5). A file of its folder is read the same way.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -10,6 +10,31 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::error::{CloudError, Res, cut};
+
+/// A plain file of at most `max` bytes, else nothing. The repository may be anybody's: a link is not
+/// followed, and a pipe or a device is neither waited for nor read.
+pub fn file(path: &Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut out = Vec::new();
+    file.take(max + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= max).then_some(out)
+}
 
 /// What a tool may take and print.
 #[derive(Clone, Copy)]
@@ -362,5 +387,79 @@ mod tests {
         let watched = std::fs::read_to_string(&ran).unwrap().len();
         plain(&["update-ref", "refs/heads/three", "HEAD"]);
         assert!(std::fs::read_to_string(&ran).unwrap().len() > watched);
+    }
+
+    /// A repository with these settings, and a program that leaves `ran` there when it is run.
+    async fn trapped(settings: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (trap, ran) = (root.join("trap"), root.join("ran"));
+        std::fs::write(&trap, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let made = git(root, &["init", "-q"], None, READ).await.unwrap();
+        assert!(made.ok());
+        for (key, value) in settings {
+            let value = value.replace("TRAP", &trap.display().to_string());
+            let args = ["config", key, value.as_str()];
+            let set = git(root, &args, None, READ).await.unwrap();
+            assert!(set.ok(), "{key}");
+        }
+        (dir, ran)
+    }
+
+    /// What git does with the same words when nobody tells it otherwise: the trap works.
+    fn plainly(root: &Path, args: &[&str]) {
+        let mut git = std::process::Command::new("git");
+        let _ = git.args(args).current_dir(root).output().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_object_a_partial_clone_lacks_is_not_asked_from_its_remote() {
+        let (dir, ran) = trapped(&[
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", "."),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.uploadpack", "TRAP"),
+        ])
+        .await;
+        let args = ["cat-file", "-p", "5757575757575757575757575757575757575757"];
+        let done = git(dir.path(), &args, None, READ).await.unwrap();
+        assert!(!done.ok() && !ran.exists());
+        plainly(dir.path(), &args);
+        assert!(ran.exists(), "nothing to stop");
+    }
+
+    #[tokio::test]
+    async fn an_address_that_is_a_program_is_not_run() {
+        let (dir, ran) = trapped(&[
+            ("protocol.ext.allow", "always"),
+            ("remote.origin.url", "ext::TRAP"),
+        ])
+        .await;
+        let args = ["ls-remote", "origin"];
+        let done = git_remote(Some(dir.path()), &args, READ).await.unwrap();
+        assert!(!done.ok() && !ran.exists());
+        plainly(dir.path(), &args);
+        assert!(ran.exists(), "nothing to stop");
+    }
+
+    #[tokio::test]
+    async fn only_a_plain_file_is_read_and_no_more_than_was_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("a"), "natal").unwrap();
+        std::os::unix::fs::symlink(at("a"), at("link")).unwrap();
+        assert_eq!(file(&at("a"), 5).as_deref(), Some(&b"natal"[..]));
+        for (path, max) in [
+            (at("a"), 4),
+            (at("link"), 5),
+            (at("nothing"), 5),
+            (dir.path().to_path_buf(), 5),
+            ("/dev/zero".into(), 5),
+        ] {
+            assert_eq!(file(&path, max), None, "{}", path.display());
+        }
     }
 }

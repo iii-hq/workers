@@ -186,11 +186,58 @@ pub fn before_number_code(word: &str) -> bool {
         "errno",
         "sqlstate",
         "exit",
+        "grpc",
         "código",
         "codigo",
         "コード",
+        "ステータス",
     ];
     ENDS.iter().any(|e| ends_with(word, e))
+}
+
+/// The word before names an error, and one error only: `MySQL error 1213`, `WinError 10061`; not `errors: 3`.
+pub fn before_error_number(word: &str) -> bool {
+    const ENDS: &[&str] = &["error", "err", "erro", "exception", "fault", "エラー"];
+    ENDS.iter().any(|e| ends_with(word, e))
+}
+
+/// How a process or a connection ended: the number that follows says why (`exited with 137`, `closed: 1006`).
+pub fn ended(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "aborted",
+        "close",
+        "closed",
+        "crashed",
+        "died",
+        "disconnect",
+        "disconnected",
+        "exited",
+        "exits",
+        "failed",
+        "falhou",
+        "killed",
+        "quit",
+        "refused",
+        "rejected",
+        "saiu",
+        "terminated",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// `process returned 137`; `the query returned 137` counts something.
+pub fn program(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "child",
+        "command",
+        "container",
+        "process",
+        "processo",
+        "program",
+        "script",
+        "subprocess",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
 }
 
 /// A `code` of these is one of many: a value.
@@ -233,12 +280,21 @@ pub fn before_status(word: &str) -> bool {
     const WORDS: &[&str] = &[
         "answered",
         "answers",
+        "api",
+        "backend",
         "completed",
         "failed",
         "falhou",
+        "ftp",
+        "gateway",
+        "gave",
+        "gives",
         "got",
         "http",
         "https",
+        "imap",
+        "origin",
+        "proxy",
         "received",
         "recebeu",
         "replied",
@@ -251,10 +307,32 @@ pub fn before_status(word: &str) -> bool {
         "returned",
         "returning",
         "returns",
+        "said",
+        "says",
+        "sc",
+        "server",
+        "smtp",
+        "threw",
+        "upstream",
         "error",
         "erro",
     ];
     WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// A protocol: a number of three digits after its name is an answer, whatever comes next.
+pub fn protocol(word: &str) -> bool {
+    ["ftp", "http", "https", "imap", "smtp"]
+        .iter()
+        .any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// Between a word and its number these say nothing: "replied with a 404".
+pub fn article(word: &str) -> bool {
+    matches!(
+        word,
+        "a" | "an" | "as" | "com" | "con" | "of" | "the" | "um" | "uma" | "un" | "with"
+    )
 }
 
 /// Words that may stand between the two: "failed with 503", "status was 404".
@@ -322,6 +400,7 @@ pub fn reason(status: &str, after: &str, named: bool) -> bool {
         ("401", "Unauthorized"),
         ("403", "Forbidden"),
         ("404", "Not Found"),
+        ("404", "page not"),
         ("405", "Method Not"),
         ("406", "Not Acceptable"),
         ("408", "Request Time"),
@@ -359,36 +438,66 @@ pub fn method(word: &str) -> bool {
 /// The text is about a failure: a code in it is a code.
 pub fn errorish(text: &str) -> bool {
     const SIGNS: &[&[u8]] = &[
-        b"error",
-        b"fail",
-        b"exception",
-        b"invalid",
-        b"denied",
-        b"refused",
-        b"rejected",
+        b"abort",
+        b"cannot",
+        b"can't",
         b"constraint",
+        b"could not",
+        b"couldn't",
+        b"crash",
+        b"denied",
         b"duplicate key",
-        b"timed out",
-        b"timeout",
-        b"panic",
         b"erro ",
         b"erro:",
+        b"error",
+        b"exception",
+        b"fail",
         b"falh",
-        b"unhandled",
-        b"uncaught",
+        b"invalid",
+        b"killed",
+        b"lost",
+        b"missing",
+        b"no such",
+        b"not found",
+        b"panic",
+        b"refused",
+        b"rejected",
+        b"reset by",
+        b"timed out",
+        b"timeout",
+        b"unable",
         b"unavailable",
+        b"uncaught",
+        b"unexpected",
+        b"unhandled",
+        b"unreachable",
     ];
+    const WIDE: [&str; 4] = ["エラー", "失敗", "拒否", "não "];
     let b = text.as_bytes();
-    (0..b.len()).any(|i| {
+    let found = (0..b.len()).any(|i| {
         // The first letters of the signs, before anything dearer.
         matches!(
             b[i] | 0x20,
-            b'e' | b'f' | b'i' | b'd' | b'r' | b'c' | b't' | b'p' | b'u'
+            b'a' | b'c'
+                | b'd'
+                | b'e'
+                | b'f'
+                | b'i'
+                | b'k'
+                | b'l'
+                | b'm'
+                | b'n'
+                | b'p'
+                | b'r'
+                | b't'
+                | b'u'
         ) && SIGNS.iter().any(|s| {
-            b.get(i..i + s.len())
-                .is_some_and(|w| w.eq_ignore_ascii_case(s))
+            b[i] | 0x20 == s[0]
+                && b.get(i..i + s.len())
+                    .is_some_and(|w| w.eq_ignore_ascii_case(s))
         })
-    })
+    });
+    found || !text.is_ascii() && WIDE.iter().any(|w| text.contains(w))
 }
 
 /// A database's query, or a piece of one.
@@ -438,12 +547,22 @@ pub fn code_shape(word: &str) -> bool {
 
 /// Prefixes that are codes wherever they stand.
 pub fn known_code(word: &str) -> bool {
-    const PREFIXES: &[&str] = &["PGRST", "SQLSTATE", "HTTP", "ORA", "TNS", "WSA", "HY"];
+    const PREFIXES: &[&str] = &[
+        "PGRST", "SQLSTATE", "HTTP", "ORA", "TNS", "WSA", "HY", "TS", "CS", "MSB", "NU",
+    ];
     code_shape(word)
         && PREFIXES.iter().any(|p| {
             word.strip_prefix(p)
                 .is_some_and(|r| r.bytes().all(|c| c.is_ascii_digit()))
         })
+}
+
+/// A word that says why by itself: a code, or the name of an exception.
+pub fn says_why(word: &str) -> bool {
+    loud_code(word)
+        || code_shape(word)
+        || known_code(word)
+        || word.len() > 5 && (word.ends_with("Error") || word.ends_with("Exception"))
 }
 
 /// `ORA-01555`, `CVE-2026-1234`, `RFC-7231`: the digits after the dash are the code.
@@ -473,10 +592,316 @@ pub fn before_text(word: &str) -> bool {
     WORDS.iter().any(|w| ends_with(word, w))
 }
 
+/// After these, a quoted name is one the code has, not one a visitor gave: `column "weight"`, `check "database"`.
+pub fn before_name(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "argument",
+        "attribute",
+        "bucket",
+        "check",
+        "class",
+        "column",
+        "command",
+        "component",
+        "constraint",
+        "container",
+        "database",
+        "directory",
+        "field",
+        "function",
+        "header",
+        "index",
+        "job",
+        "key",
+        "kind",
+        "method",
+        "module",
+        "named",
+        "operation",
+        "option",
+        "package",
+        "parameter",
+        "plugin",
+        "property",
+        "queue",
+        "reading",
+        "relation",
+        "role",
+        "route",
+        "schema",
+        "sequence",
+        "service",
+        "setting",
+        "stage",
+        "step",
+        "table",
+        "topic",
+        "trigger",
+        "type",
+        "variable",
+        "view",
+        "worker",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// A name as code writes one: letters, `_`, `.` and `-`, and no digit.
+pub fn name(text: &str) -> bool {
+    let b = text.as_bytes();
+    (2..=60).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.' | b'-' | b'$'))
+}
+
+/// `AccessDenied`, `NoSuchKey`, `TimeoutError`: two words or more, each with its capital.
+pub fn camel(text: &str) -> bool {
+    let b = text.as_bytes();
+    let capitals = b.iter().filter(|c| c.is_ascii_uppercase()).count();
+    (6..=60).contains(&b.len())
+        && b[0].is_ascii_uppercase()
+        && b.iter().all(u8::is_ascii_alphabetic)
+        && (2..=8).contains(&capitals)
+        && b.windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+}
+
+/// A word that says how something is.
+pub fn state(text: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "aborted",
+        "accepted",
+        "active",
+        "blocked",
+        "cancelled",
+        "canceled",
+        "closed",
+        "completed",
+        "connected",
+        "crashed",
+        "degraded",
+        "denied",
+        "disabled",
+        "disconnected",
+        "done",
+        "down",
+        "draining",
+        "enabled",
+        "error",
+        "expired",
+        "fail",
+        "failed",
+        "failure",
+        "false",
+        "healthy",
+        "idle",
+        "inactive",
+        "invalid",
+        "killed",
+        "lost",
+        "missing",
+        "no",
+        "offline",
+        "ok",
+        "online",
+        "open",
+        "paused",
+        "pending",
+        "ready",
+        "refused",
+        "rejected",
+        "running",
+        "skipped",
+        "started",
+        "starting",
+        "stopped",
+        "stopping",
+        "succeeded",
+        "success",
+        "timeout",
+        "true",
+        "unavailable",
+        "unhealthy",
+        "unknown",
+        "up",
+        "waiting",
+        "yes",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(text))
+}
+
+/// The number after these says which one, or how much: never a status.
+const THINGS: &[&str] = &[
+    "account",
+    "after",
+    "aisle",
+    "article",
+    "at",
+    "attempt",
+    "batch",
+    "before",
+    "block",
+    "box",
+    "build",
+    "by",
+    "byte",
+    "case",
+    "channel",
+    "chunk",
+    "client",
+    "column",
+    "connection",
+    "copy",
+    "count",
+    "customer",
+    "cycle",
+    "day",
+    "delivery",
+    "depth",
+    "device",
+    "document",
+    "door",
+    "driver",
+    "duration",
+    "elapsed",
+    "em",
+    "entrega",
+    "entry",
+    "event",
+    "every",
+    "file",
+    "floor",
+    "for",
+    "from",
+    "height",
+    "hour",
+    "in",
+    "index",
+    "invocation",
+    "issue",
+    "item",
+    "iteration",
+    "job",
+    "lag",
+    "lane",
+    "latency",
+    "length",
+    "limit",
+    "line",
+    "linha",
+    "load",
+    "lot",
+    "lote",
+    "max",
+    "member",
+    "memory",
+    "message",
+    "min",
+    "minute",
+    "motorista",
+    "n",
+    "no",
+    "node",
+    "number",
+    "of",
+    "offset",
+    "on",
+    "order",
+    "over",
+    "page",
+    "parcel",
+    "part",
+    "partition",
+    "pedido",
+    "per",
+    "pickup",
+    "pid",
+    "pod",
+    "port",
+    "porta",
+    "position",
+    "process",
+    "product",
+    "project",
+    "página",
+    "query",
+    "rate",
+    "record",
+    "replica",
+    "request",
+    "retry",
+    "revision",
+    "room",
+    "route",
+    "row",
+    "run",
+    "score",
+    "second",
+    "sequence",
+    "session",
+    "shard",
+    "shelf",
+    "shipment",
+    "since",
+    "size",
+    "slot",
+    "socket",
+    "speed",
+    "step",
+    "stock",
+    "stop",
+    "store",
+    "stream",
+    "task",
+    "team",
+    "temperature",
+    "than",
+    "thread",
+    "ticket",
+    "to",
+    "took",
+    "total",
+    "trip",
+    "try",
+    "unit",
+    "until",
+    "user",
+    "usuário",
+    "van",
+    "version",
+    "weight",
+    "width",
+    "within",
+    "件",
+    "注文",
+    "行",
+];
+
+/// What a number before it counts: `orders`, `rows`; not `internal`, `access`, `status`.
+pub fn counted(word: &str) -> bool {
+    thing(word)
+        || word.len() > 3
+            && word.ends_with('s')
+            && !["is", "ss", "us"].iter().any(|end| word.ends_with(end))
+}
+
+/// `order`, `Orders`: see `THINGS`.
+pub fn thing(word: &str) -> bool {
+    let mut low = [0u8; 16];
+    let Some(low) = low.get_mut(..word.len()) else {
+        return false;
+    };
+    low.copy_from_slice(word.as_bytes());
+    low.make_ascii_lowercase();
+    let listed = |w: &[u8]| std::str::from_utf8(w).is_ok_and(|w| THINGS.binary_search(&w).is_ok());
+    listed(low) || low.strip_suffix(b"s").is_some_and(listed)
+}
+
 /// After these, one quoted word is the word that says what happened.
 pub fn before_word(word: &str) -> bool {
     const WORDS: &[&str] = &[
-        "code", "event", "kind", "level", "method", "reason", "status", "type",
+        "code", "event", "kind", "level", "method", "outcome", "reason", "result", "state",
+        "status", "type",
     ];
     WORDS.iter().any(|w| ends_with(word, w))
 }
@@ -533,6 +958,10 @@ mod tests {
     #[test]
     fn the_list_is_sorted_for_the_search() {
         assert!(TECH.windows(2).all(|w| w[0] < w[1]), "TECH must be sorted");
+        assert!(
+            THINGS.windows(2).all(|w| w[0] < w[1]),
+            "THINGS must be sorted"
+        );
     }
 
     #[test]
@@ -553,6 +982,12 @@ mod tests {
             assert!(code_shape(w), "{w}");
         }
         assert!(!code_shape("AB12") && !code_shape("ORDER123456") && !code_shape("12345678"));
+        assert!(
+            thing("Order") && thing("orders") && thing("行") && !thing("s") && !thing("carrier")
+        );
+        assert!(
+            camel("AccessDenied") && !camel("Denied") && !camel("ACCESS") && !camel("Ana Souza")
+        );
         assert!(names_one("user_id") && names_one("userId") && names_one("id"));
         assert!(!names_one("valid") && !names_one("paid") && !names_one("monkey"));
     }

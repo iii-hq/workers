@@ -846,7 +846,9 @@ pub fn required_variables(m: &Manifest) -> Vec<String> {
 /// The last line of a name wins; the order is of those last lines.
 // ponytail: no raw multi-line quoted values
 pub fn parse_env(text: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = vec![];
+    let mut found: Vec<Option<(String, String)>> = vec![];
+    // Where each name's last line is: the file may be anybody's, with a name on each of its lines.
+    let mut last = std::collections::HashMap::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -884,10 +886,12 @@ pub fn parse_env(text: &str) -> Vec<(String, String)> {
                 rest[..cut].trim().to_string()
             }
         };
-        found.retain(|(n, _)| n != name);
-        found.push((name.to_string(), value));
+        if let Some(before) = last.insert(name.to_string(), found.len()) {
+            found[before] = None;
+        }
+        found.push(Some((name.to_string(), value)));
     }
-    found
+    found.into_iter().flatten().collect()
 }
 
 // ---------------------------------------------------------- install table

@@ -99,7 +99,7 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
         )
     };
     let manifest = environment.get("manifest").and_then(Value::as_str);
-    let bound = place::folder_of(ctx, &place.environment)
+    let bound = place::home_of(ctx, &place, &environment)
         .and_then(|folder| Manifest::load(&folder, manifest))
         .is_some_and(|m| m.binds(name));
     if bound {

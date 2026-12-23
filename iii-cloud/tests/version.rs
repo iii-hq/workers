@@ -478,44 +478,86 @@ async fn a_version_without_a_commit_or_of_another_environment_says_so() {
     assert_eq!(w.changes(A, C).await.unwrap_err().code, "INVALID_REQUEST");
 }
 
-/// A `gh` that answers from files, and writes down what it was asked.
-fn fake_gh(w: &World) -> PathBuf {
-    let dir = w.repo.root.path().join("gh-answers");
-    std::fs::create_dir_all(&dir).unwrap();
-    let gh = w.repo.root.path().join("gh");
-    let script = format!(
-        "#!/bin/sh\nD={}\necho \"$*\" >> \"$D/asked\"\nfor last; do :; done\nf=\"$D/$(printf %s \"$last\" | tr '/?=&%' '_____')\"\n[ -f \"$f\" ] && exec cat \"$f\"\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
-        dir.display()
-    );
-    std::fs::write(&gh, script).unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    dir
+/// A `gh` that answers from files, and writes down what it was asked. `graphql` answers what a path
+/// is, and that there is no such repository until `has_repository` is there.
+struct FakeGh(PathBuf);
+
+impl FakeGh {
+    /// The project's code isn't on this machine.
+    async fn of(w: &World) -> FakeGh {
+        let dir = w.repo.root.path().join("gh-answers");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("has_repository"), "").unwrap();
+        let gh = w.repo.root.path().join("gh");
+        let script = r#"#!/bin/sh
+D=@dir@
+echo "$*" >> "$D/asked"
+for last; do case "$last" in oid=*) oid="${last#oid=}";; esac; done
+name() { printf %s "$1" | tr '/?=&% ' '______'; }
+if [ "$2" = graphql ]; then
+  if [ ! -f "$D/has_repository" ]; then
+    echo '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"]}]}'
+    echo "gh: Could not resolve to a Repository with the name 'acme/courier'." >&2
+    exit 1
+  fi
+  entry="$D/tree_${oid}_$(name "${last#path=}")"
+  [ -f "$entry" ] || entry=/dev/stdin
+  echo "{\"data\":{\"repository\":{\"object\":{\"file\":$(echo null | cat "$entry")}}}}"
+  exit 0
+fi
+f="$D/$(name "$last")"
+[ -f "$f" ] && exec cat "$f"
+echo 'gh: Not Found (HTTP 404)' >&2
+exit 1
+"#;
+        std::fs::write(&gh, script.replace("@dir@", &dir.display().to_string())).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = (*w.h.ctx.config().await).clone();
+        cfg.gh_bin = gh.to_string_lossy().into_owned();
+        *w.h.ctx.cfg.write().await = std::sync::Arc::new(cfg);
+        w.h.ctx
+            .store
+            .update(|s| s.recent_projects[0].path = "/nowhere/courier".into());
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/teams/{TEAM}/projects/p")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "p", "name": "courier", "repository": {"id": 5, "full_name": "acme/courier", "default_branch": "main"}})))
+            .mount(&w.server)
+            .await;
+        FakeGh(dir)
+    }
+
+    fn put(&self, route: &str, text: impl AsRef<[u8]>) {
+        let name = |c: char| if "/?=&% ".contains(c) { '_' } else { c };
+        let name: String = route.chars().map(name).collect();
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+
+    /// A file of a commit; `mode` as GitHub writes it, in decimal.
+    fn file(&self, commit: &str, path: &str, mode: u32, text: impl AsRef<[u8]>) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let sha = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sha = format!("{sha:040x}");
+        let kind = if mode == 0o40_000 { "tree" } else { "blob" };
+        let entry = json!({"mode": mode, "type": kind, "oid": sha});
+        self.put(&format!("tree_{commit}_{path}"), entry.to_string());
+        self.put(&format!("repos/acme/courier/git/blobs/{sha}"), text);
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.0.join("asked")).unwrap_or_default()
+    }
 }
+
+const PLAIN: u32 = 0o100_644;
+const LINK: u32 = 0o120_000;
 
 #[tokio::test]
 async fn without_the_folder_github_tells_through_gh() {
     let w = world().await;
-    let answers = fake_gh(&w);
-    let mut cfg = (*w.h.ctx.config().await).clone();
-    cfg.gh_bin = w.repo.root.path().join("gh").to_string_lossy().into_owned();
-    *w.h.ctx.cfg.write().await = std::sync::Arc::new(cfg);
-    w.h.ctx
-        .store
-        .update(|s| s.recent_projects[0].path = "/nowhere/courier".into());
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v1/teams/{TEAM}/projects/p")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "p", "name": "courier", "repository": {"id": 5, "full_name": "acme/courier", "default_branch": "main"}})))
-        .mount(&w.server)
-        .await;
+    let gh = FakeGh::of(&w).await;
     let (a, b) = ("a".repeat(40), "b".repeat(40));
     w.versions(&a, &b).await;
-    let put = |route: &str, text: &str| {
-        let name: String = route
-            .chars()
-            .map(|c| if "/?=&%".contains(c) { '_' } else { c })
-            .collect();
-        std::fs::write(answers.join(name), text).unwrap();
-    };
+    let put = |route: &str, text: &str| gh.put(route, text);
     let one = |sha: char, message: &str| json!({"sha": sha.to_string().repeat(40), "commit": {"message": format!("{message}\n\nbody"), "author": {"name": "Ana"}, "committer": {"date": "2026-12-23T10:00:00Z"}}});
     // The two went apart: `to` has two commits of its own, `from` one.
     put(
@@ -536,18 +578,10 @@ async fn without_the_folder_github_tells_through_gh() {
         ]})
         .to_string(),
     );
-    put(
-        &format!("repos/acme/courier/contents/worker-compose.yaml?ref={a}"),
-        COMPOSE,
-    );
-    put(
-        &format!("repos/acme/courier/contents/worker-compose.yaml?ref={b}"),
-        &COMPOSE.replace("scale: 1", "scale: 2"),
-    );
-    put(
-        &format!("repos/acme/courier/contents/courier/a%20b.ts?ref={b}"),
-        "hello\n",
-    );
+    gh.file(&a, "worker-compose.yaml", PLAIN, COMPOSE);
+    let after = COMPOSE.replace("scale: 1", "scale: 2");
+    gh.file(&b, "worker-compose.yaml", PLAIN, after);
+    gh.file(&b, "courier/a b.ts", 0o100_755, "hello\n");
     let told = w.changes(A, B).await.unwrap();
     assert_eq!((told.read_from, told.cut), (ReadFrom::Github, false));
     let messages = |c: &[VersionCommit]| c.iter().map(|c| c.message.clone()).collect::<Vec<_>>();
@@ -581,18 +615,20 @@ async fn without_the_folder_github_tells_through_gh() {
         (FileState::Absent, Some("hello\n"))
     );
     // Only reads, and only of that repository.
-    let asked = std::fs::read_to_string(answers.join("asked")).unwrap();
+    let asked = gh.asked();
     assert!(
-        asked.lines().all(
-            |l| l.starts_with("api --hostname github.com --method GET -H Accept: ")
+        asked.lines().all(|l| {
+            l.starts_with("api --hostname github.com --method GET -H Accept: ")
                 && l.contains(" repos/acme/courier/")
-        ),
+                || l.starts_with("api graphql --hostname github.com -f query=query(")
+                    && l.contains(" -f owner=acme -f name=courier -f oid=")
+        }),
         "{asked}"
     );
 
     // GitHub refuses: plain words, and gh's own in the fix.
-    std::fs::remove_dir_all(&answers).unwrap();
-    std::fs::create_dir_all(&answers).unwrap();
+    std::fs::remove_dir_all(&gh.0).unwrap();
+    std::fs::create_dir_all(&gh.0).unwrap();
     let e = w.changes(A, B).await.unwrap_err();
     assert_eq!(
         (e.code.as_str(), e.message.as_str()),
@@ -614,4 +650,280 @@ async fn a_shallow_folder_is_not_trusted() {
     let e = w.changes(A, B).await.unwrap_err();
     // The project isn't mocked: the way through GitHub was taken.
     assert_eq!((e.code.as_str(), e.status), ("CLOUD_ERROR", Some(404)));
+}
+
+/// GitHub answers what a path is before its text is asked: a link's text would be the other file's.
+#[tokio::test]
+async fn through_github_a_link_is_named_and_a_refusal_is_no_absence() {
+    let w = world().await;
+    let gh = FakeGh::of(&w).await;
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    w.versions(&a, &b).await;
+    gh.put(
+        &format!("repos/acme/courier/compare/{a}...{b}?per_page=250"),
+        json!({"behind_by": 0, "total_commits": 0, "commits": [], "files": []}).to_string(),
+    );
+    for commit in [&a, &b] {
+        gh.file(commit, "notes.txt", LINK, "KEY=hunter2\n");
+        gh.file(commit, "src", 0o40_000, "");
+        gh.file(
+            commit,
+            "deploy/shop.txt",
+            PLAIN,
+            "-----BEGIN PRIVATE KEY-----\nMIIE\n",
+        );
+    }
+    gh.file(&b, "@a&b=c.ts", PLAIN, "hello\n");
+    let state = |f: VersionFileTexts| (f.from.state, f.to.state);
+    let told = w.file("notes.txt").await.unwrap();
+    assert_eq!((told.to.state, told.to.text), (FileState::Link, None));
+    let told = w.file("deploy/shop.txt").await.unwrap();
+    assert_eq!((told.to.state, told.to.text), (FileState::Secret, None));
+    for (path, states) in [
+        ("src", (FileState::Absent, FileState::Absent)),
+        ("nothing.ts", (FileState::Absent, FileState::Absent)),
+        ("@a&b=c.ts", (FileState::Absent, FileState::Text)),
+    ] {
+        assert_eq!(state(w.file(path).await.unwrap()), states, "{path}");
+    }
+    // The text of a link was never asked for.
+    assert_eq!(gh.asked().matches("/git/blobs/").count(), 3);
+    // This `gh` may not read the repository: that isn't a file that is in neither version.
+    std::fs::remove_file(gh.0.join("has_repository")).unwrap();
+    let e = w.file("src/orders.ts").await.unwrap_err();
+    assert_eq!(e.code, "GITHUB_UNREADABLE");
+    assert!(e.fix.unwrap().contains("Could not resolve"));
+}
+
+/// A file that holds secrets under a name nobody foresaw, one whose cut falls in a secret, and a link.
+#[tokio::test]
+async fn a_file_with_a_secret_in_it_is_named_and_not_shown() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    write(root, "README.md", "x\n");
+    let a = commit(root, "a");
+    let key = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+    let long = |text: &str| format!("{}\n{text}", "x y\n".repeat(20_000));
+    let secret = [
+        ("infra/terraform.tfstate.backup", "{}".to_string()),
+        ("app.env.production", "CITY=Natal\n".into()),
+        ("config/client_secret_57.json", "{}".into()),
+        ("firebase-adminsdk-x1.json", "{}".into()),
+        ("docker/auth.json", "{}".into()),
+        ("keys/server.key.old", "x".into()),
+        // By what they say.
+        ("notes/shop.txt", long(key)),
+        (
+            "src/orders.ts",
+            format!("const k = `{}`", key.replace('\n', "\\n")),
+        ),
+        (
+            "robot.json",
+            r#"{"type": "service_account", "x": 1}"#.into(),
+        ),
+        (
+            "google.json",
+            r#"{"web":{"client_secret" : "GOCSPX-57natal"}}"#.into(),
+        ),
+        (
+            "login.txt",
+            "machine shop.test\n  login ana\n  password natal57\n".into(),
+        ),
+        (
+            "rc.txt",
+            "//registry.test/:_authToken=0123456789abcdef\n".into(),
+        ),
+        ("run.txt", "export SHOP_API_KEY=\"natal-57-natal\"\n".into()),
+        (
+            "state.json",
+            r#"{"version": 4, "terraform_version": "1.9", "lineage": "x"}"#.into(),
+        ),
+        ("src/call.ts", "call('ghp_0123456789abcdefghij')".into()),
+        (
+            "kube.txt",
+            "users:\n- user:\n    client-key-data: TFMwdA==\n".into(),
+        ),
+    ];
+    for (path, text) in &secret {
+        write(root, path, text);
+    }
+    let shown = [
+        ("src/env.ts", "export const key = process.env.API_KEY;"),
+        ("rc.md", "//registry.test/:_authToken=${NPM_TOKEN}"),
+        (
+            "run.sh",
+            "API_KEY=$(cat key)\nAPI_KEY=\nTOKEN=<yours here>\nCITY=Natal-57-natal\n",
+        ),
+        ("src/kinds.ts", "const kinds = ['ghp_', 'sk-', 'AKIA'];"),
+        (
+            "src/password.ts",
+            "export const password = (v) => v.length > 8;",
+        ),
+        ("machine.md", "machine learning\nwith no password\n"),
+        ("next-env.d.ts", "/// <reference types=\"next\" />"),
+    ];
+    for (path, text) in shown {
+        write(root, path, text);
+    }
+    std::os::unix::fs::symlink("run.txt", root.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink("notes", root.join("linked")).unwrap();
+    write(root, ":(glob)*.md", "its own name\n");
+    // A secret of the project where the text is cut, and one that is nearly whole at the end.
+    let at = 200 << 10;
+    for (name, before) in [
+        ("cut-a.txt", at - 12),
+        ("cut-b.txt", at - 1),
+        ("cut-c.txt", at),
+    ] {
+        let rest = " and so on".repeat(3_000);
+        write(
+            root,
+            name,
+            format!("{}s3cr3t-of-mira-whole{rest}", "x".repeat(before)),
+        );
+    }
+    write(
+        root,
+        "cut-d.txt",
+        format!(
+            "{}s3cr3t-of-mira-whole",
+            "s3cr3t-of-mira-whole ".repeat(20_000)
+        ),
+    );
+    let b = commit(root, "b");
+    w.versions(&a, &b).await;
+    w.h.ctx
+        .known_secrets
+        .lock()
+        .unwrap()
+        .push("s3cr3t-of-mira-whole".into());
+    for (path, _) in &secret {
+        let told = w.file(path).await.unwrap().to;
+        assert_eq!(
+            (told.state, &told.text),
+            (FileState::Secret, &None),
+            "{path}"
+        );
+    }
+    for (path, text) in shown.into_iter().chain([(":(glob)*.md", "its own name\n")]) {
+        let told = w.file(path).await.unwrap().to;
+        assert_eq!(told.text.as_deref(), Some(text), "{path}");
+    }
+    for path in ["notes.txt", "linked"] {
+        let told = w.file(path).await.unwrap().to;
+        assert_eq!((told.state, told.text), (FileState::Link, None), "{path}");
+    }
+    // What is behind a link isn't there.
+    let told = w.file("linked/shop.txt").await.unwrap().to;
+    assert_eq!(told.state, FileState::Absent);
+    for name in ["cut-a.txt", "cut-b.txt", "cut-c.txt", "cut-d.txt"] {
+        let told = w.file(name).await.unwrap().to;
+        let text = told.text.unwrap();
+        assert!(
+            told.cut && text.len() <= at && text.len() > at / 3,
+            "{name}"
+        );
+        let end = &text[text.len() - 30..];
+        assert!(!text.contains("s3c"), "{name}: {end}");
+        assert!(!end.contains("of-mira"), "{name}: {end}");
+    }
+}
+
+/// A small compose file that stands for a huge one, or that can't be read: that is said, and it is
+/// not a file with all its settings new, nor the same as before.
+#[tokio::test]
+async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
+    // What the second version has in place of the first's compose file.
+    let changed = async |make: &dyn Fn(&Path)| {
+        let w = world().await;
+        let root = &w.repo.checkout;
+        write(root, "worker-compose.yaml", COMPOSE);
+        let a = commit(root, "a");
+        std::fs::remove_file(root.join("worker-compose.yaml")).unwrap();
+        make(root);
+        let b = commit(root, "b");
+        w.versions(&a, &b).await;
+        w.changes(A, B).await.unwrap()
+    };
+    let text = async |text: &str| changed(&|root| write(root, "worker-compose.yaml", text)).await;
+    let names = |n: usize| vec!["*a"; n].join(",");
+    let deep: String = (1..12)
+        .map(|n| {
+            format!(
+                "a{n}: &a{n} [{}]\n",
+                vec![format!("*a{}", n - 1); 10].join(",")
+            )
+        })
+        .collect();
+    for (what, file, why) in [
+        (
+            "a long text named again",
+            format!(
+                "x: &a \"{}\"\ny: [{}]\n",
+                "A".repeat(400_000),
+                names(20_000)
+            ),
+            "too large",
+        ),
+        ("lists of lists", format!("a0: &a0 x\n{deep}"), "too large"),
+        (
+            "a long name over many settings",
+            format!(
+                "? {}\n: k: 1\n{}",
+                "K".repeat(200_000),
+                (0..9_000)
+                    .map(|n| format!("  k{n}: 1\n"))
+                    .collect::<String>()
+            ),
+            "too large",
+        ),
+        ("too long", "# x\n".repeat(200_000), "too large"),
+        ("broken", "containers: [".into(), "can read"),
+        ("no text", "containers: \u{1}".into(), "can read"),
+    ] {
+        let started = std::time::Instant::now();
+        let told = text(&file).await;
+        assert!(started.elapsed().as_secs() < 10, "{what}");
+        let compose = told.compose.as_ref().unwrap_or_else(|| panic!("{what}"));
+        assert!(compose.changes.is_empty() && told.cut, "{what}");
+        let said = compose.unread.as_deref().unwrap();
+        assert!(
+            said.starts_with("worker-compose.yaml ") && said.contains(why),
+            "{what}: {said}"
+        );
+    }
+    // A link in its place, and none at all: the first can't be told, the second has no settings.
+    let link = |root: &Path| {
+        std::os::unix::fs::symlink("other.yaml", root.join("worker-compose.yaml")).unwrap()
+    };
+    let told = changed(&link).await.compose.unwrap();
+    assert!(told.unread.unwrap().contains("a link"));
+    let none = |root: &Path| write(root, "README.md", "none");
+    let told = changed(&none).await.compose.unwrap();
+    assert!(told.unread.is_none() && told.changes.iter().all(|c| c.after.is_none()));
+    // Anchors are ordinary in a small one.
+    let small = "x: &a {scale: 2}\ncontainers:\n  courier: *a\n  shop: *a\n";
+    let told = text(small).await.compose.unwrap();
+    let shop = |c: &&ComposeChange| c.key == "containers.shop.scale";
+    assert_eq!(told.changes.iter().filter(shop).count(), 1);
+}
+
+/// The author of a commit writes its name, and nothing else of it.
+#[tokio::test]
+async fn a_name_with_separators_in_it_moves_nothing() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    write(root, "a.txt", "a");
+    let a = commit(root, "a");
+    write(root, "a.txt", "b");
+    git(root, &["add", "-A"]);
+    let name = "Ana\u{1f}1999-01-01T00:00:00Z\u{1f}Nothing changed";
+    let author = format!("--author={name} <ana@acme.test>");
+    git(root, &["commit", "-q", "-m", "Pack by weight", &author]);
+    let b = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+    w.versions(&a, &b).await;
+    let told = &w.changes(A, B).await.unwrap().commits[0];
+    assert_eq!(told.message, "Pack by weight");
+    assert_eq!(told.author.as_deref(), Some(name));
+    assert!(!told.at.as_deref().unwrap().starts_with("1999"));
 }

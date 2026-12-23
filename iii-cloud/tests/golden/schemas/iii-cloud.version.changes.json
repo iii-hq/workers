@@ -78,6 +78,13 @@
           },
           "path": {
             "type": "string"
+          },
+          "unread": {
+            "description": "Why its settings can't be compared, in plain words; `changes` is empty then.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
