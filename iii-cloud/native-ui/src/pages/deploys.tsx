@@ -24,7 +24,7 @@ import type { Deployment, Env } from '../model/api'
 import { clock, pageOf, type Turn } from '../model/deploys'
 import { backTo, between, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
 import { grouped, lasting, many, titleOf, why } from '../model/words'
-import { againEnv, commitsAsk, now, useRead, type World } from '../store'
+import { againEnv, commitsAsk, FN, now, useRead, type World } from '../store'
 import { How, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
@@ -315,9 +315,10 @@ export function nextOf(
   all: readonly Deployment[],
   ready: Ready | null,
   wrong: boolean,
+  canWrite: boolean,
 ): Step | null {
   if (turn.went !== 'live' && turn.went !== 'past') return { does: 'see' }
-  const on = env.status === 'active'
+  const on = canWrite && env.status === 'active'
   if (turn.went === 'past') {
     if (!on || !backTo(all).some((x) => x.id === turn.d.id)) return null
     return inTheWay(all) ? { does: 'blocked' } : { does: 'back', to: turn.d, first: false }
@@ -340,7 +341,14 @@ function Next(props: { history: History; turn: Turn; small?: boolean }) {
     return b?.commits.length ?? 0
   }
   const next = createMemo(() =>
-    nextOf(props.turn, env(), h().all(), ready(), ['failing', 'part'].includes(h().world.state(env()))),
+    nextOf(
+      props.turn,
+      env(),
+      h().all(),
+      ready(),
+      ['failing', 'part'].includes(h().world.state(env())),
+      h().world.can(FN.write),
+    ),
   )
   const is = <K extends Step['does']>(does: K) => {
     const s = next()
