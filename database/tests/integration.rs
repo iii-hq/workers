@@ -711,19 +711,15 @@ async fn explain_refuses_analyze_on_anything_that_writes() {
         // A comment must not smuggle the verb past the check.
         "-- SELECT\nDELETE FROM people",
     ] {
-        let err = explain::handle(
+        let reply = explain::handle(
             &st,
             serde_json::from_value::<ExplainReq>(json!({
                 "db": "primary", "sql": sql, "analyze": true
             }))
             .unwrap(),
         )
-        .await
-        .unwrap_err();
-        assert!(
-            err.contains("read-only"),
-            "should refuse `{sql}`, got: {err}"
-        );
+        .await;
+        assert!(reply.is_err(), "should refuse `{sql}`");
     }
 
     // The rows are all still there.

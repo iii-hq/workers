@@ -1,11 +1,14 @@
 //! MySQL driver: query/execute/transaction/prepare.
 
+use crate::config::DriverKind;
 use crate::driver::{
     ColumnMeta, ExecuteResult, Isolation, QueryResult, Row, TxStatement, TxStepResult,
 };
 use crate::error::DbError;
 use crate::pool::MysqlPool;
+use crate::pool::mysql::MysqlConn;
 use crate::value::{JsonParam, RowValue};
+use futures_util::FutureExt;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Value as MyValue, params::Params};
 use std::time::Duration;
@@ -16,85 +19,40 @@ pub async fn query(
     params: &[JsonParam],
     opts: crate::driver::ReadOptions,
 ) -> Result<QueryResult, DbError> {
+    super::read_sql::check(DriverKind::Mysql, sql)?;
+    read(pool, sql, params, opts).await
+}
+
+/// `database::query` is the READ surface a narrowed agent policy grants. This
+/// is the server's half of it: the session and the transaction are read-only,
+/// and the transaction is always rolled back. The keyword check refuses what a
+/// read-only transaction does not cover. A prepared statement is always one
+/// statement.
+async fn read(
+    pool: &MysqlPool,
+    sql: &str,
+    params: &[JsonParam],
+    opts: crate::driver::ReadOptions,
+) -> Result<QueryResult, DbError> {
     let timeout_ms = opts.timeout_ms;
-    let mut conn = pool.acquire().await?;
+    let mut conn = ReadConn(Some(pool.acquire().await?));
     let started = std::time::Instant::now();
-    let bound = bind_params(params);
 
     // mysql_async's `exec_iter` resolves once the server returns column
     // metadata; row payloads are streamed lazily. Wrapping only `exec_iter`
     // would leave row collection unbounded — a slow-row query (e.g.,
     // per-row SLEEP, or a slow scan) would silently bypass `timeout_ms`.
     // Wrap the whole prepare→stream pipeline.
-    let work = async {
-        if let Some(max) = opts.max_rows {
-            // The server stops a top-level SELECT after max+1 rows without
-            // the SQL being rewritten (an explicit LIMIT in it still wins;
-            // the client cap below covers that). Session-scoped; the pool
-            // resets the connection when it comes back.
-            conn.query_drop(format!(
-                "SET SESSION sql_select_limit = {}",
-                max.saturating_add(1)
-            ))
-            .await
-            .map_err(map_err)?;
-        }
-        // `database::query` is the READ surface a narrowed agent policy
-        // grants; the server enforces it: SET TRANSACTION READ ONLY applies
-        // to the statement's implicit transaction, so a write fails with
-        // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION instead of landing. The
-        // flag is consumed by that transaction — the pooled conn reverts to
-        // normal afterwards. A prepared statement is always one statement.
-        conn.query_drop("SET TRANSACTION READ ONLY")
-            .await
-            .map_err(map_err)?;
-        let mut result = conn.exec_iter(sql, bound).await.map_err(map_err)?;
-        let cols: Vec<ColumnMeta> = result
-            .columns_ref()
-            .iter()
-            .map(|c| ColumnMeta {
-                name: c.name_str().to_string(),
-                ty: sql_type_name(c),
-            })
-            .collect();
-        let (raw_rows, truncated) = match opts.max_rows {
-            None => (
-                result
-                    .collect::<mysql_async::Row>()
-                    .await
-                    .map_err(map_err)?,
-                false,
-            ),
-            Some(max) => {
-                let mut rows = Vec::new();
-                let mut truncated = false;
-                while let Some(row) = result.next().await.map_err(map_err)? {
-                    if rows.len() as u64 >= max {
-                        truncated = true;
-                        break;
-                    }
-                    rows.push(row);
-                }
-                // Whatever the server still sends is read off the wire and
-                // dropped, never materialized.
-                drop(result);
-                (rows, truncated)
-            }
-        };
-        if opts.max_rows.is_some() {
-            let _ = conn
-                .query_drop("SET SESSION sql_select_limit = DEFAULT")
-                .await;
-        }
-        Ok::<_, DbError>((cols, raw_rows, truncated))
-    };
-    let (cols, raw_rows, truncated) = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
+    let work = conn.read(sql, bind_params(params), opts.max_rows);
+    let result = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
         .await
         .map_err(|_| DbError::QueryTimeout {
             db: "(mysql)".into(),
             timeout_ms,
-        })??;
+        })?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    conn.give_back().await;
+    let (columns, raw_rows, truncated) = result?;
 
     let mut out_rows: Vec<Row> = Vec::with_capacity(raw_rows.len());
     for row in raw_rows {
@@ -102,11 +60,93 @@ pub async fn query(
         out_rows.push(Row(cells));
     }
     Ok(QueryResult {
-        columns: cols,
+        columns,
         rows: out_rows,
         truncated,
         elapsed_ms,
     })
+}
+
+/// How long a finished read may take to end its transaction (and to skip the
+/// rows past `max_rows`) before its connection is closed instead.
+const GIVE_BACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A pooled connection for one read. Only [`ReadConn::give_back`] returns it
+/// to the pool. Dropped in any other way (a timeout, a cancelled call) it is
+/// closed: a reply may still be on its way, and the next caller would read it
+/// as its own.
+struct ReadConn(Option<MysqlConn>);
+
+impl ReadConn {
+    async fn read(
+        &mut self,
+        sql: &str,
+        params: Params,
+        max_rows: Option<u64>,
+    ) -> Result<(Vec<ColumnMeta>, Vec<mysql_async::Row>, bool), DbError> {
+        let conn = self.0.as_mut().expect("held until it is given back");
+        if let Some(max) = max_rows {
+            // The server stops a top-level SELECT after max+1 rows without
+            // the SQL being rewritten (an explicit LIMIT in it still wins;
+            // the client cap below covers that).
+            conn.query_drop(format!(
+                "SET SESSION sql_select_limit = {}",
+                max.saturating_add(1)
+            ))
+            .await
+            .map_err(map_err)?;
+        }
+        for begin in [
+            "SET SESSION TRANSACTION READ ONLY",
+            "START TRANSACTION READ ONLY",
+        ] {
+            conn.query_drop(begin).await.map_err(map_err)?;
+        }
+        let mut result = conn.exec_iter(sql, params).await.map_err(map_err)?;
+        let columns = result
+            .columns_ref()
+            .iter()
+            .map(|c| ColumnMeta {
+                name: c.name_str().to_string(),
+                ty: sql_type_name(c),
+            })
+            .collect();
+        let Some(max) = max_rows else {
+            let rows = result.collect().await.map_err(map_err)?;
+            return Ok((columns, rows, false));
+        };
+        let mut rows = Vec::new();
+        while let Some(row) = result.next().await.map_err(map_err)? {
+            if rows.len() as u64 >= max {
+                // Whatever the server still sends is read off the wire and
+                // dropped by `give_back`, never materialized.
+                return Ok((columns, rows, true));
+            }
+            rows.push(row);
+        }
+        Ok((columns, rows, false))
+    }
+
+    /// End the transaction and return the connection. The pool resets the
+    /// session (`COM_RESET_CONNECTION`) before it hands it out again.
+    async fn give_back(mut self) {
+        let conn = self.0.as_mut().expect("held until it is given back");
+        let ended = tokio::time::timeout(GIVE_BACK_TIMEOUT, conn.query_drop("ROLLBACK")).await;
+        if matches!(ended, Ok(Ok(()))) {
+            drop(self.0.take());
+        }
+    }
+}
+
+impl Drop for ReadConn {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            // One poll marks the connection as closed; dropping the future
+            // then makes the pool discard it, with its socket, instead of
+            // waiting for what the server still sends.
+            let _ = conn.disconnect().now_or_never();
+        }
+    }
 }
 
 /// MySQL's binary charset. Wire metadata reuses one protocol type for a text
@@ -500,10 +540,7 @@ fn step_err(idx: usize, e: mysql_async::Error) -> DbError {
 /// Issue `SET TRANSACTION ISOLATION LEVEL ...; START TRANSACTION` on a
 /// pinned connection. Used by `beginTransaction`. MySQL needs the isolation
 /// statement before `START TRANSACTION` (per-server-default otherwise).
-pub async fn tx_begin(
-    conn: &mut crate::pool::mysql::MysqlConn,
-    isolation: Option<Isolation>,
-) -> Result<(), DbError> {
+pub async fn tx_begin(conn: &mut MysqlConn, isolation: Option<Isolation>) -> Result<(), DbError> {
     let iso_sql = match isolation {
         Some(Isolation::ReadCommitted) => "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
         Some(Isolation::RepeatableRead) => "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
@@ -517,13 +554,13 @@ pub async fn tx_begin(
 }
 
 /// `COMMIT` the in-progress transaction on a pinned connection.
-pub async fn tx_commit(conn: &mut crate::pool::mysql::MysqlConn) -> Result<(), DbError> {
+pub async fn tx_commit(conn: &mut MysqlConn) -> Result<(), DbError> {
     conn.query_drop("COMMIT").await.map_err(map_err)
 }
 
 /// `ROLLBACK` the in-progress transaction on a pinned connection. Callers
 /// that want best-effort rollback should `let _ =` the result.
-pub async fn tx_rollback(conn: &mut crate::pool::mysql::MysqlConn) -> Result<(), DbError> {
+pub async fn tx_rollback(conn: &mut MysqlConn) -> Result<(), DbError> {
     conn.query_drop("ROLLBACK").await.map_err(map_err)
 }
 
@@ -532,7 +569,7 @@ pub async fn tx_rollback(conn: &mut crate::pool::mysql::MysqlConn) -> Result<(),
 /// no `RETURNING`, so the `returning` array is logged-and-ignored as
 /// usual. Used by `transactionExecute`.
 pub async fn tx_execute(
-    conn: &mut crate::pool::mysql::MysqlConn,
+    conn: &mut MysqlConn,
     sql: &str,
     params: &[JsonParam],
     returning: &[String],
@@ -559,7 +596,7 @@ pub async fn tx_execute(
 }
 
 pub async fn run_prepared(
-    conn: &mut crate::pool::mysql::MysqlConn,
+    conn: &mut MysqlConn,
     sql: &str,
     params: &[JsonParam],
 ) -> Result<QueryResult, DbError> {
