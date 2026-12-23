@@ -596,6 +596,8 @@ async fn a_dictation_says_that_words_come_live_only_when_they_can() {
         world.bus.answer("router::models::list", models);
         world.eleven_key(key);
         assert!(!starts_live(&world).await, "{which}");
+        let live = &world.list().await["listening"]["live_words"]["on"];
+        assert_eq!(live, &json!(false), "{which}");
         assert_eq!(says_who().await, None, "{which}");
         assert_eq!(
             world.kept()["stt"]["live_words_from"],
