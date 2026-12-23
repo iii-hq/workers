@@ -29,13 +29,15 @@ pub linear struct Session {
     /// What came while call_and_wait waited for its answer.
     priv early: std.VecDeque<Event>
     priv v2: bool
+    /// The clock reading from which connect may try again.
+    priv retry_at: u64
 }
 
 /// heard and pinged are clock readings: the last traffic from the engine and our last ping.
 priv linear struct Link { conn: state_blood.conn.Conn, heard: u64, pinged: u64 }
 
-/// The time between two attempts to connect.
-pub const RETRY_MS: u64 = 2_000
+/// From the start of one attempt to connect to the next, also when the first one connected.
+priv const RETRY_MS: u64 = 2_000
 
 priv const PING_EVERY_NS: u64 = 20_000_000_000
 priv const DEAD_AFTER_NS: u64 = 60_000_000_000
@@ -55,11 +57,12 @@ pub fn Session.new(move cfg: Config, move functions: Vec<state_blood.handlers.Fu
         unsent: std.VecDeque.new(),
         early: std.VecDeque.new(),
         v2: false,
+        retry_at: 0,
     }
 }
 
-/// Tries once. The engine takes the worker over from the lost connection, then gets its functions
-/// and the messages that wait.
+/// Tries once. Not to be called before retry_at. The engine takes the worker over from the lost
+/// connection, then gets its functions and the messages that wait.
 pub fn Session.connect(mut s: Session)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { state_blood.conn.ConnError }
@@ -102,10 +105,11 @@ pub fn Session.call_and_wait(mut s: Session, function_id: str, data: state_blood
     }
     s.enqueue(state_blood.wire.invoke(.Some(ours.clone()), function_id, s.cfg.ns, data, .None))
     loop {
+        if s.link is .None && !s.connect_before(deadline) { return state_blood.wire.Reply.TimedOut }
         match s.receive(deadline) {
             .Answer { invocation_id, reply } if invocation_id == ours => return reply,
             .Idle => return state_blood.wire.Reply.TimedOut,
-            .Lost { .. } => if !s.connect_before(deadline) { return state_blood.wire.Reply.TimedOut },
+            .Lost { why } => std.sys.Stdio.eprintln("state-blood: lost the connection: $why"),
             .Fatal { code } => {
                 return state_blood.wire.Reply.Failed { code, message: "the engine refused this worker" }
             },
@@ -113,6 +117,9 @@ pub fn Session.call_and_wait(mut s: Session, function_id: str, data: state_blood
         }
     }
 }
+
+/// When connect may try again, as a clock reading.
+pub fn Session.retry_at(s: Session) -> u64 { s.retry_at }
 
 /// Whether this engine has observe.v2.
 pub fn Session.v2(s: Session) -> bool { s.v2 }
@@ -127,6 +134,7 @@ priv fn Session.connect_within(mut s: Session, timeout_ms: u64)
     fails { state_blood.conn.ConnError }
     requires s.link is .None
 {
+    s.retry_at = http.read_deadline(std.sys.Clock.now(), RETRY_MS)
     let headers: Vec<(str, str)> = []
     if s.cfg.ns is .Some(ns) { headers.push(state_blood.wire.namespace_header(ns)) }
     let conn = state_blood.conn.Conn.open(s.cfg.url, headers, timeout_ms)?
@@ -148,15 +156,22 @@ priv fn Session.connect_within(mut s: Session, timeout_ms: u64)
 
 /// Tries until it connects. false when the deadline comes first.
 priv fn Session.connect_before(mut s: Session, deadline: u64) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     requires s.link is .None
 {
     loop {
         let now = std.sys.Clock.now()
         if now >= deadline { return false }
-        let left_ms = (deadline - now) / 1_000_000
-        if (try s.connect_within(std.num.min(left_ms, CONNECT_TIMEOUT_MS))) is .Ok(_) { return true }
-        std.sys.Clock.sleep(std.time.millis(std.num.min(left_ms, RETRY_MS).to_i64()))
+        if now < s.retry_at {
+            std.sys.Clock.sleep(std.time.nanos(std.num.min(s.retry_at, deadline) - now))
+            continue
+        }
+        try {
+            s.connect_within(std.num.min((deadline - now) / 1_000_000, CONNECT_TIMEOUT_MS))?
+            return true
+        } catch {
+            e => std.sys.Stdio.eprintln("state-blood: cannot connect to ${s.cfg.url}: ${e.why}"),
+        }
     }
 }
 

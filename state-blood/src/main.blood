@@ -18,13 +18,12 @@ priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
 
-/// save_at and retry_at are the clock readings of the next save and the next connection attempt.
+/// save_at is the clock reading of the next save.
 priv struct Worker {
     cfg: session.Config
     dir: str
     save_ms: u64
     save_at: u64
-    retry_at: u64
     store: store.Store
     saver: saver.Saver
 }
@@ -75,7 +74,6 @@ priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8
         dir: dir.clone(),
         save_ms,
         save_at: after(save_ms),
-        retry_at: 0,
         store: store.Store.from_loaded(move loaded),
         saver: saver.Saver.new(),
     }
@@ -118,8 +116,7 @@ priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.Signa
 {
     loop {
         // An attempt can hold this task for 10 s, and the writer would wait for its next scope.
-        if !w.saver.busy() && std.sys.Clock.now() >= w.retry_at {
-            w.retry_at = after(session.RETRY_MS)
+        if !w.saver.busy() && std.sys.Clock.now() >= link.retry_at() {
             try {
                 link.connect()?
                 return true

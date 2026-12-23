@@ -38,11 +38,34 @@ test "a lost connection does not end the wait" {
             defer session.Session.close(move s)
             assert said(s.call_and_wait("t::first", kept("1")?, 5_000)) == "ok \"invokefunction\""
             let from = std.sys.Clock.now()
-            assert said(s.call_and_wait("t::leave", kept("1")?, 500)) == "timed out"
+            provide { std.sys.Stdio.Capture } {
+                assert said(s.call_and_wait("t::leave", kept("1")?, 500)) == "timed out"
+                assert is_line(std.sys.Stdio.Capture.stderr_text()?, "state-blood: lost the connection: ")
+            }
             assert std.sys.Clock.now() - from >= 500_000_000
             // It is connected again, as the same worker.
             assert said(s.call_and_wait("t::first", kept("1")?, 5_000)) == "ok \"reattach\""
         }
+    }
+}
+
+test "the wait does not connect again at once" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let data = kept("1")?
+        let connections = scope {
+            let engine = fork { drop_clients(listener, soon(2_500)) }
+            let s = new_session(port)
+            let reply = said(s.call_and_wait("t::echo", data, 2_500))
+            session.Session.close(move s)
+            let connections = engine.join_ok()
+            assert reply == "timed out"
+            connections
+        }
+        // At the start and 2 s later.
+        assert connections == 2
     }
 }
 
@@ -54,7 +77,10 @@ test "a call at the start ends in time without an engine" {
         let s = new_session(port?)
         defer session.Session.close(move s)
         let from = std.sys.Clock.now()
-        assert said(s.call_and_wait("t::echo", kept("1")?, 200)) == "timed out"
+        provide { std.sys.Stdio.Capture } {
+            assert said(s.call_and_wait("t::echo", kept("1")?, 200)) == "timed out"
+            assert is_line(std.sys.Stdio.Capture.stderr_text()?, "state-blood: cannot connect to ${s.cfg.url}: ")
+        }
         let took = std.sys.Clock.now() - from
         assert took >= 200_000_000 && took < 1_000_000_000
         assert happened(s.next(0)) == "lost: not connected"
@@ -71,6 +97,11 @@ test "a message that no engine takes is not kept" {
         s.enqueue("y")
         assert s.unsent.len() == 2 && s.unsent.front() == .Some("x")
     }
+}
+
+/// Whether this is one line that starts like this and says more.
+priv fn is_line(text: str, start: str) -> bool {
+    text.starts_with(start) && text.len() > start.len() + 1 && text.split("\n").len() == 2
 }
 
 priv fn new_session(port: u16) -> session.Session {
@@ -93,6 +124,30 @@ priv fn happened(event: session.Event) -> str {
         .Lost { why } => "lost: $why",
         .Fatal { code } => "fatal: $code",
     }
+}
+
+/// An engine that takes each connection and ends it after 5 ms. Returns how many came.
+priv fn drop_clients(listener: std.os.Fd, until: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let count: u64 = 0
+    while std.sys.Clock.now() < until {
+        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
+            count += 1
+            try { drop_client(move fd, until)? } catch { _ => {} }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    count
+}
+
+priv fn drop_client(move fd: std.os.Fd, end: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
+{
+    let sock = http.Socket.from_fd(move fd)?
+    defer sock.close_before(end)
+    let hello = upgrade(mut sock, end)?
+    sock.write_all(hello.view_of(), end)?
+    std.sys.Clock.sleep(std.time.millis(5))
 }
 
 priv fn answer_calls(listener: std.os.Fd, connections: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
