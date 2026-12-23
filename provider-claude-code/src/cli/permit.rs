@@ -800,8 +800,9 @@ impl Worker {
             let dialog = pane::open_dialog(&screen);
             // Claude Code's prompt and no dialog: it asks for none of the
             // calls answered any more (the last answer had time to reach it).
-            // One whose hook is in flight may not have its card yet.
-            if dialog.is_none() && pane::shows_prompt(&screen) {
+            // One whose hook is in flight may not have its card yet, and a
+            // dialog with a hint in place of its footer still waits.
+            if dialog.is_none() && pane::shows_prompt(&screen) && !pane::points_at_option(&screen) {
                 let now = now_ms();
                 self.with(&id, |s| {
                     let asking = s.hooks_in_flight > 0;
@@ -1668,6 +1669,28 @@ esac
         tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 50)).await;
         w.terminal_tick().await;
         assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+        w.stop();
+    }
+
+    // Prevents: an answer forgotten while a hint covers the footer of the
+    // dialog it is for, which then sent the person to the terminal (PR #2554
+    // review).
+    #[tokio::test]
+    async fn an_answer_is_kept_while_a_hint_covers_its_dialogs_footer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        drawn(&w, "Bash command").await;
+        let pane = w.pane("c1").unwrap();
+        pane.write(b"d").unwrap();
+        drawn(&w, "ctrl+d again").await;
+        assert!(pane::open_dialog(&pane.screen()).is_none());
+        asked(&w, "cc_p_1", "Bash", "0000-demo", Some(Decision::AllowOnce));
+        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 50)).await;
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(1));
         w.stop();
     }
 
