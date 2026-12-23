@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Reasoning efforts for models whose provider does not list them.** The
+  router ships a model file (`model-manifest.json`) and fills
+  `reasoning_efforts`, `supports_thinking`, `supports_xhigh` and
+  `supports_thinking_off` from it where a provider's row leaves them open,
+  so a Claude model behind a gateway that sends ids and limits only has its
+  effort choices again. What a provider reports always wins. Such a model now
+  also thinks by default through `provider-anthropic`, which asks every model
+  known to think for it when a request names no level.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far

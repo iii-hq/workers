@@ -538,6 +538,19 @@ provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
 
+A model's own levels are its `reasoning_efforts`, least first, in the vendor's
+words (`max` included, which `thinking_level` has no word for). A caller names
+one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
+only `provider-anthropic` and `provider-openai-codex` read so far. They come
+from the provider's live model list. Where that list leaves them out, as a
+gateway that sends ids and limits only does, the router fills them,
+`supports_thinking`, `supports_xhigh` and `supports_thinking_off` from its
+model file ([`model-manifest.json`](model-manifest.json), by provider id and
+the vendor's model id; a gateway's prefix, a snapshot date and dots in the
+version make no difference). What a provider reports is never replaced, and a
+model neither of them describes stays unknown. The file is applied when the
+catalog is read, so the stored rows are the provider's own.
+
 ### Pricing tiers
 
 A model's `pricing` is its card in USD per million tokens (`input`,

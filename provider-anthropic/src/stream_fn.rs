@@ -5,7 +5,7 @@ use crate::config::config_from_resolve;
 use crate::errors::classify_bus_error;
 use crate::request::{BodyArgs, build_body, build_headers};
 use crate::sse::synthetic_error_event;
-use crate::thinking::{build_thinking_config, prefix_mismatch};
+use crate::thinking::{build_thinking_config, prefix_mismatch, requested};
 use crate::upstream::{UpstreamArgs, spawn_upstream};
 use crate::wire::cache::{cache_enabled, cache_ttl, messages_cache_ttl};
 use crate::{router_client, state};
@@ -123,7 +123,10 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let thinking_build = build_thinking_config(input.thinking_level, model_meta.as_ref());
+    let thinking_build = build_thinking_config(
+        requested(input.thinking_level, input.provider_options.as_ref()),
+        model_meta.as_ref(),
+    );
     warnings.extend(thinking_build.warnings);
     // Fast mode: only where the catalog row (or, without one, the curated
     // list) offers it; anything else runs at standard speed with a warning.

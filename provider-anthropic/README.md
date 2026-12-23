@@ -50,10 +50,15 @@ const res = await iii.call({
 
 For token-by-token streaming, call `router::chat` with an iii channel — the
 walkthrough lives in [llm-router's Quickstart](https://github.com/iii-hq/workers/blob/main/llm-router/README.md).
-Request extended thinking with `thinking_level`; the worker maps the level
-to an Anthropic thinking budget from the model's catalog record. `xhigh`
-degrades to `high` on models that don't support it, and the level is
-dropped on models that don't support thinking at all.
+Request extended thinking with `thinking_level`, or name one of the model's own
+levels with `provider_options: {"anthropic": {"reasoning_effort": "max"}}`,
+which wins when both are set. Either goes out as `output_config.effort` with
+adaptive thinking. A level the model does not take becomes the nearest one it
+does (below first), with a warning; `minimal` is sent as `low`. The effort is
+dropped, with a warning, on models that take none and when nobody knows its
+name. `off` uses the switch the model has (`disabled`, or `between_tools` on
+Sonnet 5.5) and becomes `low` on models that always think, such as Opus 5.6 and
+Sonnet 5.6.
 
 ## Configuration
 
@@ -106,13 +111,22 @@ everywhere.
 ## Models
 
 The catalog slice is **live** `GET /v1/models`: model ids, display names,
-context windows, output ceilings, and the capability flags (adaptive
-thinking, `xhigh` effort, vision) all come from the API on every refresh, so
-a newly shipped model (Opus 5.5, Sonnet 5, Fable 5.1, …) appears in the
-picker as soon as the API lists it — no code or SDK change required. Rows the
-API marks as thinking-capable but *not* adaptive-capable (the pre-4.6
-generation) are dropped because this provider only implements adaptive
-thinking; the haiku family is the exception and stays with thinking gated off.
+context windows, output ceilings, and the capabilities (adaptive thinking,
+every effort level, whether thinking can be turned off, vision) all come from
+the API on every refresh, so a newly shipped model (Opus 5.5, Sonnet 5, Fable
+5.1, …) appears in the picker as soon as the API lists it — no code or SDK
+change required. This provider only asks for adaptive thinking, so models that
+think with a token budget instead (Opus 4.5, Sonnet 4.5, Haiku 4.5 and older)
+are listed with thinking gated off; Opus 4.5 still takes its effort levels.
+
+A gateway may list ids and limits without `capabilities`. The router then fills
+the effort levels and the thinking flags from its [model
+file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels),
+so these models get what this provider gives every model it knows can think:
+adaptive thinking also when a request names no level (the API itself leaves it
+off then on Opus 4.6 to 4.8 and Sonnet 4.6). For a gateway that refuses the
+`thinking.block_binding` field that goes with it, set
+`PROVIDER_ANTHROPIC_PREFIX_MISMATCH=off`.
 
 The API does not publish pricing, so that is the one hand-maintained table:
 [`src/curated.rs`](src/curated.rs), USD per MTok keyed by base model id
