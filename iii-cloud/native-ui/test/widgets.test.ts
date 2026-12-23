@@ -111,7 +111,8 @@ describe('every widget', () => {
     it(`${id} keeps what it had while iii cloud can’t be read, and says how old that is`, async () => {
       const w = whole()
       await home(id, sizes[0], {}, w)
-      expect(there('old')).toBe(false)
+      const age = () => /^(.+) old$/.exec(String(frame(id).badge))?.[1]
+      expect(age()).toBeUndefined()
       const before = said(id)[0]
       await host.env({ visible: false })
       await host.tick(20 * MINUTE)
@@ -119,11 +120,17 @@ describe('every widget', () => {
       await host.env({ visible: true })
       await host.tick(2 * MINUTE)
       expect(there('in-the-way')).toBe(false)
-      expect(said(id)[0]).toBe(before)
+      expect(said(id)).toContain(before)
       // The projects say themselves until when they were counted: two minutes before they were read.
-      const { at: when } = Object.values(host.find('old').slots ?? {}).flat()[1].props as { at: number }
-      expect(when).toBeGreaterThanOrEqual(NOW - 2 * MINUTE)
-      expect(when).toBeLessThan(NOW + MINUTE)
+      expect(age()).toMatch(/^2[1-4] min$/)
+      // It grows while the device is offline, when nothing is even asked.
+      await host.env({ online: false })
+      await host.tick(60 * MINUTE)
+      expect(age()).toMatch(/^1 h 2[1-4] min$/)
+      w.cloud.refused = {}
+      await host.env({ online: true })
+      await host.tick(6 * MINUTE)
+      expect(age()).toBeUndefined()
     })
 
     it(`${id} never says a secret, nor anything about money`, async () => {
@@ -185,6 +192,19 @@ describe('every widget', () => {
     expect([...first].sort()).toEqual([...new Set(first)].sort())
     await host.tick(10 * MINUTE)
     expect((paths(host).length - first.length) / 10).toBeLessThan(10)
+  })
+
+  it('none of them goes round in circles by a clock that goes on while it draws, as the real one does', async () => {
+    const w = whole()
+    host = await app(w)
+    let t = NOW
+    Object.defineProperty(host, 'clock', { get: () => ++t, set: (v: number) => void (t = v) })
+    for (const [id, sizes] of ALL) await host.mountWidget(id, {}, CELLS[sizes[0]])
+    await host.tick(600)
+    w.cloud.refused = { '': { status: 503, code: 'X', message: 'x' } }
+    await host.tick(7 * MINUTE)
+    for (const [id] of ALL) expect(frame(id).badge, id).toMatch(/ old$/)
+    expect(host.failed).toBeNull()
   })
 })
 

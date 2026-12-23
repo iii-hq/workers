@@ -46,7 +46,7 @@ import type { Store } from './model/stores'
 import { isGoing, wayBack } from './model/versions'
 import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from './model/week'
 import { aboutOf, dayText, doorOf, fitting, grownOf, marksOf, readSeen, type Seen, seenNow } from './model/widgets'
-import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, titleOf } from './model/words'
+import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
 import {
   Calmly,
@@ -56,6 +56,7 @@ import {
   now,
   trafficAsk,
   usageAsk,
+  useClock,
   useRead,
   useReads,
   useWorld,
@@ -67,7 +68,7 @@ import { Axis, DayBars, Marks } from './ui/clock'
 import { briefly } from './ui/envrow'
 import { machinesAsk, storesAsk } from './ui/house'
 import { Boxes, type InkColor } from './ui/ink'
-import { Each, huesOf, Small, StateMark, toneOf } from './ui/parts'
+import { Each, huesOf, StateMark, toneOf } from './ui/parts'
 import { Release, Stages } from './ui/release'
 import { sentAsk } from './week'
 
@@ -147,12 +148,18 @@ function Frame(props: {
     if (silent) return silent.at
     return look.error || !iii.env.online ? (from?.at ?? look.at) : null
   }
+  /** In the corner of the head, which has room at every size. */
+  const age = () => {
+    const at = old()
+    return at === null ? null : `${short(Math.max(MINUTE, now() - at))} old`
+  }
+  useClock(() => old() !== null)
   return (
     <Widget
       testTag={`home-${props.tag}`}
       title={props.title ?? (env()?.production ? env()?.project : env() && called(env() as Env))}
       subtitle={props.none && !env() ? undefined : props.aside}
-      badge={way() === null ? props.badge : undefined}
+      badge={way() === null ? (age() ?? props.badge) : undefined}
       tone={way() === null ? props.tone : undefined}
       open={way() === null || way() === props.empty ? props.open : 'root'}
       openParams={way() === null || way() === props.empty ? props.params : undefined}
@@ -172,14 +179,6 @@ function Frame(props: {
         <Column weight={1} gap={4}>
           {props.children}
         </Column>
-      </Show>
-      <Show when={way() === null && old()}>
-        {(at) => (
-          <Row gap={4} testTag="old">
-            <Small tone="attention">Read</Small>
-            <Timestamp at={at()} style="relative" role="small" tone="attention" />
-          </Row>
-        )}
       </Show>
     </Widget>
   )
