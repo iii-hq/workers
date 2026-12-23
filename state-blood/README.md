@@ -1,8 +1,11 @@
 # state-blood
 
+> **Never use it on original data. Use test data or a copy of a real data folder.**
+> **Never run two workers on one data folder at the same time**, of any kind. Each one writes whole
+> scopes, and removes what the other one wrote.
+
 Experiment: the iii `state` worker written in [Blood](https://blood-lang.org/) 0.0.19, to see how the
-language does on a real worker. **Not for production.** Point it at test data or at a copy of a real
-data directory, never at the original.
+language does on a real worker. **Not for production.**
 
 It is a copy of `state` without the Redis adapter and without telemetry. It has the same:
 
@@ -15,8 +18,7 @@ It is a copy of `state` without the Redis adapter and without telemetry. It has 
 - page in the iii console
 - files on disk
 
-**Never run `state` and `state-blood` at the same time on one data folder.** Each one writes whole
-scopes, and removes what the other one wrote. One can replace the other on the same folder.
+One can replace the other on the same folder.
 
 ## Build
 
@@ -38,6 +40,9 @@ command compiles. Run the script in each new checkout, before the first Blood co
 after each change in `state/ui`: the build does not see that the file is old.
 
 ## Run
+
+**Test data or a copy only, and one worker per data folder.** This command uses the configuration
+entry `state` and its data folder, `data/state` by default.
 
 ```bash
 dist/state-blood --url ws://127.0.0.1:49134
@@ -76,9 +81,12 @@ reply only after the save.
 
 ### Replace `state`
 
+**Test data or a copy only, and one worker per data folder.**
+
 1. Stop `state`. The engine must not run its built-in `iii-state` worker: `state-blood` then does not
    start.
-2. Start `state-blood` with the same `III_*` variables, from the same folder.
+2. Copy the data folder.
+3. Start `state-blood` with the same `III_*` variables, from the same folder.
 
 It then reads the same configuration entry and the same files. To go back, do the same in reverse.
 
@@ -98,6 +106,9 @@ III_NAMESPACE=blood III_CONFIG_NAME=state-blood dist/state-blood --config dist/s
 
 Call the functions with the namespace `blood`. If the entry `state-blood` already has settings, the
 engine keeps them and does not use the file.
+
+Each worker offers its console page in its own namespace, so a console in `default` gets the page of
+`state` and not the page of `state-blood`.
 
 ## Test
 
@@ -149,8 +160,10 @@ worker binaries. We ran them with Node 24.
 - If the data folder exists but cannot be read, the start fails. `state` starts empty.
 - If the file of the private namespaces (`__state_private_namespaces.bin`) is damaged, the start
   fails. `state` starts, and all private scopes are public.
-- If one stored claim is damaged, or conflicts with another, its scopes stay closed and the log names
-  them. `state` opens them to everybody.
+- If one stored claim is damaged, the scopes that can still be read from it stay closed, and the log
+  names them. A scope that cannot be read from it becomes public. `state` opens all of them.
+- If one stored claim conflicts with another, its scopes stay closed and the log names them. `state`
+  opens those that the other claim does not hold.
 - The scope with the empty name comes back after a restart. `state` writes it to `.bin` and does not
   load it.
 
@@ -175,7 +188,8 @@ worker binaries. We ran them with Node 24.
 - The list of workers shows the runtime `blood`.
 - The worker sends the header `x-iii-worker-namespace` when it has a namespace.
 - Events arrive in the order of the writes. `state` can deliver them in another order.
-- An event arrives with values up to about 33 MB together. With `state`, the limit is about 8 MB.
+- An event arrives when its old value and its new value are together up to about 33 MB. With `state`,
+  the limit is about 8 MB. We measured this with an observer that gets the input and the output.
 - Errors have no `stacktrace`.
 - In a wrong-type error, a quoted string keeps combining marks as they are (Hindi, Thai, vowel marks).
   `state` escapes them.
