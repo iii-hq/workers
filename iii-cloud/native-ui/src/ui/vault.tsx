@@ -65,6 +65,7 @@ import {
   again,
   againEnv,
   cloud,
+  cloudAsk,
   envPath,
   FN,
   type Kept,
@@ -340,15 +341,8 @@ export function Passwords(props: { keeps: Keeps; of: readonly Store[]; row?: boo
 
 const storePath = (e: Env, s: Store) => `${envPath(e)}/resources/${s.id}`
 const copiesKey = (s: Store) => `copies ${s.id}`
-const copiesAsk = (e: Env, s: Store): Ask<Copies> => ({
-  key: copiesKey(s),
-  every: 5 * MINUTE,
-  run: async () => {
-    const copies = readCopies(await cloud(`${storePath(e, s)}/backups`))
-    if (!copies) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
-    return copies
-  },
-})
+const copiesAsk = (e: Env, s: Store): Ask<Copies> =>
+  cloudAsk(copiesKey(s), 5 * MINUTE, `${storePath(e, s)}/backups`, readCopies)
 /** One layer a copy, as wide as what was in it. */
 export function Layers(props: { keeps: Keeps; s: Store; named?: boolean }) {
   const copies = useRead<Copies>(() => copiesAsk(props.keeps.env(), props.s))

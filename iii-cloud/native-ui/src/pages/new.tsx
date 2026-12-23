@@ -44,7 +44,7 @@ import {
   standingOf,
 } from '../model/begin'
 import { inOrder } from '../model/versions'
-import { and, many, why } from '../model/words'
+import { and, many, TOO_OLD, why } from '../model/words'
 import { again, FN, reposAsk, useReads, useWorld, type World } from '../store'
 import { mayBegin, teamsOf } from '../ui/begin'
 import { Centered } from '../ui/centered'
@@ -68,7 +68,7 @@ export function NewPage() {
               description={
                 world.can(FN.write)
                   ? 'Only an owner or an admin of the team puts a new project online. Ask one of them.'
-                  : 'The iii-cloud worker on this computer is too old for it.'
+                  : TOO_OLD
               }
             />
           }

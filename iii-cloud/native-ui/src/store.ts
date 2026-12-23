@@ -31,7 +31,6 @@ import {
   type Env,
   type FileInTwo,
   type Group,
-  type Json,
   type Line,
   type Look,
   list,
@@ -355,31 +354,45 @@ export function answered(raw: unknown): unknown {
 }
 
 /** An answer that can't be read is a failure, never an empty screen. */
-export const sure = <T>(read: (raw: unknown) => T | null, raw: unknown): T => {
+export const sure = <T>(read: Reader<T>, raw: unknown): T => {
   const value = read(raw)
   if (value === null) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
   return value
 }
+type Reader<T> = (raw: unknown) => T | null
+/** What one page of iii cloud answers, as it is. */
+export const cloudAsk = <T>(key: string, every: number, path: string, read: Reader<T>, query?: JsonObject): Ask<T> => ({
+  key,
+  every,
+  run: async () => sure(read, await cloud(path, query)),
+})
+/** What a function of the worker answers. */
+const workerAsk = <T>(
+  key: string,
+  every: number,
+  fn: string,
+  body: JsonObject,
+  read: Reader<T>,
+  seconds = 15,
+): Ask<T> => ({
+  key,
+  every,
+  run: async () => sure(read, await iii.call(fn, body, { timeoutMs: seconds * SECOND })),
+})
 
 export const envPath = (e: Pick<Env, 'teamId' | 'id'>): string => `/teams/${e.teamId}/environments/${e.id}`
 type Place = Pick<Env, 'teamId' | 'id'>
 
-const lookAsk: Ask<Look> = {
-  key: 'look',
-  every: 30 * SECOND,
-  run: async () => readLook(await iii.call(FN.status, {}, { timeoutMs: 15_000 })),
-}
-const handoffsAsk: Ask<readonly Hand[]> = {
-  key: 'handoffs',
-  every: 30 * SECOND,
-  run: async () => readHandoffs(await iii.call(FN.handoffs, { open: true }, { timeoutMs: 15_000 })),
-}
+const lookAsk: Ask<Look> = workerAsk('look', 30 * SECOND, FN.status, {}, readLook)
+const handoffsAsk: Ask<readonly Hand[]> = workerAsk('handoffs', 30 * SECOND, FN.handoffs, { open: true }, readHandoffs)
 /** The ones that are over too: the newest sixty or so, as the worker keeps them. */
-export const allHandoffsAsk: Ask<readonly Hand[]> = {
-  key: 'handoffs all',
-  every: 30 * SECOND,
-  run: async () => readHandoffs(await iii.call(FN.handoffs, {}, { timeoutMs: 15_000 })),
-}
+export const allHandoffsAsk: Ask<readonly Hand[]> = workerAsk(
+  'handoffs all',
+  30 * SECOND,
+  FN.handoffs,
+  {},
+  readHandoffs,
+)
 /** What it was given: written once, when it was handed over. */
 export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({
   key: `given ${id}`,
@@ -387,33 +400,19 @@ export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({
   run: async () => ({ given: readGiven(await iii.call(FN.brief, { handoff_id: id }, { timeoutMs: 20_000 })) }),
 })
 /** Read on this computer, and not from iii cloud: often while it is at work. */
-export const feedAsk = (id: string): Ask<Feed> => ({
-  key: `feed ${id}`,
-  every: 5 * SECOND,
-  run: async () => sure(readFeed, await iii.call(FN.feed, { handoff_id: id }, { timeoutMs: 15_000 })),
-})
-const summaryAsk = (team: Team): Ask<Summary> => ({
-  key: `summary ${team.id}`,
-  every: 30 * SECOND,
-  run: async () =>
-    sure((raw) => readSummary(raw, team), await cloud(`/teams/${team.id}/projects/summary`, { period: '24h' })),
-})
+export const feedAsk = (id: string): Ask<Feed> =>
+  workerAsk(`feed ${id}`, 5 * SECOND, FN.feed, { handoff_id: id }, readFeed)
+const summaryAsk = (team: Team): Ask<Summary> =>
+  cloudAsk(`summary ${team.id}`, 30 * SECOND, `/teams/${team.id}/projects/summary`, (raw) => readSummary(raw, team), {
+    period: '24h',
+  })
 /** Counted every five minutes: asked no oftener than every one. */
-export const trafficAsk = (e: Place, every = MINUTE): Ask<Bars> => ({
-  key: `traffic ${e.id}`,
-  every,
-  run: async () => sure(readTraffic, await cloud(`${envPath(e)}/traffic`, { period: '24h' })),
-})
-export const vitalsAsk = (e: Place): Ask<Vitals> => ({
-  key: `vitals ${e.id}`,
-  every: 30 * SECOND,
-  run: async () => sure(readVitals, await cloud(`${envPath(e)}/health`)),
-})
-export const deploymentsAsk = (e: Place): Ask<readonly Deployment[]> => ({
-  key: `deployments ${e.id}`,
-  every: MINUTE,
-  run: async () => readDeployments(await cloud(`${envPath(e)}/deployments`)),
-})
+export const trafficAsk = (e: Place, every = MINUTE): Ask<Bars> =>
+  cloudAsk(`traffic ${e.id}`, every, `${envPath(e)}/traffic`, readTraffic, { period: '24h' })
+export const vitalsAsk = (e: Place): Ask<Vitals> =>
+  cloudAsk(`vitals ${e.id}`, 30 * SECOND, `${envPath(e)}/health`, readVitals)
+export const deploymentsAsk = (e: Place): Ask<readonly Deployment[]> =>
+  cloudAsk(`deployments ${e.id}`, MINUTE, `${envPath(e)}/deployments`, readDeployments)
 /** Five pages at most: a hundred versions, or four weeks of them. */
 const PAGES = 5
 /** The versions of four weeks, or of as many pages as that takes: the newest ones come oftener with `deploymentsAsk`. */
@@ -432,86 +431,51 @@ export const historyAsk = (e: Place): Ask<readonly Deployment[]> => ({
     return all
   },
 })
-export const statsAsk = (e: Place): Ask<Stats> => ({
-  key: `stats ${e.id}`,
-  every: 5 * MINUTE,
-  run: async () => sure(readStats, await cloud(`${envPath(e)}/deployments/stats`, { period: '30d' })),
-})
+export const statsAsk = (e: Place): Ask<Stats> =>
+  cloudAsk(`stats ${e.id}`, 5 * MINUTE, `${envPath(e)}/deployments/stats`, readStats, { period: '30d' })
 /** One version, as it is on its way; seldom once it is over. */
-export const deploymentAsk = (e: Place, id: string, moving: boolean): Ask<Deployment> => ({
-  key: `deployment ${e.id} ${id}`,
-  every: moving ? 5 * SECOND : 5 * MINUTE,
-  run: async () => sure(readDeployment, await cloud(`${envPath(e)}/deployments/${id}`)),
-})
+export const deploymentAsk = (e: Place, id: string, moving: boolean): Ask<Deployment> =>
+  cloudAsk(
+    `deployment ${e.id} ${id}`,
+    moving ? 5 * SECOND : 5 * MINUTE,
+    `${envPath(e)}/deployments/${id}`,
+    readDeployment,
+  )
 /** What was said while a version was made: its build, its release, its workers. */
-export const wordsAsk = (e: Place, id: string, moving: boolean): Ask<readonly Line[]> => ({
-  key: `log of ${e.id} ${id}`,
-  every: moving ? 5 * SECOND : 5 * MINUTE,
-  run: async () => readLines(await cloud(`${envPath(e)}/logs`, { deployment_id: id })),
-})
+export const wordsAsk = (e: Place, id: string, moving: boolean): Ask<readonly Line[]> =>
+  cloudAsk(`log of ${e.id} ${id}`, moving ? 5 * SECOND : 5 * MINUTE, `${envPath(e)}/logs`, readLines, {
+    deployment_id: id,
+  })
 /** Seven days by two hours: what a version served that is older than a day. */
-export const weekAsk = (e: Place): Ask<Bars> => ({
-  key: `traffic7d ${e.id}`,
-  every: 10 * MINUTE,
-  run: async () => sure(readTraffic, await cloud(`${envPath(e)}/traffic`, { period: '7d' })),
-})
+export const weekAsk = (e: Place): Ask<Bars> =>
+  cloudAsk(`traffic7d ${e.id}`, 10 * MINUTE, `${envPath(e)}/traffic`, readTraffic, { period: '7d' })
 /** Two versions never change: read once while somebody looks. */
-export const changesAsk = (e: Place, from: string, to: string): Ask<Changes> => ({
-  key: `changes ${e.id} ${from} ${to}`,
-  every: DAY,
-  run: async () =>
-    sure(readChanges, await iii.call(FN.changes, { environment_id: e.id, from, to }, { timeoutMs: 60_000 })),
-})
-export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<FileInTwo> => ({
-  key: `file ${e.id} ${from} ${to} ${path}`,
-  every: DAY,
-  run: async () =>
-    sure(readFile, await iii.call(FN.file, { environment_id: e.id, path, from, to }, { timeoutMs: 60_000 })),
-})
+export const changesAsk = (e: Place, from: string, to: string): Ask<Changes> =>
+  workerAsk(`changes ${e.id} ${from} ${to}`, DAY, FN.changes, { environment_id: e.id, from, to }, readChanges, 60)
+export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<FileInTwo> =>
+  workerAsk(`file ${e.id} ${from} ${to} ${path}`, DAY, FN.file, { environment_id: e.id, path, from, to }, readFile, 60)
 /** What an agent changed in its own copy, before any of it is a version: read again when its list says that it went on. */
 export const copyOf = (h: Hand) => {
   const of = `${h.handoff} ${h.changed?.count} ${h.changed?.added} ${h.changed?.removed}`
-  const ask = async (fn: string, more?: Json) =>
-    await iii.call(fn, { handoff_id: h.handoff, ...more }, { timeoutMs: 60_000 })
+  const every = isOpen(h) ? MINUTE : DAY
+  const its = { handoff_id: h.handoff }
   return {
-    changes: {
-      key: `copy ${of}`,
-      every: isOpen(h) ? MINUTE : DAY,
-      run: async () => sure(readChanges, await ask(FN.copy)),
-    },
-    file: (path: string): Ask<FileInTwo> => ({
-      key: `copy file ${of} ${path}`,
-      every: isOpen(h) ? MINUTE : DAY,
-      run: async () => sure(readFile, await ask(FN.copyFile, { path })),
-    }),
+    changes: workerAsk(`copy ${of}`, every, FN.copy, its, readChanges, 60),
+    file: (path: string): Ask<FileInTwo> =>
+      workerAsk(`copy file ${of} ${path}`, every, FN.copyFile, { ...its, path }, readFile, 60),
   }
 }
-export const previewAsk = (e: Place, id: string): Ask<Preview> => ({
-  key: `preview ${e.id} ${id}`,
-  every: MINUTE,
-  run: async () => sure(readPreview, await cloud(`${envPath(e)}/deployments/${id}/rollback`)),
-})
-export const usageAsk = (e: Place): Ask<Usage> => ({
-  key: `usage ${e.id}`,
-  every: MINUTE,
-  run: async () => sure(readUsage, await cloud(`${envPath(e)}/machines/usage`)),
-})
-export const groupsAsk = (e: Place): Ask<readonly Group[]> => ({
-  key: `groups ${e.id}`,
-  every: MINUTE,
-  run: async () => readGroups(await cloud(`${envPath(e)}/machines`)),
-})
-export const commitsAsk = (e: Place): Ask<readonly Commit[]> => ({
-  key: `commits ${e.id}`,
-  every: 2 * MINUTE,
-  run: async () => readCommits(await cloud(`${envPath(e)}/commits`)),
-})
+export const previewAsk = (e: Place, id: string): Ask<Preview> =>
+  cloudAsk(`preview ${e.id} ${id}`, MINUTE, `${envPath(e)}/deployments/${id}/rollback`, readPreview)
+export const usageAsk = (e: Place): Ask<Usage> =>
+  cloudAsk(`usage ${e.id}`, MINUTE, `${envPath(e)}/machines/usage`, readUsage)
+export const groupsAsk = (e: Place): Ask<readonly Group[]> =>
+  cloudAsk(`groups ${e.id}`, MINUTE, `${envPath(e)}/machines`, readGroups)
+export const commitsAsk = (e: Place): Ask<readonly Commit[]> =>
+  cloudAsk(`commits ${e.id}`, 2 * MINUTE, `${envPath(e)}/commits`, readCommits)
 /** Names, and what a variable is worth; of a secret only whether it is there. The worker reads several things for one answer. */
-export const valuesAsk = (e: Place): Ask<Values> => ({
-  key: `values ${e.id}`,
-  every: 5 * MINUTE,
-  run: async () => sure(readValues, await iii.call(FN.values, { environment_id: e.id }, { timeoutMs: 30_000 })),
-})
+export const valuesAsk = (e: Place): Ask<Values> =>
+  workerAsk(`values ${e.id}`, 5 * MINUTE, FN.values, { environment_id: e.id }, readValues, 30)
 /** What a commit would need and change there. It is a heavy question: once every five minutes at most, by the commit. */
 export const planAsk = (e: Place, sha: string): Ask<Review | null> => ({
   key: `plan ${e.id} ${sha}`,
@@ -519,28 +483,15 @@ export const planAsk = (e: Place, sha: string): Ask<Review | null> => ({
   run: async () => readReview(await cloud(`${envPath(e)}/plan`, { commit: sha })),
 })
 /** The repositories a team's iii cloud sees, each with its compose files. It reads them all on GitHub. */
-export const reposAsk = (teamId: string): Ask<readonly Repo[]> => ({
-  key: `repos ${teamId}`,
-  every: 5 * MINUTE,
-  run: async () => readRepos(await cloud(`/teams/${teamId}/github/repositories`), teamId),
-})
-export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act[]> => ({
-  key: `activity ${p.id}`,
-  every: 2 * MINUTE,
-  run: async () => readActivity(await cloud(`/teams/${p.teamId}/projects/${p.id}/activity`)),
-})
-export const problemsAsk = (e: Place, from: number, to: number): Ask<Tally> => ({
-  key: `problems ${e.id} ${from}`,
-  every: MINUTE,
-  run: async () =>
-    sure(
-      readTally,
-      await cloud(`${envPath(e)}/logs/histogram`, {
-        since: new Date(from).toISOString(),
-        until: new Date(to).toISOString(),
-      }),
-    ),
-})
+export const reposAsk = (teamId: string): Ask<readonly Repo[]> =>
+  cloudAsk(`repos ${teamId}`, 5 * MINUTE, `/teams/${teamId}/github/repositories`, (raw) => readRepos(raw, teamId))
+export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act[]> =>
+  cloudAsk(`activity ${p.id}`, 2 * MINUTE, `/teams/${p.teamId}/projects/${p.id}/activity`, readActivity)
+export const problemsAsk = (e: Place, from: number, to: number): Ask<Tally> =>
+  cloudAsk(`problems ${e.id} ${from}`, MINUTE, `${envPath(e)}/logs/histogram`, readTally, {
+    since: new Date(from).toISOString(),
+    until: new Date(to).toISOString(),
+  })
 
 /** What the log said between two moments: once each where the worker folds them, else line by line. */
 export type LogThen = { kind: 'said'; page: SaidLog } | { kind: 'lines'; lines: readonly Line[] }

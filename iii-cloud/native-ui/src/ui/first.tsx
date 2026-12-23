@@ -11,7 +11,7 @@ import type { Commit, Deployment, Env, Vitals } from '../model/api'
 import { goingWords, toGo, upNow } from '../model/begin'
 import { asksYes, type Review } from '../model/up'
 import { isGoing, type Ready } from '../model/versions'
-import { and, failedTitle, many, why } from '../model/words'
+import { and, failedTitle, firstComes, many, why } from '../model/words'
 import { commitsAsk, deploymentAsk, FN, planAsk, useRead, useStream, vitalsAsk, type World } from '../store'
 import { column, FrameView } from './frame'
 import { HoldOr } from './give'
@@ -228,7 +228,7 @@ export function FirstFoot(props: { of: First; onSent?: (id: string) => void }) {
           fallback={
             <Text tone="secondary" testTag={mayChange(f().world, env()) ? 'never' : 'first-not-you'}>
               {mayChange(f().world, env())
-                ? `Push to ${env().branch}, and its first version goes up here.`
+                ? firstComes(env().branch)
                 : `Only an owner or an admin of the team puts ${env().name} online. Ask one of them.`}
             </Text>
           }

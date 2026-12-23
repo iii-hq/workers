@@ -38,28 +38,18 @@ import {
 import { readStores, type Store, storeName } from '../model/stores'
 import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
-import { bytes, grouped, MINUTE, many, percent, Refusal, SECOND, short } from '../model/words'
-import { type Ask, againEnv, cloud, envPath, type Kept, now, useRead, type World } from '../store'
+import { bytes, grouped, MINUTE, many, percent, SECOND, short } from '../model/words'
+import { type Ask, againEnv, cloudAsk, envPath, type Kept, now, useRead, type World } from '../store'
 import { MomentLine } from './clock'
 import { DayAxis, DayMarks, Memory, type Place, RequestsChart } from './moment'
 import { Heading, How, Small, StateMark } from './parts'
 import { useSoon } from './soon'
 
 type At = Parameters<typeof envPath>[0]
-const known = <T,>(value: T | null): T => {
-  if (value === null) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
-  return value
-}
-export const machinesAsk = (e: At): Ask<Machines> => ({
-  key: `machines ${e.id}`,
-  every: 30 * SECOND,
-  run: async () => known(readMachines(await cloud(`${envPath(e)}/machines`))),
-})
-export const storesAsk = (e: At): Ask<readonly Store[]> => ({
-  key: `stores ${e.id}`,
-  every: 2 * MINUTE,
-  run: async () => known(readStores(await cloud(`${envPath(e)}/resources`), e.id)),
-})
+export const machinesAsk = (e: At): Ask<Machines> =>
+  cloudAsk(`machines ${e.id}`, 30 * SECOND, `${envPath(e)}/machines`, readMachines)
+export const storesAsk = (e: At): Ask<readonly Store[]> =>
+  cloudAsk(`stores ${e.id}`, 2 * MINUTE, `${envPath(e)}/resources`, (raw) => readStores(raw, e.id))
 
 /** What the rooms are drawn from. */
 export interface House {

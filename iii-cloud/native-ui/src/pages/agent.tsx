@@ -49,7 +49,7 @@ import { timesText, usualText, wrong } from '../model/logs'
 import { saidAsk } from '../model/logs-read'
 import { tellingFirst } from '../model/moment'
 import { changeBefore, marksIn } from '../model/versions'
-import { grouped, HOUR, lasting, many, why } from '../model/words'
+import { grouped, HOUR, lasting, many, TOO_OLD, why } from '../model/words'
 import {
   again,
   allHandoffsAsk,
@@ -127,11 +127,7 @@ export function AgentPage(props: { params: JsonObject }) {
               icon="folder-x"
               title={gone() ? 'It isn’t here any more' : 'It can’t be read'}
               description={
-                gone()
-                  ? 'This computer keeps the newest ones only.'
-                  : all().error
-                    ? why(all().error)
-                    : 'The iii-cloud worker here is too old for it.'
+                gone() ? 'This computer keeps the newest ones only.' : all().error ? why(all().error) : TOO_OLD
               }
             />
           </Show>

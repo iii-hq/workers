@@ -70,27 +70,18 @@ import {
 } from '../model/settings'
 import { shortName } from '../model/text'
 import { inTheWay } from '../model/versions'
-import { MINUTE, Refusal, why } from '../model/words'
-import { type Ask, again, cloud, deploymentsAsk, envPath, FN, groupsAsk, useRead, useWorld, type World } from '../store'
+import { MINUTE, notFromHere, why } from '../model/words'
+import { again, cloudAsk, deploymentsAsk, envPath, FN, groupsAsk, useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { Away, AwayButton, HoldOr } from '../ui/give'
 import { Choice, Heading, How, low, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
 const PANEL = 340
-const read = <T,>(key: string, every: number, path: string, as: (raw: unknown) => T | null): Ask<T> => ({
-  key,
-  every,
-  run: async () => {
-    const value = as(await cloud(path))
-    if (value === null) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
-    return value
-  },
-})
-const settingsAsk = (e: Env) => read(`settings ${e.id}`, MINUTE, envPath(e), readSettings)
-const domainsAsk = (e: Env) => read(`domains ${e.id}`, MINUTE, `${envPath(e)}/domains`, readDomains)
+const settingsAsk = (e: Env) => cloudAsk(`settings ${e.id}`, MINUTE, envPath(e), readSettings)
+const domainsAsk = (e: Env) => cloudAsk(`domains ${e.id}`, MINUTE, `${envPath(e)}/domains`, readDomains)
 const blockAsk = (e: Env) =>
-  read(`block ${e.id}`, 5 * MINUTE, `${envPath(e)}/cloud-block`, (raw) => str(obj(raw)?.yaml))
+  cloudAsk(`block ${e.id}`, 5 * MINUTE, `${envPath(e)}/cloud-block`, (raw) => str(obj(raw)?.yaml))
 
 interface Of {
   env: Accessor<Env>
@@ -351,7 +342,7 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
         </For>
         <Small testTag="who-may">
           {!p().world.can(FN.write)
-            ? 'It can’t be changed from here: the iii-cloud worker on this computer is too old for it.'
+            ? notFromHere('It can’t be changed')
             : env().production
               ? `Only owners and admins of the team deploy it and change this.${may() ? '' : ' Ask one of them.'}`
               : may()

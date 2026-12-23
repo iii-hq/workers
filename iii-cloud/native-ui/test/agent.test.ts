@@ -887,7 +887,10 @@ describe('every hand-off', () => {
     expect(read(host, 'no-agents')[0]).toBe('Nothing was handed to an agent yet')
     host.dispose()
     await open('agents', {}, worker(world()))
-    expect(read(host, 'no-agents')).toEqual(['They can’t be read', 'The iii-cloud worker here is too old for it.'])
+    expect(read(host, 'no-agents')).toEqual([
+      'They can’t be read',
+      'The iii-cloud worker on this computer is too old for it.',
+    ])
     host.dispose()
     const w = withHands(worker(world()), () => [])
     w.more['iii-cloud::handoffs'] = () => {

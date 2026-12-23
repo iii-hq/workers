@@ -22,7 +22,7 @@ import {
 import type { Env } from '../model/api'
 import { quickHeard } from '../model/heard'
 import { sameList } from '../model/same'
-import { bytes, lasting } from '../model/words'
+import { bytes, firstComes, lasting } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { MomentLine } from '../ui/clock'
 import { EnvFrame, type Tab } from '../ui/envframe'
@@ -134,9 +134,7 @@ function Never(props: { place: Place }) {
       when={begins(p().env(), p().world)}
       fallback={
         <Text tone="muted" testTag="never">
-          {p().env().branch
-            ? `Push to ${p().env().branch}, and its first version goes up here.`
-            : 'Its first version shows here when it goes up.'}
+          {firstComes(p().env().branch)}
         </Text>
       }
     >

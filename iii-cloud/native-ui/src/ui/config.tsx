@@ -49,7 +49,7 @@ import {
   same,
 } from '../model/config'
 import { clean } from '../model/logs'
-import { and, DAY, MINUTE, many, Refusal, why } from '../model/words'
+import { and, DAY, MINUTE, many, notFromHere, Refusal, why } from '../model/words'
 import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
 import { along } from './along'
 import { HoldOr } from './give'
@@ -521,7 +521,7 @@ export function ConfigView(props: {
       <Text role="small" tone="muted" visible={!may()} testTag="cant-change">
         {props.world.can(FN.write)
           ? 'Your part in the team reads these. Ask an owner of the team to change one.'
-          : 'They can’t be changed from here: the iii-cloud worker on this computer is too old for it.'}
+          : notFromHere('They can’t be changed')}
       </Text>
     </Column>
   )

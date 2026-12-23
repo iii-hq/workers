@@ -25,7 +25,7 @@ import { pullRequest } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { clock, pageOf, type Turn } from '../model/deploys'
 import { backTo, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
-import { grouped, lasting, many, titleOf, why } from '../model/words'
+import { firstComes, grouped, lasting, many, titleOf, why } from '../model/words'
 import { againEnv, FN, now, useCrossings, type World } from '../store'
 import { How, low, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
@@ -101,9 +101,7 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
                 when={h.kept().error}
                 fallback={
                   <Text tone="muted" testTag="no-versions">
-                    {props.env().branch
-                      ? `Push to ${props.env().branch}, and its first version goes up here.`
-                      : 'Its first version shows here when it goes up.'}
+                    {firstComes(props.env().branch)}
                   </Text>
                 }
               >

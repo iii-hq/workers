@@ -9,6 +9,7 @@ import { giveKey, given, giveValue, isBusy, sendAgain, sendKey } from '../action
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { asksYes } from '../model/up'
+import { notFromHere } from '../model/words'
 import { FN, planAsk, useRead, type World } from '../store'
 import { useKept } from './kept'
 import { HoldButton, Small } from './parts'
@@ -146,9 +147,7 @@ export function Held(props: {
   )
 }
 const CantGive = (props: { many: boolean }) => (
-  <Small testTag="cant-give">
-    {`${props.many ? 'Their values' : 'Its value'} can’t be given from here: the iii-cloud worker on this computer is too old for it.`}
-  </Small>
+  <Small testTag="cant-give">{notFromHere(`${props.many ? 'Their values' : 'Its value'} can’t be given`)}</Small>
 )
 /** How many fields at once: the others come as these are filled. */
 const MOST = 5

@@ -24,6 +24,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import type { Bars, Env } from '../model/api'
+import { nth } from '../model/logs'
 import { BANDS, bandAt, hourOf, lastHourBefore, quickOf, type Speed, speedOf } from '../model/speed'
 import { servedAt } from '../model/versions'
 import { DAY, many, why } from '../model/words'
@@ -100,8 +101,6 @@ function Hundred(props: {
   )
 }
 const EDGES = ['5 s', '1.2 s', '0.3 s', '0.1 s']
-const nth = (n: number): string =>
-  `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')}`
 
 function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; at: number | null }) {
   const place = usePlaceOf(props.world, props.env, props.hue, { hours: 24 }, () => false)

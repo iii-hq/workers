@@ -45,7 +45,7 @@ import {
 } from '../model/machines'
 import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
-import { and, bytes, grouped, MINUTE, many, why } from '../model/words'
+import { and, bytes, grouped, MINUTE, many, notFromHere, why } from '../model/words'
 import { type Ask, FN, type Kept } from '../store'
 import { HoldOr } from './give'
 import { HandButton } from './hand'
@@ -60,7 +60,7 @@ const Cant = (props: { house: House }) => (
   <Small testTag="cant-change" visible={!mayTouch(props.house)}>
     {props.house.place.world.can(FN.write)
       ? `Only an owner or an admin changes ${props.house.place.env().name}’s machines. Ask an owner of the team.`
-      : 'It can’t be changed from here: the iii-cloud worker on this computer is too old for it.'}
+      : notFromHere('It can’t be changed')}
   </Small>
 )
 /** Starts it again, or the engine, held. */

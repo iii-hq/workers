@@ -284,14 +284,9 @@ export interface Changes {
 export function readChanges(raw: unknown): Changes | null {
   const o = obj(raw)
   if (!o || !Array.isArray(o.files)) return null
-  const commits = (v: unknown): Commit[] =>
-    each(v, (c) => {
-      const sha = str(c.sha)
-      return sha ? { sha, message: headline(c.message), author: str(c.author) ?? '', at: time(c.at) } : null
-    })
   return {
-    commits: commits(o.commits),
-    undone: commits(o.undone),
+    commits: commitsIn(o.commits),
+    undone: commitsIn(o.undone),
     files: each(o.files, (f) => {
       const path = str(f.path)
       return path
@@ -611,11 +606,15 @@ export interface Commit {
   at: number | null
 }
 /** The newest commits of an environment's branch, newest first: at most 30. */
-export const readCommits = (raw: unknown): Commit[] =>
-  each(obj(raw)?.commits, (c) => {
+export const readCommits = (raw: unknown): Commit[] => commitsIn(obj(raw)?.commits)
+/** iii cloud says when one was made in its own word, and the worker in another. */
+function commitsIn(raw: unknown): Commit[] {
+  return each(raw, (c) => {
     const sha = str(c.sha)
-    return sha ? { sha, message: headline(c.message), author: str(c.author) ?? '', at: time(c.committed_at) } : null
+    const at = time(c.at ?? c.committed_at)
+    return sha ? { sha, message: headline(c.message), author: str(c.author) ?? '', at } : null
   })
+}
 
 /** Somebody's change, in iii cloud's own words. */
 export interface Act {

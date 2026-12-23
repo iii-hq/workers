@@ -29,7 +29,7 @@ import {
   stageOf,
 } from '../model/agents'
 import { isCounted, lastHours, startOf } from '../model/day'
-import { grouped, lasting, many, why } from '../model/words'
+import { grouped, lasting, many, TOO_OLD, why } from '../model/words'
 import { allHandoffsAsk, FN, now, useRead, useWorld, type World } from '../store'
 import { Ask, lookOf, reachText, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
@@ -93,7 +93,7 @@ export function Agents(props: { world: World; hue: (projectId: string) => Hue })
                 ? 'Where something fails, “Hand to an agent” gives it what you see. What it does shows here.'
                 : kept().error
                   ? why(kept().error)
-                  : 'The iii-cloud worker here is too old for it.'
+                  : TOO_OLD
             }
           />
         </Show>

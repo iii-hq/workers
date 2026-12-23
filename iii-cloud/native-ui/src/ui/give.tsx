@@ -35,7 +35,7 @@ import { awayText, does, lateText, type Row as Named, type Plate, type Reads, th
 import { shortName } from '../model/text'
 import type { Value } from '../model/values'
 import { anyTextWorks } from '../model/values'
-import { and } from '../model/words'
+import { and, notFromHere } from '../model/words'
 import { FN, type World } from '../store'
 import { EnvTag, Heading, HoldButton, room } from './parts'
 import { Release } from './release'
@@ -296,7 +296,7 @@ export function GiveIt(props: {
             <Text role="small" tone="muted" testTag="cant-set">
               {able()
                 ? `Only an owner or an admin changes ${w().env.name}’s values. Ask an owner of the team.`
-                : 'It can’t be set from here: the iii-cloud worker on this computer is too old for it.'}
+                : notFromHere('It can’t be set')}
             </Text>
           }
         >

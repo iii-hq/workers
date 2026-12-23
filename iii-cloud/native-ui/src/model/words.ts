@@ -174,6 +174,14 @@ const CODES: Record<string, string> = {
   function_not_found: 'The iii-cloud worker here is too old for it',
 }
 
+/** How the first version of a place comes, where nothing serves yet. */
+export const firstComes = (branch: string | null): string =>
+  branch ? `Push to ${branch}, and its first version goes up here.` : 'Its first version shows here when it goes up.'
+const OLD = 'he iii-cloud worker on this computer is too old for it.'
+export const TOO_OLD = `T${OLD}`
+/** What the worker here is too old for: `They can’t be changed`. */
+export const notFromHere = (what: string): string => `${what} from here: t${OLD}`
+
 /** Whether a sentence speaks of what is paid. */
 export const speaksOfMoney = (text: string): boolean => MONEY.test(text)
 

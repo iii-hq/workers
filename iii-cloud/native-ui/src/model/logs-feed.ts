@@ -14,12 +14,12 @@ import {
   onCleanup,
   untrack,
 } from '@iii-dev/native-ui'
-import { cloud, envPath } from '../store'
+import { cloud, envPath, sure } from '../store'
 import { type Env, iso, obj } from './api'
 import { type Filter, KEPT } from './logs'
 import { type Hole, isTrace, join, type LogLine, readLogLine, readPage } from './logs-lines'
 import { LOG } from './logs-read'
-import { HOUR, many, Refusal, SECOND } from './words'
+import { HOUR, many, SECOND } from './words'
 
 type Place = Pick<Env, 'teamId' | 'id'>
 /** So many lines are at hand at most, and so many arrive in one go. */
@@ -55,9 +55,7 @@ export function passes(l: LogLine, f: Filter): boolean {
 }
 
 export async function page(e: Place, query: JsonObject): Promise<{ lines: LogLine[]; cursor: string | null }> {
-  const read = readPage(await cloud(`${envPath(e)}/logs`, query))
-  if (!read) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
-  return read
+  return sure(readPage, await cloud(`${envPath(e)}/logs`, query))
 }
 /** The newest lines of a window, about as many as asked for, and where the older ones go on. */
 export async function newest(
