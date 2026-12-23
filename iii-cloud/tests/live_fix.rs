@@ -72,15 +72,16 @@ async fn the_evidence_is_what_iii_cloud_and_git_say() {
         (&e["traffic"]["requests"], &e["traffic"]["errors"]),
         (&json!(90), &json!(30))
     );
-    let said: Vec<(String, u64, Value)> = e["written_by_others"]["said"]
+    let said: Vec<(String, String, u64, Value)> = e["written_by_others"]["said"]
         .as_array()
         .unwrap()
         .iter()
         .map(|l| {
             (
                 l["say"].as_str().unwrap().to_string(),
+                l["sample"].as_str().unwrap().to_string(),
                 l["count"].as_u64().unwrap(),
-                l["new"].clone(),
+                l["state"].clone(),
             )
         })
         .collect();
@@ -88,12 +89,35 @@ async fn the_evidence_is_what_iii_cloud_and_git_say() {
     assert_eq!(
         said[0],
         (
+            "no connection in the pool after {0}".into(),
             "no connection in the pool after 31 s".into(),
             2,
-            json!(true)
+            json!("new")
         )
     );
-    assert!(said.contains(&("slow query 95 ms".into(), 1, json!(false))));
+    assert!(said.contains(&(
+        "slow query {0}".into(),
+        "slow query 95 ms".into(),
+        1,
+        json!("same")
+    )));
+    // Its id is the one `iii-cloud::logs::lines` takes.
+    let lines = iii_cloud::said::lines(
+        &s.h.ctx,
+        iii_cloud::said::SaidLinesRequest {
+            environment_id: COURIER.into(),
+            group: e["written_by_others"]["said"][0]["id"]
+                .as_str()
+                .unwrap()
+                .into(),
+            from: e["from"].as_str().unwrap().into(),
+            to: e["to"].as_str().unwrap().into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(lines.lines.len(), 2);
     assert_eq!(e["written_by_others"]["commits"][0]["sha"], json!(s.v2));
     assert_eq!(e["written_by_others"]["files"], json!(["orders.js"]));
     assert_eq!(e["unread"], json!([]));

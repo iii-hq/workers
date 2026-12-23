@@ -656,6 +656,13 @@
               "$ref": "#/definitions/Said"
             },
             "type": "array"
+          },
+          "trace": {
+            "description": "What the log said while that request ran, oldest first.",
+            "items": {
+              "$ref": "#/definitions/MomentLine"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -2308,6 +2315,15 @@
           }
         ]
       },
+      "LogLevel": {
+        "enum": [
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "type": "string"
+      },
       "LogSeen": {
         "properties": {
           "capped": {
@@ -2315,7 +2331,7 @@
             "type": "boolean"
           },
           "read": {
-            "format": "uint32",
+            "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
           }
@@ -3335,32 +3351,41 @@
         "type": "object"
       },
       "Said": {
-        "description": "One sentence of the log.",
+        "description": "One sentence of the log, as `iii-cloud::logs::said` tells it.",
         "properties": {
           "count": {
-            "format": "uint32",
+            "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
           },
           "first": {
             "type": "string"
           },
+          "id": {
+            "description": "`iii-cloud::logs::lines` reads its lines with it (`group`).",
+            "type": "string"
+          },
           "last": {
             "type": "string"
           },
           "level": {
-            "type": "string"
+            "$ref": "#/definitions/LogLevel"
           },
-          "new": {
-            "description": "It was not said before this version went live. Absent when that is not known.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "say": {
+          "sample": {
             "description": "Its newest line.",
             "type": "string"
+          },
+          "say": {
+            "description": "`{0}`, `{1}` stand where its values were.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/SaidState"
+              }
+            ],
+            "description": "Against the log before this version went live: `new`, `more`, `same`, or `unknown` when that can't be told."
           },
           "worker": {
             "type": [
@@ -3372,11 +3397,52 @@
         "required": [
           "count",
           "first",
+          "id",
           "last",
           "level",
-          "say"
+          "sample",
+          "say",
+          "state"
         ],
         "type": "object"
+      },
+      "SaidState": {
+        "oneOf": [
+          {
+            "enum": [
+              "same"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Never said in the window before the deployment.",
+            "enum": [
+              "new"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Said three times as often or more since the deployment.",
+            "enum": [
+              "more"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Said before the deployment, and not since.",
+            "enum": [
+              "gone"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The log before the deployment can't be read whole: `compared.unknown` says why.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "SecretMode": {
         "enum": [

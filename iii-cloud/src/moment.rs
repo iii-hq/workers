@@ -3,10 +3,9 @@
 //! everything other people and programs wrote (log lines, request paths, commit messages, file names) sits apart, in
 //! `written_by_others`, and is said to be data. A source that can't be read is named in `unread`, never guessed.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use schemars::JsonSchema;
@@ -17,15 +16,19 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res, cut};
 use crate::home::Site;
+use crate::said::{
+    CapReason, LogLevel, SaidGroup, SaidRequest, SaidState, said_within, sentence_of,
+};
 use crate::types::*;
 
 /// What a brief carries of the evidence, as JSON.
 pub const EVIDENCE_MAX: usize = 60 * 1024;
 /// What one source is given to answer: the person waits for the hand-off to start.
 const READ_FOR: Duration = Duration::from_secs(12);
-/// Log lines read for one window, and pages.
-const LINES_MAX: usize = 2_000;
-const PAGES_MAX: usize = 10;
+/// And the log: a little less, so that what was read by then is told.
+pub(crate) const READ_LOG_FOR: Duration = Duration::from_secs(9);
+/// Lines kept of the request the person pointed at.
+const TRACE_MAX: usize = 40;
 /// Sentences kept of the log.
 const SAID_MAX: usize = 60;
 const COMMITS_MAX: usize = 30;
@@ -170,7 +173,7 @@ pub struct TrafficPoint {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LogSeen {
-    pub read: u32,
+    pub read: u64,
     /// There were more lines than were read.
     pub capped: bool,
 }
@@ -186,6 +189,9 @@ pub struct ByOthers {
     /// The request the person pointed at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<MomentRequest>,
+    /// What the log said while that request ran, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<MomentLine>,
     /// The log, each sentence once: the ones this version brought first.
     pub said: Vec<Said>,
     /// What the health events said.
@@ -202,6 +208,7 @@ impl Default for ByOthers {
             read_as: READ_AS.into(),
             line: None,
             request: None,
+            trace: vec![],
             said: vec![],
             events: vec![],
             commits: vec![],
@@ -210,19 +217,22 @@ impl Default for ByOthers {
     }
 }
 
-/// One sentence of the log.
+/// One sentence of the log, as `iii-cloud::logs::said` tells it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Said {
-    /// Its newest line.
+    /// `iii-cloud::logs::lines` reads its lines with it (`group`).
+    pub id: String,
+    /// `{0}`, `{1}` stand where its values were.
     pub say: String,
+    /// Its newest line.
+    pub sample: String,
     pub worker: Option<String>,
-    pub level: String,
-    pub count: u32,
+    pub level: LogLevel,
+    pub count: u64,
     pub first: String,
     pub last: String,
-    /// It was not said before this version went live. Absent when that is not known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new: Option<bool>,
+    /// Against the log before this version went live: `new`, `more`, `same`, or `unknown` when that can't be told.
+    pub state: SaidState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -355,7 +365,7 @@ impl Moment {
 
     /// The same problem, pointed at again: the same place and words, in a stretch of time that meets this one.
     pub fn same(&self, other: &Moment) -> bool {
-        let line = |m: &Moment| m.line.as_ref().map(|l| sentence(&l.text));
+        let line = |m: &Moment| m.line.as_ref().map(|l| sentence_of(&l.text));
         let request = |m: &Moment| {
             m.request
                 .as_ref()
@@ -392,173 +402,6 @@ pub fn clean(text: &str, secrets: &[String], max: usize) -> String {
         &crate::redact::redact(&crate::redact::redact_urls(&one_line(text)), secrets),
         max,
     )
-}
-
-// ---------------------------------------------------------- the log, once
-
-/// One line as iii cloud keeps it.
-#[derive(Debug, Clone)]
-pub struct Line {
-    pub at: DateTime<Utc>,
-    pub worker: Option<String>,
-    pub level: String,
-    pub text: String,
-}
-
-/// What two lines share when they say the same: the text with its numbers and ids taken out.
-/// `iii-cloud::logs::said` will answer this better; until it does, this is all the fold there is.
-pub fn sentence(text: &str) -> String {
-    let mut out = String::new();
-    for (n, word) in text.split_whitespace().enumerate() {
-        if n > 0 {
-            out.push(' ');
-        }
-        let id = word
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
-            .split(['=', ':', '/'])
-            .next_back()
-            .unwrap_or_default();
-        let hex = id.len() >= 8
-            && id.bytes().any(|b| b.is_ascii_digit())
-            && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-        let word = match hex {
-            true => word.replace(id, "#"),
-            false => word.to_string(),
-        };
-        let mut digits = false;
-        for c in word.chars() {
-            if c.is_ascii_digit() {
-                if !digits {
-                    out.push('#');
-                }
-                digits = true;
-            } else {
-                digits = false;
-                out.push(c);
-            }
-        }
-    }
-    out
-}
-
-type Key = (Option<String>, String);
-
-pub(crate) fn key(l: &Line) -> Key {
-    (l.worker.clone(), sentence(&l.text))
-}
-
-fn rank(level: &str) -> u8 {
-    match level {
-        "error" => 0,
-        "warn" => 1,
-        "info" => 2,
-        _ => 3,
-    }
-}
-
-/// The lines, each sentence once. `before`: the lines of as long before this version went live, and whether all of
-/// them were read; None: not known.
-fn fold(lines: &[Line], before: Option<(&[Line], bool)>, secrets: &[String]) -> Vec<Said> {
-    let known: Option<std::collections::HashSet<Key>> =
-        before.map(|(lines, _)| lines.iter().map(key).collect());
-    let all_read = before.is_some_and(|(_, all)| all);
-    let mut groups: HashMap<Key, (Said, DateTime<Utc>, DateTime<Utc>)> = HashMap::new();
-    for l in lines {
-        let k = key(l);
-        let new = match &known {
-            Some(b) if b.contains(&k) => Some(false),
-            // Only the lines worth a warning are read before the version: the rest is not known.
-            Some(_) if all_read && rank(&l.level) <= 1 => Some(true),
-            _ => None,
-        };
-        let entry = groups.entry(k).or_insert_with(|| {
-            (
-                Said {
-                    say: String::new(),
-                    worker: l.worker.clone(),
-                    level: l.level.clone(),
-                    count: 0,
-                    first: String::new(),
-                    last: String::new(),
-                    new,
-                },
-                l.at,
-                l.at,
-            )
-        });
-        entry.0.count += 1;
-        if entry.0.say.is_empty() || l.at > entry.2 {
-            entry.0.say = clean(&l.text, secrets, 400);
-        }
-        entry.1 = entry.1.min(l.at);
-        entry.2 = entry.2.max(l.at);
-    }
-    let mut out: Vec<Said> = groups
-        .into_values()
-        .map(|(mut said, first, last)| {
-            (said.first, said.last) = (stamp(first), stamp(last));
-            said
-        })
-        .collect();
-    let known = |s: &Said| s.new != Some(true);
-    out.sort_by(|a, b| {
-        known(a)
-            .cmp(&known(b))
-            .then(rank(&a.level).cmp(&rank(&b.level)))
-            .then(b.count.cmp(&a.count))
-            .then(b.last.cmp(&a.last))
-            .then(a.say.cmp(&b.say))
-    });
-    out.truncate(SAID_MAX);
-    out
-}
-
-/// The log of a window, newest first. The flag: every line of it was read.
-pub(crate) async fn read_lines(
-    ctx: &Ctx,
-    base: &str,
-    window: (DateTime<Utc>, DateTime<Utc>),
-    filters: &[(&str, String)],
-    pages: usize,
-) -> Res<(Vec<Line>, bool)> {
-    let started = Instant::now();
-    let mut out: Vec<Line> = vec![];
-    let mut cursor: Option<String> = None;
-    for _ in 0..pages {
-        let mut req = Req::get(format!("{base}/logs"))
-            .query("since", stamp(window.0))
-            .query("until", stamp(window.1));
-        for (k, v) in filters {
-            req = req.query(k, v.clone());
-        }
-        if let Some(c) = &cursor {
-            req = req.query("cursor", c.clone());
-        }
-        let body = ctx.call(&req).await?;
-        let list = body
-            .get("lines")
-            .and_then(Value::as_array)
-            .ok_or_else(|| crate::home::unreadable("the logs"))?;
-        out.extend(list.iter().filter_map(line_of));
-        cursor = text(&body, "/next_cursor");
-        if cursor.is_none() {
-            return Ok((out, true));
-        }
-        if out.len() >= LINES_MAX || started.elapsed() > READ_FOR / 3 {
-            break;
-        }
-    }
-    Ok((out, false))
-}
-
-fn line_of(v: &Value) -> Option<Line> {
-    Some(Line {
-        // Some lines carry no time in an older answer: they are of the window all the same.
-        at: text(v, "/time").and_then(|t| time(&t))?,
-        worker: text(v, "/worker").filter(|w| plain_name(w)),
-        level: text(v, "/level").unwrap_or_else(|| "info".into()),
-        text: text(v, "/message")?,
-    })
 }
 
 // ------------------------------------------------------------ the reads
@@ -904,77 +747,119 @@ pub(crate) async fn traffic(
 struct Log {
     said: Vec<Said>,
     seen: LogSeen,
-    /// Why what was said before this version is not known.
-    before: Option<CloudError>,
+    /// Why what was said before this version is not known, in plain words.
+    before: Option<String>,
 }
 
+fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
+    Said {
+        id: g.id,
+        say: clean(&g.say, secrets, 400),
+        sample: clean(&g.sample.text, secrets, 400),
+        worker: g.worker.filter(|w| plain_name(w)),
+        level: g.level,
+        count: g.count,
+        first: g.first,
+        last: g.last,
+        state: g.state,
+    }
+}
+
+/// The log of the window, each sentence once. Read twice at the same time, what is worth a warning by itself: in a
+/// log that says much, the rest would use up what one read reads.
 async fn log(
     ctx: &Ctx,
-    base: &str,
+    environment: &str,
     m: &Moment,
-    since: Option<DateTime<Utc>>,
+    serving: Option<&Version>,
     secrets: &[String],
 ) -> Res<Log> {
-    let window = m.span();
-    let mut filters: Vec<(&str, String)> = vec![];
-    if let Some(w) = &m.worker {
-        filters.push(("worker", w.clone()));
-    }
-    let loud: Vec<(&str, String)> = filters
-        .iter()
-        .cloned()
-        .chain([("level", "warn".to_string())])
-        .collect();
-    let span = (window.1 - window.0).max(chrono::Duration::minutes(10));
-    let trace = m.request.as_ref().and_then(|r| r.trace_id.clone());
-    let (warnings, rest, before, traced) = tokio::join!(
-        read_lines(ctx, base, window, &loud, PAGES_MAX),
-        read_lines(ctx, base, window, &filters, 3),
-        async {
-            match since {
-                Some(live) => {
-                    Some(read_lines(ctx, base, (live - span, live), &loud, PAGES_MAX).await)
-                }
-                None => None,
-            }
-        },
-        async {
-            match trace {
-                Some(t) => read_lines(ctx, base, window, &[("trace_id", t)], 2)
-                    .await
-                    .map(|(l, _)| l)
-                    .unwrap_or_default(),
-                None => vec![],
-            }
-        }
-    );
-    let ((mut lines, all), (rest, rest_all)) = (warnings?, rest?);
-    // The two reads overlap: a warning is counted by the first alone.
-    lines.extend(rest.into_iter().filter(|l| rank(&l.level) > 1));
-    // The trace's own lines are among them, or beyond what was read.
-    let have: std::collections::HashSet<_> = lines.iter().map(|l| (l.at, l.text.clone())).collect();
-    lines.extend(
-        traced
-            .into_iter()
-            .filter(|l| !have.contains(&(l.at, l.text.clone()))),
-    );
-    let (before, unread) = match before {
-        Some(Ok(b)) => (Some(b), None),
-        Some(Err(e)) => (None, Some(e)),
-        None => (None, None),
+    let (from, to) = m.span();
+    let asked = |level: Option<LogLevel>| SaidRequest {
+        environment_id: environment.into(),
+        from: stamp(from),
+        // An instant is a window too.
+        to: stamp(to.max(from + chrono::Duration::minutes(1))),
+        worker: m.worker.clone(),
+        level,
+        search: None,
+        deployment_id: serving.map(|v| v.deployment_id.clone()),
     };
+    let (loud, all) = tokio::join!(
+        said_within(ctx, asked(Some(LogLevel::Warn)), READ_LOG_FOR),
+        said_within(ctx, asked(None), READ_LOG_FOR),
+    );
+    let loud = loud?;
+    let is_loud = |g: &SaidGroup| matches!(g.level, LogLevel::Error | LogLevel::Warn);
+    let (rest, read, capped) = match all {
+        Ok(a) => (a.groups, a.read, a.capped.is_some()),
+        Err(_) => (vec![], 0, true),
+    };
+    let said = loud
+        .groups
+        .into_iter()
+        .filter(is_loud)
+        .chain(rest.into_iter().filter(|g| !is_loud(g)))
+        // What stopped being said is no sign of what is wrong now.
+        .filter(|g| g.count > 0)
+        .take(SAID_MAX)
+        .map(|g| said_of(g, secrets))
+        .collect();
     Ok(Log {
-        said: fold(
-            &lines,
-            before.as_ref().map(|(l, all)| (l.as_slice(), *all)),
-            secrets,
-        ),
+        said,
         seen: LogSeen {
-            read: lines.len() as u32,
-            capped: !all || !rest_all,
+            read: read.max(loud.read),
+            capped: capped || loud.capped.is_some() || loud.rest.is_some(),
         },
-        before: unread,
+        before: match loud.compared {
+            Some(c) => c.unknown,
+            None => Some("iii cloud didn't say which version served then.".into()),
+        },
     })
+}
+
+/// The lines of one request.
+async fn trace(
+    ctx: &Ctx,
+    base: &str,
+    window: (DateTime<Utc>, DateTime<Utc>),
+    id: &str,
+    secrets: &[String],
+) -> Res<Vec<MomentLine>> {
+    let body = ctx
+        .call(
+            &Req::get(format!("{base}/logs"))
+                .query("since", stamp(window.0))
+                .query("until", stamp(window.1 + chrono::Duration::minutes(1)))
+                .query("trace_id", id.to_string()),
+        )
+        .await?;
+    let mut lines: Vec<(DateTime<Utc>, String)> = list(&body, "lines")?
+        .iter()
+        .filter_map(|l| {
+            Some((
+                time(&text(l, "/time")?)?,
+                clean(&text(l, "/message")?, secrets, 400),
+            ))
+        })
+        .collect();
+    lines.sort_by_key(|(at, _)| *at);
+    let skip = lines.len().saturating_sub(TRACE_MAX);
+    Ok(lines
+        .into_iter()
+        .skip(skip)
+        .map(|(at, text)| MomentLine {
+            at: stamp(at),
+            text,
+        })
+        .collect())
+}
+
+/// iii cloud did not answer for the newest part of the log: nothing was seen, and that says nothing.
+pub(crate) fn lost(said: &crate::said::Said) -> bool {
+    said.capped
+        .as_ref()
+        .is_some_and(|c| c.reason == CapReason::Failed)
 }
 
 /// Everything iii cloud and the project's folder say about the moment. It never fails: what can't be read is said.
@@ -999,11 +884,6 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
                 messages: vec![],
             }
         });
-    let since = v
-        .serving
-        .as_ref()
-        .and_then(|s| s.since.as_deref())
-        .and_then(time);
     let commits = async {
         match (&v.serving, &v.before, &place.home.checkout) {
             (Some(s), Some(b), Some(dir)) if hex_sha(&s.commit) && hex_sha(&b.commit) => {
@@ -1012,11 +892,16 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
             _ => None,
         }
     };
-    let (health, usage, traffic, log, commits) = tokio::join!(
+    let traced = async {
+        let id = m.request.as_ref()?.trace_id.as_deref()?;
+        Some(within(trace(ctx, &base, window, id, secrets)).await)
+    };
+    let (health, usage, traffic, log, traced, commits) = tokio::join!(
         within(health(ctx, &base, window, secrets)),
         within(usage(ctx, &base, around)),
         within(traffic(ctx, &base, window)),
-        within(log(ctx, &base, m, since, secrets)),
+        within(log(ctx, &place.env.id, m, v.serving.as_ref(), secrets)),
+        traced,
         commits
     );
     let mut out = Evidence {
@@ -1081,16 +966,16 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
         Ok(l) => {
             out.written_by_others.said = l.said;
             out.log = Some(l.seen);
-            match l.before {
-                Some(e) => say("the log before this version", why(&e)),
-                None if since.is_none() => say(
-                    "the log before this version",
-                    "it is not known when this version went live".into(),
-                ),
-                None => {}
+            if let Some(why) = l.before {
+                say("the log before this version", why);
             }
         }
         Err(e) => say("the log", why(&e)),
+    }
+    match traced {
+        Some(Ok(lines)) => out.written_by_others.trace = lines,
+        Some(Err(e)) => say("the log of that request", why(&e)),
+        None => {}
     }
     match commits {
         Some(Ok((commits, files))) => {
@@ -1146,67 +1031,19 @@ fn fit(e: &mut Evidence) {
 mod tests {
     use super::*;
 
-    fn line(at: &str, level: &str, text: &str) -> Line {
-        Line {
-            at: time(at).unwrap(),
-            worker: Some("orders".into()),
-            level: level.into(),
-            text: text.into(),
-        }
-    }
-
-    #[test]
-    fn a_sentence_leaves_numbers_and_ids_out() {
-        assert_eq!(
-            sentence("order 4182 took 31ms (trace 4bf92f3577b34da6)"),
-            sentence("order 77 took 1204ms (trace 00f067aa0ba902b7)")
-        );
-        assert_ne!(sentence("order 1 refused"), sentence("order 1 accepted"));
-        // A word that only looks like hex keeps its letters.
-        assert_ne!(sentence("facade failed"), sentence("deadbeef failed"));
-    }
-
-    #[test]
-    fn what_this_version_brought_comes_first_and_an_unknown_is_not_called_new() {
-        let lines = [
-            line("2026-12-20T10:00:00Z", "error", "pool timeout after 30 s"),
-            line("2026-12-20T10:01:00Z", "error", "pool timeout after 31 s"),
-            line("2026-12-20T10:02:00Z", "warn", "slow query 9 ms"),
-            line("2026-12-20T10:03:00Z", "info", "listening"),
-        ];
-        let before = [line(
-            "2026-12-20T09:00:00Z",
-            "warn",
-            "pool timeout after 5 s",
-        )];
-        let said = fold(&lines, Some((&before, true)), &[]);
-        assert_eq!(
-            said.iter()
-                .map(|s| (s.say.as_str(), s.count, s.new))
-                .collect::<Vec<_>>(),
-            [
-                ("slow query 9 ms", 1, Some(true)),
-                ("pool timeout after 31 s", 2, Some(false)),
-                ("listening", 1, None),
-            ]
-        );
-        // Not all of the earlier log was read: what was not found in it may be there.
-        let said = fold(&lines, Some((&before, false)), &[]);
-        assert!(said.iter().all(|s| s.new != Some(true)));
-        assert!(fold(&lines, None, &[]).iter().all(|s| s.new.is_none()));
-    }
-
     #[test]
     fn evidence_fits_a_brief_whatever_was_said() {
         let mut e = Evidence::default();
         let said = |n: usize| Said {
+            id: n.to_string(),
             say: "x".repeat(400),
+            sample: "x".repeat(400),
             worker: None,
-            level: "error".into(),
-            count: n as u32,
+            level: LogLevel::Error,
+            count: n as u64,
             first: String::new(),
             last: String::new(),
-            new: None,
+            state: SaidState::Unknown,
         };
         e.written_by_others.said = (0..400).map(said).collect();
         e.written_by_others.files = (0..400).map(|_| "f".repeat(200)).collect();

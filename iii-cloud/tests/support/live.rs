@@ -155,8 +155,19 @@ impl Cloud {
                     })
                     .collect();
                 lines.sort_by_key(|l| std::cmp::Reverse(l.at));
+                // The version that was live then wrote it.
+                let live = self.deployments[1]["finished_at"]
+                    .as_str()
+                    .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+                let by = |l: &Line| {
+                    if live.is_some_and(|t| l.at < t) {
+                        V1
+                    } else {
+                        V2
+                    }
+                };
                 ok(
-                    json!({"lines": lines.iter().map(|l| json!({"time": text_of(l.at), "source": "worker", "deployment_id": V2,
+                    json!({"lines": lines.iter().map(|l| json!({"time": text_of(l.at), "source": "worker", "deployment_id": by(l),
                     "group": "web", "worker": l.worker, "level": l.level, "message": l.message, "trace_id": null})).collect::<Vec<_>>(), "next_cursor": null}),
                 )
             }

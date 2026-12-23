@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctx::{Ctx, new_id};
 use crate::error::Res;
-use crate::moment::{self, Evidence, Line, Moment, key, sentence, stamp, time};
+use crate::moment::{self, Evidence, Moment, stamp, time};
+use crate::said::{LogLevel, SaidGroup, SaidRequest, SaidState, said_since, sentence_of};
 use crate::types::*;
 
 /// Shorter says nothing, and nobody waits longer.
@@ -50,11 +51,42 @@ pub enum VerifyState {
     NotKnown,
 }
 
+/// Something the log said.
+#[derive(Debug, PartialEq)]
+enum Words {
+    /// A sentence of the evidence, by its id.
+    Known(String),
+    /// The line the person pointed at, as a sentence, and which worker's (None: whichever).
+    Line(Option<String>, String),
+}
+
+impl Words {
+    fn are(&self, g: &SaidGroup) -> bool {
+        match self {
+            Words::Known(id) => g.id == *id,
+            Words::Line(worker, say) => {
+                (worker.is_none() || g.worker == *worker) && same_words(say, &g.say)
+            }
+        }
+    }
+}
+
+/// `line` may have been cut when it was kept: its beginning is then what there is of it.
+fn same_words(line: &str, say: &str) -> bool {
+    match line.strip_suffix("...").filter(|l| l.len() > 400) {
+        // Its last word may be half a value.
+        Some(cut) => say.starts_with(cut.rsplit_once(' ').map_or(cut, |(l, _)| l)),
+        None => !line.is_empty() && line == say,
+    }
+}
+
 /// What said that something was wrong, taken from the moment and its evidence.
 #[derive(Debug, Default, PartialEq)]
 struct Sign {
-    /// What the log said, and which worker (None: whichever).
-    said: Vec<(Option<String>, String)>,
+    /// What the log said.
+    said: Vec<Words>,
+    /// All of it was said as an error.
+    errors: bool,
     /// Requests failed: this many of the window's, of that many. Zero of zero when it was not counted.
     failed: Option<(u64, u64)>,
     /// Something restarted: the worker or the group the moment names (None: any).
@@ -70,14 +102,15 @@ impl Sign {
         let mut out = Sign::default();
         let said = &e.written_by_others.said;
         if let Some(line) = &m.line {
-            let words = sentence(&line.text);
-            out.said = vec![(m.worker.clone(), words.clone())];
+            let say = sentence_of(&line.text);
             first.push(time(&line.at));
-            first.extend(
-                said.iter()
-                    .filter(|s| sentence(&s.say) == words)
-                    .map(|s| time(&s.first)),
-            );
+            for s in said.iter().filter(|s| {
+                (m.worker.is_none() || s.worker == m.worker) && same_words(&say, &s.say)
+            }) {
+                out.said.push(Words::Known(s.id.clone()));
+                first.push(time(&s.first));
+            }
+            out.said.push(Words::Line(m.worker.clone(), say));
         } else if m.request.is_some() {
             let t = e.traffic.as_ref();
             out.failed = Some(t.map_or((0, 0), |t| (t.errors, t.requests)));
@@ -85,7 +118,8 @@ impl Sign {
         } else {
             let errors = |new_only: bool| {
                 said.iter()
-                    .filter(move |s| s.level == "error" && (!new_only || s.new != Some(false)))
+                    .filter(|s| s.level == LogLevel::Error)
+                    .filter(move |s| !new_only || s.state != SaidState::Same)
                     .take(SIGNS_MAX)
                     .collect::<Vec<_>>()
             };
@@ -93,10 +127,8 @@ impl Sign {
             if loud.is_empty() {
                 loud = errors(false);
             }
-            out.said = loud
-                .iter()
-                .map(|s| (s.worker.clone(), sentence(&s.say)))
-                .collect();
+            out.said = loud.iter().map(|s| Words::Known(s.id.clone())).collect();
+            out.errors = true;
             first.extend(loud.iter().map(|s| time(&s.first)));
             let restarts: Vec<_> = e
                 .events
@@ -410,12 +442,24 @@ async fn look(
     }
     let base = format!("/teams/{}/environments/{}", h.team_id, h.environment_id);
     if !sign.said.is_empty() {
-        let mut filters: Vec<(&str, String)> = vec![];
-        if let Some(w) = &m.worker {
-            filters.push(("worker", w.clone()));
+        let request = SaidRequest {
+            environment_id: h.environment_id.clone(),
+            from: stamp(now.0),
+            to: stamp(now.1),
+            worker: m.worker.clone(),
+            level: sign.errors.then_some(LogLevel::Error),
+            ..Default::default()
+        };
+        let told = said_since(ctx, request, moment::READ_LOG_FOR).await?;
+        let again: u64 = told
+            .groups
+            .iter()
+            .filter(|g| sign.said.iter().any(|w| w.are(g)))
+            .map(|g| g.count)
+            .sum();
+        if again == 0 && moment::lost(&told) {
+            return Err(crate::home::unreadable("the log"));
         }
-        let (lines, _) = moment::read_lines(ctx, &base, now, &filters, 10).await?;
-        let again = said_again(&lines, &sign.said);
         if again > 0 {
             seen.back = Some(match again {
                 1 => "The log said the same once.".into(),
@@ -457,17 +501,6 @@ async fn look(
     Ok(seen)
 }
 
-fn said_again(lines: &[Line], said: &[(Option<String>, String)]) -> usize {
-    lines
-        .iter()
-        .filter(|l| {
-            let (worker, words) = key(l);
-            said.iter()
-                .any(|(w, t)| *t == words && (w.is_none() || *w == worker))
-        })
-        .count()
-}
-
 /// At least half as often as then. A few that fail are always there; when it was not counted then, one in five.
 fn fails_again(then: (u64, u64), now: (u64, u64)) -> bool {
     let (errors, requests) = now;
@@ -501,16 +534,21 @@ mod tests {
             request: None,
         }
     }
-    fn said(say: &str, level: &str, minute: u32, new: Option<bool>) -> Said {
+    fn said(line: &str, level: LogLevel, minute: u32, state: SaidState) -> Said {
         Said {
-            say: say.into(),
+            id: format!("of {line}"),
+            say: sentence_of(line),
+            sample: line.into(),
             worker: Some("orders".into()),
-            level: level.into(),
+            level,
             count: 1,
             first: t(minute),
             last: t(minute),
-            new,
+            state,
         }
+    }
+    fn known(line: &str) -> Words {
+        Words::Known(format!("of {line}"))
     }
     fn evidence(all: Vec<Said>) -> Evidence {
         Evidence {
@@ -537,11 +575,19 @@ mod tests {
             text: "no connection after 31 s".into(),
         });
         let e = evidence(vec![
-            said("no connection after 30 s", "error", 12, None),
-            said("another", "error", 11, None),
+            said(
+                "no connection after 30 s",
+                LogLevel::Error,
+                12,
+                SaidState::New,
+            ),
+            said("another", LogLevel::Error, 11, SaidState::New),
         ]);
         let s = Sign::of(&m, &e);
-        assert_eq!(s.said, [(None, "no connection after # s".to_string())]);
+        assert_eq!(s.said[0], known("no connection after 30 s"));
+        // And its words by themselves: the evidence may not have them.
+        assert_eq!(s.said.len(), 2);
+        assert!(matches!(&s.said[1], Words::Line(None, w) if w.contains("no connection")));
         // It first showed 10 minutes after the version went live, not when the person tapped it.
         assert_eq!(s.minutes(), 10);
     }
@@ -549,19 +595,17 @@ mod tests {
     #[test]
     fn without_a_line_what_this_version_brought() {
         let mut e = evidence(vec![
-            said("old noise", "error", 11, Some(false)),
-            said("no connection", "error", 15, Some(true)),
-            said("slow", "warn", 11, Some(true)),
+            said("old noise", LogLevel::Error, 11, SaidState::Same),
+            said("no connection", LogLevel::Error, 15, SaidState::New),
+            said("slow", LogLevel::Warn, 11, SaidState::New),
         ]);
         let s = Sign::of(&moment(), &e);
-        assert_eq!(
-            s.said,
-            [(Some("orders".to_string()), "no connection".to_string())]
-        );
+        assert_eq!(s.said, [known("no connection")]);
+        assert!(s.errors);
         assert_eq!(s.minutes(), 13);
         // Only noise: that, rather than nothing.
         e.written_by_others.said.remove(1);
-        assert_eq!(Sign::of(&moment(), &e).said[0].1, "old noise");
+        assert_eq!(Sign::of(&moment(), &e).said, [known("old noise")]);
         // Not known when it went live: the longest.
         e.serving = None;
         assert_eq!(Sign::of(&moment(), &e).minutes(), 30);
@@ -621,20 +665,13 @@ mod tests {
     }
 
     #[test]
-    fn the_same_words_of_the_same_worker() {
-        let line = |worker: &str, text: &str| Line {
-            at: Utc::now(),
-            worker: Some(worker.into()),
-            level: "error".into(),
-            text: text.into(),
-        };
-        let lines = [
-            line("orders", "no connection after 2 s"),
-            line("mail", "no connection after 9 s"),
-            line("orders", "listening"),
-        ];
-        let words = "no connection after # s".to_string();
-        assert_eq!(said_again(&lines, &[(None, words.clone())]), 2);
-        assert_eq!(said_again(&lines, &[(Some("orders".into()), words)]), 1);
+    fn a_line_that_was_cut_is_known_by_its_beginning() {
+        let long = format!("no connection {}", "of the pool ".repeat(100));
+        let whole = sentence_of(&long);
+        let kept = sentence_of(&crate::error::cut(&long, 1000));
+        assert!(same_words(&kept, &whole));
+        assert!(!same_words(&kept, "no connection of another kind"));
+        assert!(same_words("done in {0}", "done in {0}"));
+        assert!(!same_words("done", "done in {0}") && !same_words("", ""));
     }
 }

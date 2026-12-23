@@ -140,7 +140,7 @@ async fn it_came_back_and_the_agent_hears_it_without_the_words_of_the_log() {
     let brief = b.s.brief(&b.id).await;
     assert_eq!(brief["evidence"]["from"], json!(v.since));
     assert_eq!(
-        brief["evidence"]["written_by_others"]["said"][0]["say"],
+        brief["evidence"]["written_by_others"]["said"][0]["sample"],
         json!("no connection in the pool after 7 s")
     );
     assert_eq!(
