@@ -688,7 +688,7 @@ export function Steps(props: { place: Place; small?: boolean }) {
   const env = () => p().env()
   const canStart = () => p().world.can(FN.write) && env().status === 'stopped' && !env().ownerOnly
   const line = () =>
-    wayBack(p().deployments().value ?? []) && env().status === 'active'
+    p().world.can(FN.write) && wayBack(p().deployments().value ?? []) && env().status === 'active'
       ? backLine(p().deployments().value)
       : canStart() && env().production
         ? 'Press and hold.'
@@ -770,8 +770,10 @@ const news = (e: Env): Deployment | null =>
 export const hasSteps = (p: Place): boolean =>
   !!news(p.env()) ||
   (p.world.canHand() && !!p.env().current) ||
-  (p.env().status === 'active' && !!wayBack(p.deployments().value ?? [])) ||
-  (p.env().status === 'stopped' && !p.env().ownerOnly)
+  (p.world.can(FN.write) &&
+    (p.env().status === 'active'
+      ? !!wayBack(p.deployments().value ?? [])
+      : p.env().status === 'stopped' && !p.env().ownerOnly))
 
 /** The whole of the moment's day, in words, for a wide page's rows. */
 export const dayTotals = (b: Bars): string => {

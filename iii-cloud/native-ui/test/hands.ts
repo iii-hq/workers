@@ -99,7 +99,7 @@ export const hand = (more: Json = {}): Json => ({
   last_activity_at: iso(at(0, 15, 8)),
   question: null,
   reach: 'production',
-  given: [{ at: iso(GIVEN_AT), reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d' }],
+  given: [{ at: iso(GIVEN_AT), reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d', screen: 'android' }],
   acts: [],
   changed: null,
   measure: null,
@@ -195,6 +195,17 @@ export const feed = (asks: Json[] = [], lines?: Json[]): Json => ({
 })
 
 /** A worker with these hand-offs, newest first. */
+/** `status.production`, as the worker says it of these: who may act there now, and who was let to and no longer may. */
+export const inProduction = (rows: readonly Json[]): Json[] =>
+  rows.flatMap((r) => {
+    const given = (r.given as Json[]).filter((g) => g.reach === 'production').pop()
+    const { id, title, environment_id, environment, cloud_project_id, project, session_id } = r
+    const now = r.open === true && r.production === true && r.reach === 'production'
+    return given
+      ? [{ handoff_id: id, title, environment_id, environment, cloud_project_id, project, session_id, now, given }]
+      : []
+  })
+
 export function withHands(w: Worker, rows: () => Json[], says: { feed?: () => Json; brief?: () => Json } = {}): Worker {
   w.without.delete('iii-cloud::handoffs')
   w.more = {

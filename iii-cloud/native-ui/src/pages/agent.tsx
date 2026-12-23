@@ -28,9 +28,9 @@ import {
 import { openUrl, type Problem } from '../actions'
 import {
   type Feed,
+  freeOne,
   type Given,
   type Hand,
-  isLoose,
   isOpen,
   type Numbered,
   onlyReads,
@@ -128,7 +128,7 @@ export function AgentPage(props: { params: JsonObject }) {
             <Show when={room() === 'desk' && world.env(hand().environmentId)}>
               {(e) => (
                 <Row gap={14} align="center">
-                  <Loose of={hand()} />
+                  <Loose of={freeOne(hand(), world.free())} />
                   <Reins of={hand()} env={e()} world={world} numbered={numbered} small />
                 </Row>
               )}
@@ -527,6 +527,7 @@ function Foot(props: Shared & { given: Given | null }) {
   const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
   const small = () => room() !== 'desk'
   const reins = () => isOpen(h()) && h().mine && small()
+  const free = createMemo(() => (small() ? freeOne(h(), props.world.free()) : null))
   const problem = (g: Given): Problem => ({
     from: g.from,
     // It went on since: what is handed over again is all of it.
@@ -536,10 +537,10 @@ function Foot(props: Shared & { given: Given | null }) {
     worker: g.worker,
   })
   return (
-    <Show when={reins() || again() || (isLoose(h()) && small())}>
+    <Show when={reins() || again() || free()}>
       <Divider />
-      <Column padding={[12, 16, reins() ? 0 : 12, 16]} visible={isLoose(h()) && small()}>
-        <Loose of={h()} />
+      <Column padding={[12, 16, reins() ? 0 : 12, 16]} visible={!!free()}>
+        <Loose of={free()} />
       </Column>
       <Row align="center" padding={[12, 16]} visible={reins() || again()} testTag="foot">
         <Show

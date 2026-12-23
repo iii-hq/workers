@@ -197,6 +197,8 @@ pub struct Ctx {
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
     /// What a screen has to send back before an agent may act on production (`screen.rs`).
     pub confirms: crate::screen::Confirms,
+    /// What every screen was last told of who may act on production (`production.rs`).
+    pub told: Mutex<Vec<crate::production::InProduction>>,
 }
 
 impl Ctx {
@@ -241,6 +243,7 @@ impl Ctx {
             follows: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
             confirms: Default::default(),
+            told: Default::default(),
         })
     }
 

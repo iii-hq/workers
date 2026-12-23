@@ -372,6 +372,12 @@ describe('one that failed', () => {
     expect(writes(w)).toEqual(['POST shop-prod/deployments/dep-shop-prod-209/retry'])
     expect(said().slice(-1)).toEqual(['shop production gets #209’s commit again'])
   })
+  it('has no button for it where the worker can’t write', async () => {
+    const w = alone()
+    w.without.add('iii-cloud::api::write')
+    await version('shop-prod', 209, w)
+    expect([there('how-far'), there('retry')]).toEqual([true, false])
+  })
   it('isn’t tried again when a newer one came: the page says which', async () => {
     await version('shop-prod', 209)
     expect(there('retry')).toBe(false)

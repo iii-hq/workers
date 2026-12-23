@@ -50,7 +50,8 @@ pub struct HandoffRow {
     /// It was done, and what it could do in production ended with that. A screen that gives it again starts it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub finished: bool,
-    /// Who said how far it goes, by the name they connect to the engine as, and when. Oldest first.
+    /// Who said how far it goes, as far as the worker knows: by the name they connect to the engine as, from which kind
+    /// of screen, and when. Oldest first. It stays when the hand-off has ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given: Vec<Given>,
     /// What it did, oldest first.
@@ -338,6 +339,7 @@ pub fn tell(ctx: &Ctx, id: &str) {
         None => format!("the hand-off may go as far as {:?}", row.reach).to_lowercase(),
     };
     ctx.emit(EventKind::Handoff, id, !row.open, summary, &row);
+    crate::production::tell(ctx);
 }
 
 /// Another hand-off takes this one's place: its row stays.

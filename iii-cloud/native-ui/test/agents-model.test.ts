@@ -4,11 +4,15 @@ import {
   actNote,
   actSays,
   deploysOf,
+  type Free,
+  freeOf,
+  freeOne,
   type Hand,
   headlineOf,
   inTurn,
   proofOf,
   readFeed,
+  readFree,
   readGiven,
   readHand,
   sentenceOf,
@@ -18,7 +22,7 @@ import {
   undoOf,
   watchedTo,
 } from '../src/model/agents'
-import { readDeployments } from '../src/model/api'
+import { each, readDeployments } from '../src/model/api'
 import { giveProduction } from '../src/model/reach'
 import {
   act,
@@ -28,6 +32,7 @@ import {
   CHANGED,
   feed,
   hand,
+  inProduction,
   line,
   mended,
   twenty,
@@ -275,22 +280,51 @@ describe('who let it act on production', () => {
   const letOf = (given: unknown) => readHand(hand({ given }) as Json)?.let
   const at = '2026-12-23T18:12:30.000Z'
   it.each([
-    ['ide-android-4f2a9c1e7b30-0a1b2c3d', 'on Android'],
-    ['ide-apple-4F2A9C1E7B30-0a1b2c3d', 'on iPhone or iPad'],
-    ['iii-desktop-0a1b2c3d', 'on a computer'],
-    ['browser:0a1b2c3d', 'in a browser'],
-    ['my-worker', null],
-  ])('knows the screen of %s', (by, on) => {
-    expect(letOf([{ at, by, reach: 'production' }])).toMatchObject({ at: Date.parse(at), on, stranger: false })
+    ['android', 'on Android'],
+    ['apple', 'on iPhone or iPad'],
+    ['computer', 'on a computer'],
+    ['web', 'in a browser'],
+    ['watch', null],
+    [undefined, null],
+  ])('says the kind of screen: %s', (screen, on) => {
+    expect(letOf([{ at, by: 'x', screen, reach: 'production' }])).toMatchObject({
+      at: Date.parse(at),
+      on,
+      stranger: false,
+    })
   })
   it('is the last that gave production, and nobody when nothing says so', () => {
     const later = '2026-12-23T18:20:00.000Z'
     const all = [
-      { at, by: 'browser:0a1b2c3d', reach: 'production' },
-      { at: later, by: 'iii-desktop-0a1b2c3d', reach: 'production', new_connection: true },
+      { at, by: 'browser:0a1b2c3d', screen: 'web', reach: 'production' },
+      { at: later, by: 'iii-desktop-0a1b2c3d', screen: 'computer', reach: 'production', new_connection: true },
       { at: later, by: 'cron', reach: 'prepare' },
     ]
     expect(letOf(all)).toMatchObject({ at: Date.parse(later), on: 'on a computer', stranger: true })
     expect([letOf([all[2]]), letOf([]), letOf(null)]).toEqual([null, null, null])
+  })
+  const read = (row: Json) => readHand(row) as Hand
+  const told = (row: Json) => each(inProduction([row]), readFree)
+  it('is said of one that may act now, and not of one that no longer may', () => {
+    expect(told(hand())).toMatchObject([{ project: 'courier', let: { on: 'on Android' }, hand: { whole: false } }])
+    expect(told(hand({ reach: 'prepare' }))).toEqual([])
+    expect(told(hand({ state: 'stopped', open: false }))).toEqual([])
+  })
+  it('is said by either answer, once, with what the list knows of it', () => {
+    const [mine, other] = [read(hand()), read(hand({ id: 'b' }))]
+    const ids = (all: readonly Free[]) => all.map((f) => [f.hand.handoff, f.hand.whole])
+    expect(ids(freeOf([mine], told(hand())))).toEqual([[mine.handoff, true]])
+    expect(ids(freeOf([], told(hand())))).toEqual([[mine.handoff, false]])
+    expect(ids(freeOf([other], told(hand())))).toEqual([
+      [mine.handoff, false],
+      ['b', true],
+    ])
+    expect(freeOf([read(hand({ reach: 'prepare' }))], [])).toEqual([])
+  })
+  it('is said while a question holds it back, and never of one that is over', () => {
+    const held = read(hand({ reach: 'look', state: 'waiting_for_you' }))
+    expect(freeOne(held, told(hand()))?.let).toMatchObject({ on: 'on Android' })
+    expect(freeOne(held, [])).toBeNull()
+    expect(freeOne(read(hand({ state: 'stopped', open: false })), told(hand()))).toBeNull()
   })
 })

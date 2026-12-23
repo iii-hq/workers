@@ -549,6 +549,76 @@ async fn a_screen_is_one_in_its_own_namespace() {
     drop(other);
 }
 
+/// The person's phone comes back, and the press that waited is there before its handlers. It is waited for, in real time,
+/// and the record says that it was not there when the hand-off began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_screen_that_comes_back_is_waited_for() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let s = setup().await;
+    let page = screen(&engine, SCREEN).await;
+    let id = s.start(fix()).await.id;
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    // The same worker, with seconds that last a second.
+    let ctx = Ctx::new(
+        s.h.ctx.cfg.clone(),
+        s.h.ctx.store.clone(),
+        s.h.ctx.plat.clone(),
+    );
+    let slow = engine.client("iii-cloud-slow").await;
+    slow.register_function(
+        "slow::reach",
+        RegisterFunction::new_async(move |mut r: Value| {
+            let ctx = ctx.clone();
+            async move {
+                r.as_object_mut().unwrap().remove("_caller_worker_id");
+                let r = serde_json::from_value(r).unwrap();
+                iii_cloud::power::reach(&ctx, r).await.map_err(Error::from)
+            }
+        }),
+    );
+    engine.function(&page, "slow::reach").await;
+    let phone = "ide-android-4f2a9c1e7b30-0a1b2c3d";
+    let back = engine.client(phone).await;
+    let hosts = async {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        for id in handlers(phone) {
+            back.register_function(
+                id,
+                RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(Value::Null) }),
+            );
+        }
+    };
+    let ask = json!({"handoff_id": id, "reach": "production"});
+    let (first, ()) = tokio::join!(call(&back, "slow::reach", ask.clone()), hosts);
+    let mut again = ask;
+    again["confirm"] = first.unwrap()["confirm"].clone();
+    call(&back, "slow::reach", again).await.unwrap();
+    // And the page that was there all along.
+    press(&page, &id).await.unwrap();
+    let given = s.handoff(&id).live.given;
+    let said: Vec<_> = given
+        .iter()
+        .filter(|g| g.reach == Reach::Production)
+        .map(|g| (g.by.as_str(), g.new_connection))
+        .collect();
+    assert_eq!(said, [(phone, Some(true)), (SCREEN, Some(false))]);
+
+    // One that never has any is refused when the 2 s are over, and not before.
+    let empty = engine.client("browser:99999999").await;
+    let from = std::time::Instant::now();
+    let ask = json!({"handoff_id": id, "reach": "production"});
+    let says = call(&empty, "slow::reach", ask).await;
+    assert_eq!(code(says), "PERSON_ONLY");
+    let took = from.elapsed();
+    assert!(
+        (Duration::from_millis(1900)..Duration::from_secs(6)).contains(&took),
+        "{took:?}"
+    );
+}
+
 /// An observer would read the answer that a screen has to send back: these functions have none, whenever it was made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nobody_observes_the_answer() {
@@ -741,7 +811,7 @@ async fn the_engine_says_who_and_a_screen_is_the_only_one_that_gives_production(
     };
     let this = format!("handoff_id={id}");
     let (ok, text) = cli(&["iii-cloud::handoff::reach", &this, "reach=production"]);
-    assert!(!ok && text.contains("only on a screen"), "{text}");
+    assert!(!ok && text.contains("PERSON_ONLY"), "{text}");
     assert_eq!(s.handoff(&id).live.reach, Some(Reach::Prepare));
     let (ok, text) = cli(&["test::who"]);
     assert!(ok, "{text}");

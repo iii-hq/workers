@@ -26,7 +26,18 @@ import type { Changes, Deployment, Env, FileSide, Line } from '../model/api'
 import { around, clock, type Spot, spotIn, stepsOf, turnsOf } from '../model/deploys'
 import { beforeIt, isGoing } from '../model/versions'
 import { failedTitle, needsOf, reasonOf, stageName, titleOf } from '../model/words'
-import { changesAsk, deploymentAsk, FN, fileAsk, useRead, useStream, useWorld, type World, wordsAsk } from '../store'
+import {
+  changesAsk,
+  deploymentAsk,
+  FN,
+  fileAsk,
+  useCanWrite,
+  useRead,
+  useStream,
+  useWorld,
+  type World,
+  wordsAsk,
+} from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
@@ -247,7 +258,8 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
     'its last lines',
     ...(changes().value?.files.length ? [`what #${d().number} changed`] : []),
   ]
-  const canRetry = () => newest() && env().status === 'active'
+  const can = useCanWrite()
+  const canRetry = () => can() && newest() && env().status === 'active'
   const Far = () => (
     <Column gap={8} testTag="how-far">
       <Heading title="HOW FAR IT GOT" />

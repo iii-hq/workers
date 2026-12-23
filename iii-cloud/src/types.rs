@@ -2321,6 +2321,10 @@ pub struct Status {
     /// project and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`.
     #[serde(default)]
     pub agents: Vec<AgentState>,
+    /// Every hand-off that may act on production now, of every project, and the ones that were let to in the last
+    /// 24 hours: who gave it, from which kind of screen, when. A screen shows them wherever it is, with Stop.
+    #[serde(default)]
+    pub production: Vec<crate::production::InProduction>,
     /// What the agent needs for the open hand-off, in one place.
     pub handoff_brief: Option<HandoffBrief>,
     /// The original scoped agent problems of the selected environment's Ready hand-off.
@@ -2386,6 +2390,9 @@ pub enum EventKind {
     Alerts,
     /// What an agent may do or did changed: the record is a row of `iii-cloud::handoffs`.
     Handoff,
+    /// An agent may act on production, or no longer may: the record is `Production`, all of them as
+    /// `status.production` has them. `terminal`: none may now.
+    Production,
 }
 
 /// `iii-cloud::on-change` event: one record changed.
@@ -2398,7 +2405,7 @@ pub struct ChangeEvent {
     pub terminal: bool,
     /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
     pub summary: String,
-    /// Connection, Project, Check, Run, SecretRequest, Deploy, Alerts or HandoffRow.
+    /// Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, HandoffRow or Production.
     pub record: Value,
     /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
     /// Events can arrive out of order: a page keeps a record's newest.

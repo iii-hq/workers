@@ -75,6 +75,8 @@ export interface Let {
 
 export interface Hand {
   handoff: string
+  /** Of the worker's list; `status` says less of one, and nothing of what it did. */
+  whole: boolean
   kind: (typeof KINDS)[number]
   title: string
   environmentId: string | null
@@ -174,17 +176,15 @@ const NAMELESS: Record<Hand['kind'], string> = {
   pull_request: 'A pull request',
 }
 
-/** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
+/** The kinds of screen the worker knows (`given.screen`); of what has none, nobody knows where it was said. */
 const SCREENS: Record<string, string> = {
   android: 'on Android',
   apple: 'on iPhone or iPad',
-  desktop: 'on a computer',
-  browser: 'in a browser',
+  computer: 'on a computer',
+  web: 'in a browser',
 }
-/** A screen by its kind, or by the name it connects as: `ide-android-…`, `iii-desktop-…`, `browser:…`. */
-const screenOf = (g: Json): string | null =>
-  SCREENS[/^(?:ide-|iii-)?(android|apple|desktop|browser)\b/.exec(str(g.screen) ?? str(g.by) ?? '')?.[1] ?? ''] ?? null
 
+/** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
 export function readHand(h: Json): Hand | null {
   const handoff = str(h.id) ?? str(h.handoff_id)
   if (!handoff) return null
@@ -193,11 +193,12 @@ export function readHand(h: Json): Hand | null {
   const given = each(Array.isArray(h.given) ? h.given : [h.given], (g) => ({
     at: time(g.at) ?? 0,
     reach: among(g.reach, REACHES) ?? 'production',
-    on: screenOf(g),
+    on: SCREENS[str(g.screen) ?? ''] ?? null,
     stranger: g.new_connection === true,
   }))
   return {
     handoff,
+    whole: !!str(h.id),
     kind,
     title: line(h.title, 200) ?? NAMELESS[kind],
     environmentId: str(h.environment_id),
@@ -324,6 +325,32 @@ export const deploysOf = (h: Hand): number =>
 export const isOpen = (h: Hand): boolean => h.state !== 'done' && h.state !== 'stopped'
 /** Whether it may act on production now: never without saying so. */
 export const isLoose = (h: Hand): boolean => h.production && h.reach === 'production' && isOpen(h)
+
+/** One that may act on production now, wherever it was said. */
+export interface Free {
+  hand: Hand
+  let: Let | null
+  project: string | null
+}
+/** Of `status.production`: who may act there now. The ones that no longer can are in it for a day too. */
+export function readFree(p: Json): Free | null {
+  const h = p.now === true ? readHand({ ...p, given: [p.given], production: true, reach: 'production' }) : null
+  return h ? { hand: h, let: h.let, project: line(p.project, 80) } : null
+}
+/**
+ * All of them, by either answer: one that a question holds back only reads by the list and may act again after it, and
+ * one the list doesn't have, or couldn't be read, is never left unsaid. What the list knows of one stays.
+ */
+export function freeOf(hands: readonly Hand[], told: readonly Free[]): readonly Free[] {
+  const listed = new Map(hands.map((h) => [h.handoff, h]))
+  const said = told.map((f) => ({ ...f, hand: listed.get(f.hand.handoff) ?? f.hand }))
+  const ids = new Set(said.map((f) => f.hand.handoff))
+  const others = hands.filter((h) => isLoose(h) && !ids.has(h.handoff))
+  return [...said, ...others.map((h) => ({ hand: h, let: h.let, project: null }))]
+}
+/** The same of one alone, as its page has it: over is over, whatever was said before. */
+export const freeOne = (h: Hand, told: readonly Free[]): Free | null =>
+  isOpen(h) ? (freeOf([h], told).find((f) => f.hand === h) ?? null) : null
 /** Whether it does nothing in an environment, whatever the person says. */
 export const onlyReads = (h: Hand): boolean => h.kind === 'ask' || h.kind === 'import' || h.kind === 'pull_request'
 

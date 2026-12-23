@@ -1,18 +1,23 @@
-//! The person at a screen, and how the worker knows it. A name proves nothing: the queue, told to call
-//! `engine::workers::register`, gives its own connection a screen's. So an agent's power over production takes two
-//! things that a relayed call has not:
+//! What asks for power over production, and how much the worker knows of it.
 //!
-//! 1. a connection that hosts a screen's own handlers and nothing else (`on_a_screen`). A relay is something one calls,
-//!    so it hosts what it is called by, whatever its name is;
+//! It takes two things that a call made on somebody's behalf has not:
+//!
+//! 1. a connection that hosts a screen's own handlers and nothing else (`on_a_screen`). The queue can be told to take
+//!    a screen's name, and it still hosts what it is called by;
 //! 2. the answer to the first call, sent back in a second one (`Confirms`). The queue, a schedule, an observer and a
-//!    webhook call and never see an answer.
+//!    webhook call, and never see an answer.
 //!
-//! Neither stops code that runs on this machine: it opens a connection of its own, hosts what a page hosts, and reads
-//! its answers. Only a key that lives in the person's device would.
+//! That closes what passes a call on, and nothing more. A connection chooses its name and what it hosts, so any code
+//! that runs passes for a screen: a program on this machine, a worker somebody installed, a guest of
+//! `sandbox-code-runner`, a script in the web page. The same code can call `iii-cloud::deploy`. More checks of names
+//! or of functions would stop none of it: only a key that lives in the person's device would. So it is never silent
+//! instead (`production.rs`).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, new_id};
@@ -21,27 +26,57 @@ use crate::power::{Caller, Reach, chat_of};
 use crate::types::Handoff;
 
 /// The person's screens, by the name each one connects to the engine as. In a name, `#` is eight hexadecimal digits,
-/// `@` is a device's id. What is known to be a screen, and nothing else: the next relay is the one nobody listed.
-const SCREENS: [&str; 4] = [
+/// `@` is a device's id. What has another name is no screen; what has one of these says that it is.
+const SCREENS: [(&str, ScreenKind); 4] = [
     // The web page: every page of the ADE, and the ADE's page inside the apps (`iii-browser-sdk` names itself so).
     // The `browser` worker, which agents drive, has no colon in its name.
-    "browser:#",
+    ("browser:#", ScreenKind::Web),
     // The iii app on Android (`EngineSession.workerName`). A worker's native UI calls through the app.
-    "ide-android-@-#",
+    ("ide-android-@-#", ScreenKind::Android),
     // The iii app on iPhone, iPad and the older Mac (`EngineSession.workerName`).
-    "ide-apple-@-#",
+    ("ide-apple-@-#", ScreenKind::Apple),
     // The iii app for the computer (`worker_name` in its `engine.rs`).
-    "iii-desktop-#",
+    ("iii-desktop-#", ScreenKind::Computer),
 ];
+
+/// Which of the person's screens a name says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenKind {
+    /// iii cloud's page in a browser.
+    Web,
+    /// The iii app on Android.
+    Android,
+    /// The iii app on iPhone, iPad or the older Mac.
+    Apple,
+    /// The iii app for the computer.
+    Computer,
+}
+
+impl ScreenKind {
+    /// Where it was said, for the person.
+    pub fn place(self) -> &'static str {
+        match self {
+            Self::Web => "the web page",
+            Self::Android => "the iii app on Android",
+            Self::Apple => "the iii app on iPhone or iPad",
+            Self::Computer => "the iii app on a computer",
+        }
+    }
+}
 
 fn hex(text: &str, digits: usize) -> bool {
     text.len() == digits && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) fn is_screen(name: &str) -> bool {
+    kind_of(name).is_some()
+}
+
+pub(crate) fn kind_of(name: &str) -> Option<ScreenKind> {
     let device =
         |t: &str| !t.is_empty() && t.len() <= 40 && t.bytes().all(|b| b.is_ascii_alphanumeric());
-    SCREENS.iter().any(|pattern| {
+    let named = |pattern: &str| {
         let start = &pattern[..pattern.find(['@', '#']).unwrap_or(pattern.len())];
         let Some(rest) = name.strip_prefix(start) else {
             return false;
@@ -52,7 +87,11 @@ pub(crate) fn is_screen(name: &str) -> bool {
                 .is_some_and(|(id, end)| device(id) && hex(end, 8)),
             false => hex(rest, 8),
         }
-    })
+    };
+    SCREENS
+        .iter()
+        .find(|(pattern, _)| named(pattern))
+        .map(|(_, kind)| *kind)
 }
 
 /// The first of these functions that is not a handler the screen of this name registers for itself. Each screen ends
@@ -95,8 +134,8 @@ fn not_its_own<'a>(name: &str, functions: &'a [String]) -> Option<&'a str> {
 /// What the engine says that a connection hosts.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Hosted {
-    /// All of its functions.
-    All(Vec<String>),
+    /// All of its functions, and when the connection opened (epoch ms).
+    All(Vec<String>, Option<i64>),
     /// Some of them: the engine counts more than it names.
     Some(Vec<String>),
     /// Another connection answers to this name.
@@ -108,40 +147,59 @@ pub(crate) enum Hosted {
 /// How often the engine is asked for what it did not say yet, and how long between.
 const TRIES: u32 = 4;
 const WAIT: Duration = Duration::from_millis(50);
+/// The same for a screen, 2 s in all: one that just came back registers its handlers again after its name, and the
+/// person's press may be there first.
+const SCREEN_TRIES: u32 = 40;
 
 /// What this connection hosts now. It is found by its name and known by its id, which the engine gave it.
-pub(crate) async fn hosted(ctx: &Ctx, name: &str, worker_id: &str) -> Hosted {
-    let mut last = Hosted::Unknown;
-    for n in 0..TRIES {
-        if n > 0 {
-            tokio::time::sleep(WAIT).await;
+async fn hosts_now(ctx: &Ctx, name: &str, worker_id: &str) -> Hosted {
+    let Ok(info) = ctx
+        .plat
+        .call("engine::workers::info", json!({ "name": name }))
+        .await
+    else {
+        return Hosted::Unknown;
+    };
+    if info.pointer("/worker/id").and_then(Value::as_str) != Some(worker_id) {
+        return Hosted::Another;
+    }
+    let functions: Option<Vec<String>> =
+        info.get("functions").and_then(Value::as_array).map(|all| {
+            all.iter()
+                .filter_map(|f| f.get("function_id")?.as_str().map(str::to_owned))
+                .collect()
+        });
+    let count = info
+        .pointer("/worker/function_count")
+        .and_then(Value::as_u64);
+    let since = info
+        .pointer("/worker/connected_at_ms")
+        .and_then(Value::as_i64);
+    match (functions, count) {
+        (Some(all), Some(n)) if all.len() as u64 == n => Hosted::All(all, since),
+        // One came or went between the two.
+        (Some(some), _) => Hosted::Some(some),
+        (None, _) => Hosted::Unknown,
+    }
+}
+
+/// The same, asked again until it is `enough`, at most this often. The last answer, whatever it is.
+async fn asked(
+    ctx: &Ctx,
+    name: &str,
+    worker_id: &str,
+    tries: u32,
+    enough: impl Fn(&Hosted) -> bool,
+) -> Hosted {
+    // A test's second is short, and so is this.
+    let wait = ctx.tick.map_or(WAIT, |second| second / 20);
+    let mut last = hosts_now(ctx, name, worker_id).await;
+    for _ in 1..tries {
+        if enough(&last) {
+            break;
         }
-        let Ok(info) = ctx
-            .plat
-            .call("engine::workers::info", json!({ "name": name }))
-            .await
-        else {
-            continue;
-        };
-        if info.pointer("/worker/id").and_then(Value::as_str) != Some(worker_id) {
-            last = Hosted::Another;
-            continue;
-        }
-        let functions: Option<Vec<String>> =
-            info.get("functions").and_then(Value::as_array).map(|all| {
-                all.iter()
-                    .filter_map(|f| f.get("function_id")?.as_str().map(str::to_owned))
-                    .collect()
-            });
-        let count = info
-            .pointer("/worker/function_count")
-            .and_then(Value::as_u64);
-        last = match (functions, count) {
-            (Some(all), Some(n)) if all.len() as u64 == n => return Hosted::All(all),
-            // One came or went between the two.
-            (Some(some), _) => Hosted::Some(some),
-            (None, _) => Hosted::Unknown,
-        };
+        tokio::time::sleep(wait).await;
+        last = hosts_now(ctx, name, worker_id).await;
     }
     last
 }
@@ -154,26 +212,31 @@ fn worker_id() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-/// A connection that is one of the person's screens, as the engine said it a moment ago.
+/// A connection that looks like one of the person's screens, as the engine said it a moment ago.
 #[derive(Debug, Clone)]
 pub(crate) struct Screen {
     worker_id: String,
+    /// When it opened (epoch ms).
+    pub(crate) since: Option<i64>,
 }
 
-/// What gives an agent power over production comes from a screen of the person's, and from nowhere else.
+/// Power over production is asked for on one of the person's screens, as far as a connection can show that it is one.
 pub(crate) async fn on_a_screen(ctx: &Ctx, caller: &Caller) -> Res<Screen> {
     let named = format!("`{}`", caller.name());
     let from = match caller {
         Caller::Screen(name) => {
             let worker_id = worker_id();
             let hosts = match &worker_id {
-                Some(id) => hosted(ctx, name, id).await,
+                Some(id) => {
+                    let is_there = |h: &Hosted| matches!(h, Hosted::All(functions, _) if !functions.is_empty());
+                    asked(ctx, name, id, SCREEN_TRIES, is_there).await
+                }
                 None => Hosted::Unknown,
             };
             match (hosts, worker_id) {
-                (Hosted::All(functions), Some(worker_id)) if !functions.is_empty() => {
+                (Hosted::All(functions, since), Some(worker_id)) if !functions.is_empty() => {
                     match not_its_own(name, &functions) {
-                        None => return Ok(Screen { worker_id }),
+                        None => return Ok(Screen { worker_id, since }),
                         Some(f) => format!(
                             "{named}, which is no screen: others can call its `{}`",
                             crate::moment::clean(f, &[], 80)
@@ -197,7 +260,7 @@ pub(crate) async fn on_a_screen(ctx: &Ctx, caller: &Caller) -> Res<Screen> {
     Err(CloudError::new(
         "PERSON_ONLY",
         format!(
-            "Only the person says that an agent may go further, and only on a screen: iii cloud in the iii app, or its page in the browser. This came from {from}, so nothing changed.{older}"
+            "The person says that an agent may go further, on a screen: iii cloud in the iii app, or its page in the browser. This came from {from}, so nothing changed.{older}"
         ),
     ))
 }
@@ -242,8 +305,9 @@ pub(crate) async fn behind(ctx: &Ctx, name: &str, id: Option<&str>) -> Behind {
     let Some(id) = id.map(str::to_owned).or_else(worker_id) else {
         return Behind::Unknown;
     };
-    let functions = match hosted(ctx, name, &id).await {
-        Hosted::All(all) | Hosted::Some(all) => all,
+    let all_of_it = |h: &Hosted| matches!(h, Hosted::All(..));
+    let functions = match asked(ctx, name, &id, TRIES, all_of_it).await {
+        Hosted::All(all, _) | Hosted::Some(all) => all,
         Hosted::Another => {
             return Behind::Relay(format!(
                 "`{}`, a name that another connection has",

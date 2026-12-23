@@ -124,7 +124,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
           </Show>
         </Column>
       </Scroll>
-      <Show when={props.env().status === 'active' && back()}>
+      <Show when={props.world.can(FN.write) && props.env().status === 'active' && back()}>
         {(b) => (
           <>
             <Divider />

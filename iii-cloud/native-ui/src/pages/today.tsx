@@ -24,7 +24,7 @@ import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/d
 import { failedText, headline, type Need, needsOfAll } from '../model/needs'
 import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
-import { activityAsk, groupsAsk, usageAsk, useRead, useReads, type World } from '../store'
+import { activityAsk, groupsAsk, usageAsk, useCanWrite, useRead, useReads, type World } from '../store'
 import { LooseCards } from '../ui/agent'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
@@ -302,7 +302,8 @@ function EnvLine(props: {
 /** Nothing is asked: the version there, or the way to turn it on. */
 function Calm(props: { env: Env; state: State }) {
   const d = () => props.env.current
-  const canStart = () => props.env.status === 'stopped' && !props.env.ownerOnly
+  const can = useCanWrite()
+  const canStart = () => can() && props.env.status === 'stopped' && !props.env.ownerOnly
   return (
     <Show
       when={canStart()}
