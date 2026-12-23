@@ -46,28 +46,40 @@ async fn ask(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value
 trait Asks: AsyncFn(&str, Value) -> Result<Value, Error> {}
 impl<T: AsyncFn(&str, Value) -> Result<Value, Error>> Asks for T {}
 
-/// Whether an entry with another id than this worker's name is a canvas
-/// worker's: its form says so. One with no form says it by its id or its name.
+/// Whether nobody else can have an entry of this id: it is this worker's name,
+/// or the one compose makes of the container it starts,
+/// `<namespace>-<container>`. An earlier version wrote it, however long ago.
+fn is_own(id: &str, var: impl Fn(&str) -> Option<String>) -> bool {
+    let made = || {
+        Some(format!(
+            "{}-{}",
+            var("III_NAMESPACE")?,
+            var("III_WORKER_NAME")?
+        ))
+    };
+    id == FORM_ID || made().is_some_and(|made| made == id)
+}
+
+/// Whether an entry somebody else could have is a canvas worker's: its form
+/// says so. One with no form says it by its name, and only one with neither by
+/// its id.
 fn is_ours(id: &str, entry: &Value) -> bool {
     let is = |text: &Value| {
         text.as_str()
             .is_some_and(|text| text.eq_ignore_ascii_case(FORM_ID))
     };
     match &entry["metadata"]["ui_form"] {
-        // Compose names it <namespace>-<container>.
-        Value::Null => id.ends_with("-canvas") || is(&entry["name"]),
+        Value::Null => match entry["name"].as_str() {
+            None | Some("") => id.ends_with("-canvas"),
+            Some(_) => is(&entry["name"]),
+        },
         form => is(form),
     }
 }
 
 /// Declaring writes a name, a description and a form over what is there, and
 /// `III_CONFIG_NAME` can name any entry: one of another worker is left alone.
-/// The one of its own name is this worker's, whoever wrote it and however long
-/// ago.
 async fn keep_off_others(id: &str, ask: &impl Asks) -> Result<(), String> {
-    if id == FORM_ID {
-        return Ok(());
-    }
     let mut tries = 1;
     let entry = loop {
         match ask("configuration::schema", json!({ "id": id })).await {
@@ -149,7 +161,9 @@ async fn let_go_of_unfit(id: &str, ask: &impl Asks) -> Result<Vec<String>, Strin
 /// Declares the settings, with the values they begin with.
 pub async fn declare(iii: &IIIClient) -> Result<(), String> {
     let ask = async |function: &str, payload: Value| ask(iii, function, payload).await;
-    keep_off_others(config_id(), &ask).await?;
+    if !is_own(config_id(), |name| std::env::var(name).ok()) {
+        keep_off_others(config_id(), &ask).await?;
+    }
     let spec = EntrySpec {
         id: config_id(),
         form_id: FORM_ID,
@@ -265,7 +279,13 @@ mod tests {
         // A supervisor gives it any id.
         assert!(is_ours("canvas-team-a", &entry(json!("canvas"), "Canvas")));
         assert!(is_ours("canvas-team-a", &json!({ "name": "Canvas" })));
-        assert!(is_ours("default-canvas", &json!({ "name": "Drawings" })));
+        assert!(is_ours("team-canvas", &json!({ "name": "" })));
+        // The end of an id is nobody's name.
+        for theirs in ["Other worker", "other-canvas"] {
+            let entry = json!({ "name": theirs });
+            assert!(!is_ours("other-canvas", &entry), "{theirs}");
+        }
+        assert!(!is_ours("drawings", &json!({ "name": "" })));
         assert!(!is_ours(
             "llm-router",
             &entry(json!("llm-router"), "LLM Router")
@@ -275,6 +295,20 @@ mod tests {
             "default-canvas",
             &entry(json!("harness"), "Canvas")
         ));
+    }
+
+    #[test]
+    fn the_entry_compose_made_for_it_is_its_own() {
+        let var = |name: &str| match name {
+            "III_NAMESPACE" => Some("shop".to_string()),
+            "III_WORKER_NAME" => Some("canvas".to_string()),
+            _ => None,
+        };
+        assert!(is_own("canvas", |_| None) && is_own("canvas", var));
+        assert!(is_own("shop-canvas", var));
+        for other in ["default-canvas", "other-canvas", "shop-harness", "shop"] {
+            assert!(!is_own(other, var) && !is_own(other, |_| None), "{other}");
+        }
     }
 
     /// As the engine's own does: a value the schema doesn't take makes it give
@@ -337,7 +371,7 @@ mod tests {
         let stored = Stored(Mutex::new(entry));
         let ask = async |function: &str, payload: Value| stored.ask(function, payload).await;
         assert!(keep_off_others("canvas-team-a", &ask).await.is_err());
-        keep_off_others("canvas", &ask).await.unwrap();
+        assert!(is_own("canvas", |_| None));
         let gone = let_go_of_unfit("canvas", &ask).await.unwrap();
         let settings = Config::from_json(&stored.expanded().unwrap()).unwrap();
         (settings, stored.value(), gone)
