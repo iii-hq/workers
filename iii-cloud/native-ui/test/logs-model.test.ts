@@ -5,6 +5,7 @@ import {
   bareText,
   chosen,
   clean,
+  drawnText,
   type Hole,
   headline,
   holeText,
@@ -41,7 +42,7 @@ describe('strangers’ text', () => {
   it('loses what would change how the screen reads, and nothing else', () => {
     expect(clean('\u001b[1;31mred\u001b[0m \u001b]0;title\u0007then')).toBe('red then')
     // Written to be read the other way round: the letters stay in the order they were written.
-    expect(clean('invoice\u202egnp.exe\u202c\u2066x\u2069\u200f')).toBe('invoicegnp.exex')
+    expect(clean('picture\u202egnp.exe\u202c\u2066x\u2069\u200f')).toBe('picturegnp.exex')
     expect(clean('a\u0000b\u0008c\u200bd\ufeffe\u2028f')).toBe('abcdef')
     expect(clean('one\r\ntwo\rthree\tfour')).toBe('one\ntwo\nthree  four')
     for (const kept of ['خطأ في الاتصال', '日本語', '👩‍👩‍👧', 'naïve [x](https://a.example) **b** <i>', 'می‌خواهم'])
@@ -104,6 +105,11 @@ describe('a sentence', () => {
     // One value is no place: it is only said.
     expect(sayText(of(l, 'left'))).toBe('tracker left, exit code 134, out of memory. Starting it again')
     expect(sayText({ say: 'a {0} b {7}', holes: [] })).toBe('a … b …')
+    // Held together where the words run from right to left, and copied as it was said.
+    const places = [{ kind: 'number' as const, values: [], distinct: 2, min: 3, max: 4 }]
+    expect(drawnText({ say: 'خطأ {0} مرات', holes: places })).toBe('خطأ \u2066‹3 to 4›\u2069 مرات')
+    expect(sayText({ say: 'خطأ {0} مرات', holes: places })).toBe('خطأ ‹3 to 4› مرات')
+    expect(drawnText({ say: 'failed {0} times', holes: places })).toBe('failed ‹3 to 4› times')
   })
   it('gives each kind its own words', () => {
     expect(holeText(hole({ kind: 'duration', min: 12, max: 2700 }))).toBe('12 ms to 2.7 s')

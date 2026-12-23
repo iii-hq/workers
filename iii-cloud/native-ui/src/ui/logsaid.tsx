@@ -39,6 +39,7 @@ import {
   ALL,
   type Capped,
   clean,
+  drawnText,
   type Hole,
   headline,
   isFar,
@@ -121,12 +122,13 @@ function rowOf(p: LogPlace, s: Sentence, open: string | null): SaidRow {
     ...BLANK,
     key: s.id,
     kind: 1,
-    title: sayText(s),
+    title: drawnText(s),
     who: [
       s.who,
       wrong(s.level) ? LEVEL[s.level] : null,
-      gone ? `${timesText(s.before ?? 0)} before` : timesText(s.count),
-      s.state === 'same' && room() === 'desk' ? `${timesText(s.before ?? 0)} before` : null,
+      gone
+        ? `${timesText(s.before ?? 0)} before`
+        : `${timesText(s.count)}${s.state === 'same' && room() === 'desk' ? `, ${grouped(s.before ?? 0)} before` : ''}`,
     ]
       .filter((x) => x)
       .join(' · '),
@@ -656,7 +658,7 @@ export function SentenceView(props: {
             when={varied(s()).length}
             fallback={
               <Text role="heading" selectable testTag="say">
-                {sayText(s())}
+                {drawnText(s())}
               </Text>
             }
           >

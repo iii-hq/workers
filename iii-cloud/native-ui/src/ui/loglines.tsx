@@ -462,7 +462,7 @@ const EMPTY: Omit<Shown, 'key' | 'kind'> = {
   wide: WIDE,
   hues: [],
 }
-function shownOf(p: LogPlace, r: LogRow): Shown {
+function shownOf(p: LogPlace, r: LogRow, half: boolean): Shown {
   if (r.kind === 'minute')
     return { ...EMPTY, key: r.key, kind: 0, at: r.at, style: isFar(r.at, now()) ? 'dateTime' : 'time' }
   if (r.kind === 'note') return { ...EMPTY, key: r.key, kind: 3, text: r.text, tone: r.tone }
@@ -471,7 +471,7 @@ function shownOf(p: LogPlace, r: LogRow): Shown {
       ...EMPTY,
       key: r.key,
       kind: 2,
-      text: murmurText(r),
+      text: murmurText(r, half),
       counts: r.each,
       hues: r.who.map(p.hueOf),
       wide: Math.max(WIDE, r.lines),
@@ -526,6 +526,8 @@ export function useRows(
   /** Some of the lines of that time were left out. */
   thinned: Accessor<boolean>,
   lanes: readonly string[] | null = null,
+  /** They stand in half a page. */
+  half = false,
 ) {
   const rows = createList<Shown>({ key: 'key', kind: 'kind' })
   const byKey = new Map<string, LogRow>()
@@ -547,7 +549,7 @@ export function useRows(
         made.map((r) => {
           if (r.kind !== 'slot') {
             byKey.set(r.key, r)
-            return shownOf(p, r)
+            return shownOf(p, r, half)
           }
           r.cells.forEach((cell, i) => {
             if (cell) byKey.set(`${r.key} ${i}`, cell)
