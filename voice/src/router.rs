@@ -724,7 +724,8 @@ mod tests {
         struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for LogWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().write(bytes)
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
@@ -732,6 +733,13 @@ mod tests {
         }
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         let buffer = log.clone();
+        // Register the shared callsite before installing the test subscriber.
+        problem_of(
+            Side::Listening,
+            "model",
+            "router::transcribe",
+            &Error::Timeout,
+        );
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(move || LogWriter(buffer.clone()))
