@@ -208,3 +208,56 @@ it('warns once per failed read without logging provider data and accepts null si
     warn.mockRestore()
   }
 })
+
+it.each(['on', 'observe'] as const)(
+  'warns when %s throws but still reads the report on open and reconnect',
+  async (method) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ checkedAt, packages: [item] })
+      .mockResolvedValueOnce(null)
+    const offHandler = vi.fn()
+    const fail = () => {
+      throw new Error('private details')
+    }
+    const listen = vi.fn<ExtensionIii['addConnectionStateListener']>(
+      (listener) => {
+        listener('connected')
+        return () => {}
+      },
+    )
+    const publish = vi.fn()
+    const stop = watchUpdateReport(
+      {
+        browserId: 'tab',
+        call,
+        trigger: call,
+        on: method === 'on' ? fail : () => offHandler,
+        observe: fail,
+        addConnectionStateListener: listen,
+      },
+      'deployment',
+      publish,
+    )
+    try {
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce())
+      expect(publish.mock.calls[0][0](row, item.latest)?.reason).toBe(
+        item.reason,
+      )
+      const connection = listen.mock.calls[0][0]
+      connection('disconnected')
+      connection('connected')
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(3))
+      expect(publish).toHaveBeenLastCalledWith(null)
+      expect(call).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'Could not subscribe to package-updates::on-changed in namespace deployment. Notes will refresh only on reconnect or when you reopen the view.',
+      )
+    } finally {
+      warn.mockRestore()
+      stop()
+    }
+    if (method === 'observe') expect(offHandler).toHaveBeenCalledOnce()
+  },
+)

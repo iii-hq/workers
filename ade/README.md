@@ -534,10 +534,12 @@ when no report is available.
 
 While updates are available, the page reads the report when the view opens,
 on reconnect and on each change notification. It ignores the event payload.
-Without notifications, an open page can keep an old note until it reconnects
-or the view reopens. A dated note requires a unique match on container name,
-running version and update target. It never selects versions or prevents an
-update.
+If the handler or observer throws during setup, check the browser console
+for the event and namespace. Without notifications, an open page can keep
+an old note until it reconnects or the view reopens.
+
+A dated note requires a unique match on container name, running version and
+update target. It never selects versions or prevents an update.
 
 ## Tech stack
 

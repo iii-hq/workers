@@ -91,7 +91,9 @@ export function watchUpdateReport(
       ),
     )
   } catch {
-    // Without an observer, the initial and reconnect reads still work.
+    console.warn(
+      `Could not subscribe to package-updates::on-changed in namespace ${namespace}. Notes will refresh only on reconnect or when you reopen the view.`,
+    )
   }
   // The SDK immediately delivers the current connection state.
   off.push(
