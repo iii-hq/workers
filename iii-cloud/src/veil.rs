@@ -209,7 +209,8 @@ pub fn says(name: &str) -> Says {
     let words = words(name);
     let last = words.last().map_or("", String::as_str);
     let before = words.len().checked_sub(2).map_or("", |i| words[i].as_str());
-    if about_one(name) {
+    let inner = name.rsplit_once('.').map(|(_, inner)| inner);
+    if about_one(name) || inner.is_some_and(beside) {
         // `apiKeys.stage` is the one of a stage, and `authHeader` may be the header.
         let part = |(of, _): (&str, &str)| !an_id(name) && says(of) == Says::Secret;
         return match last == "header" && has(PERHAPS, before)
@@ -1313,7 +1314,12 @@ impl Veil {
 
     /// What a name says of the names in it, when it is a secret's.
     fn of(&self, name: &str) -> Option<Of> {
-        (self.told(name) == Says::Secret).then(|| Of {
+        // `tokens: { acme: … }` is several, and `tokens=the` is a word.
+        let secret = match self.kind {
+            Kind::Log => says_in_a_log(name) != Says::Nothing && says(name) == Says::Secret,
+            _ => self.told(name) == Says::Secret,
+        };
+        secret.then(|| Of {
             many: many(name),
             count: words(name).iter().any(|w| w == "tokens"),
         })
@@ -1851,8 +1857,10 @@ impl Veil {
     ) -> Option<usize> {
         let name = pair.name.rsplit(['.', '$']).find(|n| !n.is_empty())?;
         // A text of a program is about its own.
-        let of = Some(pair).filter(|_| inside.is_none() || self.kind == Kind::Log);
-        let of = of.and_then(|pair| self.around(pair));
+        let of = match inside {
+            Some(_) if self.kind != Kind::Log => None,
+            _ => self.around(pair),
+        };
         let mut says = self.told(pair.name);
         // `tokens: { input: 8000 }`.
         let counts = says != Says::Secret && of.is_some_and(|of| of.count);
@@ -2186,6 +2194,7 @@ fn says_in_a_log(name: &str) -> Says {
         {
             Says::Nothing
         }
+        Says::Secret if last == "tokens" => Says::Perhaps,
         says => says,
     }
 }

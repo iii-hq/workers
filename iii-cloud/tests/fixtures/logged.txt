@@ -113,6 +113,8 @@
 + {⏎  tokens: {⏎    acme: '[*]'⏎  },⏎  city: 'natal57'⏎}
 - tokens.acme=natal57 tokens.input=1532
 + tokens.acme=[*] tokens.input=1532
+- tokens=Zx81qmLeRcPa57Vb loaded
++ tokens=[*] loaded
 - authHeader=Zx81qmLeRcPa57Vb sent
 + authHeader=[*] sent
 - acme=Zx81qmLeRcPa57VbZx81qmLeRcPa57Vb sent
@@ -303,6 +305,8 @@ tokens={"input":1532,"output":57}
 {"tokens":{"id":"9f8e7d6c5b4a3b2c","user":"ana"}}
 { tokens: 1532, model: 'small' }
 tokens=1.5k took=57ms
+tokens=the tokens=van n=2
+usage.tokens.kind=cached usage.tokens.output=57
 api_keys=1200 loaded
 webhooks: 3 sent
 webhooks=orders,labels
