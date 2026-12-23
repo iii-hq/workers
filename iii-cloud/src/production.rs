@@ -1,4 +1,4 @@
-//! A hand-off that may act on production is never silent: every screen of the person's hears it at once, with who said
+//! A hand-off that may act on production: every open screen of the person's hears it at once, with who said
 //! so as far as the worker knows, and stops it with `iii-cloud::handoff::stop`. `screen.rs` says why it is told and not
 //! only checked.
 

@@ -986,11 +986,11 @@ pub(crate) async fn reader(ctx: &Ctx) -> Res<Option<String>> {
     let caller = Caller::asking(ctx).await;
     let person = match &caller {
         Caller::Agent(Some(session)) => return Ok(Some(session.clone())),
-        // Not something else that took a screen's name.
-        Caller::Screen(_) => persons_call(ctx, crate::functions::HANDOFF_ID, &caller).await,
+        // As production asks: a screen's name is not enough.
+        Caller::Screen(_) => on_a_screen(ctx, &caller).await,
         _ => Err(not_yours()),
     };
-    person.map(|()| None).map_err(|_| {
+    person.map(|_| None).map_err(|_| {
         CloudError::new(
             "NOT_YOUR_HANDOFF",
             "This call does not say which chat it is from, and it is from no screen of the person's: only the agent of a hand-off and the person read this.",

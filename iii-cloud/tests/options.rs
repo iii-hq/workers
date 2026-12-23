@@ -7,7 +7,7 @@ use std::sync::Arc;
 use iii_cloud::options::environments;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
-use support::live::as_person;
+use support::live::{as_person, connection, handlers};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -26,6 +26,10 @@ async fn signed_in(server: &MockServer, teams: Vec<TeamRole>) -> Harness {
     let h = harness(&server.uri(), Arc::new(Fake::default()));
     let kept = ("IIICLOUD_SESSION".to_string(), "iiia_tok".to_string());
     h.fake.secrets.lock().unwrap().extend([kept]);
+    h.fake.on("engine::workers::info", |r| {
+        let name = r["name"].as_str().unwrap();
+        Ok(connection("w", name, &handlers(name)))
+    });
     let mut conn = h.ctx.conn().await;
     conn.status = ConnStatus::Connected;
     conn.method = Some(Method::Browser);
@@ -171,7 +175,7 @@ async fn with_an_api_key_it_is_the_one_the_key_reaches() {
 /// An agent has no form to fill: it reads the environment of its own hand-off, and no other of the person's.
 #[tokio::test]
 async fn an_agent_reads_only_the_environment_of_its_own_hand_off() {
-    use support::live::{COURIER, as_agent, as_caller, fix, setup};
+    use support::live::{COURIER, SCREEN, as_agent, as_caller, fix, setup};
     let s = setup().await;
     let id = s.start(fix()).await.id;
     let chat = s.handoff(&id).live.chat.unwrap();
@@ -186,6 +190,12 @@ async fn an_agent_reads_only_the_environment_of_its_own_hand_off() {
     for name in ["queue", "mcp-server", "orders"] {
         let told = as_caller(name, environments(ctx)).await.unwrap();
         assert_eq!(json!(told), none, "{name}");
+    }
+    // A screen's name, and nothing of a screen.
+    for functions in [&["orders::create"][..], &[]] {
+        s.hosts(functions);
+        let told = as_caller(SCREEN, environments(ctx)).await.unwrap();
+        assert_eq!(json!(told), none, "{functions:?}");
     }
     // For another chat iii cloud wasn't even asked for them.
     let asked = s.server.received_requests().await.unwrap();

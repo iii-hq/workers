@@ -217,6 +217,17 @@ async fn an_agent_reads_no_copy_but_its_own() {
         let told = as_person(read(id)).await;
         assert!(told.iter().all(Result::is_ok), "{told:?}");
     }
+    // A screen's name is not enough: this one is called by others.
+    w.s.hosts(&["orders::create"]);
+    let told = refused(as_person(read(&w.id)).await);
+    assert!(
+        told.iter().all(|(code, _)| code == "NOT_YOUR_HANDOFF"),
+        "{told:?}"
+    );
+    w.s.h.fake.on("engine::workers::info", |r| {
+        let name = r["name"].as_str().unwrap();
+        Ok(connection("w", name, &handlers(name)))
+    });
     ctx.store.update(|s| {
         s.handoffs
             .iter_mut()

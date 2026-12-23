@@ -157,9 +157,9 @@ this version of the worker has for a screen.
 | `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh`. `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
 | `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret it can tell by its name, its place or its look is hidden in its line, and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` file of the project (`.env.local` and `.env.production` too) couldn't be read, so a value of it may be shown. An agent may call it. |
 | `iii-cloud::handoff::changes` | `handoff_id` | What an agent changed in its own copy, before it is a version: the commits, files and compose settings as in `version::changes`, from the commit it started from (`base`) to the last one of its branch (`commit`), and how many files it is still at (`uncommitted`). `NO_COPY` when its copy isn't on this machine. Your screens read those of your teams; an agent, only its own (`NOT_YOUR_HANDOFF`). |
-| `iii-cloud::handoff::file` | `handoff_id`, `path` | One file of that copy, as the agent started with it and as it last committed it, hidden like `version::file`: also what only the copy's own `.env` tells is a secret. Read by whom `handoff::changes` is. |
+| `iii-cloud::handoff::file` | `handoff_id`, `path` | One file of that copy, as the agent started with it and as it last committed it, hidden like `version::file`: also what only the copy's own `.env` tells is a secret. Read by whom `handoff::changes` is. An agent that runs commands can read the folder itself. |
 | `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE` or `BRANCH_MOVED`. Yours only. |
-| `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that is set (`ALREADY_SET`) unless `replace` is true. The run here doesn't get the value. Refuses a name whose value another service gives (`RESEND_API_KEY`, `CLIENT_SECRET`, `SENTRY_DSN`) and says where it comes from (`GIVEN_ELSEWHERE`). `unchecked` says when it couldn't tell whether a random value works for that name, or whether iii cloud sets it itself. Yours only. |
+| `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that has a value, its compose file's default too (`ALREADY_SET`), unless `replace` is true. The run here doesn't get the value. Refuses a name whose value another service gives (`RESEND_API_KEY`, `CLIENT_SECRET`, `SENTRY_DSN`) and says where it comes from (`GIVEN_ELSEWHERE`). `unchecked` says when it couldn't tell whether a random value works for that name, or whether iii cloud sets it itself. Yours only. |
 | `iii-cloud::secret::provide` | `environment_id?`, `name` or `request_id`, `value` | Writes the value you typed to iii cloud, in the environment you name. A run here of that environment gets it in its `.env`; with none, `local` is `skipped` (`no_run_here`) and your folder's own `.env` stays as it is; with no folder here it is `no_folder`. Yours only. |
 | `iii-cloud::values` | `environment_id?`, `manifest?`, `from?` | The names an environment reads and which are set. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`). An agent reads a value without the secret in it, and `hidden` counts those. An agent may call it. |
 | `iii-cloud::values::save`, `iii-cloud::values::skip` | `environment_id`, `items` or `names`, `skip` | Saves the values you chose, or skips names for now, in the environment you name. Yours only. |
@@ -258,7 +258,7 @@ iii can't tell that code from your screen. It could already deploy. So keep an a
 that runs commands asking you before each one, and protect the production branch on
 GitHub.
 
-**It is never silent.** When a hand-off gets `production`, every open screen is told at
+When a hand-off gets `production`, every open screen is told at
 once, and this page says it over whatever you are looking at, with Stop: from which kind
 of screen it was given and when, as far as the worker knows, and whether that was on the
 device the hand-off was started on (`known_device`). A screen is known by a random text it
@@ -292,24 +292,28 @@ Lowering the reach or stopping the agent ends what was not sent. What it did sta
 in the hand-off (`acts`), with the version to go back to (`undo`), and
 `iii-cloud::handoffs` lists every hand-off of every environment, with who handed it
 over (`started_by`), when it went wrong (`moment`), what was answered to its question
-(`answered`) and how many deployments it has left (`deploys`). Once its change
-serves, the worker looks for the same problem for as long as it took to show, 5 to
-30 minutes, and says whether it held. It also reads whether the workers run and how
-many requests fail: when that is worse than before, or can't be read, it does not
-say that it held. In a log too long to read all of it, it asks iii cloud at the end for
-the problem's own words, which finds also an error that iii cloud keeps as an ordinary
-line. A crash that says no level is looked for only now and then meanwhile; at the end
-all of them are asked for again, once, for one may have come late. When that can't tell
-either, or iii cloud doesn't answer, it isn't known, and it says why.
-The log is written by the environment's clock, and it says that it doesn't know when that
-clock and iii cloud's are too far apart to tell what came after the change.
-Many apps write only when something fails. For one that wrote nothing since, it held when
-what iii itself wrote of the change (that the engine and the workers started) is in the
-log, which shows that the log works and how late its clock is, and when the app was used:
-requests came, or, when no request caused the problem, messages went through the queue
-that had failed. The note says how much was seen (`812 requests, nothing failed.`). When
-iii's own lines aren't there, or nobody used it, it isn't known. A schedule's problem
-isn't known either: iii cloud doesn't say whether a schedule ran.
+(`answered`) and how many deployments it has left (`deploys`).
+
+Once its change serves, the worker looks for the same problem for as long as it took to
+show, 5 to 30 minutes. It says that it `held` only when all of this was read, at the end:
+
+1. The environment and its engine run, with the worker of the problem in it.
+2. What serves is the version that was changed.
+3. iii cloud has counted the requests until the end. It counts every 5 minutes, and is given 6 more.
+4. It was used: requests came, or messages went through the queue that had failed.
+5. Nothing fails: no request, or no larger a share than before the problem (of at least 50); no
+   message of that queue, none waits to be tried again, and no more wait than before.
+6. The problem isn't there: nothing restarted by itself, and the log doesn't say it, at any level.
+   All of the log was read, or iii cloud was asked for the problem's own words. The log's clock is right.
+7. The worker's log has no error that it didn't have before the change.
+8. It was looked at for as long as the problem took to show. One that took longer than 30 minutes isn't told as gone.
+
+When the problem is there again, or the environment is worse than before the change, it
+`came_back`. For everything else it isn't known, and `note` says what is missing: `Nobody
+used it in that time, so nobody knows.` A problem that a schedule caused isn't known: iii
+cloud doesn't say whether a schedule ran. Two things it can't see: a problem written by one
+machine whose clock is more than 2 hours behind, while the others are right; and a new
+error that iii cloud keeps as an ordinary line, in a log too long to read all of it.
 
 A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
 `draft: false`, on the model of your newest chat. Without it the caller opens the chat,
@@ -328,7 +332,8 @@ everything and production stays yours. The page and the hand-off say so
 - An agent that drives the browser, or the screen, where this page is open can press the
   buttons on it.
 - An agent that runs commands can also use your `gh` and your git to merge or push,
-  without this worker.
+  without this worker. With `iii call` it can call what is yours here (`iii-cloud::deploy`,
+  `iii-cloud::secret::generate`, `iii-cloud::values::save`).
 - A worker that joins this iii to another one (`bridge`) calls there like any program and
   brings the answer back, so it reaches what is yours there (`iii-cloud::deploy` too). Keep
   `bridge.invoke` from your agents.
