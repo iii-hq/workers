@@ -49,6 +49,7 @@ import {
   type Acted,
   actNote,
   actSays,
+  answerText,
   DEPLOYS,
   deploysOf,
   type Feed,
@@ -60,8 +61,10 @@ import {
   onlyReads,
   type Question,
   type Reach,
+  SHORT,
   type Stage,
   stageOf,
+  thenText,
   undoOf,
   type Verify,
 } from '../model/agents'
@@ -312,13 +315,20 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
 
 // ── Its question ────────────────────────────────────────────────────────────
 
-const SHORT = 10
 /** The lines it measured, one for each option: then the options are a dial, and the line moves with it. */
 const dialOf = (q: Question, m: Measure | null) =>
   m && q.choices.length > 1 && q.choices.length <= 7 && !q.several
     ? q.choices.every((c) => c.label.length <= SHORT && m.choices.some((x) => x.label === oneLine(c.label, 80)))
     : false
 
+/** What it asks now, as its chat has it; `null` until that is read. The page of one says it at its top. */
+export function useQuestions(of: () => Hand, world: World): () => readonly Question[] | null {
+  const asks = () => stageOf(of()) === 'asks' && of().mine && world.can(FN.feed) && world.can(FN.answer)
+  const feed = useRead<Feed>(() => (asks() ? feedAsk(of().handoff) : null))
+  return () => (asks() ? (feed().value?.ask?.questions ?? null) : null)
+}
+
+/** The card of its question. On its own page the question is over it, and here is only the answer. */
 export function Ask(props: {
   of: Hand
   world: World
@@ -333,23 +343,27 @@ export function Ask(props: {
   const ask = () => (h().mine && props.world.can(FN.answer) ? feed().value?.ask : null)
   return (
     <Card tone="attention" gap={12} testTag="ask">
-      <Row gap={8} align="center">
-        <StageMark of={h()} />
-        <Text role="smallStrong" tone="attention" weight={1} maxLines={1}>
-          {(ask()?.questions.length ?? 1) > 1
-            ? `It asks you ${ask()?.questions.length} things`
-            : 'It asks you one thing'}
-        </Text>
-        <Timestamp at={h().since} style="time" role="small" tone="muted" />
-      </Row>
+      <Show when={props.brief}>
+        <Row gap={8} align="center">
+          <StageMark of={h()} />
+          <Text role="smallStrong" tone="attention" weight={1} maxLines={1}>
+            {(ask()?.questions.length ?? 1) > 1
+              ? `It asks you ${ask()?.questions.length} things`
+              : 'It asks you one thing'}
+          </Text>
+          <Timestamp at={h().since} style="time" role="small" tone="muted" />
+        </Row>
+      </Show>
       <Show
         when={ask()?.id}
         keyed
         fallback={
           <>
-            <Text role="large" size={20} testTag="question">
-              {h().question ?? 'It needs an answer to go on.'}
-            </Text>
+            <Show when={props.brief}>
+              <Text role="large" size={20} testTag="question">
+                {h().question ?? ANSWER}
+              </Text>
+            </Show>
             <Show
               when={h().mine && (feed().value || feed().error || !props.world.can(FN.feed))}
               fallback={<Spinner visible={h().mine} />}
@@ -376,6 +390,9 @@ export function Ask(props: {
     </Card>
   )
 }
+
+/** Where its question can't be read. */
+export const ANSWER = 'It needs an answer to go on'
 
 function Questions(props: {
   id: string
@@ -406,6 +423,14 @@ function Questions(props: {
   createEffect(() => props.onPicked?.(first()))
   onCleanup(() => props.onPicked?.(null))
   const ready = () => answers().every((a) => a.own || a.picked.length)
+  const SeeIt = () => (
+    <Show when={props.brief}>
+      <Button testTag="see-work" kind="outline" onPress={() => openAgent(props.of.handoff)}>
+        See its work
+      </Button>
+    </Show>
+  )
+  const usedUp = () => props.of.production && props.of.reach === 'production' && deploysOf(props.of) >= DEPLOYS
   return (
     <>
       <For each={questions}>
@@ -415,9 +440,11 @@ function Questions(props: {
           const said = () => q.choices.find((c) => c.label === mine()[0])?.description
           return (
             <Column gap={12} testTag={`question:${i()}`}>
-              <Text role="large" size={i() ? undefined : 20} testTag="question">
-                {q.text}
-              </Text>
+              <Show when={props.brief || questions.length > 1}>
+                <Text role="large" size={i() ? undefined : 20} testTag="question">
+                  {q.text}
+                </Text>
+              </Show>
               <Show
                 when={dial()}
                 fallback={
@@ -469,8 +496,9 @@ function Questions(props: {
           )
         }}
       </For>
-      <Column gap={6}>
-        <Row gap={8}>
+      <Column gap={8}>
+        {/* What it sends, and at its other end what comes of it. */}
+        <Row gap={12} align="center">
           <Button
             testTag="send-answer"
             kind="primary"
@@ -479,21 +507,21 @@ function Questions(props: {
             loading={isBusy(answerKey(props.of))}
             onPress={() => void sendAnswer(props.of, props.id, answers())}
           >
-            Answer
+            {answerText(answers())}
           </Button>
-          <Show when={props.brief}>
-            <Button testTag="see-work" kind="outline" onPress={() => openAgent(props.of.handoff)}>
-              See its work
-            </Button>
+          <Text role="small" testTag="then">
+            {thenText(props.of)}
+          </Text>
+          <Show when={room() !== 'phone'}>
+            <SeeIt />
           </Show>
         </Row>
-        <Small align="center" testTag="then">
-          {props.of.reach !== 'production' || !props.of.production
-            ? 'Then it goes on.'
-            : deploysOf(props.of) < DEPLOYS
-              ? 'Then it goes on, and may deploy to production.'
-              : `Then it goes on. It deploys again once you let it, under “${REACH.production.word}”.`}
+        <Small visible={usedUp()} testTag="used-up-then">
+          {`It deploys again once you let it, under “${REACH.production.word}”.`}
         </Small>
+        <Show when={room() === 'phone'}>
+          <SeeIt />
+        </Show>
       </Column>
     </>
   )

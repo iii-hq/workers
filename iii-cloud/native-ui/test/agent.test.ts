@@ -6,6 +6,7 @@ import {
   act,
   asked,
   asking,
+  BEGAN,
   feed,
   hand,
   inProduction,
@@ -17,7 +18,7 @@ import {
   wentLive,
   withHands,
 } from './hands'
-import { at, iso, type Json, NOW, status, type World, world } from './world'
+import { at, HOUR, iso, type Json, MINUTE, NOW, status, type World, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -144,11 +145,21 @@ describe('what it is at', () => {
 describe('its question', () => {
   it('is answered there, and the line of the measurement moves with the option', async () => {
     await question()
-    expect(read(host, 'ask').slice(0, 4)).toEqual([
-      'It asks you one thing',
+    // The question is the title of the page; under it is only the answer.
+    expect(read(host, 'head').slice(0, 5)).toEqual([
+      'production',
+      'An agent asks, since',
       'How long should a route stay in memory?',
+      'Nothing goes to production until you answer.',
+      'About: tracker keeps running out of memory',
+    ])
+    expect(host.prop('question', 'size')).toBe(28)
+    expect(read(host, 'ask')).toEqual([
       'Memory of tracker, run here for 20 minutes',
       '437 MiB at most, of 1,024 MiB',
+      '806 of the 812 routes people opened today are there.',
+      'Answer 1 day',
+      'Then it deploys',
     ])
     expect(host.prop('dial', 'selected')).toBe(2)
     expect(read(host, 'choice-said')).toEqual(['806 of the 812 routes people opened today are there.'])
@@ -156,6 +167,7 @@ describe('its question', () => {
     expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
     // Nothing was said of that one.
     expect(there('choice-said')).toBe(false)
+    expect(read(host, 'send-answer')).toEqual(['Answer 7 days'])
     await host.press('send-answer')
     await host.tick(100)
     expect(called(host, 'iii-cloud::agent::answer')).toEqual([
@@ -175,9 +187,44 @@ describe('its question', () => {
     await host.select('dial', 0)
     expect(read(host, 'at-most')).toEqual(['381 MiB at most, of 1,024 MiB'])
   })
+  it('has the log of those hours under its graphs on a desk, each thing once, and not twice', async () => {
+    const w = await question({}, {}, { env: DESK })
+    expect(there('strips')).toBe(false)
+    expect(read(host, 'got').join(' ')).toContain('Reached heap limit')
+    host.dispose()
+    w.without.delete('iii-cloud::logs::said')
+    w.more['iii-cloud::logs::said'] = () => ({
+      read: 215,
+      groups: [
+        { id: 'heap', say: 'Reached heap limit', worker: 'tracker', level: 'error', count: 4, state: 'new' },
+        { id: 'route', say: 'GET /parcels 503', worker: 'api', level: 'warn', count: 208, state: 'same' },
+      ].map((g) => ({
+        ...g,
+        holes: [],
+        source: 'worker',
+        first: iso(BEGAN),
+        last: iso(BEGAN),
+        sample: { at: iso(BEGAN), text: g.say },
+        buckets: [0, 1, 3],
+      })),
+    })
+    await open('agent', { id: ID }, w, { env: DESK })
+    await host.tick(200)
+    expect(read(host, 'strips')).toEqual([
+      '215 lines of log, each thing once',
+      'tracker',
+      'Reached heap limit',
+      'new, 4 times',
+      'api',
+      'GET /parcels 503',
+      '208 times',
+    ])
+    expect(read(host, 'got').join(' ')).not.toContain('Reached heap limit')
+  })
   it('takes my own words in place of the options', async () => {
     await question()
     await host.type('own:0', '  36 hours ')
+    expect(read(host, 'send-answer')).toEqual(['Answer in your words'])
     await host.press('send-answer')
     await host.tick(100)
     expect(called(host, 'iii-cloud::agent::answer')[0].answers).toEqual([{ header: 'Routes', other: '36 hours' }])
@@ -196,12 +243,16 @@ describe('its question', () => {
       asked({ header: 'Why', question: 'Why was it kept?', choices: [] }),
     ].map((q) => ({ ...q, question_id: undefined }))
     await question({ measure: null }, { more })
-    expect(read(host, 'ask')[0]).toBe('It asks you 3 things')
-    expect(host.prop('send-answer', 'enabled')).toBe(false)
+    expect(read(host, 'sentence')).toEqual(['It asks you 3 things'])
+    expect(read(host, 'ask')[0]).toBe('How long should a route stay in memory?')
+    expect([host.prop('send-answer', 'enabled'), read(host, 'send-answer')]).toEqual([false, ['Answer']])
     await host.toggle('choice:1:0')
     await host.toggle('choice:1:1')
     await host.type('own:2', 'Nobody knows')
-    expect(host.prop('send-answer', 'enabled') ?? true).toBe(true)
+    expect([host.prop('send-answer', 'enabled') ?? true, read(host, 'send-answer')]).toEqual([
+      true,
+      ['Send your 3 answers'],
+    ])
     await host.press('send-answer')
     await host.tick(100)
     expect(called(host, 'iii-cloud::agent::answer')[0].answers).toEqual([
@@ -230,12 +281,8 @@ describe('its question', () => {
     w.without.add('iii-cloud::agent::feed')
     w.without.add('iii-cloud::agent::answer')
     await open('agent', { id: ID }, w)
-    expect(read(host, 'ask')).toEqual([
-      'It asks you one thing',
-      'How long should a route stay in memory?',
-      'It is answered in its chat.',
-      'Open the chat',
-    ])
+    expect(read(host, 'question')).toEqual(['How long should a route stay in memory?'])
+    expect(read(host, 'ask')).toEqual(['It is answered in its chat.', 'Open the chat'])
     expect(there('send-answer')).toBe(false)
     await host.press('to-chat')
     expect(host.chats).toEqual([{ session: 'session-1' }])
@@ -248,7 +295,8 @@ describe('its question', () => {
       '3 of 3 deploys to production',
       'It used its deploys, and asks you before another one.',
     ])
-    expect(read(host, 'then')).toEqual(['Then it goes on. It deploys again once you let it, under “Deploys”.'])
+    expect(read(host, 'then')).toEqual(['Then it goes on'])
+    expect(read(host, 'used-up-then')).toEqual(['It deploys again once you let it, under “Deploys”.'])
     await host.press('reach')
     expect(read(host, 'reach-sheet')).toContain('Hold to let it deploy 3 more times')
   })
@@ -475,8 +523,14 @@ describe('how far it goes', () => {
     await agent(asking({ own: false }), {}, mended(false))
     for (const tag of ['reach', 'stop', 'undo', 'send-answer', 'to-chat'])
       expect([tag, there(tag)]).toEqual([tag, false])
-    expect(read(host, 'head')).toContain('Another person’s agent, since')
-    expect(read(host, 'ask')).toContain('How long should a route stay in memory?')
+    expect(read(host, 'head')).toEqual([
+      'production',
+      'Another person’s agent asks, since',
+      'How long should a route stay in memory?',
+      'The person it works for answers it.',
+      'About: tracker keeps running out of memory',
+    ])
+    expect(there('ask')).toBe(false)
   })
 })
 
@@ -680,6 +734,18 @@ describe('every hand-off', () => {
     await list(() => [asking({ own: false })])
     expect(read(host, `line:${ID}`)).toContain('Another person’s')
     expect([there('send-answer'), there('see-work'), there('to-chat')]).toEqual([false, false, false])
+  })
+  it('says on a desk when one of another day was at work, where today’s hours have nothing of it', async () => {
+    const day = 24 * HOUR
+    const old = {
+      state: 'done',
+      result: 'changed_nothing',
+      started_at: iso(NOW - 3 * day),
+      last_activity_at: iso(NOW - 3 * day + 25 * MINUTE),
+    }
+    await list(() => [hand({ id: 'old', ...old })], { env: DESK })
+    expect(read(host, 'was-at-work')).toEqual(['At work', 'for 25 minutes', 'What it found is in its chat.'])
+    expect(there('day-of')).toBe(false)
   })
   it('says what it is for before there is one, and why it can’t be read', async () => {
     await list(() => [])

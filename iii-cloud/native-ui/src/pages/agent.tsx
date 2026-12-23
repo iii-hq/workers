@@ -3,6 +3,7 @@
 import {
   type Accessor,
   Button,
+  Chart,
   Column,
   Countdown,
   createEffect,
@@ -43,6 +44,9 @@ import {
 } from '../model/agents'
 import type { Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { endOf, isCounted, slice } from '../model/day'
+import { timesText, usualText, wrong } from '../model/logs'
+import { saidAsk } from '../model/logs-read'
+import { tellingFirst } from '../model/moment'
 import { changeBefore, marksIn } from '../model/versions'
 import { grouped, HOUR, lasting, many, why } from '../model/words'
 import {
@@ -61,13 +65,26 @@ import {
   vitalsAsk,
   type World,
 } from '../store'
-import { Acts, Ask, hourOf, Loose, Measured, Reins, StageMark, Stretch, ToChat, toneOfVerify } from '../ui/agent'
+import {
+  Acts,
+  ANSWER,
+  Ask,
+  hourOf,
+  Loose,
+  Measured,
+  Reins,
+  StageMark,
+  Stretch,
+  ToChat,
+  toneOfVerify,
+  useQuestions,
+} from '../ui/agent'
 import { along } from '../ui/along'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { HandButton } from '../ui/hand'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { Heading, How, room, Small } from '../ui/parts'
+import { Heading, How, room, Small, TONE } from '../ui/parts'
 import { FileRow, OpenChanges } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
@@ -175,7 +192,7 @@ function Work(props: Shared) {
     />
   )
   const Asks = () => (
-    <Show when={asks()}>
+    <Show when={asks() && h().mine}>
       <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} />
     </Show>
   )
@@ -183,7 +200,14 @@ function Work(props: Shared) {
   const [picked, setPicked] = createSignal<string | null>(null)
   const Test = () => (
     <Show when={(desk() || !asks()) && h().measure}>
-      {(m) => <Measured of={m()} hue={props.hue()} picked={picked()} height={desk() ? 240 : undefined} />}
+      {(m) => (
+        <Measured
+          of={m()}
+          hue={props.hue()}
+          picked={picked()}
+          height={desk() ? tall(iii.env.height - 560, 240, 360) : undefined}
+        />
+      )}
     </Show>
   )
   /** A desk has a third part for what it changed and measured, once there is any. */
@@ -228,7 +252,7 @@ function Work(props: Shared) {
         <Row weight={1} align="stretch">
           <Side>
             <Trial {...props} given={given()} />
-            <Got given={given()} all={props.all()} />
+            <Got given={given()} all={props.all()} drawn={desk() && props.world.can(FN.said)} />
             <Show when={!desk()}>
               <After />
             </Show>
@@ -262,6 +286,11 @@ const Side = (props: { part?: number; children: JSX.Element }) => (
   </Column>
 )
 
+/** What a desk has room for, between what is too little and what is no more use. */
+const tall = (room: number, least: number, most: number): number => Math.round(Math.min(most, Math.max(least, room)))
+/** The two graphs share what the page has over the log and what it was given. */
+const GRAPHS = 640
+
 /** What it is at, from across the room, and what shows it. */
 function Head(props: Shared) {
   const h = () => props.of()
@@ -270,19 +299,43 @@ function Head(props: Shared) {
     const sent = stage() === 'stopped' ? sentSoFar(h(), props.numbered) : null
     return sent ? `${sent}. That stays as it is.` : proofOf(h(), now())
   }
+  const asks = () => stage() === 'asks'
+  const since = () => (asks() ? h().since : h().startedAt)
+  const questions = useQuestions(h, props.world)
+  /** What the person has to think about is the title: its question. Of a few at once, how many there are. */
+  const question = () => {
+    if (!asks()) return null
+    const all = questions()
+    return all && all.length > 1 ? null : (all?.[0]?.text ?? h().question)
+  }
+  const sentence = () =>
+    asks() ? ((questions()?.length ?? 1) > 1 ? `It asks you ${questions()?.length} things` : ANSWER) : null
+  const size = () => (room() === 'phone' ? 28 : 26)
   return (
     <Column gap={8} testTag="head">
       <How env={props.env()} hue={props.hue()} world={props.world}>
         <StageMark of={h()} />
         <Text role="small" tone="muted" maxLines={1}>
-          {h().mine ? 'An agent, for you, since' : 'Another person’s agent, since'}
+          {`${h().mine ? 'An agent' : 'Another person’s agent'}${asks() ? ' asks' : h().mine ? ', for you' : ''}, since`}
         </Text>
-        <Timestamp at={h().startedAt} style={hourOf(h().startedAt)} role="small" tone="muted" />
+        <Timestamp at={since()} style={hourOf(since())} role="small" tone="muted" />
       </How>
       <Row gap={16} align="start">
-        <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} weight={1} testTag="sentence">
-          {sentenceOf(h(), props.numbered)}
-        </Text>
+        <Show
+          when={question()}
+          fallback={
+            <Text role="title" size={size()} maxLines={4} weight={1} testTag="sentence">
+              {sentence() ?? sentenceOf(h(), props.numbered)}
+            </Text>
+          }
+        >
+          {/* Its own words: plain, and smaller where there are many of them. */}
+          {(q) => (
+            <Text role="large" size={q().length > 110 ? 20 : size()} weight={1} testTag="question">
+              {q()}
+            </Text>
+          )}
+        </Show>
         <Show when={stage() === 'watching' && !h().verify?.restarting && h().verify}>
           {(v) => <Countdown testTag="left" until={v().until} role="code" size={26} />}
         </Show>
@@ -340,7 +393,9 @@ function Trial(props: Shared & { given: Given | null }) {
                 testTag="trial-requests"
                 bars={bars()}
                 hue={props.hue()}
-                height={room() === 'phone' ? 96 : 120}
+                height={
+                  room() === 'phone' ? 96 : room() === 'fold' ? 120 : tall((iii.env.height - GRAPHS) * 0.45, 120, 220)
+                }
                 at={null}
                 label="Requests, before and after"
               />
@@ -356,11 +411,14 @@ function Trial(props: Shared & { given: Given | null }) {
                       span={past()}
                       at={null}
                       group={g()}
-                      height={64}
+                      height={room() === 'desk' ? tall((iii.env.height - GRAPHS) * 0.55, 104, 280) : 64}
                     />
                   </Past>
                 </Column>
               )}
+            </Show>
+            <Show when={room() === 'desk' && props.world.can(FN.said)}>
+              <Strips env={env()} span={past()} wide={1 - left()} />
             </Show>
             <Show when={v()}>
               {(w) => (
@@ -394,6 +452,45 @@ function Trial(props: Shared & { given: Given | null }) {
           </Column>
         )
       }}
+    </Show>
+  )
+}
+
+/** The log of the same stretch, each thing once, on the clock of the graphs over it. */
+function Strips(props: { env: Env; span: { from: number; to: number }; wide: number }) {
+  const said = useRead(() => saidAsk(props.env, props.span))
+  const telling = createMemo(() => tellingFirst(said().value?.sentences ?? [], 4))
+  return (
+    <Show when={telling().length}>
+      <Column gap={8} padding={[8, 0, 0, 0]} testTag="strips">
+        <Small>{`${many(said().value?.total ?? said().value?.read ?? 0, 'line')} of log, each thing once`}</Small>
+        <For each={telling()}>
+          {(s) => (
+            <Column gap={2}>
+              <Row gap={8} align="center">
+                <Small maxLines={1}>{s.who}</Small>
+                <Text role="codeSmall" tone="secondary" maxLines={1} weight={1}>
+                  {usualText(s)}
+                </Text>
+                <Small maxLines={1}>{s.state === 'new' ? `new, ${timesText(s.count)}` : timesText(s.count)}</Small>
+              </Row>
+              <Row width={-1}>
+                {along([
+                  <Chart
+                    kind="bar"
+                    weight={props.wide}
+                    height={16}
+                    series={[...s.buckets]}
+                    tones={s.buckets.map(() => (wrong(s.level) ? TONE[s.level] : 'dim'))}
+                    a11yLabel={`${usualText(s)}, ${timesText(s.count)}`}
+                  />,
+                  <Spacer weight={Math.max(0.0001, 1 - props.wide)} />,
+                ])}
+              </Row>
+            </Column>
+          )}
+        </For>
+      </Column>
     </Show>
   )
 }
@@ -493,7 +590,12 @@ function Says(props: { of: Hand; world: World }) {
 }
 
 /** What it was given with the problem. */
-function Got(props: { given: Given | null; all: readonly Deployment[] }) {
+function Got(props: {
+  given: Given | null
+  all: readonly Deployment[]
+  /** The log is drawn over it: its lines aren't said twice. */
+  drawn?: boolean
+}) {
   const change = (g: Given) => changeBefore(props.all, g.from, 24 * HOUR)
   return (
     <Show when={props.given}>
@@ -511,7 +613,7 @@ function Got(props: { given: Given | null; all: readonly Deployment[] }) {
               </Text>
             )}
           </Show>
-          <For each={g().said.slice(0, 4)}>
+          <For each={props.drawn ? [] : g().said.slice(0, 4)}>
             {(s) => (
               <Column gap={2}>
                 <Text role="codeSmall" maxLines={3}>
