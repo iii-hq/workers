@@ -653,14 +653,16 @@ esac
             world.leave("s_ana", Vec::new());
             let removal = {
                 let (w, launching) = (w.clone(), launching.clone());
-                tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Handle::current();
+                std::thread::spawn(move || {
+                    let _runtime = runtime.enter();
                     w.no_longer_left_once_started("s_ana", Vec::new(), launching)
                 })
             };
             std::thread::sleep(std::time::Duration::from_millis(50));
             assert!(launching.try_lock().is_err(), "a start would go first");
             drop(world);
-            removal.await.unwrap();
+            removal.join().unwrap();
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
