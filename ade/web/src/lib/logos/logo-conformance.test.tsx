@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -197,13 +197,15 @@ describe('which logo', () => {
     }
   })
 
-  it('every provider worker of this repository has one, and is on the test page', () => {
-    const shown = new Set(PROVIDERS.map(({ id }) => id))
+  it('every provider worker of this repository has one, here or its own', () => {
     for (const dir of readdirSync(repoRoot)) {
       if (!dir.startsWith('provider-')) continue
-      const id = dir.slice('provider-'.length)
-      expect(providerLogo(id), id).not.toBeNull()
-      expect(shown, id).toContain(id)
+      const icon = join(repoRoot, dir, 'assets/icon.svg')
+      const declared = existsSync(icon) ? readFileSync(icon, 'utf8') : null
+      expect(
+        providerLogo(dir.slice('provider-'.length), declared),
+        dir,
+      ).not.toBeNull()
     }
   })
 
