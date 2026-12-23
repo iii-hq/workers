@@ -1,9 +1,12 @@
 import {
   Button,
   ConfirmDialog,
+  IconButton,
   JsonHighlight,
   StatusDot,
+  uiClasses,
 } from '@iii-dev/console-ui'
+import { Copy } from '@iii-workers/icons'
 import { useState } from 'react'
 import type { SessionCronTask, SystemCronObserver } from '../lib/api'
 import { describeCron, nextCronRun, untilLabel } from '../lib/cron'
@@ -83,6 +86,9 @@ export function TaskDetail({
         <DetailRow label="Created">{formatTimestamp(task.createdAt)}</DetailRow>
         <DetailRow label="Schedule id" mono>
           {task.observerId}
+          <IconButton label="Copy id" onClick={onCopyId}>
+            <Copy className={uiClasses.icon} aria-hidden />
+          </IconButton>
         </DetailRow>
       </dl>
 
@@ -94,16 +100,13 @@ export function TaskDetail({
       ) : null}
 
       <footer className="cron-ui-detail-actions">
-        <Button variant="ghost" onClick={onOpenConversation}>
+        <Button variant="secondary" onClick={onOpenConversation}>
           Open conversation
-        </Button>
-        <Button variant="ghost" onClick={onCopyId}>
-          Copy id
         </Button>
         <Button variant="ghost" onClick={onReplace}>
           Replace
         </Button>
-        <Button variant="primary" onClick={() => setConfirming(true)}>
+        <Button variant="ghost" onClick={() => setConfirming(true)}>
           Remove
         </Button>
       </footer>

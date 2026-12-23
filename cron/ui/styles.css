@@ -407,6 +407,11 @@
   flex-wrap: wrap;
 }
 
+/* The three of a schedule fit one line of the 380px sidebar. */
+[data-iii-ui='cron'] .cron-ui-detail-actions {
+  gap: 4px;
+}
+
 /* The "Call a function" form is taller than a laptop screen: its actions stay
    in view at the bottom of the panel instead of below the fold. */
 [data-iii-ui='cron'] .cron-ui-form-panel .cron-ui-form-actions {
