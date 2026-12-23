@@ -599,6 +599,23 @@ describe('a start with no model to run it on', () => {
     )
   })
 
+  // Words that say to fix a deployment go with that fix, which waits for its turn: the person writes nothing again.
+  it.each([false, true])('a fix that waits behind the agent has the words (a question open: %s)', async (asks) => {
+    const openScreen = vi.fn()
+    const waits = { id: 'ho-2', marker: 'm', delivered: false, sent: false, waits: true, session_id: 's-old' }
+    const h = fakeHost(idle, answers(feedOf(), { 'iii-cloud::handoff': { ...waits, asks } }))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    await click(pill())
+    await write('Fix it, and keep the timeout.')
+    await click(btn('Start the agent'))
+    await settle()
+    expect(box().value).toBe('')
+    expect(el.querySelector('.iii-cloud-mini-error')).toBeNull()
+    expect(openScreen).toHaveBeenCalledTimes(asks ? 1 : 0)
+  })
+
   it('an agent with a question open gets nothing new: the words stay, and its chat opens to answer it', async () => {
     const openScreen = vi.fn()
     const h = fakeHost(

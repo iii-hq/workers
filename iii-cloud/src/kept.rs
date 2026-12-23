@@ -13,7 +13,7 @@ use crate::check::Selected;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::fix::{check_of, is_ready, nothing_changed};
-use crate::project::{is_ancestor, merging, was_merged};
+use crate::project::{is_ancestor, merging, selection_follows, was_merged};
 use crate::store::State;
 use crate::tool::git;
 use crate::types::*;
@@ -52,11 +52,31 @@ pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
     Some(h)
 }
 
+/// The commit of the newest ready fix that a branch goes on from, when it is not up yet.
+pub(crate) async fn under(ctx: &Ctx, env: &str, ws: &Path) -> Option<String> {
+    let all: Vec<String> = ctx.store.read(|s| {
+        let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
+        let waits = of.filter(|h| h.fix.as_ref().is_some_and(|fix| fix.up.is_none()));
+        waits
+            .filter_map(|h| Some(check(s, h)?.commit.clone()))
+            .collect()
+    });
+    for commit in all.into_iter().rev() {
+        if is_ancestor(ws, &commit, "HEAD").await.unwrap_or(false) {
+            return Some(commit);
+        }
+    }
+    None
+}
+
 /// The worktree goes back to the branch of the ready fix: the one that would begin over it did not.
 /// `new` was made for that one, and holds nothing of anybody.
-pub(crate) async fn back(ws: &Path, ready: &Handoff, new: &str) {
-    if git(ws, &["checkout", "-q", &ready.branch]).await.is_ok() {
-        let _ = git(ws, &["branch", "-q", "-D", new]).await;
+pub(crate) async fn back(ctx: &Ctx, ws: &str, ready: &Handoff, new: &str) {
+    let dir = Path::new(ws);
+    if git(dir, &["checkout", "-q", &ready.branch]).await.is_ok() {
+        let _ = git(dir, &["branch", "-q", "-D", new]).await;
+        ctx.store
+            .update(|s| selection_follows(s, ws, new, &ready.branch));
     }
 }
 
@@ -130,6 +150,8 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
         let of_kept = kept.iter().find(own).map(|h| h.id.clone());
         let mut top = s.handoffs.iter().filter(of);
         let of_top = top.find(|h| crate::handoff::own_checks(s, h).any(|c| c.id == check_id));
+        // Up with what is not a fix, it is up by itself: nobody follows that one here.
+        let of_top = of_top.filter(|h| h.fix.is_some());
         let with = of_kept.clone().or(of_top.map(|h| h.id.clone()));
         Some((landed, commit, kept, of_kept.is_some(), with))
     });

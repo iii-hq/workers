@@ -152,11 +152,14 @@ pub(crate) async fn start(
     .await?;
     // On the same branch, the environment has its work already.
     let ready = ready.filter(|h| h.branch != worktree.branch && h.workspace_path == worktree.path);
-    let over = ready.as_ref().and_then(|h| {
-        let commit = |s: &crate::store::State| Some(crate::kept::check(s, h)?.commit.clone());
-        ctx.store.read(commit)
-    });
     crate::kept::let_go(ctx, &sel.env).await;
+    let over = match &ready {
+        Some(h) => ctx
+            .store
+            .read(|s| Some(crate::kept::check(s, h)?.commit.clone())),
+        // What was there after it was not a fix that is ready, and its branch has the commits.
+        None => crate::kept::under(ctx, &env, Path::new(&worktree.path)).await,
+    };
     guard(Path::new(&worktree.path), &project).await;
     project.workspace = Some(ctx.store.read(|s| Workspace {
         mode: WorkspaceMode::Worktree,
@@ -221,7 +224,7 @@ pub(crate) async fn start(
     // Nothing began: the worktree and the ready fix are as they were.
     let undo = async || {
         if let Some(h) = &ready {
-            crate::kept::back(Path::new(&handoff.workspace_path), h, &handoff.branch).await;
+            crate::kept::back(ctx, &handoff.workspace_path, h, &handoff.branch).await;
             ctx.store
                 .update(|s| s.ready_fixes.retain(|kept| kept.id != h.id));
         }
@@ -1623,6 +1626,11 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
     let study = fix.study.as_ref().filter(|_| studying(h));
     let opened =
         check.is_some_and(|c| c.ready && fix.pull.as_ref().is_some_and(|p| p.commit == c.commit));
+    // Outside production there is no pull request to wait for.
+    let passed = fix.said_no != Some(SaidNo::Call)
+        && check.is_some_and(|c| c.ready)
+        && h.env.as_ref().is_some_and(|e| !e.production);
+    let was_ready = fix.landed.is_none() && (opened || passed);
     match agent.state {
         AgentPhase::Stopped => match agent.note.as_deref() {
             None => (FixState::Stopped, None),
@@ -1633,6 +1641,8 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         },
         _ if study.is_some_and(|s| s.failed) => (FixState::Failed, Some("no_answer")),
         _ if at_risk(h) => (FixState::Asking, None),
+        // A question changes nothing: what was ready before it is ready.
+        _ if agent.intent != Intent::Fix && was_ready => (FixState::Ready, None),
         AgentPhase::Starting => (FixState::Starting, None),
         AgentPhase::Working if opened && fix.ready_in_turn && fix.landed.is_none() => {
             (FixState::Ready, None)

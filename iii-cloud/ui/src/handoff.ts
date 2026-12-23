@@ -186,6 +186,9 @@ export type LiveFix = { env: string; worker?: string }
 /** The worker makes the copy, reads the evidence and starts the chat before it answers: iii cloud waits this long too. */
 const FIX_TIMEOUT_MS = 120_000
 
+/** The fix is kept, and the agent it waits for has a question open. */
+const AFTER_THE_ANSWER = 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
+
 /**
  * The fix of a deployment that failed or that its plan blocks, or of what is live, in one press: the same request iii cloud sends (`target`). The
  * worker starts the chat itself, in the project, reads the failure before anything changes, and follows the fix until
@@ -231,9 +234,7 @@ async function startFix(
   if (made.session_id) openChatFor(host, made.session_id)
   // Its question comes first; else the agent of this environment has the fix, now or after what it is on.
   const check = status.check?.id
-  const then = made.waits
-    ? 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
-    : 'Answer it in the chat: this fix goes on from there.'
+  const then = made.waits ? AFTER_THE_ANSWER : 'Answer it in the chat: this fix goes on from there.'
   setLaunch(made.asks ? { kind: 'asks', check, then } : { kind: 'sent', check })
   return true
 }
@@ -257,20 +258,24 @@ export async function askAgent(
   setLaunch({ kind: 'launching' })
   let made: HandoffResult
   try {
-    made = await host.iii.call<HandoffResult>('iii-cloud::handoff', {
-      kind: 'ask',
-      text,
-      context,
-      ...(intent ? { intent } : {}),
-    })
+    // Words that say "fix" may start the fix of a deployment, which takes as long as the button's.
+    made = await host.iii.call<HandoffResult>(
+      'iii-cloud::handoff',
+      { kind: 'ask', text, context, ...(intent ? { intent } : {}) },
+      { timeoutMs: FIX_TIMEOUT_MS },
+    )
   } catch (e) {
-    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    const error = workerError(e, errorCode(e), errorMessage(e))
+    const retry = () => void askAgent(host, status, text, intent, context)
+    setLaunch(error.code === 'NO_DEFAULT_MODEL' ? { kind: 'model', retry } : { kind: 'refused', error })
     return false
   }
   const check = status.check?.id
-  // Only what reached the agent counts: anything else leaves the person's words where they wrote them, and says why.
-  if (made.delivered === true || made.sent === true) {
-    setLaunch({ kind: 'sent', check })
+  // Only what reached the agent counts, or waits with its fix in the queue: anything else leaves the person's words
+  // where they wrote them, and says why.
+  if (made.delivered === true || made.sent === true || made.waits) {
+    if (made.asks && made.session_id) openChatFor(host, made.session_id)
+    setLaunch(made.asks ? { kind: 'asks', check, then: AFTER_THE_ANSWER } : { kind: 'sent', check })
     return true
   }
   if (made.asks) {

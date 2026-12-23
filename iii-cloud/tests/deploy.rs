@@ -2660,25 +2660,16 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
     )
     .await
     .unwrap();
-    let out = iii_cloud::handoff::create(
-        &s.h.ctx,
-        HandoffRequest {
-            check_id: Some("chk".into()),
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some(DEP_ID.into()),
-            text: None,
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!out.id.is_empty());
+    let ready = HandoffRequest {
+        check_id: Some("chk".into()),
+        kind: HandoffKind::Ready,
+        ..Default::default()
+    };
+    iii_cloud::handoff::create(&s.h.ctx, ready).await.unwrap();
+    s.h.ctx.store.update(|st| {
+        let h = &mut st.handoffs[0];
+        (h.kind, h.deployment_id) = (HandoffKind::DeployFix, Some(DEP_ID.into()));
+    });
     let brief = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
         .await
         .unwrap()

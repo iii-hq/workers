@@ -44,9 +44,23 @@ pub(crate) fn put(
         .iter_mut()
         .find(|q| q.left_at_ms.is_none() && same(q));
     if let Some(there) = there {
-        if crate::leave::again(&mut there.leave, press.clone()) {
+        let again = crate::leave::again(&mut there.leave, press.clone());
+        // With where they are on the page, it is what the person wrote: no press takes it out, and how the
+        // fix is sent may be what it is about.
+        let words = |r: &HandoffRequest| r.context.is_some();
+        if words(request) {
+            let new = request.text.clone().unwrap_or_default();
+            let mut all = there.request.text.take().unwrap_or_default();
+            // Sent twice, it is there once.
+            if !all.contains(&new) {
+                all = [all, new].join("\n\n").trim_start().to_owned();
+            }
+            there.request.text = Some(all);
+            there.request.context.clone_from(&request.context);
+        } else if again && !words(&there.request) {
             there.request = request.clone();
         }
+        there.leave.said |= words(&there.request);
         return there.id.clone();
     }
     // One that left before says nothing any more: this is what the person hears of it.

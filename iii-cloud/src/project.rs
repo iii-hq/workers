@@ -1305,12 +1305,14 @@ pub async fn main_checkout(dir: &Path) -> Res<PathBuf> {
 /// worker's worktree for `env` when there is one, else a new one. When the
 /// person's commits conflict with the environment's branch, the worktree stays
 /// at the base and `conflict` tells the agent to merge them. Never changes the
-/// selection.
+/// selection. Without `from`, and with `over`, as in `worktree_for`.
 pub async fn handoff_worktree(
     ctx: &Ctx,
     top: &Path,
     env: &EnvironmentInfo,
+    from: Option<UseFrom>,
     source: Option<String>,
+    over: Option<&str>,
 ) -> Res<HandoffWorktree> {
     let (branches, default) = ctx.store.read(|s| match &s.project {
         Some(p) if same_path(Path::new(&p.path), top) => (
@@ -1319,16 +1321,7 @@ pub async fn handoff_worktree(
         ),
         _ => (vec![env.branch.clone()], None),
     });
-    worktree_for(
-        ctx,
-        top,
-        env,
-        (branches, default),
-        Some(UseFrom::Checkout),
-        source,
-        None,
-    )
-    .await
+    worktree_for(ctx, top, env, (branches, default), from, source, over).await
 }
 
 /// `handoff_worktree` for a project the page may not show: `env_branches` and `default_branch` are
@@ -1647,35 +1640,46 @@ async fn prepare_worktree(
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(top, &args).await.map(|_| ()).map_err(worktree_failed)
     };
+    // The branch of a ready fix stays as it was checked: the work goes on from it on a branch of its own.
+    let go_on = async |path: &Path, branch: String| -> Res<String> {
+        let ready = over == Some(branch.as_str()) || is_held(&branch);
+        // What the environment has already, whoever merged it, waits for nobody.
+        if !ready || is_ancestor(path, "HEAD", &origin).await? {
+            return Ok(branch);
+        }
+        let mut names = std::iter::once(own.clone()).chain((2..).map(|n| format!("{own}-{n}")));
+        let next = loop {
+            let next = names.next().expect("the names never end");
+            if !env_branches.contains(&next)
+                && !has(format!("refs/heads/{next}")).await
+                && !has(format!("refs/remotes/origin/{next}")).await
+            {
+                break next;
+            }
+        };
+        git(path, &["checkout", "-q", "-b", &next])
+            .await
+            .map_err(worktree_failed)?;
+        let path = path.to_string_lossy();
+        ctx.store.update(|s| {
+            // The commits it goes on from are of this try, not of an earlier one.
+            if let Some(at) = s
+                .worktree_started
+                .get(&format!("{path}\n{branch}"))
+                .cloned()
+            {
+                s.worktree_started.insert(format!("{path}\n{next}"), at);
+            }
+            selection_follows(s, &path, &branch, &next);
+        });
+        Ok(next)
+    };
     let (path, start) = match (found, older) {
         (Found::Worktree(path), _) => {
             let reset = refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await;
             branch = own_name(ctx, &path, branch, mine, &origin).await;
-            let ready = over == Some(branch.as_str()) || is_held(&branch);
-            // What the environment has already, whoever merged it, waits for nobody.
-            if ready && !reset && !is_ancestor(&path, "HEAD", &origin).await? {
-                let mut names =
-                    std::iter::once(own.clone()).chain((2..).map(|n| format!("{own}-{n}")));
-                let next = loop {
-                    let next = names.next().expect("the names never end");
-                    if !env_branches.contains(&next)
-                        && !has(format!("refs/heads/{next}")).await
-                        && !has(format!("refs/remotes/origin/{next}")).await
-                    {
-                        break next;
-                    }
-                };
-                git(&path, &["checkout", "-q", "-b", &next])
-                    .await
-                    .map_err(worktree_failed)?;
-                // The commits it goes on from are of this try, not of an earlier one.
-                let key = |branch: &str| format!("{}\n{branch}", path.to_string_lossy());
-                ctx.store.update(|s| {
-                    if let Some(at) = s.worktree_started.get(&key(&branch)).cloned() {
-                        s.worktree_started.insert(key(&next), at);
-                    }
-                });
-                branch = next;
+            if !reset {
+                branch = go_on(&path, branch).await?;
             }
             (path, if reset { Start::Fresh } else { Start::Reused })
         }
@@ -1719,6 +1723,7 @@ async fn prepare_worktree(
             if reset {
                 (path, Start::Fresh)
             } else {
+                branch = go_on(&path, branch).await?;
                 catch_up(&path, &branch, &origin, &env.branch).await?;
                 (path, Start::Resumed)
             }
@@ -1769,6 +1774,14 @@ async fn prepare_worktree(
         },
         start,
     ))
+}
+
+/// The page's selection names the branch its worktree is on: it goes where the worktree went.
+pub(crate) fn selection_follows(s: &mut crate::store::State, path: &str, from: &str, to: &str) {
+    let shown = s.project.as_mut().and_then(|p| p.workspace.as_mut());
+    if let Some(w) = shown.filter(|w| w.path == path && w.branch == from) {
+        w.branch = to.to_owned();
+    }
 }
 
 /// How `prepare_worktree` got its worktree.

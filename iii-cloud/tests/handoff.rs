@@ -1002,29 +1002,9 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     let mut dep = iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &json!({"id": "44444444-4444-4444-8444-444444444444", "number": 7, "environment_id": ENV, "type": "push", "status": "failed", "commit": {"sha": "abc", "branch": "main"}, "stages": [], "error": {"stage": "workers", "worker": "api", "code": "WORKERS_NOT_READY", "hint": "OOMKilled", "action": null}, "created_at": "2026-11-25T10:00:00Z"}), None, false).unwrap();
     dep.log_tail = vec!["Cannot find package 'express'".into()];
     h.ctx.store.update(|s| s.put_deploy(dep));
-    h.ctx
-        .store
-        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
     // A deployment made from the console or an API key has no check on this machine: the
     // deployment alone names the work.
-    create(
-        &h.ctx,
-        HandoffRequest {
-            check_id: None,
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some("44444444-4444-4444-8444-444444444444".into()),
-            text: None,
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    a_deploy_fix_of_before(&h, "44444444-4444-4444-8444-444444444444");
     let d = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap()
@@ -2107,17 +2087,8 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
     // The chat is gone, or the send fails: not delivered, the page starts a new chat.
     h.fake.on("session::get", |_| Ok(json!({"meta": null})));
     let again = HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some("d1".into()),
         text: Some("Fix it.".into()),
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        ..Default::default()
+        ..ready_req()
     };
     h.ctx
         .store
@@ -2144,17 +2115,8 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
     assert_eq!(stopped.note.as_deref(), Some("The agent's chat is gone."));
     // Another kind (the any-kind lookup) starts a hand-off of its own.
     let other = HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some("d1".into()),
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        ..Default::default()
+        kind: HandoffKind::PullRequest,
+        ..ready_req()
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -4135,8 +4097,8 @@ async fn a_new_hand_off_never_puts_the_pages_text_onto_an_open_ask_of_the_old_ch
 }
 
 #[tokio::test]
-async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check() {
-    // The check's hand-off asks the person something; the person asks to fix a failed deployment.
+async fn another_request_reaches_the_agent_whose_question_is_about_the_check() {
+    // The check's hand-off asks the person something; the person asks for something else of the page.
     let (h, _ws, w, _keep) = ended_agent().await;
     *w.question.lock().unwrap() = Some("Which role do you want?".into());
     until(&h, "a real ask", |a| {
@@ -4165,17 +4127,9 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
     let made = create(
         &h.ctx,
         HandoffRequest {
-            check_id: Some("chk".into()),
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some("d1".into()),
-            text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            ..Default::default()
+            kind: HandoffKind::PullRequest,
+            text: Some("PAGE TEXT: open the pull request".into()),
+            ..ready_req()
         },
     )
     .await
@@ -4189,12 +4143,12 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
     let new: Vec<String> = sent(&h).into_iter().skip(before).collect();
     assert_eq!(new.len(), 1, "{new:?}");
     assert!(new[0].contains("PAGE TEXT") && new[0].contains("not an answer to your question"));
-    // It replaced the check's hand-off: the page follows the fix now.
+    // It replaced the check's hand-off: the page follows this one now.
     let kinds: Vec<HandoffKind> = h
         .ctx
         .store
         .read(|s| s.handoffs.iter().map(|x| x.kind).collect());
-    assert_eq!(kinds, vec![HandoffKind::DeployFix]);
+    assert_eq!(kinds, vec![HandoffKind::PullRequest]);
     // And the one that waited waits for this one.
     let next = h.ctx.store.read(|s| s.fix_queue[0].clone());
     assert_eq!(next.id, "the-one-that-waits");
@@ -4220,25 +4174,16 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         (a.id.as_str(), true, Some("s-ours"), true)
     );
     // Another kind while it works goes into the same agent as a follow-up.
-    let fix = HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some("d1".into()),
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        ..Default::default()
+    let other = HandoffRequest {
+        kind: HandoffKind::PullRequest,
+        ..ready_req()
     };
-    let followed = create(&h.ctx, fix.clone()).await.unwrap();
+    let followed = create(&h.ctx, other.clone()).await.unwrap();
     assert_eq!(
         (followed.id.as_str(), followed.reused),
         (a.id.as_str(), true)
     );
-    // A different deployment is a different hand-off once the first is over. Stop it: the poller
+    // Another kind is another hand-off once the first is over. Stop it: the poller
     // leaves a stopped hand-off alone, where a state forced to Done is flipped back to Working
     // by the next poll while the fake session still works.
     h.fake
@@ -4253,16 +4198,8 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
     .await
     .unwrap();
     until(&h, "stopped", |x| x.state == AgentPhase::Stopped).await;
-    let b = create(&h.ctx, fix.clone()).await.unwrap();
+    let b = create(&h.ctx, other).await.unwrap();
     assert_ne!(b.id, a.id);
-    h.ctx
-        .store
-        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
-    let other = HandoffRequest {
-        deployment_id: Some("d2".into()),
-        ..fix
-    };
-    assert_ne!(create(&h.ctx, other).await.unwrap().id, b.id);
     // Once it is over, the same request starts a fresh one.
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
@@ -4371,20 +4308,13 @@ async fn when_the_active_observer_is_on_that_run_it_notifies_the_agent_not_the_w
 
 const FAILED_DEP: &str = "44444444-4444-4444-8444-444444444444";
 
-fn fix_req() -> HandoffRequest {
-    HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some(FAILED_DEP.into()),
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        ..Default::default()
-    }
+/// The page's fix of a deployment as an earlier version of the worker left it: with no project of its own.
+fn a_deploy_fix_of_before(h: &Harness, deployment: &str) {
+    h.ctx.store.update(|s| {
+        let x = &mut s.handoffs[0];
+        (x.kind, x.agent.kind) = (HandoffKind::DeployFix, Some(HandoffKind::DeployFix));
+        (x.check_id, x.deployment_id) = (None, Some(deployment.into()));
+    });
 }
 
 async fn failed_deploy(h: &Harness) {
@@ -4410,7 +4340,8 @@ async fn a_retry_of_the_same_commit_going_live_ends_the_fix_hand_off() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();
     failed_deploy(&h).await;
-    let created = create(&h.ctx, fix_req()).await.unwrap();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    a_deploy_fix_of_before(&h, FAILED_DEP);
     accept_sends(&h);
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
     until(&h, "working", |a| a.state == AgentPhase::Working).await;

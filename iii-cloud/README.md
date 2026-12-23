@@ -197,6 +197,19 @@ request of the next one shows the commits of both and says `Includes #41.`. In `
 
 The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
 
+It is the same on the page. "Fix with your agent" on a deployment, or on what is live, goes into the queue, and so do
+words in the page's chat that say to fix a deployment that failed, which go with their fix, and `deploy_fix` with no
+`target`, which is of the project in use. The check's hand-offs, "Do it for me" and the pull request work on the
+environment itself and are in no queue. They leave a fix that is there in its place:
+
+- one that is ready stays `ready`, and they go on from its commit on a branch of their own: its pull request can only be
+  merged while its head is the commit that was checked, and one more commit there would take its deploy away;
+- one at work gets the request in its chat;
+- one that waits for the person's answer is what they are sent to (`asks`), and nothing begins;
+- one that is ready and still ends its turn answers `AGENT_BUSY`: the branch can't change under an agent that works.
+
+A question about a ready fix changes nothing, so the fix is `ready` while the agent answers it and after.
+
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
 or where. Only this machine's own branches are resumed. A `ready-<environment>` of an earlier version is resumed when

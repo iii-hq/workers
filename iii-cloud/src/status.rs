@@ -720,16 +720,23 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
         && let Some(ws) = project.workspace.as_ref()
     {
         let base = ctx.store.read(|s| s.check.as_ref().map(|c| c.base.clone()));
-        let started = ctx.store.read(|s| {
-            s.worktree_started
-                .get(&format!("{}\n{}", ws.path, ws.branch))
-                .cloned()
+        // The check on the page may be of a fix that is ready: its pull request is of its own branch, and
+        // the worktree went on to another one.
+        let (branch, started) = ctx.store.read(|s| {
+            let shown = s.check.as_ref().map(|c| &c.commit);
+            let mut kept = s.ready_fixes.iter().filter(|h| h.workspace_path == ws.path);
+            let of = kept.find(|h| crate::kept::check(s, h).map(|c| &c.commit) == shown);
+            let branch = of
+                .filter(|_| shown.is_some())
+                .map_or(&ws.branch, |h| &h.branch);
+            let started = s.worktree_started.get(&format!("{}\n{branch}", ws.path));
+            (branch.clone(), started.cloned())
         });
         let result = crate::deploy::read_pr(
             &ctx.config().await.gh_bin,
             Path::new(&ws.path),
             &project.repository,
-            &ws.branch,
+            &branch,
             &sel.env.branch,
             base.as_deref(),
             started.as_deref(),

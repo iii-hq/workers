@@ -439,36 +439,38 @@ impl World {
             git(&ws, &["commit", "-m", "Fix the release"]);
         }
         let commit = git(&ws, &["rev-parse", "HEAD"]);
-        let (plan, _) = iii_cloud::check::plan_part(
-            &json!({"can_deploy": true, "fingerprint": "f", "plan": {}}),
-        );
-        self.h.ctx.store.update(|s| {
-            let h = &s.handoffs[0];
-            let check = Check {
-                id: "passed".into(),
-                environment_id: h.environment_id.clone(),
-                commit: commit.clone(),
-                base,
-                checked_at: "2026-12-22T11:00:00Z".into(),
-                duration_ms: 1,
-                plan,
-                here: HerePart {
-                    problems: 0,
-                    iii_version: None,
-                    accepts_cloud_block: true,
-                },
-                problems: vec![],
-                run: None,
-                ready: true,
-                deployable: true,
-                report: String::new(),
-                manifest: None,
-                handoff_id: Some(h.id.clone()),
-                commits: vec![],
-            };
-            s.put_check_for(check, false);
-        });
+        let h = self.handoff();
+        let check = checked(&h, commit.clone(), base, Some(h.id.clone()));
+        self.h.ctx.store.update(|s| s.put_check_for(check, false));
         commit
+    }
+}
+
+/// A check that passed on the environment of this hand-off.
+fn checked(h: &Handoff, commit: String, base: String, of: Option<String>) -> Check {
+    let (plan, _) =
+        iii_cloud::check::plan_part(&json!({"can_deploy": true, "fingerprint": "f", "plan": {}}));
+    Check {
+        id: "passed".into(),
+        environment_id: h.environment_id.clone(),
+        commit,
+        base,
+        checked_at: "2026-12-22T11:00:00Z".into(),
+        duration_ms: 1,
+        plan,
+        here: HerePart {
+            problems: 0,
+            iii_version: None,
+            accepts_cloud_block: true,
+        },
+        problems: vec![],
+        run: None,
+        ready: true,
+        deployable: true,
+        report: String::new(),
+        manifest: None,
+        handoff_id: of,
+        commits: vec![],
     }
 }
 
@@ -3052,6 +3054,327 @@ async fn one_ready_and_the_next_at_work() -> (World, String, String) {
     assert_eq!(done.pull_request.unwrap().number, 41);
     assert_eq!(w.may_go_on(4).await, second.id);
     (w, first, second.id)
+}
+
+/// #41 is ready, nothing waits, and the page shows its project, in the worktree of the fixes.
+async fn one_ready_on_the_page() -> (World, FixStatus) {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    w.shows();
+    w.write("worker-compose.yaml", APP);
+    w.finishes("one", "Fix the first").await;
+    let ready = w.until("ready", |f| f.state == FixState::Ready).await;
+    assert_eq!(ready.pull_request, Some(41));
+    (w, ready)
+}
+
+impl World {
+    /// The page has the project of the hand-off that is there, in its worktree.
+    fn shows(&self) {
+        self.h.ctx.store.update(|s| {
+            let fix = s.handoffs[0].fix.as_ref().unwrap();
+            s.project = Some(fix.project.clone());
+        });
+    }
+
+    /// The branch of the worktree, which is the one the hand-off and the page name too.
+    fn branch(&self) -> String {
+        let branch = git(&self.worktree(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        assert_eq!(self.handoff().branch, branch);
+        let shown = self.h.ctx.store.read(|s| s.project.clone());
+        assert_eq!(shown.unwrap().workspace.unwrap().branch, branch);
+        branch
+    }
+
+    /// Words of the person's in the page's chat, about the deployment they look at.
+    fn words(&self, text: &str, deployment: &str) -> HandoffRequest {
+        let context = json!({ "place": "deployment", "deployment_id": deployment });
+        HandoffRequest {
+            kind: HandoffKind::Ask,
+            text: Some(text.into()),
+            context: Some(serde_json::from_value(context).unwrap()),
+            ..Default::default()
+        }
+    }
+}
+
+/// The check of the page and "Do it for me" work on the environment, not in the queue. A fix that is
+/// ready is not theirs to replace: they go on from it, and its pull request never has their work.
+#[tokio::test]
+async fn what_the_page_hands_off_leaves_a_ready_fix_with_its_press() {
+    for kind in [
+        HandoffKind::Ready,
+        HandoffKind::Auto,
+        HandoffKind::PullRequest,
+    ] {
+        let (w, ready) = one_ready_on_the_page().await;
+        let before = w.branch();
+        let request = HandoffRequest {
+            kind,
+            check_id: ready.check_id.clone(),
+            text: Some("Get it ready.".into()),
+            mode: (kind == HandoffKind::Auto).then_some(AutoMode::Test),
+            ..Default::default()
+        };
+        let made = w.ask(request).await;
+        assert!(!made.reused && made.id != ready.handoff_id, "{made:?}");
+        assert_eq!(w.handoff().kind, kind);
+        assert_ne!(w.branch(), before);
+        assert_eq!(w.fixes().await, std::slice::from_ref(&ready), "{kind:?}");
+
+        // The page still finds the pull request of the check it shows.
+        let status = StatusRequest {
+            refresh: Some(true),
+        };
+        let status = iii_cloud::status::status(&w.h.ctx, status).await.unwrap();
+        assert_eq!(status.pr.map(|pr| pr.number), Some(41));
+
+        w.write("two", "x");
+        git(&w.worktree(), &["add", "-A"]);
+        git(&w.worktree(), &["commit", "-m", "Get it ready"]);
+        git(&w.worktree(), &["push", "-q", "origin", "HEAD"]);
+        assert_eq!(Some(w.pull_head(41)), ready.commit);
+        w.puts_up(&ready.handoff_id).await.unwrap();
+        assert_eq!(
+            w.main_has(),
+            "README.md one worker-compose.lock worker-compose.yaml"
+        );
+    }
+}
+
+/// With no other fix to go with, a ready one that the check's own deploy put up stays as it was: what is
+/// live says so, by its commit.
+#[tokio::test]
+async fn a_ready_fix_that_the_check_put_up_names_no_other_fix() {
+    let (w, ready) = one_ready_on_the_page().await;
+    let request = HandoffRequest {
+        kind: HandoffKind::Ready,
+        check_id: ready.check_id.clone(),
+        text: Some("Get it ready.".into()),
+        ..Default::default()
+    };
+    let made = w.ask(request).await;
+    w.write("two", "x");
+    let done = w.sends_as("Get it ready").await;
+    let (check, pull) = (done.check.unwrap().id, done.pull_request.unwrap().number);
+    assert_eq!(pull, 42);
+    let request = deploy_of(&made.id, check, Some(pull));
+    iii_cloud::deploy::deploy(&w.h.ctx, request).await.unwrap();
+    assert!(w.main_has().contains("one two"), "{}", w.main_has());
+    assert_eq!(w.fixes().await, [ready]);
+}
+
+/// The page asks for the fix of a deployment as iii cloud does, also in words and with no `target`: it
+/// waits behind the one at work, and what is ready keeps its press.
+#[tokio::test]
+async fn a_fix_the_page_asks_for_in_words_waits_in_the_queue() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let first = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.shows();
+    let store = &w.h.ctx.store;
+    let deploy = |id: &str, n| {
+        let body = deployment(id, n, "bad", "failed");
+        iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &body, None, false)
+    };
+    store.update(|s| {
+        s.put_deploy(deploy(FAILED, 41).unwrap());
+        s.put_deploy(deploy(OTHER_FAILED, 42).unwrap());
+    });
+
+    let second = w
+        .ask(w.words("Fix it, and keep the timeout.", OTHER_FAILED))
+        .await;
+    assert!(second.waits && !second.delivered, "{second:?}");
+    assert_eq!(second.waits_for.unwrap().handoff_id, first);
+    let kept = w.first_waiting().request;
+    assert_eq!(kept.kind, HandoffKind::DeployFix);
+    let text = kept.text.unwrap();
+    assert!(
+        text.contains("Fix it, and keep the timeout.") && text.contains("deployment #42"),
+        "{text}"
+    );
+    // The press of its button, and more words, are for the same one: nothing they wrote is lost.
+    let bare = HandoffRequest {
+        target: None,
+        ..w.deploy_fix(OTHER_FAILED)
+    };
+    assert_eq!(w.press(bare).await.id, second.id);
+    let more = w.words("Fix the retries too.", OTHER_FAILED);
+    assert_eq!(w.ask(more).await.id, second.id);
+    let kept = w.first_waiting();
+    assert_eq!(
+        (kept.leave.from, kept.leave.said),
+        (AskedFrom::Machine, true)
+    );
+    assert_eq!(w.handoff().id, first);
+
+    // Words about the one at work are for its agent.
+    let sent = w.sent().len();
+    let more = w
+        .ask(w.words("Fix it with a longer timeout.", FAILED))
+        .await;
+    assert_eq!(
+        (&more.id, more.delivered, more.waits),
+        (&first, true, false)
+    );
+    let last = w.sent()[sent]["message"].as_str().unwrap().to_owned();
+    assert!(last.contains("Fix it with a longer timeout."), "{last}");
+
+    w.write("worker-compose.yaml", APP);
+    w.finishes("one", "Fix the first").await;
+    let begins = w.sends(sent + 2).await["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for words in ["keep the timeout", "the retries too"] {
+        assert!(begins.contains(words), "{begins}");
+    }
+    assert_eq!(w.fix(&first).await.state, FixState::Ready);
+}
+
+/// In the chat of a question there is no fix to go on with: words that say to fix a deployment begin one.
+#[tokio::test]
+async fn words_in_the_chat_of_a_question_begin_a_fix_of_the_deployment() {
+    let (w, ready) = one_ready_on_the_page().await;
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.kind, h.agent.kind, h.fix) = (HandoffKind::Ask, Some(HandoffKind::Ask), None);
+        let body = deployment(OTHER_FAILED, 42, "bad", "failed");
+        let of = (None, None, "production");
+        s.put_deploy(iii_cloud::watch::to_deploy("http://x", of, &body, None, false).unwrap());
+    });
+    let words = w.words("Fix it.", OTHER_FAILED);
+    let request = AgentSendRequest {
+        text: words.text.unwrap(),
+        intent: None,
+        context: words.context,
+        handoff_id: None,
+    };
+    let sent = iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
+    assert_eq!(sent.session_id, ready.session_id);
+    let h = w.handoff();
+    assert_ne!(h.id, ready.handoff_id);
+    assert_eq!(h.deployment_id.as_deref(), Some(OTHER_FAILED));
+    // It reads first, as every fix does.
+    assert!(h.fix.is_some_and(|fix| fix.study.is_some()));
+}
+
+/// A fix that waits for the person's answer keeps its place: what the page hands off begins nothing, and
+/// sends the person to the question.
+#[tokio::test]
+async fn what_the_page_hands_off_waits_for_the_answer_a_fix_needs() {
+    let w = world(&[HOSTILE]).await;
+    hub(&w).await;
+    let fix = w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(hostile());
+    w.until("asking", |f| f.state == FixState::Asking).await;
+    w.shows();
+    let check = checked(&w.handoff(), "c".into(), "b".into(), None);
+    w.h.ctx.store.update(|s| s.put_check_for(check, false));
+    let sent = w.sent().len();
+    for kind in [HandoffKind::Ready, HandoffKind::Auto] {
+        let request = HandoffRequest {
+            kind,
+            check_id: Some("passed".into()),
+            text: Some("Get it ready.".into()),
+            mode: (kind == HandoffKind::Auto).then_some(AutoMode::Test),
+            ..Default::default()
+        };
+        let made = w.ask(request).await;
+        assert_eq!(
+            (&made.id, made.asks, made.delivered, &made.session_id),
+            (&fix.id, true, false, &fix.session_id)
+        );
+    }
+    assert_eq!(w.sent().len(), sent);
+    assert_eq!(w.fixes().await[0].state, FixState::Asking);
+}
+
+/// The agent still has its last words to say: the branch does not change under it.
+#[tokio::test]
+async fn a_ready_fix_whose_turn_goes_on_is_not_replaced() {
+    let (w, ready) = one_ready_on_the_page().await;
+    w.agent.lock().unwrap().unread = true;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        h.agent.state = AgentPhase::Working;
+        h.fix.as_mut().unwrap().ready_in_turn = true;
+    });
+    let request = HandoffRequest {
+        kind: HandoffKind::Ready,
+        check_id: ready.check_id.clone(),
+        ..Default::default()
+    };
+    assert_eq!(w.refused(request).await, "AGENT_BUSY");
+    assert_eq!(w.fixes().await[0].state, FixState::Ready);
+}
+
+/// A question changes nothing, so it takes nothing from a fix that is ready: neither while the agent
+/// answers, nor after, nor when the fix has waited for a day.
+#[tokio::test]
+async fn a_question_about_a_ready_fix_leaves_it_ready() {
+    let (w, ready) = one_ready_on_the_page().await;
+    let ask = || HandoffRequest {
+        intent: Some(Intent::Ask),
+        ..w.words("Why did it fail?", FAILED)
+    };
+    let asked = w.ask(ask()).await;
+    assert_eq!((&asked.id, asked.delivered), (&ready.handoff_id, true));
+    let working = |f: &FixStatus| f.state != FixState::Ready;
+    for _ in 0..20 {
+        assert!(!w.fixes().await.iter().any(working));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    w.rests().await;
+    assert_eq!(w.fixes().await, std::slice::from_ref(&ready));
+
+    w.is(AgentPhase::Done).await;
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].agent.last_activity_at = Some("2026-01-01T00:00:00Z".into());
+    });
+    assert_eq!(w.ask(ask()).await.id, ready.handoff_id);
+    // What is asked for next begins over it.
+    w.agent.lock().unwrap().unread = false;
+    w.rests().await;
+    let next = w.ask(w.deploy_fix(OTHER_FAILED)).await;
+    assert!(!next.waits, "{next:?}");
+    assert_eq!(w.fix(&ready.handoff_id).await, ready);
+}
+
+/// A fix that begins where another one failed still goes on from the ready one before both: what that one
+/// puts up is taken in, and it is not told of as new.
+#[tokio::test]
+async fn a_fix_after_one_that_failed_goes_on_from_the_ready_one() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    let ready = w.fix(&first).await;
+    let stop = HandoffStopRequest {
+        id: second,
+        waiting: None,
+    };
+    iii_cloud::handoff::stop(&w.h.ctx, stop).await.unwrap();
+    let third = w.ask(errors(&w, "api")).await.id;
+    let over = |w: &World| w.handoff().fix.unwrap().over;
+    assert_eq!((w.handoff().id, over(&w)), (third, ready.commit));
+    w.puts_up(&first).await.unwrap();
+    assert!(w.handoff().fix.unwrap().landed.is_some());
+}
+
+/// The folder of the fixes was deleted by hand: the ready one is its commit and its pull request, and
+/// both are there.
+#[tokio::test]
+async fn a_ready_fix_outlives_its_folder() {
+    let (w, ready) = one_ready_on_the_page().await;
+    std::fs::remove_dir_all(w.worktree()).unwrap();
+    let next = w.ask(w.deploy_fix(OTHER_FAILED)).await.id;
+    assert_eq!(w.handoff().id, next);
+    let still = w.fix(&ready.handoff_id).await;
+    assert_eq!((still.state, still.commit), (ready.state, ready.commit));
+    assert!(w.worktree().join("one").exists());
 }
 
 #[tokio::test]
