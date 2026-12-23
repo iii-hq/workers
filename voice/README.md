@@ -605,18 +605,19 @@ speech:
   modes: []                     # dictation modes for clients; not applied by this worker yet
 ```
 
-- **Which preset reads.** `voice::speak` uses `preset` when the call names
-  one. Otherwise, once any preset exists, it uses the preset of the call's
-  `language`; with no `language` it detects the text's language among the
-  configured languages that have a preset (character trigrams, no model
-  download). When several tags match a confidently detected language,
-  the default wins if it is one of those tags. Otherwise the first matching
-  tag in key order wins. Text too short or mixed to tell reads with `default_language`'s
-  preset, or with the detector's best guess when there is no default; a
-  `language` without a preset of its own reads with `default_language`'s. A
-  call that names a `voice` and no preset, a record without presets, and text
-  with nothing to go on and no default read on `tts.backend` exactly as
-  before.
+- **Which preset reads.** An explicit `preset` selects that preset. An
+  explicit `voice` bypasses presets. Supplying both is an error.
+  Otherwise, a supplied `language` selects its matching preset or the
+  preset of `default_language` if there is no match.
+  With no language or `language: auto`, **a single configured language
+  with a preset reads all text**, even text in another language or just
+  digits. This can send text to a provider even with a local default engine.
+  With several such languages, Voice detects the language among them
+  using character trigrams without downloading a model. When several
+  tags match a confident detection, the default wins if it matches.
+  Otherwise the first matching tag in key order wins. A weak guess yields
+  to the default preset if there is one. If detection has no guess, Voice
+  tries the default preset. When no preset is selected, `tts.backend` reads.
 - **The chain.** Each entry is a `router::speak` model and voice (the
   provider's default voice when absent); `settings` are sent along as
   `router::speak`'s `settings` and take effect where the router forwards them
@@ -726,7 +727,10 @@ speech:
   startup. If you pass `--config`, Voice checks the file before connecting
   to the engine. A missing or invalid file stops startup even when the
   engine already holds the settings.
-- **Upgrades and rollback.** Stop preview workers before upgrading.
+- **Upgrades and rollback.** The inline and preview imports are for
+  people who ran earlier builds of this branch. A deployment upgrading
+  from a version without speech settings has no presets to migrate.
+  Stop preview workers before upgrading.
   The separate record wins over obsolete inline settings at boot and on
   reload. The engine still expands environment references across the
   deployment, so remove any unresolved ones. The old preview entry stays
