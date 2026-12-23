@@ -53,6 +53,11 @@ pub struct Launch {
     /// `restart_mode`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
+    /// It was started on the conversation's own settings file, which says
+    /// which conversation it is (`settings.rs`), not on the one they all
+    /// shared before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_settings: bool,
 }
 
 impl Launch {
@@ -713,6 +718,7 @@ mod tests {
             skip_permissions: Some(true),
             skip_seen: None,
             mode_reset: false,
+            own_settings: true,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

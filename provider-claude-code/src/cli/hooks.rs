@@ -23,6 +23,8 @@
 //! whoever started the daemon, not the one of each `claude --bg`: what a
 //! session needs from the worker has to come through its settings.
 //!
+//! So does which conversation it is, in a file of its own (`settings.rs`).
+//!
 //! - PreToolUse on every tool (`--gate`): a call a conversation rule the
 //!   person removed in the Chat would still allow (Claude Code keeps session
 //!   rules in memory until the session restarts) is answered
@@ -65,14 +67,14 @@ const GATE_TIMEOUT_S: u64 = 5;
 /// AskUserQuestion hook's.
 pub const GATE: &str = "iii_gate";
 
-/// Writes the settings file every background session starts with.
-pub fn write_settings(
-    file: &Path,
+/// The settings every background session starts with, of no conversation in
+/// particular ([`for_conversation`] says which).
+pub fn settings(
     exe: &Path,
     socket: Option<&Path>,
     proxy: Option<&ProxyEnv>,
     engine_url: Option<&str>,
-) -> Result<()> {
+) -> Value {
     let mut settings = serde_json::Map::new();
     let mut env = json!({});
     if let Some(proxy) = proxy {
@@ -88,9 +90,7 @@ pub fn write_settings(
     if let Some(url) = engine_url {
         env["III_URL"] = json!(url);
     }
-    if env != json!({}) {
-        settings.insert("env".into(), env);
-    }
+    settings.insert("env".into(), env);
     if let Some(socket) = socket {
         let command = format!(
             "{} hook --socket {}",
@@ -114,13 +114,28 @@ pub fn write_settings(
             }),
         );
     }
+    let mut settings = Value::Object(settings);
+    for_conversation(&mut settings, "", "");
+    settings
+}
+
+/// `settings` for the conversation `session_id` of the harness `harness_id`:
+/// what its shell has as `III_SESSION_ID` and `III_HARNESS_ID`.
+pub fn for_conversation(settings: &mut Value, session_id: &str, harness_id: &str) {
+    settings["env"]["III_SESSION_ID"] = json!(session_id);
+    settings["env"]["III_HARNESS_ID"] = json!(harness_id);
+}
+
+/// Writes a settings file, readable by its owner only. One that says the
+/// same already is left alone: a running session reads a changed one again.
+pub fn write_settings(file: &Path, settings: &Value) -> Result<()> {
+    let text = format!("{}\n", serde_json::to_string_pretty(settings)?);
+    if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
+        return Ok(());
+    }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let text = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&Value::Object(settings))?
-    );
     write_private(file, text.as_bytes())
 }
 
@@ -470,21 +485,16 @@ mod tests {
 
     #[test]
     fn settings_carry_the_hooks_and_the_proxy() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("s.json");
         let proxy = ProxyEnv {
             url: "http://127.0.0.1:1".into(),
             ca_crt: "/x/ca.crt".into(),
         };
-        write_settings(
-            &file,
+        let v = settings(
             Path::new("/bin/provider-claude-code"),
             Some(Path::new("/s/hook.sock")),
             Some(&proxy),
             None,
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        );
         assert_eq!(v["env"]["HTTPS_PROXY"], "http://127.0.0.1:1");
         assert_eq!(v["env"]["NODE_EXTRA_CA_CERTS"], "/x/ca.crt");
         assert!(v["env"].get("III_URL").is_none());
@@ -516,26 +526,60 @@ mod tests {
     // the daemon it runs under has no III_URL, or another engine's.
     #[test]
     fn settings_carry_the_engine_address_with_and_without_the_proxy() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("s.json");
         let proxy = ProxyEnv {
             url: "http://127.0.0.1:1".into(),
             ca_crt: "/x/ca.crt".into(),
         };
         let env = |proxy: Option<&ProxyEnv>, engine_url: Option<&str>| -> Value {
-            write_settings(&file, Path::new("/bin/p"), None, proxy, engine_url).unwrap();
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-            v["env"].clone()
+            settings(Path::new("/bin/p"), None, proxy, engine_url)["env"].clone()
         };
         let both = env(Some(&proxy), Some("ws://127.0.0.1:2"));
         assert_eq!(both["III_URL"], "ws://127.0.0.1:2");
         assert_eq!(both["HTTPS_PROXY"], "http://127.0.0.1:1");
-        assert_eq!(
-            env(None, Some("ws://127.0.0.1:2")),
-            json!({ "III_URL": "ws://127.0.0.1:2" })
-        );
+        let alone = env(None, Some("ws://127.0.0.1:2"));
+        assert_eq!(alone["III_URL"], "ws://127.0.0.1:2");
+        assert!(alone.get("HTTPS_PROXY").is_none());
         assert!(env(Some(&proxy), None).get("III_URL").is_none());
-        assert_eq!(env(None, None), Value::Null);
+    }
+
+    // Prevents: a session acting on another conversation, whose ids it has
+    // from the daemon it runs under: one started from that conversation's
+    // shell. Settings with no conversation to name empty them.
+    #[test]
+    fn settings_name_the_conversation_or_none() {
+        let mut v = settings(Path::new("/bin/p"), None, None, None);
+        assert_eq!(
+            v["env"],
+            json!({ "III_SESSION_ID": "", "III_HARNESS_ID": "" })
+        );
+        for_conversation(&mut v, "s_1", "claude-code");
+        assert_eq!(
+            v["env"],
+            json!({ "III_SESSION_ID": "s_1", "III_HARNESS_ID": "claude-code" })
+        );
+    }
+
+    #[test]
+    fn a_settings_file_is_its_owners_and_written_when_it_changes() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude-settings/s_1.json");
+        write_settings(&file, &json!({ "a": 1 })).unwrap();
+        let made = std::fs::metadata(&file).unwrap();
+        assert_eq!(made.permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        // The same again writes nothing: it could not.
+        write_settings(&file, &json!({ "a": 1 })).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().mtime_nsec(),
+            made.mtime_nsec()
+        );
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_settings(&file, &json!({ "a": 2 })).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"a\": 2\n}\n"
+        );
     }
 
     #[test]

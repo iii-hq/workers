@@ -4,6 +4,18 @@
 
 ### Added
 
+- **A session knows its conversation**: Claude Code's shell has
+  `III_SESSION_ID` (the iii session id) and `III_HARNESS_ID` (`claude-code`),
+  as acp-client's agents do, so `iii call canvas::create --json
+  '{"session_id": "'$III_SESSION_ID'"}'` and `harness::observe` name the
+  conversation they run in. Each conversation starts on a settings file of its
+  own (`claude-settings/<session id>.json` in the state folder), so the ids
+  stay right through a restart, a copy for another model, and a move to another
+  account, and are never those of the conversation whose shell started Claude
+  Code's daemon. A conversation from before gets them at its next start, under
+  the same Claude session id. The note sessions get about iii has a line on
+  them.
+
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
   for `~/.claude`), written with `session::patch-meta` (`touch: false`) each

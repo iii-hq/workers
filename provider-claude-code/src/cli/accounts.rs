@@ -1552,6 +1552,7 @@ mod tests {
                     skip_permissions: Some(false),
                     skip_seen: None,
                     mode_reset: false,
+                    own_settings: true,
                 });
             });
             record_calls(&w);

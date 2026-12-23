@@ -71,6 +71,9 @@ pub struct Worker {
     /// Why the boot could not finish (its settings file): turns that would
     /// start Claude Code are refused with it.
     boot_error: std::sync::OnceLock<String>,
+    /// What Claude Code starts with (`hooks::settings`), for each
+    /// conversation's own file. Made at the boot.
+    pub(crate) settings: std::sync::OnceLock<Value>,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
@@ -645,6 +648,7 @@ impl Worker {
             stream_on: AtomicBool::new(false),
             resumed,
             boot_error: std::sync::OnceLock::new(),
+            settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
             check: Mutex::new(None),
@@ -657,7 +661,7 @@ impl Worker {
         })
     }
 
-    async fn boot(self: &Arc<Self>) -> Result<()> {
+    pub(crate) async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         let changed = self.load_state().await;
         // The background items that ended while the worker was away are
@@ -731,21 +735,20 @@ impl Worker {
         let settings = std::env::current_exe()
             .map_err(anyhow::Error::from)
             .and_then(|exe| {
-                hooks::write_settings(
-                    &config.settings_file(),
+                let mut settings = hooks::settings(
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
                     config.engine_url.as_deref(),
-                )
-            })
-            // An agent's sub-agents start on their own copy (`delegated.rs`).
-            .and_then(|()| {
-                crate::cli::delegated::write_settings(
-                    &config.settings_file(),
-                    &config.delegated_settings_file(),
-                )
+                );
+                let _ = self.settings.set(settings.clone());
+                hooks::write_settings(&config.settings_file(), &settings)?;
+                // An agent's sub-agents never skip permission questions
+                // (`delegated.rs`).
+                crate::cli::delegated::restrict(&mut settings);
+                hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
+        self.refresh_conversation_settings();
         // Without its settings file a new session would start on stale ones
         // (another proxy or hook socket, or none): turns that start Claude
         // Code are refused, while the sessions already running are still
@@ -1736,6 +1739,7 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                own_settings: true,
             });
         });
         w.save_state();

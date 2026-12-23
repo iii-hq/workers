@@ -24,6 +24,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions."#;
@@ -982,8 +983,23 @@ impl Worker {
         if listed == Some(false) {
             tracing::info!(session = %id, "the daemon no longer lists the background session: Claude Code starts with every flag");
         }
-        let resume_as_it_was =
+        let mut resume_as_it_was =
             fits_flags && fits_folder && fits_skip && fits_mode && held_by_daemon;
+        // One started before each conversation had its own settings file
+        // would start again on the shared one, which can't say which
+        // conversation it is: its daemon forgets it, and the same session
+        // starts with every flag. One that must not be forgotten goes on as
+        // it was: a copy, for this alone, would cost more than it gives.
+        let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
+        if resume_as_it_was
+            && has_transcript
+            && !own_settings
+            && let Some(bg_id) = &bg_id
+            && self.ended_in(&config, bg_id).await.is_ok()
+            && self.forget_bg(id, &config, bg_id, ran_in.as_deref()).await
+        {
+            resume_as_it_was = false;
+        }
         let plain_resume = has_transcript && resume_as_it_was;
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
@@ -1040,6 +1056,11 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
+        if let Err(error) = self.write_conversation_settings(id) {
+            return Err(EnsureError::Failed(format!(
+                "the harness could not write the conversation's Claude Code settings ({error:#})"
+            )));
+        }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = std::time::SystemTime::now();
@@ -1091,6 +1112,7 @@ impl Worker {
                 skip_permissions: skip_recorded,
                 skip_seen,
                 mode_reset: false,
+                own_settings: own_settings || !plain_resume,
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1108,7 +1130,7 @@ impl Worker {
             // had no session to stop, so this one ends here.
             match bg::stop(&target, &new_bg).await {
                 Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
-                    Ok(bg::Forgot::Removed) => {}
+                    Ok(bg::Forgot::Removed) => self.drop_conversation_settings(id),
                     Ok(bg::Forgot::NotListed) => {
                         tracing::warn!(bg = %new_bg, "a deleted conversation's background session is not listed as ended: it is left as it is")
                     }
@@ -3099,12 +3121,12 @@ impl Worker {
             }
             Some((bg_id, config, cwd)) => {
                 self.set_pane(id, None);
-                if let Some(b) = bg_id {
-                    let _ = bg::stop(&config, &b).await;
+                if let Some(b) = &bg_id {
+                    let _ = bg::stop(&config, b).await;
                     // Its worktree, if it entered one, stays (`bg::rm_safely`).
                     let forgot = match &transcript {
                         Ok(transcript) => {
-                            bg::rm_safely(&config, &b, &cwd, None, transcript.as_deref()).await
+                            bg::rm_safely(&config, b, &cwd, None, transcript.as_deref()).await
                         }
                         Err(why) => Ok(bg::Forgot::Kept(why.clone())),
                     };
@@ -3115,11 +3137,13 @@ impl Worker {
                         Ok(bg::Forgot::NotListed) => {
                             tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
                         }
-                        Ok(bg::Forgot::Removed) => {}
+                        Ok(bg::Forgot::Removed) => self.drop_conversation_settings(id),
                         Err(error) => {
                             tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
                         }
                     }
+                } else {
+                    self.drop_conversation_settings(id);
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }
