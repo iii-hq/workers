@@ -72,34 +72,27 @@ export function titleOf(d: Deployment, all: readonly Deployment[] = []): string 
   return d.message || (d.sha ? d.sha.slice(0, 7) : 'Code sent without a commit')
 }
 
-const STAGES: Record<string, string> = {
-  validation: 'checking the plan',
-  build: 'building',
-  resources: 'making what it needs',
-  config_secrets: 'setting its values',
-  release: 'running its release command',
-  workers: 'starting the workers',
-  routes_tls: 'setting up the address',
+/** Each stage of a version: its name, what it does while it runs, and where a version stopped. */
+const STAGES: Record<string, readonly [name: string, doing: string, stopped: string]> = {
+  validation: ['Validation', 'checking the plan', 'at the check'],
+  build: ['Build', 'building', 'while building'],
+  resources: ['Resources', 'making what it needs', 'while making what it needs'],
+  config_secrets: ['Config and secrets', 'setting its values', 'while setting its values'],
+  release: ['Release command', 'running its release command', 'at its release command'],
+  workers: ['Workers', 'starting the workers', 'while starting the workers'],
+  routes_tls: ['Address', 'setting up the address', 'at the address'],
 }
+/** A stage this app doesn't know yet keeps the name iii cloud gives it. */
+export const stageName = (stage: string): string =>
+  STAGES[stage]?.[0] ?? stage.charAt(0).toUpperCase() + stage.slice(1).replace(/_/g, ' ')
 /** What a version is doing now. */
 export function doing(d: Deployment): string {
   if (d.status === 'queued') return 'waiting its turn'
   const now = d.stages.find((s) => s.status === 'running')
-  return (now && STAGES[now.name]) ?? 'on its way'
+  return (now && STAGES[now.name]?.[1]) ?? 'on its way'
 }
 /** Where a version stopped. */
-export function stoppedAt(d: Deployment): string {
-  const where: Record<string, string> = {
-    validation: 'at the check',
-    build: 'while building',
-    resources: 'while making what it needs',
-    config_secrets: 'while setting its values',
-    release: 'at its release command',
-    workers: 'while starting the workers',
-    routes_tls: 'at the address',
-  }
-  return where[d.failure?.stage ?? ''] ?? 'on the way'
-}
+export const stoppedAt = (d: Deployment): string => STAGES[d.failure?.stage ?? '']?.[2] ?? 'on the way'
 
 /** What failed, as the biggest line of its page: `site didn’t build`. */
 export function failedTitle(d: Deployment): string {

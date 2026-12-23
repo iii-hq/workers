@@ -26,14 +26,13 @@ import {
   type Step,
   servedFor,
   settingName,
-  stageName,
   stepsOf,
   type Turn,
   turnsOf,
   usualOf,
 } from '../model/deploys'
 import { beforeIt } from '../model/versions'
-import { grouped, lasting, reasonOf, stoppedAt, titleOf, why } from '../model/words'
+import { grouped, lasting, reasonOf, stageName, stoppedAt, titleOf, why } from '../model/words'
 import {
   activityAsk,
   changesAsk,

@@ -3,7 +3,7 @@
 import type { Bars, Deployment, Line, Stage } from './api'
 import { startOf } from './day'
 import { isGoing, wentLive } from './versions'
-import { SECOND } from './words'
+import { SECOND, stageName } from './words'
 
 /** `3:56`, `1:02:09`: how long something took, as a clock has it. */
 export function clock(ms: number): string {
@@ -123,18 +123,6 @@ export function slotsOf(turns: readonly Turn[], from: number, to: number, slots:
 }
 
 // ── One on its way ──────────────────────────────────────────────────────────
-
-const NAMES: Record<string, string> = {
-  validation: 'Validation',
-  build: 'Build',
-  resources: 'Resources',
-  config_secrets: 'Config and secrets',
-  release: 'Release command',
-  workers: 'Workers',
-  routes_tls: 'Address',
-}
-export const stageName = (name: string): string =>
-  NAMES[name] ?? name.charAt(0).toUpperCase() + name.slice(1).replace(/_/g, ' ')
 
 export interface Step {
   name: string
