@@ -74,7 +74,7 @@ import {
 import { Moved, type Seen, useShown } from '../seen'
 import { FilmTile, Tile } from '../shots'
 import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, rerunsOf, useSlot, useWords } from '../store'
-import { Act, isWide, Keyed, Section, Some, under, useHere, Waiting, Who } from '../ui'
+import { Act, isWide, Keyed, Read, Section, Some, under, useHere, Who } from '../ui'
 import { againState, runAgainText } from './repos'
 import { Answer, spoken, Talk } from './shared'
 
@@ -350,7 +350,7 @@ export const freshness = (behind: number | null): { text: string; late: boolean 
 
 export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
   return (
-    <Show when={props.of.value()} fallback={<Waiting of={props.of} on={urlOf(props.at)} />}>
+    <Read of={props.of} on={urlOf(props.at)}>
       {(a: Accessor<Artifacts>) => (
         <Show
           when={a().available}
@@ -382,7 +382,7 @@ export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
           </Show>
         </Show>
       )}
-    </Show>
+    </Read>
   )
 }
 
@@ -568,7 +568,7 @@ export function FileList(props: { at: Ref; item: Reading<Item> }) {
   const go = (f: ChangedFile) =>
     void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
   return (
-    <Show when={files.value()} fallback={<Waiting of={files} on={urlOf(props.at)} />}>
+    <Read of={files} on={urlOf(props.at)}>
       {(v: Accessor<Files>) => (
         <Column testTag="files">
           <Show when={v().files.some((f) => f.viewed)}>
@@ -596,7 +596,7 @@ export function FileList(props: { at: Ref; item: Reading<Item> }) {
           </Text>
         </Column>
       )}
-    </Show>
+    </Read>
   )
 }
 

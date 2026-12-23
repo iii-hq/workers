@@ -39,7 +39,7 @@ import { ROOM, ROW, threadWeight } from '../model/much'
 import { count, fileName, folderOf, isMe } from '../model/say'
 import { Moved, type Seen, useSeen } from '../seen'
 import { filesSlot, itemSlot, useSlot, useWords, type Words, whoOn } from '../store'
-import { Act, isWide, Keyed, LateLine, Section, Some, under, Waiting } from '../ui'
+import { Act, isWide, Keyed, LateLine, Read, Section, Some, under, Waiting } from '../ui'
 import { refOf } from './item'
 import { fileLine, Size } from './pull'
 import { ThreadView, threadName, Write } from './shared'
@@ -183,7 +183,7 @@ function Narrow(props: { of: Reading }) {
       }
     >
       <LateLine of={of.files} />
-      <Show when={of.files.value()} fallback={<Waiting of={of.files} on={urlOf(of.at)} />}>
+      <Read of={of.files} on={urlOf(of.at)}>
         <Show
           when={of.file()?.path}
           keyed
@@ -195,7 +195,7 @@ function Narrow(props: { of: Reading }) {
             </Scroll>
           )}
         </Show>
-      </Show>
+      </Read>
     </Page>
   )
 }
@@ -407,7 +407,7 @@ function Desk(props: { of: Reading }) {
           </Column>
           <Scroll weight={1}>
             <LateLine of={of.files} />
-            <Show when={of.files.value()} fallback={<Waiting of={of.files} on={urlOf(of.at)} />}>
+            <Read of={of.files} on={urlOf(of.at)}>
               <Column testTag="files">
                 <Some each={of.all()} by={(f) => f.path} weigh={() => 2 * ROW} at={of.index()}>
                   {(f) => (
@@ -431,7 +431,7 @@ function Desk(props: { of: Reading }) {
                   )}
                 </Some>
               </Column>
-            </Show>
+            </Read>
           </Scroll>
           <Show when={tight()}>
             <Divider />

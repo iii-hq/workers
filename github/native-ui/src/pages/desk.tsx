@@ -37,7 +37,7 @@ import { type Card, type Item, keyOf, type Person, type Ref, urlOf } from '../mo
 import { count, nameOf, notRead, shortRepo } from '../model/say'
 import { Gone, InFront, stillIn, useSeen } from '../seen'
 import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
-import { KeptBack, LabelBadge, LateLine, nothingWaits, Section, under, Waiting, Who } from '../ui'
+import { KeptBack, LabelBadge, LateLine, nothingWaits, Read, Section, under, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
 import { itemMenu } from './item'
 import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
@@ -224,7 +224,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
             </Column>
             <LateLine of={pending} />
             <KeptBack problems={pending.value()?.problems} />
-            <Show when={pending.value()} fallback={<Waiting of={pending} />}>
+            <Read of={pending}>
               <List
                 testTag="desk-list"
                 weight={1}
@@ -271,7 +271,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
                   />
                 }
               />
-            </Show>
+            </Read>
           </Column>
         }
         detail={
@@ -333,7 +333,7 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
   let more: NodeRef | undefined
   return (
     <InFront.Provider value={seen}>
-      <Show when={item.value()} fallback={<Waiting of={item} on={urlOf(props.at)} />}>
+      <Read of={item} on={urlOf(props.at)}>
         {(i: Accessor<Item>) => (
           <Show
             when={!tight()}
@@ -401,7 +401,7 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
             </Row>
           </Show>
         )}
-      </Show>
+      </Read>
     </InFront.Provider>
   )
 }

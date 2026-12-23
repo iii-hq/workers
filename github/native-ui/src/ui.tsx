@@ -216,6 +216,19 @@ export function Waiting(props: { of: Reading<unknown>; on?: string }) {
   )
 }
 
+/** What was read, once there is something of it. */
+export function Read<T>(props: {
+  of: Reading<T>
+  on?: string
+  children: JSX.Element | ((value: Accessor<NonNullable<T>>) => JSX.Element)
+}) {
+  return (
+    <Show when={props.of.value()} fallback={<Waiting of={props.of} on={props.on} />}>
+      {props.children as JSX.Element}
+    </Show>
+  )
+}
+
 /** Over something older than it should be: why, and from when it is. Nothing when all is well. */
 export function LateLine(props: { of: Reading<Told> }) {
   const problem = () => oldness(props.of)

@@ -40,7 +40,7 @@ import { cardMenu, createIssue, type MenuItem, menu, open } from '../actions'
 import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Person } from '../model/api'
 import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from '../model/say'
 import { choicesSlot, overviewSlot, type Reading, usePending, useSlot, useWords, whoOn } from '../store'
-import { Act, KeptBack, LateLine, Trouble, useHere, Waiting } from '../ui'
+import { Act, KeptBack, LateLine, Read, Trouble, useHere } from '../ui'
 import { Peek, quick } from './peek'
 import { matches } from './repos'
 
@@ -222,7 +222,7 @@ export function RepoPage(props: { params: JsonObject }) {
         </Row>
       }
     >
-      <Show when={main.value()} fallback={<Waiting of={main} />}>
+      <Read of={main}>
         {(o: Accessor<Overview>) => (
           <List
             testTag="things"
@@ -383,7 +383,7 @@ export function RepoPage(props: { params: JsonObject }) {
             }
           />
         )}
-      </Show>
+      </Read>
       <Peek
         card={peeked()}
         me={shown().value()?.viewer ?? null}

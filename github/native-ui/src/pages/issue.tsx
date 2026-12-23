@@ -39,7 +39,7 @@ import { Body } from '../body'
 import { type Card, type Choices, type Item, keyOf, type Milestone, type Person, type Tie } from '../model/api'
 import { hueOf, isMe, kindIcon, listed, nameOf, same, whoOf, why } from '../model/say'
 import { choicesSlot, pendingSlot, type Reading, useSlot, useWords } from '../store'
-import { Act, Section, useHere, Waiting, Who } from '../ui'
+import { Act, Read, Section, useHere, Who } from '../ui'
 import { Answer, comments, Talk } from './shared'
 
 type Which = '' | 'labels' | 'who' | 'when' | 'close'
@@ -420,7 +420,7 @@ function Picker(props: {
   children: (c: Accessor<Choices>) => import('@iii-dev/native-ui').JSX.Element
 }) {
   return (
-    <Show when={props.of.value()} fallback={<Waiting of={props.of} />}>
+    <Read of={props.of}>
       {(c: Accessor<Choices>) => (
         <Column gap={14} padding={[0, 0, 16, 0]}>
           {props.children(c)}
@@ -429,7 +429,7 @@ function Picker(props: {
           </Button>
         </Column>
       )}
-    </Show>
+    </Read>
   )
 }
 
@@ -441,7 +441,7 @@ function PickWhen(props: { item: Item; onDone: () => void }) {
     void setMilestone(card(), title)
   }
   return (
-    <Show when={choices.value()} fallback={<Waiting of={choices} />}>
+    <Read of={choices}>
       {(c: Accessor<Choices>) => (
         <Column padding={[0, 0, 16, 0]}>
           <For each={c().milestones}>
@@ -465,7 +465,7 @@ function PickWhen(props: { item: Item; onDone: () => void }) {
           />
         </Column>
       )}
-    </Show>
+    </Read>
   )
 }
 

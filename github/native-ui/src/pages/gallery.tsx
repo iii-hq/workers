@@ -32,7 +32,7 @@ import { type Frame, fileOf, framesOf } from '../model/text'
 import { useSeen } from '../seen'
 import { FilmTile, Tile, Whole } from '../shots'
 import { artifactsSlot, itemSlot, useSlot } from '../store'
-import { Act, LateLine, Section, under, Waiting } from '../ui'
+import { Act, LateLine, Read, Section, under, Waiting } from '../ui'
 import { artifactMenu, Missing, Older, Report, sayAbout, useArtifact, type Versions } from './artifact'
 import { freshness, what } from './pull'
 import { Said, Write } from './shared'
@@ -125,7 +125,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
       <Row weight={1} align="stretch">
         <Scroll width={tight() ? 240 : 288}>
           <LateLine of={all} />
-          <Show when={all.value()} fallback={<Waiting of={all} on={urlOf(props.at)} />}>
+          <Read of={all} on={urlOf(props.at)}>
             {(a: Accessor<Artifacts>) => (
               <Column testTag="artifacts" padding={[8, 0]}>
                 <For each={a().artifacts}>
@@ -135,7 +135,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
                 </For>
               </Column>
             )}
-          </Show>
+          </Read>
           <Show when={(of.shown()?.versions.length ?? 0) > 1}>
             <Divider />
             <VersionList of={of} />

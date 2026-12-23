@@ -38,7 +38,7 @@ import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
 import { Gone, InFront, Moved, stillIn, useFront, useShown } from '../seen'
 import { filesSlot, hostOf, onSwitch, type Reading, rerunOf, usePending, useSlot, useWords } from '../store'
-import { Act, isWide, LateLine, nothingWaits, Section, Some, Waiting, Who } from '../ui'
+import { Act, isWide, LateLine, nothingWaits, Read, Section, Some, Who } from '../ui'
 import { AskFor, Failed, MergeIt, mergeTitle, Stands } from './pull'
 import { againState } from './repos'
 import { Hunk, questionOf } from './shared'
@@ -129,7 +129,7 @@ export function NextPage(props: { params: JsonObject }) {
       }
     >
       <LateLine of={pending} />
-      <Show when={pending.value()} fallback={<Waiting of={pending} />}>
+      <Read of={pending}>
         <Scroll weight={1} testTag="next">
           <Row justify="center">
             <Column gap={24} padding={16} width={isWide() ? Math.min(720, iii.env.width || 720) : -1}>
@@ -194,7 +194,7 @@ export function NextPage(props: { params: JsonObject }) {
             </Column>
           </Row>
         </Scroll>
-      </Show>
+      </Read>
     </Page>
   )
 }
@@ -581,7 +581,7 @@ function AllOfIt(props: { at: Ref }) {
     return v && (!seen || v.head === seen.sha() || v.head === seen.newest()) ? v : null
   }
   return (
-    <Show when={files.value()} fallback={<Waiting of={files} on={urlOf(props.at)} />}>
+    <Read of={files} on={urlOf(props.at)}>
       <Show when={ofIt()}>
         {(v: Accessor<Files>) => (
           <Column gap={12} testTag="all-of-it">
@@ -614,7 +614,7 @@ function AllOfIt(props: { at: Ref }) {
           </Column>
         )}
       </Show>
-    </Show>
+    </Read>
   )
 }
 

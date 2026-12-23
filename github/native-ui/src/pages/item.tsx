@@ -5,7 +5,7 @@ import { menu, whole } from '../actions'
 import { type Item, num, type Ref, text, urlOf } from '../model/api'
 import { InFront, useSeen } from '../seen'
 import { itemSlot, type Reading, useSlot } from '../store'
-import { KeptBack, LateLine, Waiting } from '../ui'
+import { KeptBack, LateLine, Read } from '../ui'
 import { IssueFooter, IssueView, issueMenu } from './issue'
 import { PullFooter, PullView, pullMenu, type Tab } from './pull'
 
@@ -55,7 +55,7 @@ export function ItemPage(props: { params: JsonObject }) {
         }
       >
         <LateLine of={item} />
-        <Show when={item.value()} fallback={<Waiting of={item} on={urlOf(at)} />}>
+        <Read of={item} on={urlOf(at)}>
           {(i: Accessor<Item>) => (
             <>
               <KeptBack problems={i().problems} />
@@ -64,7 +64,7 @@ export function ItemPage(props: { params: JsonObject }) {
               </Show>
             </>
           )}
-        </Show>
+        </Read>
       </Page>
     </InFront.Provider>
   )
