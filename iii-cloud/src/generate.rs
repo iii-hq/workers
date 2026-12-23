@@ -37,7 +37,8 @@ pub struct SecretGenerate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SecretGenerated {
     pub name: String,
-    /// What couldn't be looked at before it was set, in plain words.
+    /// What couldn't be told before it was set, in plain words: whether iii cloud sets it itself, or whether a random
+    /// value works for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchecked: Option<String>,
 }
@@ -77,6 +78,122 @@ async fn kept(ctx: &Ctx, place: &Place, name: &str) -> Res<Option<Kept>> {
     }))
 }
 
+/// What a project signs or locks with by itself.
+const ITS_OWN: [&str; 7] = [
+    "SIGNING",
+    "SESSION",
+    "ENCRYPTION",
+    "JWT",
+    "COOKIE",
+    "HMAC",
+    "SALT",
+];
+/// What may be somebody else's to give, one half of a pair, or an address.
+const MAY_BE_GIVEN: [&str; 10] = [
+    "API", "APIKEY", "TOKEN", "WEBHOOK", "CLIENT", "DSN", "URL", "URI", "PUBLIC", "PRIVATE",
+];
+/// They give their keys themselves, whatever a project calls them.
+const SERVICES: [(&str, &str); 63] = [
+    ("ADYEN", "Adyen"),
+    ("ALGOLIA", "Algolia"),
+    ("ANTHROPIC", "Anthropic"),
+    ("APPLE", "Apple"),
+    ("AUTH0", "Auth0"),
+    ("AWS", "AWS"),
+    ("AZURE", "Azure"),
+    ("BRAINTREE", "Braintree"),
+    ("CLERK", "Clerk"),
+    ("CLOUDFLARE", "Cloudflare"),
+    ("DATADOG", "Datadog"),
+    ("DISCORD", "Discord"),
+    ("DROPBOX", "Dropbox"),
+    ("FACEBOOK", "Facebook"),
+    ("FIREBASE", "Firebase"),
+    ("GCP", "Google Cloud"),
+    ("GITHUB", "GitHub"),
+    ("GITLAB", "GitLab"),
+    ("GOOGLE", "Google"),
+    ("HUBSPOT", "HubSpot"),
+    ("INNGEST", "Inngest"),
+    ("INTERCOM", "Intercom"),
+    ("KNOCK", "Knock"),
+    ("LINEAR", "Linear"),
+    ("LINKEDIN", "LinkedIn"),
+    ("MAILCHIMP", "Mailchimp"),
+    ("MAILGUN", "Mailgun"),
+    ("MAPBOX", "Mapbox"),
+    ("META", "Meta"),
+    ("MICROSOFT", "Microsoft"),
+    ("MIXPANEL", "Mixpanel"),
+    ("MONGODB", "MongoDB"),
+    ("NEON", "Neon"),
+    ("NETLIFY", "Netlify"),
+    ("NOTION", "Notion"),
+    ("OKTA", "Okta"),
+    ("OPENAI", "OpenAI"),
+    ("PADDLE", "Paddle"),
+    ("PAYPAL", "PayPal"),
+    ("PLAID", "Plaid"),
+    ("POSTHOG", "PostHog"),
+    ("POSTMARK", "Postmark"),
+    ("PUSHER", "Pusher"),
+    ("RESEND", "Resend"),
+    ("SEGMENT", "Segment"),
+    ("SENDGRID", "SendGrid"),
+    ("SENTRY", "Sentry"),
+    ("SHOPIFY", "Shopify"),
+    ("SLACK", "Slack"),
+    ("SQUARE", "Square"),
+    ("STRIPE", "Stripe"),
+    ("SUPABASE", "Supabase"),
+    ("SVIX", "Svix"),
+    ("TELEGRAM", "Telegram"),
+    ("TWILIO", "Twilio"),
+    ("TWITCH", "Twitch"),
+    ("TWITTER", "Twitter"),
+    ("UPSTASH", "Upstash"),
+    ("VERCEL", "Vercel"),
+    ("WHATSAPP", "WhatsApp"),
+    ("WORKOS", "WorkOS"),
+    ("ZENDESK", "Zendesk"),
+    ("ZOOM", "Zoom"),
+];
+/// What is a value by itself, and not a length of time or a name.
+const WORTH: [&str; 6] = ["KEY", "SECRET", "SALT", "HMAC", "JWT", "PASSWORD"];
+
+/// Whether a random text can be the value of a name. `anyTextWorks` of the native screens (`native-ui/src/model/values.ts`)
+/// offers it for `Works` alone: `tests/fixtures/random-names.json` keeps the two the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Random {
+    Works,
+    /// Nobody can tell by the name.
+    Doubt,
+    /// Somebody else gives the value: the service of this name, or one the name doesn't say.
+    Given(Option<&'static str>),
+}
+
+/// Told by the name alone.
+pub fn random_for(name: &str) -> Random {
+    let name = name.to_ascii_uppercase();
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    let some = |of: &[&str]| words.iter().any(|w| of.contains(w));
+    let pair = |a: &str, b: &str| words.windows(2).any(|w| w == [a, b]);
+    if let Some((_, service)) = SERVICES.iter().find(|(word, _)| words.contains(word)) {
+        return Random::Given(Some(service));
+    }
+    // `ACCESS_TOKEN_SECRET` signs a project's own tokens, and `API_KEY_SALT` hides the keys it gives.
+    let key = pair("API", "KEY") || some(&["APIKEY"]) || name.ends_with("ACCESS_TOKEN");
+    let client = pair("CLIENT", "ID") || pair("CLIENT", "SECRET");
+    if client || some(&["WEBHOOK", "DSN"]) || key && !some(&ITS_OWN) {
+        return Random::Given(None);
+    }
+    let worth = words.last().is_some_and(|w| WORTH.contains(w));
+    match some(&ITS_OWN) && !some(&MAY_BE_GIVEN) && worth {
+        true => Random::Works,
+        false => Random::Doubt,
+    }
+}
+
 /// Set `name` to random bytes in the environment.
 pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGenerated> {
     let name = request.name.as_str();
@@ -91,6 +208,17 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
         return Err(CloudError::new(
             "DATABASE_FROM_CLOUD",
             format!("{name} is a database's address: a random value would not reach one."),
+        ));
+    }
+    let random = random_for(name);
+    if let Random::Given(by) = random {
+        let from = match by {
+            Some(service) => format!("comes from {service}: copy it from your account there"),
+            None => "comes from the service it is for: copy it from there".into(),
+        };
+        return Err(CloudError::new(
+            "GIVEN_ELSEWHERE",
+            format!("{name} {from}. A random value would be saved, and fail when it is used."),
         ));
     }
     let place = place::find(ctx, &request.environment_id).await?;
@@ -116,11 +244,18 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
         return Err(by_cloud());
     }
     // Only the compose file tells whether iii cloud sets this one.
-    let unchecked = (compose.is_none() && crate::local::may_be_bound(name)).then(|| {
+    let bound = (compose.is_none() && crate::local::may_be_bound(name)).then(|| {
         format!(
             "The project's compose file can't be read on this machine, so it isn't known whether iii cloud sets {name} itself. If it does, the deploy sets it over this value."
         )
     });
+    let doubt = (random == Random::Doubt).then(|| {
+        format!(
+            "Its name doesn't tell whether a random value works for {name}. If another service gives it, set that value instead."
+        )
+    });
+    let unchecked: Vec<String> = bound.into_iter().chain(doubt).collect();
+    let unchecked = (!unchecked.is_empty()).then(|| unchecked.join(" "));
     if before.as_ref().is_some_and(|k| k.given) && request.replace != Some(true) {
         return Err(CloudError::new(
             "ALREADY_SET",

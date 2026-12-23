@@ -684,6 +684,10 @@
     "message": "Do not ask for {}: iii cloud creates the database. Add the `database` worker (package://database, `version: latest`) to the compose file and set `{}: ${{DATABASE_PRIMARY_URL}}` on the container that reads it. iii cloud creates a managed Postgres (pgvector included) when the deploy is confirmed; the run here starts a local one. Pass `external: true` only when the person chose a database outside iii cloud."
   },
   {
+    "code": "GIVEN_ELSEWHERE",
+    "message": "{name} comes from Resend: copy it from your account there. A random value would be saved, and fail when it is used."
+  },
+  {
     "code": "BOUND_BY_CLOUD",
     "message": "Do not ask for {}: iii cloud sets it at each deploy for the managed state, queue or storage worker {manifest} declares. The run here leaves it empty."
   },
