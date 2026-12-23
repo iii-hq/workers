@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use iii_activity::channel::{
     ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
-    DeliverResponse, DeliverTo, PairRequest, ReplyResponse, StatusRequest, StatusResponse,
-    WithdrawRequest,
+    DeliverResponse, DeliverTo, DestinationRequest, PairRequest, ReplyResponse, StatusRequest,
+    StatusResponse, WithdrawRequest,
 };
 use iii_activity::{Actor, AttentionAction, Authority, CallerCheck, Origin, now_ms};
 use iii_sdk::{CallRequest, Error, IIIClient};
@@ -158,6 +158,16 @@ async fn worker_only(ctx: &Ctx, found: &Found) -> Result<(), Error> {
         .await
 }
 
+/// Whether a channel's worker makes the current call.
+pub(crate) async fn calls(ctx: &Ctx) -> bool {
+    for found in discover(&ctx.iii).await {
+        if worker_only(ctx, &found).await.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn person_only(ctx: &Ctx) -> Result<(), Error> {
     if crate::authority::current_in(ctx).origin == Origin::Local {
         Ok(())
@@ -211,6 +221,11 @@ pub struct ChannelRow {
     /// Where it sends: the chat that sent `/start` or the first message, the
     /// configured address, the channel the app posts to.
     pub sends_to: Option<ChannelSendsTo>,
+    /// The person disconnected it: nothing connects it until their Connect. A
+    /// `not_linked` channel without this waits for its first message.
+    pub awaits_connect: bool,
+    /// Who else asked to receive: only the person accepts one.
+    pub change_requests: Vec<destination::ChangeRequestRow>,
     pub last_delivery: Option<ChannelLastDelivery>,
     /// `not_set_up`, `not_linked`, `on`, `off`, `error` or `disconnected`.
     pub state: String,
@@ -320,6 +335,8 @@ async fn rows(ctx: &Ctx) -> Result<ChannelsResponse, Error> {
             enabled: setting.enabled,
             kinds: setting.kinds,
             sends_to,
+            awaits_connect: destination::awaits_connect(ctx, &channel)?,
+            change_requests: destination::requests_of(ctx, &channel)?,
             last_delivery,
             state: state.into(),
             account,
@@ -421,18 +438,7 @@ async fn test(ctx: &Ctx, request: ChannelRequest) -> Result<DeliverResponse, Err
             ),
         ));
     };
-    let sender: Option<String> = ctx
-        .store
-        .with_conn(|c| {
-            c.query_row(
-                "SELECT sender_id FROM channel_bindings WHERE channel = ?1",
-                [&request.channel],
-                |r| r.get(0),
-            )
-            .optional()
-        })
-        .map_err(db)?;
-    let Some(sender_id) = sender else {
+    let Some(to) = destination::of(ctx, &request.channel)? else {
         return Ok(DeliverResponse {
             delivered: false,
             reason: Some("not_linked".into()),
@@ -457,7 +463,10 @@ async fn test(ctx: &Ctx, request: ChannelRequest) -> Result<DeliverResponse, Err
         &found.manifest.deliver,
         &DeliverRequest {
             item,
-            to: DeliverTo { sender_id },
+            to: DeliverTo {
+                sender_id: to.sender_id,
+            },
+            origin_ref: None,
         },
     )
     .await
@@ -494,8 +503,8 @@ fn refused(reason: &str) -> ReplyResponse {
     }
 }
 
-/// An answer somebody in the channel gave about an item it was sent. Anybody
-/// in the channel may answer.
+/// An answer about an item the channel was sent. Only the place it sends to now
+/// answers, whatever message is answered (D-81).
 async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, Error> {
     the_channel(ctx, &request.channel).await?;
     let account = request
@@ -523,6 +532,10 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
     let Some((item_id, delivery, state)) = delivered else {
         return Ok(refused("unknown_item"));
     };
+    let given_in = request.given_in.as_ref().unwrap_or(&request.sender.id);
+    if destination::of(ctx, &request.channel)?.is_none_or(|to| to.sender_id != *given_in) {
+        return Ok(refused("not_destination"));
+    }
     if delivery != "sent" || state != "open" {
         return Ok(refused("item_closed"));
     }
@@ -664,6 +677,7 @@ struct ItemRow {
     namespace: Option<String>,
     /// Where the work of the item's root came from.
     started_from: Option<String>,
+    started_from_ref: Option<String>,
     /// The `agent` attribute of the activity (a terminal agent's id).
     agent: Option<String>,
     parent_kind: Option<String>,
@@ -691,7 +705,8 @@ fn read_item(ctx: &Ctx, id: &str) -> Option<ItemRow> {
             c.query_row(
                 "SELECT t.kind, t.severity, t.title, t.description, t.subject, t.actions, t.state,
                         t.created_at, t.resolved_by, a.project_id, a.kind, a.provider, a.namespace,
-                        COALESCE(r.started_from, a.started_from), json_extract(a.attributes, '$.agent'), p.kind
+                        COALESCE(r.started_from, a.started_from), json_extract(a.attributes, '$.agent'), p.kind,
+                        COALESCE(r.started_from_ref, a.started_from_ref)
                  FROM attention t LEFT JOIN activities a ON a.id = t.activity_id
                  LEFT JOIN activities r ON r.id = a.root_id
                  LEFT JOIN activities p ON p.id = a.parent_id WHERE t.id = ?1",
@@ -716,6 +731,7 @@ fn read_item(ctx: &Ctx, id: &str) -> Option<ItemRow> {
                         started_from: r.get(13)?,
                         agent: r.get(14)?,
                         parent_kind: r.get(15)?,
+                        started_from_ref: r.get(16)?,
                     })
                 },
             )
@@ -812,6 +828,21 @@ fn mark(ctx: &Ctx, item_id: &str, channel: &str, state: &str, error: Option<&str
     });
 }
 
+/// How a delivery went, unless the person changed where the channel sends while
+/// it was on its way.
+fn settle(ctx: &Ctx, item_id: &str, item_ref: &str, state: &str, error: Option<&str>) {
+    let error = error.map(|e| e.chars().take(200).collect::<String>());
+    let settled = ctx.store.with_conn(|c| {
+        c.execute(
+            "UPDATE channel_deliveries SET state = ?2, at = ?3, error = ?4 WHERE item_ref = ?1 AND state = 'pending'",
+            params![item_ref, state, now_ms(), error],
+        )
+    });
+    if settled.is_ok_and(|rows| rows == 0) {
+        ctx.channels.item_changed(item_id);
+    }
+}
+
 pub(crate) async fn call_channel<T: Serialize>(
     ctx: &Ctx,
     found: &Found,
@@ -847,10 +878,35 @@ async fn process(ctx: &Arc<Ctx>, item_id: &str) {
     let Some(row) = read_item(ctx, item_id) else {
         return;
     };
+    take_back(ctx, item_id, &row).await;
     if row.state == "open" {
         deliver(ctx, item_id, &row).await;
     } else {
         withdraw(ctx, item_id, &row).await;
+    }
+}
+
+/// The channel sends somewhere else now: the old message loses its buttons.
+async fn take_back(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
+    for delivery in deliveries(ctx, item_id, "moved") {
+        if let Some(found) = find(ctx, &delivery.channel).await {
+            let request = WithdrawRequest {
+                item_ref: delivery.item_ref,
+                outcome: "moved".into(),
+                resolved_in: String::new(),
+                answer: None,
+            };
+            if let Err(error) = call_channel(ctx, &found, &found.manifest.withdraw, &request).await
+            {
+                tracing::warn!(channel = %delivery.channel, %error, "an old message kept its buttons");
+            }
+        }
+        // `returned` waits for wherever the channel sends next.
+        let state = match row.state.as_str() {
+            "open" => "returned",
+            _ => "withdrawn",
+        };
+        mark(ctx, item_id, &delivery.channel, state, None);
     }
 }
 
@@ -878,26 +934,7 @@ async fn deliver(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
         if already.contains(&channel) {
             continue;
         }
-        // The thread that opened the work carries its own questions.
-        if row.started_from.as_deref() == Some(channel.as_str()) {
-            continue;
-        }
-        let sender: Option<String> = ctx
-            .store
-            .with_conn(|c| {
-                c.query_row(
-                    "SELECT sender_id FROM channel_bindings WHERE channel = ?1",
-                    [&channel],
-                    |r| r.get(0),
-                )
-                .optional()
-            })
-            .ok()
-            .flatten();
-        let (Some(sender), Some(found)) = (
-            sender,
-            channels.iter().find(|f| f.manifest.channel == channel),
-        ) else {
+        let Some(found) = channels.iter().find(|f| f.manifest.channel == channel) else {
             continue;
         };
         if source.is_none() {
@@ -905,20 +942,30 @@ async fn deliver(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
         }
         let Some(source) = &source else { continue };
         let item_ref = new_item_ref();
-        let written = ctx.store.with_conn(|c| {
-            c.execute(
-                "INSERT INTO channel_deliveries (item_id, channel, item_ref, state, at) VALUES (?1, ?2, ?3, 'pending', ?4)
-                 ON CONFLICT (item_id, channel) DO UPDATE SET item_ref = ?3, state = 'pending', at = ?4, error = NULL",
-                params![item_id, channel, item_ref, now_ms()],
-            )
-            .map(|_| ())
+        // Together: a destination the person changes meanwhile finds this one to take back.
+        let to = ctx.store.with_tx(|c| {
+            let to = destination::read(c, &channel)?;
+            if to.is_some() {
+                c.execute(
+                    "INSERT INTO channel_deliveries (item_id, channel, item_ref, state, at) VALUES (?1, ?2, ?3, 'pending', ?4)
+                     ON CONFLICT (item_id, channel) DO UPDATE SET item_ref = ?3, state = 'pending', at = ?4, error = NULL",
+                    params![item_id, channel, item_ref, now_ms()],
+                )?;
+            }
+            Ok(to)
         });
-        if written.is_err() {
+        let Ok(Some(to)) = to else {
             continue;
-        }
+        };
+        // The conversation that opened the work carries its own questions,
+        // when it is where the channel sends: its worker knows.
+        let from_here = row.started_from.as_deref() == Some(channel.as_str());
         let request = DeliverRequest {
             item: item::build(&item_ref, source),
-            to: DeliverTo { sender_id: sender },
+            to: DeliverTo {
+                sender_id: to.sender_id,
+            },
+            origin_ref: row.started_from_ref.clone().filter(|_| from_here),
         };
         let answer = call_channel(ctx, found, &found.manifest.deliver, &request)
             .await
@@ -932,27 +979,27 @@ async fn deliver(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
         match answer {
             Ok(DeliverResponse {
                 delivered: true, ..
-            }) => mark(ctx, item_id, &channel, "sent", None),
+            }) => settle(ctx, item_id, &item_ref, "sent", None),
             Ok(DeliverResponse {
                 reason: Some(reason),
                 ..
             }) if reason == "already_in_thread" => {
                 let _ = ctx.store.with_conn(|c| {
                     c.execute(
-                        "DELETE FROM channel_deliveries WHERE item_id = ?1 AND channel = ?2",
-                        params![item_id, channel],
+                        "DELETE FROM channel_deliveries WHERE item_ref = ?1 AND state = 'pending'",
+                        [&item_ref],
                     )
                     .map(|_| ())
                 });
             }
-            Ok(DeliverResponse { reason, .. }) => mark(
+            Ok(DeliverResponse { reason, .. }) => settle(
                 ctx,
                 item_id,
-                &channel,
+                &item_ref,
                 "failed",
                 Some(reason.as_deref().unwrap_or("not_delivered")),
             ),
-            Err(error) => mark(ctx, item_id, &channel, "failed", Some(&error.to_string())),
+            Err(error) => settle(ctx, item_id, &item_ref, "failed", Some(&error.to_string())),
         }
     }
 }
@@ -1111,28 +1158,56 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "channels::unpair",
-        "Forgets where a channel sends, here and in its worker, until the person or a message to it connects it again.",
+        "Forgets where a channel sends, here and in its worker. Nothing connects it again until the person's channels::connect. Only the person, in the Console.",
         |ctx, req: ChannelRequest| async move { destination::unpair(&ctx, req).await },
     );
     register_async(
         iii,
         ctx,
         "channels::connect",
-        "Connects a channel the person disconnected: its worker says where it sends.",
+        "Connects a channel the person disconnected: its worker says where it sends. Only the person, in the Console.",
         |ctx, req: ChannelRequest| async move { destination::connect(&ctx, req).await },
     );
     register_async(
         iii,
         ctx,
         "channels::pair",
-        "A channel's worker says where it sends (the chat of `/start` or the first message, its configured address). Only that worker.",
+        "A channel's worker says where it sends (the chat of `/start` or the first message, its configured address). It connects a channel that sends nowhere; for one that does, it asks the person. Only that worker.",
         |ctx, req: PairRequest| async move { destination::pair(&ctx, req).await },
     );
     register_async(
         iii,
         ctx,
+        "channels::accept",
+        "Accepts who asked to receive what a channel sends, instead of whoever does. Only the person, in the Console.",
+        |ctx, req: destination::ChangeRequestId| async move { destination::accept(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
+        "channels::refuse",
+        "Refuses who asked to receive what a channel sends. Only the person, in the Console.",
+        |ctx, req: destination::ChangeRequestId| async move { destination::refuse(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
+        "channels::change",
+        "Changes where a channel sends. Only the person, in the Console.",
+        |ctx, req: destination::ChangeRequest| async move { destination::change(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
+        "channels::destination",
+        "Where a channel sends now. Only its worker.",
+        |ctx, req: DestinationRequest| async move { destination::answer(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
         "channels::reply",
-        "A channel's worker brings an answer somebody gave in the channel. Only that worker.",
+        "A channel's worker brings an answer given in the channel; only where the channel sends now answers. Only that worker.",
         |ctx, req: ChannelReply| async move { reply(&ctx, req).await },
     );
 }

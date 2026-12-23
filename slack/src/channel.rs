@@ -8,16 +8,20 @@
 //! installed the app), Block Kit buttons whose value is the item's opaque
 //! `item_ref`, and who answered (`team_id:user_id` of a signed payload or a
 //! Socket Mode frame, with their name) on every answer. Anybody in the channel
-//! may answer. The app being installed is enough: the worker says where it posts
+//! it posts to may answer, and nobody anywhere else, on an old message either
+//! (D-81). The app being installed is enough: the worker says where it could post
 //! with `control-plane::channels::pair` at start and whenever that changes.
+//!
+//! The first one says where it posts. From then on only the person changes it,
+//! in the Console: a changed configuration, or `start` in another DM, asks them.
 
 use std::sync::Arc;
 
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectRequest,
     ConnectResponse, DeliverRequest, DeliverResponse, InboundManifest, LinkRequest, LinkResponse,
-    PairRequest, PairSender, PairedBy, ReplyInput, ReplyResponse, ReplySender, SendsAs,
-    StatusResponse, WithdrawRequest, WithdrawResponse,
+    PairRequest, PairResponse, PairSender, PairedBy, ReplyInput, ReplyResponse, ReplySender,
+    SendsAs, StatusResponse, WithdrawRequest, WithdrawResponse, unknown_destination,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -42,6 +46,10 @@ const LABEL_LIMIT: usize = 70;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Delivered {
     channel: String,
+    /// The destination it went to, when that is not the channel's id: a name,
+    /// or a person's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
     ts: String,
     /// The first line of the message, kept when the buttons go away.
     title: String,
@@ -58,6 +66,9 @@ struct Delivered {
 pub struct Origin {
     pub channel: String,
     pub thread_ts: String,
+    /// Who wrote to the agent there last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// Registers `slack::attention::deliver` and `withdraw`.
@@ -132,12 +143,8 @@ fn origin_key(origin_ref: &str) -> String {
 }
 
 /// Remembers what a `started_from_ref` stands for, so its thread can be linked.
-pub async fn remember_origin(deps: &Deps, origin_ref: &str, channel: &str, thread_ts: &str) {
+pub async fn remember_origin(deps: &Deps, origin_ref: &str, origin: Origin) {
     let timeout = deps.cfg().await.timeout_ms;
-    let origin = Origin {
-        channel: channel.to_string(),
-        thread_ts: thread_ts.to_string(),
-    };
     let _ = state::set(
         &deps.iii,
         STATE_SCOPE,
@@ -148,18 +155,15 @@ pub async fn remember_origin(deps: &Deps, origin_ref: &str, channel: &str, threa
     .await;
 }
 
+async fn origin(deps: &Deps, origin_ref: &str) -> Option<Origin> {
+    let timeout = deps.cfg().await.timeout_ms;
+    let kept = state::get_value(&deps.iii, STATE_SCOPE, &origin_key(origin_ref), timeout).await?;
+    serde_json::from_value(kept).ok()
+}
+
 /// `slack::origin::link`: the permalink of the thread; no url for an unknown ref.
 pub async fn link(deps: &Deps, req: LinkRequest) -> LinkResponse {
-    let timeout = deps.cfg().await.timeout_ms;
-    let origin = state::get_value(
-        &deps.iii,
-        STATE_SCOPE,
-        &origin_key(&req.origin_ref),
-        timeout,
-    )
-    .await
-    .and_then(|v| serde_json::from_value::<Origin>(v).ok());
-    let Some(origin) = origin else {
+    let Some(origin) = origin(deps, &req.origin_ref).await else {
         return LinkResponse { url: None };
     };
     let url = slack::call(
@@ -197,25 +201,172 @@ fn destination_key() -> &'static str {
     "channel:sender"
 }
 
-/// `slack::attention::connect`: the person's Connect says where the app posts;
-/// their Disconnect makes the worker forget it at once.
-pub async fn connect(deps: &Deps, request: ConnectRequest) -> Result<ConnectResponse, Error> {
-    if request.connected {
-        announce_by(deps, true, PairedBy::Request).await;
-    } else {
-        forget(deps).await?;
-    }
-    Ok(ConnectResponse {})
+/// Kept as the destination once the person disconnected Slack: it is no place's
+/// id, so nobody is who the channel posts to until they connect it.
+const OFF: &str = "";
+
+/// Whether the person disconnected Slack.
+pub(crate) async fn is_off(deps: &Deps) -> Result<bool, Error> {
+    let timeout = deps.cfg().await.timeout_ms;
+    let known = state::get(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+    Ok(known == OFF)
 }
 
-async fn forget(deps: &Deps) -> Result<(), Error> {
+/// Whether what somebody decides counts: only where the channel posts now, which
+/// the control plane says; without it, where this worker last posted. While the
+/// person has Slack disconnected, nobody's does; while it never had where to
+/// post, everybody decides in the agent's threads, as before.
+pub(crate) async fn may_decide(deps: &Deps, channel: &str, user: Option<&str>) -> bool {
+    let linked = match channel::destination(&deps.iii, CHANNEL).await {
+        Ok(answer) if answer.disconnected => return false,
+        Ok(answer) => answer.sends_to,
+        Err(_) => {
+            let timeout = deps.cfg().await.timeout_ms;
+            match state::get(&deps.iii, STATE_SCOPE, destination_key(), timeout).await {
+                Ok(linked) => linked.as_str().map(str::to_string),
+                Err(_) => return false,
+            }
+        }
+    };
+    match linked.as_deref() {
+        Some(OFF) => false,
+        Some(linked) => is_theirs(deps, linked, channel, user).await,
+        None => true,
+    }
+}
+
+/// Whether `channel` is the destination `linked`, or `user` is who that DM is
+/// with: one person answers for themselves in any thread.
+async fn is_theirs(deps: &Deps, linked: &str, channel: &str, user: Option<&str>) -> bool {
+    linked == channel
+        || user.is_some_and(|user| user == linked)
+        || (linked.starts_with('D')
+            && user.is_some()
+            && crate::inbound::other_side(deps, linked).await.as_deref() == user)
+}
+
+/// `slack::attention::connect`: the person's Connect says where the app posts,
+/// or they do (`sends_to`); their Disconnect makes the worker forget it at once.
+pub async fn connect(deps: &Deps, request: ConnectRequest) -> Result<ConnectResponse, Error> {
+    if !request.connected {
+        posts_at(deps, OFF).await?;
+        return Ok(ConnectResponse::default());
+    }
+    let Some(to) = request.sends_to else {
+        let timeout = deps.cfg().await.timeout_ms;
+        state::delete(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+        crate::inbound::forget_person(deps);
+        announce_by(deps, true, PairedBy::Request).await;
+        return Ok(ConnectResponse::default());
+    };
+    let place = match request.check {
+        true => named(deps, to.trim()).await?,
+        false => PairSender {
+            id: to,
+            label: None,
+        },
+    };
     let timeout = deps.cfg().await.timeout_ms;
-    state::delete(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+    let known = state::get(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+    if known != place.id {
+        if let Some(machine) = &request.machine_name {
+            let text = linked_text(Some(machine), &place.id);
+            let posted = json!({ "channel": place.id, "text": text });
+            let said = slack::call(deps, "chat.postMessage", posted).await;
+            if let (Err(error), true) = (said, request.check) {
+                return Err(unknown_destination(match reason_of(&error).as_str() {
+                    "slack_unavailable" => "Slack did not answer. Try again in a minute.",
+                    _ => "The app cannot write there. Add it to that channel, then try again.",
+                }));
+            }
+        }
+        posts_at(deps, &place.id).await?;
+        catch_up::begin(deps).await;
+    }
+    Ok(ConnectResponse {
+        sends_to: Some(place),
+    })
+}
+
+/// The place an id the person wrote names: a member's is their DM.
+async fn named(deps: &Deps, id: &str) -> Result<PairSender, Error> {
+    let unknown = |error: Option<Error>| {
+        unknown_destination(match error.map(|error| reason_of(&error)).as_deref() {
+            Some("slack_unavailable") => "Slack did not answer. Try again in a minute.",
+            _ => {
+                "Slack knows no channel or member by that id. In Slack, open the channel's or \
+                 the person's details and copy the id (it starts with C or U). Add the app to a \
+                 private channel first."
+            }
+        })
+    };
+    let asks = |method, params| slack::call(deps, method, params);
+    if id.starts_with(['U', 'W']) {
+        let dm = asks("conversations.open", json!({ "users": id })).await;
+        let dm = dm.map_err(|error| unknown(Some(error)))?;
+        let dm = dm["channel"]["id"].as_str().ok_or_else(|| unknown(None))?;
+        return Ok(PairSender {
+            id: dm.to_string(),
+            label: Some(label_of(deps, id).await),
+        });
+    }
+    if !id.starts_with(['C', 'D', 'G']) {
+        return Err(unknown(None));
+    }
+    let info = asks("conversations.info", json!({ "channel": id })).await;
+    let info = info.map_err(|error| unknown(Some(error)))?;
+    let info = &info["channel"];
+    let label = match (info["name"].as_str(), info["user"].as_str()) {
+        (Some(name), _) => Some(format!("#{name}")),
+        (_, Some(user)) => Some(label_of(deps, user).await),
+        _ => None,
+    };
+    Ok(PairSender {
+        id: id.to_string(),
+        label,
+    })
+}
+
+/// Keeps where the channel posts now. The agent's threads in the DM of before
+/// show nothing more, unless whoever it is with may still talk to the agent.
+async fn posts_at(deps: &Deps, place: &str) -> Result<(), Error> {
+    let timeout = deps.cfg().await.timeout_ms;
+    let key = destination_key();
+    let before = state::get(&deps.iii, STATE_SCOPE, key, timeout).await?;
+    if before == place {
+        return Ok(());
+    }
+    state::set(&deps.iii, STATE_SCOPE, key, json!(place), timeout).await?;
     crate::inbound::forget_person(deps);
+    let Some(before) = before.as_str().filter(|before| before.starts_with('D')) else {
+        return Ok(());
+    };
+    let who = crate::inbound::other_side(deps, before).await;
+    if crate::inbound::talks_to_the_agent(deps, who.as_deref()).await {
+        return Ok(());
+    }
+    for (key, target) in catch_up::entries(deps, "session:").await {
+        let session = key
+            .strip_prefix("session:")
+            .and_then(|key| key.strip_suffix(":target"));
+        if let Some(session) = session.filter(|_| target["channel"] == before) {
+            let _ = state::delete(&deps.iii, STATE_SCOPE, &key, timeout).await;
+            crate::stream::forget(deps, session).await;
+        }
+    }
     Ok(())
 }
 
-async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &str) {
+fn linked_text(machine: Option<&str>, place: &str) -> String {
+    let machine = machine.unwrap_or("your machine");
+    let here = match place.starts_with('D') {
+        true => "chat",
+        false => "channel",
+    };
+    format!("Linked to {machine}. What needs you there will arrive in this {here}.")
+}
+
+pub(crate) async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &str) {
     let (Some(channel), Some(user)) = (payload.channel.as_ref(), payload.user.as_ref()) else {
         return;
     };
@@ -359,6 +510,14 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     if !deps.cfg().await.has_bot() {
         return not("no_bot_token");
     }
+    // The thread that opened the work asks there itself, when whoever this goes
+    // to may answer there.
+    if let Some(origin_ref) = &req.origin_ref
+        && let Some(origin) = origin(deps, origin_ref).await
+        && is_theirs(deps, dm, &origin.channel, origin.user.as_deref()).await
+    {
+        return not("already_in_thread");
+    }
     let (title, text, blocks) = compose(&req.item);
     let posted = match slack::call(
         deps,
@@ -373,8 +532,11 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     let Some(ts) = posted["ts"].as_str() else {
         return not("no_ts");
     };
+    // Slack says the id of where it went.
+    let posted_in = posted["channel"].as_str().unwrap_or(dm);
     let record = Delivered {
-        channel: dm.to_string(),
+        channel: posted_in.to_string(),
+        to: (posted_in != dm).then(|| dm.to_string()),
         ts: ts.to_string(),
         title,
         machine: req.item.machine.clone(),
@@ -397,7 +559,7 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
         state::set(
             &deps.iii,
             STATE_SCOPE,
-            &format!("channel:ts:{dm}:{ts}"),
+            &format!("channel:ts:{posted_in}:{ts}"),
             json!(req.item.item_ref),
             timeout,
         )
@@ -405,7 +567,8 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     );
     if stored.is_err() {
         // Without the record the message could not be taken back: take it back now.
-        let _ = slack::call(deps, "chat.delete", json!({ "channel": dm, "ts": ts })).await;
+        let gone = json!({ "channel": posted_in, "ts": ts });
+        let _ = slack::call(deps, "chat.delete", gone).await;
         return not("state_unavailable");
     }
     DeliverResponse {
@@ -601,35 +764,30 @@ async fn announce_by(deps: &Deps, force: bool, by: PairedBy) -> Announced {
             label: Some(target.label),
         },
         by: Some(by),
+        text: None,
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {
-            let _ = state::set(
-                &deps.iii,
-                STATE_SCOPE,
-                destination_key(),
-                json!(target.channel),
-                timeout,
-            )
-            .await;
+            let _ = posts_at(deps, &target.channel).await;
             catch_up::begin(deps).await;
             if changed {
-                let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
-                say(
-                    deps,
-                    &target.channel,
-                    None,
-                    &format!(
-                        "Linked to {machine}. What needs you there will arrive in this channel."
-                    ),
-                )
-                .await;
+                let text = linked_text(answer.machine_name.as_deref(), &target.channel);
+                say(deps, &target.channel, None, &text).await;
             }
+            Announced::Said
+        }
+        // It posts somewhere else until the person accepts this one.
+        Ok(PairResponse {
+            sends_to: Some(place),
+            ..
+        }) => {
+            let _ = posts_at(deps, &place).await;
+            catch_up::begin(deps).await;
             Announced::Said
         }
         Ok(_) => {
             // The person disconnected Slack while this worker was off.
-            let _ = forget(deps).await;
+            let _ = posts_at(deps, OFF).await;
             Announced::NoTarget
         }
         Err(error) => {
@@ -659,51 +817,81 @@ const ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// A bot token alone does not say who installed the app. While the channel
 /// posts nowhere, the first person who writes to the bot in a DM makes that DM
-/// the place it posts to.
-pub async fn link_first_dm(deps: &Deps, user: &str, dm: &str) {
+/// the place it posts to. Returns whether the control plane was asked: it may
+/// have said that Slack posts somewhere else, or that the person disconnected it.
+pub async fn link_first_dm(deps: &Deps, user: &str, dm: &str) -> bool {
     let timeout = deps.cfg().await.timeout_ms;
     let Ok(known) = state::get(&deps.iii, STATE_SCOPE, destination_key(), timeout).await else {
-        return;
+        return false;
     };
     if !known.is_null() || target(deps).await.is_some() {
-        return;
+        return false;
     }
+    let _ = link_dm(deps, user, dm, PairedBy::Message).await;
+    true
+}
+
+/// `start` in a DM with the bot, while the channel posts somewhere else, asks
+/// the person to make it post here. Returns whether it was that.
+pub async fn on_start(deps: &Deps, user: &str, dm: &str, text: &str) -> Result<bool, Error> {
+    let word = text.trim().trim_start_matches('/');
+    if !word.eq_ignore_ascii_case("start") {
+        return Ok(false);
+    }
+    let timeout = deps.cfg().await.timeout_ms;
+    let known = state::get(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+    // A DM between the person and somebody else is not the bot's.
+    if known.is_null() || known == dm || !crate::inbound::bot_in(deps, dm).await {
+        return Ok(false);
+    }
+    link_dm(deps, user, dm, PairedBy::Request).await?;
+    Ok(true)
+}
+
+async fn link_dm(deps: &Deps, user: &str, dm: &str, by: PairedBy) -> Result<(), Error> {
     let request = PairRequest {
         channel: CHANNEL.to_string(),
         sender: PairSender {
             id: dm.to_string(),
             label: Some(label_of(deps, user).await),
         },
-        by: Some(PairedBy::Message),
+        by: Some(by),
+        text: None,
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {
-            let _ = state::set(
-                &deps.iii,
-                STATE_SCOPE,
-                destination_key(),
-                json!(dm),
-                timeout,
-            )
-            .await;
+            let _ = posts_at(deps, dm).await;
             catch_up::begin(deps).await;
-            let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
-            say(
-                deps,
-                dm,
-                None,
-                &format!("Linked to {machine}. What needs you there will arrive in this chat."),
-            )
-            .await;
+            let text = linked_text(answer.machine_name.as_deref(), dm);
+            say(deps, dm, None, &text).await;
         }
-        Ok(_) => {}
+        // It posts somewhere else, which this worker may have lost.
+        Ok(PairResponse {
+            sends_to: Some(place),
+            pending,
+            ..
+        }) => {
+            let _ = posts_at(deps, &place).await;
+            if pending {
+                say(deps, dm, None, channel::ACCEPT_FIRST).await;
+            }
+        }
+        // The person disconnected Slack.
+        Ok(_) => {
+            let _ = posts_at(deps, OFF).await;
+            if by == PairedBy::Request {
+                say(deps, dm, None, channel::ACCEPT_FIRST).await;
+            }
+        }
+        // Asked again when the control plane is back.
+        Err(error) if channel::unreachable(&error) => return Err(error),
         Err(error) => tracing::warn!(error = %error, "channels::pair failed"),
     }
+    Ok(())
 }
 
 /// A message in a thread. Returns whether it was taken here: a reply in the
-/// thread of a delivered item, from anybody in the channel. Anything else is
-/// for the harness as before.
+/// thread of an item it was sent. Anything else is for the harness as before.
 pub async fn on_thread_reply(
     deps: &Deps,
     team: Option<&str>,
@@ -730,6 +918,7 @@ pub async fn on_thread_reply(
     else {
         return Ok(false);
     };
+    let given_in = given_in(deps, &item_ref, channel).await;
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
         item_ref,
@@ -744,6 +933,7 @@ pub async fn on_thread_reply(
             verified: true,
             label: Some(label_of(deps, user).await),
         },
+        given_in: Some(given_in),
     };
     match channel::reply(&deps.iii, &reply).await {
         // The answer is given when the control plane is back.
@@ -755,6 +945,18 @@ pub async fn on_thread_reply(
         }
     }
     Ok(true)
+}
+
+/// The destination an answer about an item was given in, as the control plane
+/// knows it: the channel it was written in, or how that one was written.
+async fn given_in(deps: &Deps, item_ref: &str, channel: &str) -> String {
+    let timeout = deps.cfg().await.timeout_ms;
+    let key = format!("channel:item:{item_ref}");
+    let kept = state::get_value(&deps.iii, STATE_SCOPE, &key, timeout).await;
+    kept.and_then(|kept| serde_json::from_value::<Delivered>(kept).ok())
+        .filter(|record| record.channel == channel)
+        .and_then(|record| record.to)
+        .unwrap_or_else(|| channel.to_string())
 }
 
 /// What to tell the person about what `channels::reply` answered: it never
@@ -788,6 +990,7 @@ fn refusal_of(reason: Option<&str>) -> Answered {
             tracing::debug!("channels::reply: the item is another machine's; staying silent");
             return Answered::Silent;
         }
+        Some("not_destination") => channel::CANNOT_ANSWER,
         Some("item_closed") => "That one is already closed.",
         Some("invalid_input") => "That option does not exist.",
         Some("action_not_allowed") => "That answer is not available for this item.",
@@ -808,9 +1011,14 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
         Some(user) => Some(label_of(deps, &user.id).await),
         None => None,
     };
-    let Some(reply) = click_reply(payload, action_id, item_ref, label) else {
+    let Some(mut reply) = click_reply(payload, action_id, item_ref, label) else {
         return;
     };
+    // Without its channel there is no telling where it was pressed.
+    reply.given_in = Some(match payload.channel.as_ref() {
+        Some(channel) => given_in(deps, item_ref, &channel.id).await,
+        None => String::new(),
+    });
     if let Answered::Say(text) = answered(channel::reply(&deps.iii, &reply).await) {
         ephemeral(deps, payload, &text).await;
     }
@@ -851,6 +1059,7 @@ fn click_reply(
             id: sender.unwrap_or_default(),
             label,
         },
+        given_in: None,
     })
 }
 
@@ -988,6 +1197,7 @@ mod tests {
     fn a_closed_question_keeps_what_was_asked() {
         let record = Delivered {
             channel: "D1".into(),
+            to: None,
             ts: "1.2".into(),
             title: "*Agent session has a question*".into(),
             machine: "Work laptop".into(),

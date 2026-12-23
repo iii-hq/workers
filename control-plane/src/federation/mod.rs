@@ -460,21 +460,9 @@ fn person_only(ctx: &Ctx) -> Result<(), Error> {
     }
 }
 
-/// The person, at this machine. A conversation of theirs acts as them, and iii cloud can open one:
-/// it does not give a browser back what they took from it.
-async fn person_here(ctx: &Ctx) -> Result<(), Error> {
-    if crate::authority::current().origin == Origin::Local
-        && !CallerCheck::new(IIICLOUD_REFERENCE)
-            .is_allowed(&ctx.iii)
-            .await
-    {
-        return Ok(());
-    }
-    Err(remote(
-        "forbidden",
-        "Only you allow a blocked browser again, in Sharing on this machine; neither an agent nor iii cloud can.",
-    ))
-}
+/// A conversation of the person acts as them, and iii cloud can open one: it does not give a
+/// browser back what they took from it.
+const ONLY_YOU_ALLOW: &str = "Only you allow a blocked browser again, in Sharing on this machine; neither an agent nor iii cloud can.";
 
 /// The person links a project of this machine to projects of iii cloud, or takes one out, from
 /// the chat: what [`set`] does with `cloud_links`.
@@ -487,7 +475,7 @@ pub(crate) async fn link_cloud(ctx: &Ctx, changes: cloud::Changes) -> Result<(),
 pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationResponse, Error> {
     person_only(ctx)?;
     if req.chat_key.as_ref().is_some_and(|change| !change.blocked) {
-        person_here(ctx).await?;
+        crate::authority::person_here(ctx, ONLY_YOU_ALLOW).await?;
     }
     let _one_at_a_time = ctx.federation.setting.lock().await;
     if let Some(change) = &req.chat_key {

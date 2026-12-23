@@ -25,9 +25,9 @@ import (
 // authenticated entry.
 //
 // The control plane decides when to deliver and what goes (a closed item).
-// This worker only carries it. Anybody who answers a delivered item is
-// accepted; the worker says who answered, and whether the platform proved it
-// (information only):
+// This worker only carries it. Only the chat it sends to answers, an old message
+// too (D-81); the worker says who answered and in which chat, and whether the
+// platform proved it:
 //
 //   - Cloud API: an interactive message (buttons, or a list for more than three
 //     options) whose button ids carry the item_ref and the action. The webhook's
@@ -36,7 +36,8 @@ import (
 //     number quoting the message. The sender is the sender's JID.
 //   - Destination: the chat of the first message the number receives while the
 //     channel has no destination yet. The worker tells the control plane
-//     (channels::pair) and keeps it in its own state.
+//     (channels::pair) and keeps it in its own state. From then on only the
+//     person changes it, in the Console: /start from another chat asks them.
 //
 // Every function here answers only the control plane.
 
@@ -48,6 +49,13 @@ const (
 	attentionRemembers = 256
 	attentionCallLimit = 15 * time.Second
 	attentionButtonTag = "iii:"
+	// What a chat that asked to receive is told while the channel sends
+	// somewhere else, and what whoever answers from there is told.
+	attentionAcceptFirst  = "The owner of this machine has to accept this chat first."
+	attentionCannotAnswer = "Nothing was changed: this chat can't answer that."
+	// attentionMoved is the outcome of an item that went to another chat, and
+	// where it was resolved: nowhere yet.
+	attentionMoved = "moved"
 )
 
 // Wire shapes of the channel contract (crates/activity/src/channel.rs).
@@ -112,19 +120,34 @@ type attentionSender struct {
 type attentionPairRequest struct {
 	Channel string          `json:"channel"`
 	Sender  attentionSender `json:"sender"`
-	// By is what makes the worker say it: always a message, here.
+	// By is what makes the worker say it: a message, or a request (/start).
 	By string `json:"by,omitempty"`
+	// Text is that message: the person reads it with who the channel sends to.
+	Text string `json:"text,omitempty"`
 }
 
 // attentionConnectRequest: the person connected or disconnected the channel in
 // the Console.
 type attentionConnectRequest struct {
 	Connected bool `json:"connected"`
+	// SendsTo is where the channel sends, by the person's word. With Check they
+	// typed it, and it may be nowhere this worker reaches (unknown_destination);
+	// with MachineName it is news to that chat.
+	SendsTo     string `json:"sends_to,omitempty"`
+	Check       bool   `json:"check,omitempty"`
+	MachineName string `json:"machine_name,omitempty"`
 }
-type attentionConnectResponse struct{}
+type attentionConnectResponse struct {
+	SendsTo *attentionSender `json:"sends_to,omitempty"`
+}
 type attentionPairResponse struct {
 	Paired      bool   `json:"paired"`
 	MachineName string `json:"machine_name,omitempty"`
+	// SendsTo is where the channel already sent. When it is not paired it still
+	// does.
+	SendsTo string `json:"sends_to,omitempty"`
+	// Pending: the person was asked and has to accept this chat first.
+	Pending bool `json:"pending,omitempty"`
 }
 type attentionReplyInput struct {
 	Option      *string `json:"option,omitempty"`
@@ -142,6 +165,8 @@ type attentionReplyRequest struct {
 	ActionID string               `json:"action_id"`
 	Input    *attentionReplyInput `json:"input,omitempty"`
 	Sender   attentionReplySender `json:"sender"`
+	// GivenIn is the chat it was given in: only where the channel sends answers.
+	GivenIn string `json:"given_in"`
 }
 type attentionReplyResponse struct {
 	Result string `json:"result"`
@@ -351,6 +376,10 @@ type attentionService struct {
 	nativeAccount func(session string) string
 	// nativeName is the push name of a native session's account.
 	nativeName func(session string) string
+	// nativeAlias is the other address WhatsApp gives a person, empty when unknown.
+	nativeAlias func(ctx context.Context, session string, person types.JID) types.JID
+	// nativeFind is the chat of a phone number, empty when it has no WhatsApp.
+	nativeFind func(ctx context.Context, session, phone string) (types.JID, error)
 	// now is the clock; tests move it.
 	now func() time.Time
 	// started is when this worker started.
@@ -411,6 +440,31 @@ func newAttentionService(client *iii.Client, manager *Manager) *attentionService
 				return ""
 			}
 			return native.Store.PushName
+		},
+		nativeAlias: func(ctx context.Context, session string, person types.JID) types.JID {
+			native, err := manager.ClientContext(ctx, session)
+			if err != nil || native.Store == nil || native.Store.LIDs == nil {
+				return types.EmptyJID
+			}
+			alias, err := native.Store.GetAltJID(ctx, person)
+			if err != nil {
+				return types.EmptyJID
+			}
+			return alias.ToNonAD()
+		},
+		nativeFind: func(ctx context.Context, session, phone string) (types.JID, error) {
+			native, err := manager.ClientContext(ctx, session)
+			if err != nil {
+				return types.EmptyJID, err
+			}
+			found, err := native.IsOnWhatsApp(ctx, []string{phone})
+			if err != nil || len(found) == 0 || !found[0].IsIn {
+				return types.EmptyJID, err
+			}
+			if !found[0].PhoneNumber.IsEmpty() {
+				return found[0].PhoneNumber.ToNonAD(), nil
+			}
+			return found[0].JID.ToNonAD(), nil
 		},
 		now:     time.Now,
 		started: time.Now(),
@@ -474,10 +528,10 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 		if err := gate.require(ctx); err != nil {
 			return attentionConnectResponse{}, err
 		}
-		if service != nil && !request.Connected {
-			service.disconnect()
+		if service == nil {
+			return attentionConnectResponse{}, nil
 		}
-		return attentionConnectResponse{}, nil
+		return service.connect(ctx, request)
 	}, connect); err != nil {
 		return err
 	}
@@ -524,10 +578,136 @@ func isToken(text string) bool {
 
 // isDestination reports whether chat (a wa_id or a JID) is where the channel
 // sends items, and so where the person answers them.
-func (s *attentionService) isDestination(chat string) bool {
+func (s *attentionService) isDestination(ctx context.Context, chat string) bool {
+	return s.same(ctx, s.sendsTo(), chat)
+}
+
+func (s *attentionService) sendsTo() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.destination != "" && s.destination == chat
+	return s.destination
+}
+
+// same reports whether two chats are one person's: WhatsApp knows a person by
+// their number and by a hidden id, and may write to us from either.
+func (s *attentionService) same(ctx context.Context, one, other string) bool {
+	if one == other || one == "" || other == "" {
+		return one != "" && one == other
+	}
+	if !strings.Contains(one, "@") || !strings.Contains(other, "@") || s.nativeAlias == nil {
+		return false
+	}
+	person, err := parseJID(one)
+	if err != nil || !nativePerson(person) {
+		return false
+	}
+	for _, session := range s.nativeSessions() {
+		if alias := s.nativeAlias(ctx, session, person); !alias.IsEmpty() && alias.String() == other {
+			return true
+		}
+	}
+	return false
+}
+
+// givenIn is where a message was written, by the name the control plane knows
+// the destination by when it is there.
+func (s *attentionService) givenIn(ctx context.Context, in attentionInbound) string {
+	chat := in.place()
+	if to := s.sendsTo(); s.same(ctx, to, chat) {
+		return to
+	}
+	return chat
+}
+
+// connect: the person connected or disconnected the channel, or said where it
+// sends. A chat they accepted is taken as it is; one they typed is looked up.
+func (s *attentionService) connect(ctx context.Context, request attentionConnectRequest) (attentionConnectResponse, error) {
+	if !request.Connected {
+		s.disconnect()
+		return attentionConnectResponse{}, nil
+	}
+	to := request.SendsTo
+	if to == "" {
+		// As a new channel: the next message says where it sends.
+		s.disconnect()
+		return attentionConnectResponse{}, nil
+	}
+	if request.Check {
+		found, err := s.named(ctx, to)
+		if err != nil {
+			return attentionConnectResponse{}, err
+		}
+		to = found
+	}
+	if request.MachineName != "" && !s.same(ctx, s.sendsTo(), to) {
+		if err := s.write(ctx, to, "", attentionLinkedLine(request.MachineName)); err != nil {
+			log.Print("WhatsApp attention confirmation was not sent")
+			if request.Check {
+				return attentionConnectResponse{}, unknownDestination("WhatsApp did not send a message there. Try again in a minute.")
+			}
+		}
+	}
+	s.mu.Lock()
+	s.destination = to
+	s.mu.Unlock()
+	label := attentionLabel(to)
+	return attentionConnectResponse{SendsTo: &attentionSender{ID: to, Label: &label}}, nil
+}
+
+func unknownDestination(message string) error {
+	return &iii.InvocationError{Code: "unknown_destination", Message: message}
+}
+
+// named is the chat of what the person typed: a phone number, or a chat's id.
+func (s *attentionService) named(ctx context.Context, typed string) (string, error) {
+	config, err := s.config(ctx)
+	if err != nil {
+		return "", unknownDestination("WhatsApp is not set up. Check its configuration, then try again.")
+	}
+	if jid, err := parseJID(strings.TrimSpace(typed)); err == nil && strings.Contains(typed, "@") && nativePerson(jid) && !config.Cloud.Enabled {
+		return jid.ToNonAD().String(), nil
+	}
+	number, err := normalizeCloudChatID(typed)
+	if err != nil {
+		return "", unknownDestination("Write a phone number with its country code, like +55 11 99999-0000.")
+	}
+	if config.Cloud.Enabled {
+		number = strings.TrimPrefix(number, "+")
+		if open, _ := s.window(number); !open {
+			return "", unknownDestination("WhatsApp lets this number write only to who wrote to it in the last 24 hours. Send it a message from there, then try again.")
+		}
+		return number, nil
+	}
+	session := s.nativeSession("")
+	if session == "" {
+		return "", unknownDestination("WhatsApp is not connected. Link the phone, then try again.")
+	}
+	jid, err := s.nativeFind(ctx, session, number)
+	if err != nil {
+		return "", unknownDestination("WhatsApp did not answer. Try again in a minute.")
+	}
+	if jid.IsEmpty() {
+		return "", unknownDestination("That number has no WhatsApp. Check it and its country code.")
+	}
+	return jid.String(), nil
+}
+
+// write sends a line to a chat, from the session that already talks to it.
+func (s *attentionService) write(ctx context.Context, to, session, text string) error {
+	if strings.Contains(to, "@") {
+		jid, err := parseJID(to)
+		if err != nil {
+			return err
+		}
+		_, err = s.nativeSend(ctx, s.nativeSession(session), jid, text)
+		return err
+	}
+	config, err := s.config(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = s.cloudSend(ctx, config, to, cloudOutbound{Text: text})
+	return err
 }
 
 // disconnect: the person disconnected the channel, so it sends nowhere until the
@@ -609,6 +789,12 @@ func (s *attentionService) deliver(ctx context.Context, request attentionDeliver
 func (s *attentionService) withdraw(ctx context.Context, request attentionWithdrawRequest) {
 	s.mu.Lock()
 	_, already := s.resolved.get(request.ItemRef)
+	if request.Outcome == attentionMoved {
+		// It is open, for somebody else: this chat hears nothing about it.
+		s.resolved.put(request.ItemRef, attentionMoved)
+		s.mu.Unlock()
+		return
+	}
 	s.resolved.put(request.ItemRef, request.Where)
 	var entries []attentionEntry
 	for _, entry := range s.deliveries.items {
@@ -630,19 +816,7 @@ func (s *attentionService) withdraw(ctx context.Context, request attentionWithdr
 		line = "You answered " + answer + "."
 	}
 	for _, entry := range entries {
-		var err error
-		if strings.Contains(entry.To, "@") {
-			var jid types.JID
-			if jid, err = parseJID(entry.To); err == nil {
-				_, err = s.nativeSend(ctx, s.nativeSession(entry.Session), jid, line)
-			}
-		} else {
-			var config Config
-			if config, err = s.config(ctx); err == nil {
-				_, err = s.cloudSend(ctx, config, entry.To, cloudOutbound{Text: line})
-			}
-		}
-		if err != nil {
+		if err := s.write(ctx, entry.To, entry.Session, line); err != nil {
 			log.Print("WhatsApp attention closing line was not sent")
 		}
 	}
@@ -868,12 +1042,34 @@ type attentionInbound struct {
 	Transport string // cloud or native
 	MessageID string // Cloud: the message's id
 	Sender    string // wa_id, or the sender's JID
+	Name      string // what the person calls themselves
 	Chat      types.JID
 	Session   string
 	Text      string
 	QuotedID  string // the id of the message it replies to
 	ButtonID  string // Cloud: interactive.button_reply.id or list_reply.id
 	ButtonRow string // Cloud: the title of the button or row pressed
+}
+
+// place is the chat a message was written in, by the name the channel sends to.
+func (in attentionInbound) place() string {
+	if in.Transport == "cloud" {
+		return in.Sender
+	}
+	return in.Chat.String()
+}
+
+// attentionStart: /start asks to receive, as with a Telegram bot. A lone "start"
+// may be what a friend wrote.
+func attentionStart(text string) bool {
+	return strings.EqualFold(strings.TrimSpace(text), "/start")
+}
+
+func attentionLinkedLine(machine string) string {
+	if machine = attentionLine(machine, 80); machine != "" {
+		return "This chat now receives what needs you from " + machine + ". Answer its messages here."
+	}
+	return "This chat now receives what needs you. Answer its messages here."
 }
 
 // attentionLabel is how the channel shows a person: their number.
@@ -891,9 +1087,25 @@ func attentionLabel(id string) string {
 	return "+" + user
 }
 
+// attentionReceiver is how the Console shows who receives: "Bob (+5511...)". A
+// hidden number (a LID) says nothing to the person.
+func attentionReceiver(name, id string) string {
+	name, label := attentionLine(name, 80), attentionLabel(id)
+	if name == "" {
+		return label
+	}
+	if label == "" || strings.HasSuffix(id, "@"+types.HiddenUserServer) {
+		return name
+	}
+	return name + " (" + label + ")"
+}
+
 // attentionResolvedLine tells a later answer where the item was resolved; with
 // no place it closed on its own.
 func attentionResolvedLine(place string) string {
+	if place == attentionMoved {
+		return attentionCannotAnswer
+	}
 	if strings.TrimSpace(place) == "" {
 		return "This was already closed."
 	}
@@ -996,44 +1208,101 @@ func attentionRefusal(reason string) string {
 		return "This was already resolved."
 	case "invalid_input", "action_not_allowed":
 		return "That answer does not fit this item. Nothing was changed."
+	case "not_destination":
+		return attentionCannotAnswer
 	}
 	return "That could not be applied. Try again."
 }
 
 // onFirstMessage: while the channel has no destination, the chat of a message
 // that answers nothing becomes it. The worker says so to the control plane.
+// Once it has one, /start from another chat asks the person, and nothing else
+// a chat writes does anything here. A channel the person disconnected takes
+// nobody until they connect it, which the control plane says each time.
 func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbound) error {
-	chat := in.Sender
-	if in.Transport != "cloud" {
-		chat = in.Chat.String()
+	chat := in.place()
+	if chat == "" {
+		return nil
 	}
 	s.mu.Lock()
-	if s.destination != "" || s.pairing || chat == "" {
+	if s.pairing {
 		s.mu.Unlock()
 		return nil
 	}
+	if s.destination != "" {
+		s.mu.Unlock()
+		return s.ask(ctx, in)
+	}
 	s.pairing = true
 	s.mu.Unlock()
-	label := attentionLabel(chat)
-	response, err := s.link.Pair(ctx, attentionPairRequest{Channel: attentionChannel, Sender: attentionSender{ID: chat, Label: &label}, By: "message"})
+	label := attentionReceiver(in.Name, chat)
+	response, err := s.link.Pair(ctx, attentionPairRequest{Channel: attentionChannel, Sender: attentionSender{ID: chat, Label: &label}, By: "message", Text: attentionLine(in.Text, 200)})
 	s.mu.Lock()
 	s.pairing = false
-	if err == nil && response.Paired {
+	switch {
+	case err == nil && response.Paired:
 		s.destination = chat
+	case err == nil:
+		s.destination = response.SendsTo
 	}
 	s.mu.Unlock()
 	switch {
+	case err == nil && response.SendsTo != "":
+		// This worker had restarted and the control plane had not: nothing
+		// changed for this chat, whether or not it is the one.
+		return s.ask(ctx, in)
 	case controlPlaneAway(err):
 		// With no control plane this channel has nothing to say to anybody.
 		return err
-	case err != nil || !response.Paired:
+	case err == nil && !response.Paired:
+		if attentionStart(in.Text) {
+			s.say(ctx, in, attentionAcceptFirst)
+		}
+	case err != nil:
 		s.say(ctx, in, "This chat could not be linked. Write again to try again.")
-	case response.MachineName != "":
-		s.say(ctx, in, "This chat now receives what needs you from "+attentionLine(response.MachineName, 80)+". Answer its messages here.")
 	default:
-		s.say(ctx, in, "This chat now receives what needs you. Answer its messages here.")
+		s.say(ctx, in, attentionLinkedLine(response.MachineName))
 	}
 	return nil
+}
+
+// ask: /start from a chat the channel does not send to. The control plane asks
+// the person once; the chat hears the same each time.
+func (s *attentionService) ask(ctx context.Context, in attentionInbound) error {
+	chat := in.place()
+	if !attentionStart(in.Text) || s.isDestination(ctx, chat) {
+		return nil
+	}
+	label := attentionReceiver(in.Name, chat)
+	response, err := s.link.Pair(ctx, attentionPairRequest{Channel: attentionChannel, Sender: attentionSender{ID: chat, Label: &label}, By: "request"})
+	switch {
+	case controlPlaneAway(err):
+		return err
+	case err != nil:
+		log.Print("WhatsApp attention request was not taken")
+	case response.Pending:
+		s.say(ctx, in, attentionAcceptFirst)
+	case response.Paired:
+		// The person disconnected the channel and connected it again meanwhile.
+		s.mu.Lock()
+		s.destination = chat
+		s.mu.Unlock()
+		s.say(ctx, in, attentionLinkedLine(response.MachineName))
+	case response.SendsTo == "":
+		// The person disconnected it meanwhile.
+		s.disconnect()
+		s.say(ctx, in, attentionAcceptFirst)
+	}
+	return nil
+}
+
+// resolvedHere says to who answered late where the item was resolved: the
+// person's business, so another chat hears only that it cannot answer.
+func (s *attentionService) resolvedHere(ctx context.Context, in attentionInbound, place string) {
+	if to := s.sendsTo(); to != "" && !s.same(ctx, to, in.place()) {
+		place = attentionMoved
+	}
+	s.say(ctx, in, attentionResolvedLine(place))
 }
 
 // onButton: a Cloud button or list row, whose id carries the item and the action.
@@ -1047,7 +1316,7 @@ func (s *attentionService) onButton(ctx context.Context, in attentionInbound) er
 	place, resolved := s.resolved.get(itemRef)
 	s.mu.Unlock()
 	if resolved {
-		s.say(ctx, in, attentionResolvedLine(place))
+		s.resolvedHere(ctx, in, place)
 		return nil
 	}
 	request := attentionReplyRequest{Channel: attentionChannel, ItemRef: itemRef, Sender: attentionAnswerer(in)}
@@ -1076,7 +1345,7 @@ func (s *attentionService) onQuoted(ctx context.Context, in attentionInbound, en
 	place, resolved := s.resolved.get(entry.ItemRef)
 	s.mu.Unlock()
 	if resolved {
-		s.say(ctx, in, attentionResolvedLine(place))
+		s.resolvedHere(ctx, in, place)
 		return nil
 	}
 	action, input, ok := answerFromText(in.Text, entry)
@@ -1088,6 +1357,7 @@ func (s *attentionService) onQuoted(ctx context.Context, in attentionInbound, en
 }
 
 func (s *attentionService) finishReply(ctx context.Context, in attentionInbound, request attentionReplyRequest) error {
+	request.GivenIn = s.givenIn(ctx, in)
 	response, err := s.link.Reply(ctx, request)
 	switch {
 	case controlPlaneAway(err):
@@ -1149,6 +1419,12 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 					Metadata struct {
 						PhoneNumberID string `json:"phone_number_id"`
 					} `json:"metadata"`
+					Contacts []struct {
+						WaID    string `json:"wa_id"`
+						Profile struct {
+							Name string `json:"name"`
+						} `json:"profile"`
+					} `json:"contacts"`
 					Messages []struct {
 						ID          string                `json:"id"`
 						From        string                `json:"from"`
@@ -1178,6 +1454,10 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 			if change.Field != "messages" || change.Value.Metadata.PhoneNumberID != config.PhoneNumberID {
 				continue
 			}
+			names := map[string]string{}
+			for _, contact := range change.Value.Contacts {
+				names[contact.WaID] = contact.Profile.Name
+			}
 			for _, message := range change.Value.Messages {
 				sender := message.From
 				if sender == "" {
@@ -1186,7 +1466,7 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 				if sender == "" || message.GroupID != "" {
 					continue
 				}
-				in := attentionInbound{Transport: "cloud", MessageID: message.ID, Sender: sender, QuotedID: message.Context.ID}
+				in := attentionInbound{Transport: "cloud", MessageID: message.ID, Sender: sender, Name: names[sender], QuotedID: message.Context.ID}
 				switch message.Type {
 				case "text":
 					in.Text = message.Text.Body
@@ -1208,11 +1488,11 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 
 // onNative handles a message a native session received. A message from the
 // session's own account, from a group or without text is not an answer.
-func (s *attentionService) onNative(ctx context.Context, session string, chat, sender types.JID, fromMe bool, text, quotedID string) error {
+func (s *attentionService) onNative(ctx context.Context, session string, chat, sender types.JID, name string, fromMe bool, text, quotedID string) error {
 	if fromMe || !nativePerson(chat) || text == "" {
 		return nil
 	}
-	return s.onInbound(ctx, attentionInbound{Transport: "native", Sender: sender.ToNonAD().String(), Chat: chat.ToNonAD(), Session: session, Text: text, QuotedID: quotedID})
+	return s.onInbound(ctx, attentionInbound{Transport: "native", Sender: sender.ToNonAD().String(), Name: name, Chat: chat.ToNonAD(), Session: session, Text: text, QuotedID: quotedID})
 }
 
 // attentionContext bounds the work done for one inbound message.

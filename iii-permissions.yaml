@@ -20,6 +20,13 @@ rules:
   - '!control-plane::remote::execute'
   - '!control-plane::resources::request'
   - '!control-plane::resources::release'
+  # Where a channel sends what needs the person, and who may answer there, is
+  # the person's to change, in the Console: not even their conversations do.
+  - '!control-plane::channels::accept'
+  - '!control-plane::channels::refuse'
+  - '!control-plane::channels::change'
+  - '!control-plane::channels::connect'
+  - '!control-plane::channels::unpair'
   # Messages for the person: only a channel's worker reports one, only the
   # control plane sends an answer out (at the person's request), and the
   # channel's own reply function only takes the control plane's call.

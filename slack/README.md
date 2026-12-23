@@ -265,10 +265,19 @@ channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadat
   the first time a target is said. With a bot token alone nobody is known as the
   installer: the first person who writes to the bot in a DM makes that DM the
   place it posts to.
+- **Another place.** Once it posts somewhere, only the person changes it, in the
+  Console. `start` in another DM, or a setting that now names another channel,
+  asks them; the DM hears "The owner of this machine has to accept this chat
+  first." When the person accepts it, or writes a channel's or a member's id in
+  the Console, `slack::attention::connect {sends_to}` moves the channel at once.
 - **Disconnect and Connect.** `slack::attention::connect {connected}`: on
-  `false` the worker forgets where it posts, at once, and starting again does not
-  bring it back. On `true` it says again where it posts. With no channel and no
-  user token configured, the next direct message to the bot also does.
+  `false` the worker forgets where it posts, at once, and neither starting again
+  nor a message brings it back: only the person's Connect. Until then nobody
+  answers an approval in Slack. With no channel and no user token configured, the
+  bot also stops talking to the agent for everybody `bridge_users` does not list:
+  what they write is a message for the person, and `start` hears the line above.
+  On `true` it says again where it posts or, with nothing configured, the next
+  direct message to the bot does.
 - **Delivery.** `deliver` posts the item in that channel with Block Kit buttons
   whose value is the item's opaque `item_ref`. The message shows the machine, the
   project (or "Other work"), the kind's label, the function id of an approval, and
@@ -276,14 +285,17 @@ channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadat
   is a reply in the message's thread. Every project goes to the channel.
 - **Answers.** A click or a thread reply (in a DM or a channel) goes to
   `control-plane::channels::reply` with the sender of the signed payload (HMAC or
-  Socket Mode), `verified: true` and a `label` (`@display name`). Anybody in the
-  channel may answer. A refusal is told in a short note that names nothing of the
-  item: already closed, an option that does not exist, an answer the item does not
+  Socket Mode), `verified: true` and a `label` (`@display name`), and the channel
+  it was given in. Only where the worker posts now answers (anybody there, in a
+  channel), also on an old message. A refusal is told in a short note that names
+  nothing of the item: a place that can't answer it, already closed, an option that does not exist, an answer the item does not
   take, or a failure.
 - **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
   "Answered in Slack.", and so on, and takes the buttons away.
 - **Session threads.** The approval buttons in the threads of harness sessions
-  accept anybody in the thread. An approval resolved somewhere else also loses
+  accept only the place the worker posts to (when it is a DM, the person of that
+  DM, in any thread), once there is one; a thread where nobody can answer gets no
+  buttons. An approval resolved somewhere else also loses
   its buttons in the thread.
 - **Status, link and more kinds.** `slack::attention::status` answers
   `{ready, account}` (the workspace name); `slack::origin::link {ref}` answers the

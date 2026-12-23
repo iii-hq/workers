@@ -197,6 +197,14 @@ async fn handle_message(
         return Ok(());
     }
 
+    // `start` asks to receive what needs the person here.
+    if m.channel_type.as_deref() == Some("im")
+        && let Some(user) = m.user.as_deref()
+        && crate::channel::on_start(deps, user, &channel, &text).await?
+    {
+        return Ok(());
+    }
+
     // What is for the person, and what others say to the bot, is reported to the
     // control plane; only what is for the agent goes on.
     if inbound::route(deps, team, &m, Event::Message).await? == Verdict::Taken {
@@ -205,8 +213,11 @@ async fn handle_message(
 
     // DMs are implicitly addressed to the bot → run a turn.
     if m.channel_type.as_deref() == Some("im") {
-        if let Some(user) = m.user.as_deref() {
-            crate::channel::link_first_dm(deps, user, &channel).await;
+        if let Some(user) = m.user.as_deref()
+            && crate::channel::link_first_dm(deps, user, &channel).await
+            && inbound::route(deps, team, &m, Event::Message).await? == Verdict::Taken
+        {
+            return Ok(());
         }
         return address(deps, team, &channel, &thread_ts, &m, replayed).await;
     }
@@ -266,6 +277,14 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         let Some(cb) = kv::load_approval_cb(deps, call).await else {
             continue;
         };
+        // On an old card too: only whoever the channel posts to now decides.
+        let place = payload.channel.as_ref().map(|c| c.id.as_str());
+        let user = payload.user.as_ref().map(|user| user.id.as_str());
+        if !crate::channel::may_decide(deps, place.unwrap_or_default(), user).await {
+            let said = iii_activity::channel::CANNOT_ANSWER;
+            crate::channel::ephemeral(deps, &payload, said).await;
+            continue;
+        }
         // The call is held again, for something else, and a newer card asks
         // for it: this click was on what the older one showed.
         if read != cb.pending_at {

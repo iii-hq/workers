@@ -18,7 +18,7 @@ import {
   closedWords,
   doneChip,
   fingerprintText,
-  fixNote,
+  rowNote,
   isTerminalWait,
   leavesFor,
   marksOf,
@@ -166,10 +166,11 @@ describe('a row that closed by itself', () => {
     expect(closedWords(fix, { state: 'resolved', resolved_by: by('user', { reason: 'check_again' }) })).toEqual({ text: 'is being checked again', chip: 'Asked' })
     expect(actedWords('action_required', 'check_again').chip).toBe('Asked')
   })
-  it('only a fix has its sentence under the row', () => {
-    expect(fixNote({ id: 'control-plane:fix:a', description: 'Checked on this machine.' })).toBe('Checked on this machine.')
-    expect(fixNote({ id: 'control-plane:fix:a', description: null })).toBeNull()
-    expect(fixNote({ id: 'other', description: 'Text' })).toBeNull()
+  it('a fix, and who a channel now sends to, have their sentence under the row', () => {
+    expect(rowNote({ id: 'control-plane:destination:whatsapp:1', description: 'The message that connected it: “Hi”' })).toBe('The message that connected it: “Hi”')
+    expect(rowNote({ id: 'control-plane:fix:a', description: 'Checked on this machine.' })).toBe('Checked on this machine.')
+    expect(rowNote({ id: 'control-plane:fix:a', description: null })).toBeNull()
+    expect(rowNote({ id: 'other', description: 'Text' })).toBeNull()
   })
   it('never says an answer nobody gave: a row that left the filter, work that ended, no record', () => {
     expect(closedWords(approval, undefined)).toBeNull()
@@ -309,7 +310,9 @@ describe('channels', () => {
     expect(channelState(row({ sends_to: null }))).toBe('not_linked')
     expect(channelState(row({ enabled: false }))).toBe('off')
     expect(channelState(row({ state: 'error' }))).toBe('error')
-    expect(channelStatus(row({}), 'Slack')).toBe('On · approvals, questions, failures · to you')
+    // Who receives may be somebody else (D-81): the line never says "you" of them.
+    expect(channelStatus(row({ sends_to: { label: 'Bob (@bob)', since: 1 } }), 'Telegram')).toBe('On · approvals, questions, failures · to Bob (@bob)')
+    expect(channelStatus(row({ sends_to: { since: 1 } }), 'Slack')).toBe('On · approvals, questions, failures · to you')
     expect(channelStatus(undefined, 'Slack')).toBe("Slack's worker isn't installed on this machine.")
     expect(channelStatus(row({ channel: 'whatsapp', kinds: ['approval'], window: { open: false } }), 'WhatsApp')).toBe('On · approvals · the 24-hour window is closed')
     expect(channelStatus(row({ channel: 'email', enabled: false }), 'Email')).toBe('Off · answers by reply')

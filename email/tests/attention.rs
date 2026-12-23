@@ -293,13 +293,14 @@ async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_doc
     assert_eq!(
         seen[0].1,
         json!({"channel": "email",
-               "sender": {"id": "iii@mail.example.com", "label": "iii@mail.example.com"},
+               "sender": {"id": "iii@mail.example.com", "label": "iii (iii@mail.example.com)"},
                "by": "config"})
     );
     assert_eq!(
         seen[1].1,
         json!({"channel": "email", "item_ref": "r_abc123", "action_id": "deny",
-               "sender": {"id": "ana@example.org", "verified": true, "label": "ana@example.org"}})
+               "sender": {"id": "ana@example.org", "verified": true, "label": "ana@example.org"},
+               "given_in": "ana@example.org"})
     );
     assert_eq!(seen[2].1["sender"]["verified"], false);
     assert_eq!(seen[2].1["sender"]["label"], "ana@example.org");

@@ -43,6 +43,7 @@ async fn channel(engine: &Engine, id: &str, label: &str) -> (Arc<IIIClient>, Arc
 async fn pair(client: &IIIClient, id: &str) {
     let request = PairRequest {
         by: None,
+        text: None,
         channel: id.into(),
         sender: PairSender {
             id: "ada".into(),

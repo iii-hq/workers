@@ -398,7 +398,7 @@ async fn threads(deps: &Deps) -> Vec<(String, String)> {
 
 /// The worker's keys that start with `prefix`. Without them only what is new
 /// in the conversations themselves is read.
-async fn entries(deps: &Deps, prefix: &str) -> Vec<(String, Value)> {
+pub(crate) async fn entries(deps: &Deps, prefix: &str) -> Vec<(String, Value)> {
     let mut all = Vec::new();
     let mut payload = json!({ "scope": STATE_SCOPE, "prefix": prefix, "limit": 500 });
     loop {

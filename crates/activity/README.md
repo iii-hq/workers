@@ -76,8 +76,25 @@ platform proved it.
 `pair` says why (`by`): the worker's configuration (`config`), a message that came while it knew of nowhere to send
 (`message`) or somebody asking (`request`: `/start`, or Connect in the Console). The person's Connect and Disconnect
 reach the worker through the manifest's optional `connect` (`channel::register_connect`, `{connected}`): on
-`false` it forgets where it sends at once; on `true` a worker whose configuration says where calls `pair` with
-`request`. After a Disconnect the control plane does not take a `pair` by `config`.
+`false` it forgets where it sends at once, and until the next `true` nobody is who the channel sends to: it takes no
+decision, and what anybody writes is a message for the person. On `true` a worker whose configuration says where calls
+`pair` with `request`, and any other waits for a message, as a new channel. After a Disconnect the control plane takes
+no `pair` until that Connect: it answers `paired: false` and no `sends_to`, which the worker reads as a Disconnect, and
+`channels::destination` answers `disconnected: true`. `text` is the message that connects the channel, when nothing
+else takes it.
+
+Once a channel sends somewhere, no `pair` changes it: only the person does, in the Console. The answer is then
+`paired: false` with `sends_to`, which the worker keeps as where it sends. A `request`, and a `config` that names a new
+place, also ask the person: `pending: true`, and the worker answers that chat `channel::ACCEPT_FIRST` and nothing else.
+When the person accepts it, or says another place, `connect` carries `sends_to`: the worker sends there from then on.
+With `check` it is what the person typed: the worker answers the place it names, or `channel::unknown_destination`. With
+`machine_name` it is news to that place, which hears it once.
+
+`reply` says in `given_in` where the answer was given, by the id the channel sends to; without it, it is `sender.id`.
+From anywhere but where the channel sends now it is refused as `not_destination` (`channel::CANNOT_ANSWER`), also for an
+old message. `withdraw` with the outcome `moved` takes an item back from the old place without a word about it. A worker
+that decides something by itself in a chat (an approval in an agent's thread) asks `channel::destination(iii, channel)`
+who may.
 
 What arrives while the machine, or only its control plane, is off is not lost: a worker confirms a message to its
 platform (or moves its own mark) only when somebody took it. `channel::unreachable(&error)` says that a call never

@@ -275,13 +275,15 @@ The worker is also a channel for what needs the person (the control plane's
 `email::attention::status`, which answer only the control plane (the worker
 that registers `control-plane::status`). The control plane decides when to
 deliver and what goes; the worker transports. Every project goes to the
-channel and anybody who answers a delivery is accepted.
+channel, and only the address it sends to answers.
 
 The channel uses the first account (by name) that has both `smtp` and `imap`
 with `provider: imap`. Its manifest `pairing` is `config`: the worker calls
-`control-plane::channels::pair` with that account's address (id and label) at
-start and whenever the configuration changes, and the newest call wins. There
-is no pairing code. After the person disconnects the channel in the Console, only
+`control-plane::channels::pair` with that account's address (its label has the name of `from` too) at
+start and whenever the configuration changes. There is no pairing code. Once the
+channel sends somewhere, only the person changes it, in the Console: a changed
+configuration asks them, and they may write another address there
+(`email::attention::connect {sends_to}`), which gets one mail that says so. After the person disconnects the channel in the Console, only
 their Connect (`email::attention::connect {connected: true}`) brings it back; mail
 to the person is still reported.
 
@@ -294,8 +296,9 @@ to the person is still reported.
 - **Answer.** Reply to the delivery; `In-Reply-To` names the item. The first
   non-quoted line of the text body is `approve` or `deny` for an approval. For
   a question, a letter (`A`, `B`, ...) is sent as `option_index` and the control
-  plane maps it to the option; anything else is sent as your own text. Anybody
-  who replies is accepted. The worker sends `sender {id, verified, label}`
+  plane maps it to the option; anything else is sent as your own text. A reply
+  from any other address, to an old mail too, changes nothing and is told so. The
+  worker sends `sender {id, verified, label}` and `given_in`
   (the `From` address; `verified` is true when the provider's
   `Authentication-Results` says `dkim=pass` aligned with the `From` domain, for
   the record only).

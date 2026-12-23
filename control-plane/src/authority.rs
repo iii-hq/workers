@@ -10,12 +10,16 @@
 //! `cloud` exists only on `remote::execute`, and only after the caller check
 //! of §5.3 (phase 7), so it is never produced here.
 
-use iii_activity::{Actor, Authority, ExecutionContext, Origin, Via};
+use iii_activity::{
+    Actor, Authority, CallerCheck, ExecutionContext, IIICLOUD_REFERENCE, Origin, Via,
+};
+use iii_sdk::Error;
 use serde_json::Value;
 
 use rusqlite::OptionalExtension;
 
 use crate::ctx::Ctx;
+use crate::functions::remote;
 use crate::store::Store;
 use crate::store::rows;
 
@@ -112,6 +116,24 @@ pub fn current_in(ctx: &Ctx) -> Authority {
         authority.origin = Origin::Local;
     }
     authority
+}
+
+/// The person, at this machine, for what nothing may do in their name: neither
+/// an agent (a conversation of theirs, which [`current_in`] takes for them,
+/// included), nor iii cloud, nor a channel's worker, nor what an observer set
+/// off. `why` says so to whoever is refused.
+pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
+    let observed = iii_sdk::current_invocation().is_some_and(|i| i.activation.is_some());
+    if current().origin == Origin::Local
+        && !observed
+        && !CallerCheck::new(IIICLOUD_REFERENCE)
+            .is_allowed(&ctx.iii)
+            .await
+        && !crate::channels::calls(ctx).await
+    {
+        return Ok(());
+    }
+    Err(remote("forbidden", why))
 }
 
 /// `control-plane::authority::of` (ARCHITECTURE-empresa A22 a).

@@ -122,6 +122,13 @@ async fn handle_message(
     if let Some(text) = message.text.as_deref()
         && text.starts_with('/')
     {
+        // What the commands show and change is this machine's.
+        let user_id = message.from.as_ref().map(|from| from.id);
+        if !crate::channel::may_use(deps, chat_id, user_id).await? {
+            let first = iii_activity::channel::ACCEPT_FIRST;
+            telegram::send_message(deps, chat_id, first, None, None).await?;
+            return Ok(());
+        }
         return handle_command(deps, chat_id, text, &cfg).await;
     }
 
@@ -478,6 +485,12 @@ async fn handle_callback(
         .unwrap_or(0);
 
     if data.starts_with("m:") {
+        let user_id = cb.from.as_ref().map(|from| from.id);
+        if !crate::channel::may_use(deps, chat_id, user_id).await? {
+            let first = iii_activity::channel::ACCEPT_FIRST;
+            telegram::answer_callback_query(deps, &cb.id, Some(first)).await?;
+            return Ok(());
+        }
         let parts: Vec<&str> = data.splitn(3, ':').collect();
         if parts.len() == 3 {
             let model = ModelRef {
@@ -514,6 +527,16 @@ async fn handle_callback(
         _ => None,
     };
     if let Some((token, decision, always, word)) = decided {
+        // An old message too: only where the channel sends now decides.
+        if !crate::channel::may_decide(deps, chat_id).await? {
+            if let Some(message) = &cb.message {
+                let id = message.message_id;
+                let _ = telegram::edit_message_reply_markup(deps, chat_id, id).await;
+            }
+            let said = iii_activity::channel::CANNOT_ANSWER;
+            telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
+            return Ok(());
+        }
         let counted = resolve_callback(deps, token, decision, always, &cfg).await?;
         // Its buttons decide nothing any more; a newer message, if the call
         // is held for something else, keeps its own.

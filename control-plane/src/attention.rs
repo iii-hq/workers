@@ -835,6 +835,10 @@ pub async fn respond_as(
     if source != "control-plane" {
         return forward(ctx, &request, &source, activity_id, &by).await;
     }
+    if crate::channels::destination::is_ours(&request.item_id) {
+        let (id, action) = (&request.item_id, &request.action_id);
+        return crate::channels::destination::respond(ctx, id, action, &by).await;
+    }
     match (kind.as_str(), request.action_id.as_str()) {
         ("approval", "approve" | "deny") if request.item_id.starts_with(ADMISSION_PREFIX) => {
             let lease = request.item_id.trim_start_matches(ADMISSION_PREFIX);

@@ -6,11 +6,13 @@
 //!
 //! * The channel sends to the address of the account it is configured with: the
 //!   worker says so with `control-plane::channels::pair` at start and whenever
-//!   the configuration changes ([`Attention::announce`]).
+//!   the configuration changes ([`Attention::announce`]). Once it sends somewhere
+//!   only the person changes it, in the Console (D-81): a changed configuration
+//!   asks them ([`Attention::connect`]).
 //! * A delivery is a mail to that address whose `Message-ID` is
 //!   `<{item_ref}.iii@{domain of the account}>`: the random `item_ref` is the
 //!   token.
-//! * Anybody may answer. An answer is a reply to a delivery (`In-Reply-To` names
+//! * Only the address it sends to answers, an old mail too. An answer is a reply to a delivery (`In-Reply-To` names
 //!   the item) whose first text line is `approve` or `deny` (an approval) or an
 //!   option letter or free text (a question). `sender.verified` is true when the
 //!   account provider's own `Authentication-Results` says `dkim=pass` aligned
@@ -21,9 +23,10 @@
 
 use async_trait::async_trait;
 use iii_activity::channel::{
-    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectResponse,
-    DeliverRequest, DeliverResponse, PairRequest, PairResponse, PairSender, PairedBy, ReplyInput,
-    ReplyResponse, ReplySender, StatusRequest, StatusResponse, WithdrawRequest, WithdrawResponse,
+    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectRequest,
+    ConnectResponse, DeliverRequest, DeliverResponse, PairRequest, PairResponse, PairSender,
+    PairedBy, ReplyInput, ReplyResponse, ReplySender, StatusRequest, StatusResponse,
+    WithdrawRequest, WithdrawResponse, unknown_destination,
 };
 use iii_sdk::{IIIClient, errors::Error};
 use lettre::message::Mailbox;
@@ -40,6 +43,8 @@ use crate::handlers::send::{SendReq, send_mail};
 pub const CHANNEL: &str = "email";
 /// How many deliveries and outcomes the worker remembers.
 const REMEMBERED: usize = 256;
+/// Where an item that went to another address was resolved: nowhere yet.
+const MOVED: &str = "moved";
 /// The longest question text sent, in characters.
 const QUESTION_CHARS: usize = 2000;
 
@@ -187,6 +192,8 @@ pub struct Attention {
     state: Mutex<State>,
     /// Whether the control plane took where the channel sends.
     linked: tokio::sync::watch::Sender<bool>,
+    /// The address the channel sends to, as the control plane knows it.
+    sends_to: Mutex<Option<String>>,
     /// Account -> since when none of its mail is missing.
     read: Mutex<HashMap<String, i64>>,
 }
@@ -224,14 +231,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
     let for_connect = attention.clone();
     channel::register_connect(iii, &manifest, move |request| {
         let attention = for_connect.clone();
-        async move {
-            // Where mail goes is the configuration's word: a Disconnect leaves
-            // nothing to forget here.
-            if request.connected {
-                attention.announce(PairedBy::Request).await;
-            }
-            Ok(ConnectResponse {})
-        }
+        async move { attention.connect(request).await }
     });
     attention
 }
@@ -246,6 +246,7 @@ impl Attention {
                 resolved: Ledger::new(),
             }),
             linked: tokio::sync::watch::Sender::new(false),
+            sends_to: Mutex::default(),
             read: Mutex::default(),
         }
     }
@@ -337,9 +338,11 @@ impl Attention {
     /// already got "Your answer was applied."). A later reply is told where the
     /// item was resolved.
     pub fn withdraw(&self, request: WithdrawRequest) -> Result<WithdrawResponse, Error> {
-        self.state()
-            .resolved
-            .insert(request.item_ref, request.resolved_in);
+        let place = match request.outcome.as_str() {
+            "moved" => MOVED.into(),
+            _ => request.resolved_in,
+        };
+        self.state().resolved.insert(request.item_ref, place);
         Ok(WithdrawResponse {})
     }
 
@@ -380,25 +383,106 @@ impl Attention {
         Ok(())
     }
 
-    /// Says where the channel sends: the configured account's address. Called
-    /// at start and whenever the configuration changes; the newest call wins.
+    fn sends_to(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.sends_to.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `email::attention::connect`: the person's Connect says the configured
+    /// address, or they say another one (`sends_to`).
+    pub async fn connect(&self, request: ConnectRequest) -> Result<ConnectResponse, Error> {
+        if !request.connected {
+            *self.sends_to() = None;
+            return Ok(ConnectResponse::default());
+        }
+        let Some(to) = request.sends_to else {
+            self.announce(PairedBy::Request).await;
+            return Ok(ConnectResponse::default());
+        };
+        let to = match request.check {
+            true => to.trim().to_ascii_lowercase(),
+            false => to,
+        };
+        if request.check && !is_address(&to) {
+            return Err(unknown_destination(
+                "That is not one e-mail address. Write it like ana@example.com.",
+            ));
+        }
+        let known = self.sends_to().clone();
+        let place = match known.filter(|known| known.eq_ignore_ascii_case(&to)) {
+            Some(known) => known,
+            None => {
+                if let Some(machine) = &request.machine_name {
+                    let said = self.say_linked(&to, machine).await;
+                    // It says whether mail goes there at all.
+                    if request.check {
+                        said?;
+                    }
+                }
+                to
+            }
+        };
+        *self.sends_to() = Some(place.clone());
+        Ok(ConnectResponse {
+            sends_to: Some(PairSender {
+                id: place,
+                label: None,
+            }),
+        })
+    }
+
+    async fn say_linked(&self, to: &str, machine: &str) -> Result<(), Error> {
+        let cfg = self.cell.read().await.clone();
+        let account = channel_account(&cfg).ok_or_else(|| {
+            unknown_destination("No account sends and reads mail. Set one up in the e-mail worker.")
+        })?;
+        let machine = printable(machine, 80);
+        let mail = OutMail {
+            to: to.to_owned(),
+            cc: Vec::new(),
+            subject: format!("Linked to {machine}"),
+            text: format!("Linked to {machine}. What needs you there will arrive at this address."),
+            message_id: None,
+            in_reply_to: None,
+            references: Vec::new(),
+        };
+        self.transport
+            .send(&account.name, mail)
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error, "the new address got no mail");
+                unknown_destination(
+                    "No mail could be sent there. Check the address, then try again.",
+                )
+            })
+    }
+
+    /// Says where the channel could send: the configured account's address. Called
+    /// at start and whenever the configuration changes. Where it already sends
+    /// stays, until the person accepts the new one.
     /// Returns false when the control plane did not take it, so the caller may try again.
     pub async fn announce(&self, by: PairedBy) -> bool {
         let cfg = self.cell.read().await.clone();
         let Some(account) = channel_account(&cfg) else {
             return true;
         };
+        let address = account.address.clone();
         let request = PairRequest {
             channel: CHANNEL.into(),
             sender: PairSender {
-                id: account.address.clone(),
-                label: Some(account.address),
+                id: address.clone(),
+                label: Some(match account.display_name {
+                    Some(name) => format!("{name} ({})", account.address),
+                    None => account.address,
+                }),
             },
             by: Some(by),
+            text: None,
         };
         match self.transport.pair(request).await {
             Ok(answer) => {
-                self.linked.send_replace(answer.paired);
+                let sends_to = answer.sends_to.or(answer.paired.then_some(address));
+                self.linked.send_replace(sends_to.is_some());
+                *self.sends_to() = sends_to;
                 true
             }
             Err(error) => {
@@ -423,9 +507,17 @@ impl Attention {
                 state.deliveries.get(item_ref).cloned(),
             )
         };
+        // The case of an address says nothing; the control plane compares letter by letter.
+        let known = self.sends_to().clone();
+        let elsewhere = known
+            .as_ref()
+            .is_some_and(|known| !known.eq_ignore_ascii_case(from));
+        let given_in = known.filter(|_| !elsewhere);
         if let Some(place) = resolved {
             // No place: nobody answered it, it closed on its own.
-            let text = if place.trim().is_empty() {
+            let text = if place == MOVED || elsewhere {
+                channel::CANNOT_ANSWER.to_owned()
+            } else if place.trim().is_empty() {
                 "This was already closed.".to_owned()
             } else {
                 format!("This was already resolved in {}.", place_name(&place))
@@ -449,6 +541,7 @@ impl Attention {
                 verified: proven,
                 label: Some(from.to_owned()),
             },
+            given_in: Some(given_in.unwrap_or_else(|| from.to_owned())),
         };
         let text = match self.transport.reply(reply).await {
             Ok(answer) if answer.result == "applied" => "Your answer was applied.",
@@ -502,6 +595,7 @@ impl Attention {
 fn refusal_text(reason: Option<&str>) -> Option<&'static str> {
     Some(match reason {
         Some("unknown_item") => return None,
+        Some("not_destination") => channel::CANNOT_ANSWER,
         Some("item_closed") => "This was already resolved.",
         Some("invalid_input") | Some("action_not_allowed") => {
             "That answer does not fit this item. Nothing was changed."
@@ -748,12 +842,17 @@ mod tests {
         replies: Mutex<Vec<ChannelReply>>,
         applied: bool,
         paired: bool,
+        /// Where the control plane says the channel sends already.
+        sends_to: Mutex<Option<String>>,
         reason: Mutex<Option<String>>,
     }
 
     #[async_trait]
     impl Transport for Fake {
         async fn send(&self, account: &str, mail: OutMail) -> Result<(), Error> {
+            if mail.to == "nobody@example.org" {
+                return Err(Error::Handler("550 no such user".into()));
+            }
             self.sent.lock().unwrap().push((account.into(), mail));
             Ok(())
         }
@@ -762,6 +861,8 @@ mod tests {
             Ok(PairResponse {
                 paired: self.paired,
                 machine_name: Some("Work laptop".into()),
+                sends_to: self.sends_to.lock().unwrap().clone(),
+                pending: false,
             })
         }
         async fn reply(&self, request: ChannelReply) -> Result<ReplyResponse, Error> {
@@ -875,6 +976,7 @@ mod tests {
             .deliver(DeliverRequest {
                 item: approval("r_abc123"),
                 to: to("Ana@Example.org"),
+                origin_ref: None,
             })
             .await
             .unwrap();
@@ -904,6 +1006,7 @@ mod tests {
                 .deliver(DeliverRequest {
                     item: approval("r_1"),
                     to: to(bad),
+                    origin_ref: None,
                 })
                 .await
                 .unwrap();
@@ -913,6 +1016,7 @@ mod tests {
             .deliver(DeliverRequest {
                 item: approval("r 1"),
                 to: to("a@b.test"),
+                origin_ref: None,
             })
             .await
             .unwrap();
@@ -921,7 +1025,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anybody_who_answers_the_delivery_is_accepted_and_marked_unverified_without_dkim() {
+    async fn an_answer_carries_the_address_it_came_from_and_is_unverified_without_dkim() {
         let (attention, fake) = setup(true, true);
         let event = reply_mail(
             DELIVERY,
@@ -939,6 +1043,11 @@ mod tests {
             Some("stranger@elsewhere.org")
         );
         assert!(!replies[0].sender.verified);
+        assert_eq!(
+            replies[0].given_in.as_deref(),
+            Some("stranger@elsewhere.org"),
+            "the control plane sees it is not where the channel sends"
+        );
         let sent = fake.sent.lock().unwrap();
         assert_eq!(sent[0].1.to, "stranger@elsewhere.org");
         assert_eq!(sent[0].1.text, "Your answer was applied.");
@@ -1001,6 +1110,7 @@ mod tests {
                 "invalid_input",
                 "That answer does not fit this item. Nothing was changed.",
             ),
+            ("not_destination", channel::CANNOT_ANSWER),
             ("failed", "That could not be applied. Try again."),
         ] {
             let (attention, fake) = setup(false, true);
@@ -1037,6 +1147,7 @@ mod tests {
             .deliver(DeliverRequest {
                 item: question_item("r_q1", &["main", "staging"]),
                 to: to("ana@example.org"),
+                origin_ref: None,
             })
             .await
             .unwrap();
@@ -1078,6 +1189,7 @@ mod tests {
             .deliver(DeliverRequest {
                 item: question_item("r_q2", &["main", "staging"]),
                 to: to("ana@example.org"),
+                origin_ref: None,
             })
             .await
             .unwrap();
@@ -1105,6 +1217,7 @@ mod tests {
             .deliver(DeliverRequest {
                 item,
                 to: to("ana@example.org"),
+                origin_ref: None,
             })
             .await
             .unwrap();
@@ -1153,6 +1266,7 @@ mod tests {
                 .deliver(DeliverRequest {
                     item,
                     to: to("ana@example.org"),
+                    origin_ref: None,
                 })
                 .await
                 .unwrap();
@@ -1256,10 +1370,84 @@ mod tests {
         assert_eq!(pairs[0].sender.id, "iii@mail.example.com");
         assert_eq!(
             pairs[0].sender.label.as_deref(),
-            Some("iii@mail.example.com")
+            Some("iii (iii@mail.example.com)")
         );
         let json = serde_json::to_value(&pairs[0]).unwrap();
         assert!(json.get("code").is_none());
+    }
+
+    /// D-81: the configuration names another address, and the control plane asks
+    /// the person: answers from where it still sends are read as before.
+    #[tokio::test]
+    async fn a_changed_address_waits_for_the_person_and_the_channel_stays_linked() {
+        let (attention, fake) = setup(true, false);
+        *fake.sends_to.lock().unwrap() = Some("Ana@Example.org".into());
+        assert!(attention.announce(PairedBy::Config).await);
+        tokio::time::timeout(std::time::Duration::from_secs(1), attention.linked())
+            .await
+            .expect("mail is still read");
+        assert!(fake.sent.lock().unwrap().is_empty());
+        let mail = reply_mail(DELIVERY, "ANA@example.org", "approve", pass("example.org"));
+        attention.on_mail(&mail).await.unwrap();
+        let given_in = fake.replies.lock().unwrap()[0].given_in.clone();
+        assert_eq!(given_in.as_deref(), Some("Ana@Example.org"));
+    }
+
+    /// D-81: the person says where it sends; that address hears it once.
+    #[tokio::test]
+    async fn the_person_makes_it_send_to_another_address() {
+        let (attention, fake) = setup(true, true);
+        attention.announce(PairedBy::Config).await;
+        let to = |to: &str| ConnectRequest {
+            connected: true,
+            sends_to: Some(to.into()),
+            check: true,
+            machine_name: Some("Work laptop".into()),
+        };
+        for wrong in ["ana", "a@b.test, c@d.test", "", "nobody@example.org"] {
+            let error = attention.connect(to(wrong)).await.unwrap_err();
+            assert!(error.to_string().contains("unknown_destination"), "{error}");
+        }
+        for written in [" Ana@Example.org ", "ana@example.org"] {
+            let place = attention.connect(to(written)).await.unwrap().sends_to;
+            assert_eq!(place.unwrap().id, "ana@example.org");
+        }
+        {
+            let sent = fake.sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].1.to, "ana@example.org");
+            assert_eq!(
+                sent[0].1.text,
+                "Linked to Work laptop. What needs you there will arrive at this address."
+            );
+        }
+        // Whom the person accepted is taken as it is, even if that mail fails.
+        let accepted = ConnectRequest {
+            check: false,
+            ..to("nobody@example.org")
+        };
+        attention.connect(accepted).await.unwrap();
+        assert_eq!(attention.sends_to().as_deref(), Some("nobody@example.org"));
+        attention.connect(ConnectRequest::default()).await.unwrap();
+        assert_eq!(attention.sends_to().as_deref(), None);
+    }
+
+    /// D-81: an old mail, sent before the channel moved, answers nothing.
+    #[tokio::test]
+    async fn an_old_mail_answers_nothing_once_the_channel_moved() {
+        let (attention, fake) = setup(true, true);
+        let moved = WithdrawRequest {
+            item_ref: "r_abc123".into(),
+            outcome: "moved".into(),
+            resolved_in: "".into(),
+            answer: None,
+        };
+        attention.withdraw(moved).unwrap();
+        assert!(fake.sent.lock().unwrap().is_empty(), "no mail about it");
+        let mail = reply_mail(DELIVERY, "ana@example.org", "approve", pass("example.org"));
+        attention.on_mail(&mail).await.unwrap();
+        assert!(fake.replies.lock().unwrap().is_empty());
+        assert_eq!(fake.sent.lock().unwrap()[0].1.text, channel::CANNOT_ANSWER);
     }
 
     #[tokio::test]

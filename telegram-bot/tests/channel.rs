@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_activity::channel::{
-    CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, ConnectRequest, DeliverRequest,
-    DeliverTo, InboundReplyRequest, InboundReplyResponse, LinkRequest, WithdrawRequest,
+    ACCEPT_FIRST, CANNOT_ANSWER, CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion,
+    ConnectRequest, DeliverRequest, DeliverTo, InboundReplyRequest, InboundReplyResponse,
+    LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -43,7 +44,11 @@ struct Call {
 struct Bus {
     kv: HashMap<String, Value>,
     calls: Vec<Call>,
+    /// Without it, the person disconnected the channel.
     pair_ok: bool,
+    /// Where the control plane says the channel sends already; without it, it
+    /// does not say (an older one, or none).
+    sends_to: Option<&'static str>,
     /// Functions (or whole workers, `harness::`) that are not up yet.
     missing: Vec<&'static str>,
     /// The code `messages::received` refuses with.
@@ -94,10 +99,19 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             }
             json!({ "ok": true, "result": waiting.clone() })
         }
+        "sendMessage" if r.body["chat_id"] == 888 => {
+            json!({ "ok": false, "error_code": 403, "description": "Forbidden: bot was blocked by the user" })
+        }
         "sendMessage" => json!({ "ok": true, "result": { "message_id": 500 } }),
         "getMe" => json!({ "ok": true, "result": { "username": "iii_bot" } }),
         "getChat" if r.body["chat_id"] == 123 => {
             json!({ "ok": true, "result": { "type": "private", "first_name": "Ada" } })
+        }
+        "getChat" if r.body["chat_id"] == 300 => {
+            json!({ "ok": true, "result": { "type": "private", "first_name": "Bob", "username": "bob" } })
+        }
+        "getChat" if r.body["chat_id"] == 999 => {
+            json!({ "ok": false, "error_code": 400, "description": "Bad Request: chat not found" })
         }
         "getChat" => {
             let public = r.body["chat_id"] == 555;
@@ -140,6 +154,16 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
                 bus.kv.remove(&key(&data));
                 Ok(Value::Null)
             }
+            "control-plane::channels::destination" if !bus.pair_ok => {
+                Ok(json!({ "disconnected": true }))
+            }
+            "control-plane::channels::destination" if bus.sends_to.is_some() => {
+                Ok(json!({ "sends_to": bus.sends_to }))
+            }
+            "control-plane::channels::pair" if bus.sends_to.is_some() => {
+                let asks = data["by"] == "request";
+                Ok(json!({ "paired": false, "sends_to": bus.sends_to, "pending": asks }))
+            }
             "control-plane::channels::pair" => Ok(if bus.pair_ok {
                 json!({ "paired": true, "machine_name": "Work laptop" })
             } else {
@@ -147,6 +171,8 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             }),
             "control-plane::channels::reply" => Ok(if data["item_ref"] == "r_closed" {
                 json!({ "result": "refused", "reason": "item_closed" })
+            } else if data["given_in"] != "77" {
+                json!({ "result": "refused", "reason": "not_destination" })
             } else {
                 json!({ "result": "applied" })
             }),
@@ -239,6 +265,7 @@ fn approval(item_ref: &str) -> DeliverRequest {
         to: DeliverTo {
             sender_id: PAIRED.to_string(),
         },
+        origin_ref: None,
     }
 }
 
@@ -273,9 +300,25 @@ fn private_message(user: i64, text: &str, reply_to: Option<i64>) -> TelegramUpda
 }
 
 fn press(user: i64, data: &str) -> TelegramUpdate {
+    press_in(PAIRED, user, data)
+}
+
+fn press_in(chat: i64, user: i64, data: &str) -> TelegramUpdate {
     update(json!({ "update_id": 2, "callback_query": {
         "id": "cbq1", "from": { "id": user }, "data": data,
-        "message": { "message_id": 500, "chat": { "id": PAIRED, "type": "private" } } } }))
+        "message": { "message_id": 500, "chat": { "id": chat, "type": "private" } } } }))
+}
+
+/// What the bot wrote, chat by chat.
+fn said(rig: &Rig) -> Vec<(i64, String)> {
+    let sent = rig.telegram.calls("sendMessage");
+    let one = |m: &Value| {
+        (
+            m["chat_id"].as_i64().unwrap(),
+            m["text"].as_str().unwrap().to_owned(),
+        )
+    };
+    sent.iter().map(one).collect()
 }
 
 fn answered_with(rig: &Rig) -> String {
@@ -373,7 +416,7 @@ async fn start_says_where_the_channel_sends_every_time_and_the_bot_names_the_mac
     assert_eq!(pairs.len(), 2);
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "telegram", "sender": { "id": "77", "label": "@ana" }, "by": "request" })
+        json!({ "channel": "telegram", "sender": { "id": "77", "label": "Ana (@ana)" }, "by": "request" })
     );
     let said = rig.telegram.calls("sendMessage")[0]["text"]
         .as_str()
@@ -404,26 +447,101 @@ async fn the_first_private_message_links_the_chat_and_later_ones_do_not() {
     assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
 }
 
+/// D-81: a bot the person disconnected takes no chat, runs nothing and lets
+/// nobody decide, also when it lost that it was disconnected. What anybody
+/// writes is a message for the person. After Connect the first message links.
 #[tokio::test]
-async fn after_a_disconnect_the_next_message_links_its_chat_and_the_others_are_reported() {
+async fn a_disconnected_bot_takes_nobody_until_the_person_connects_it() {
+    for lost in [false, true] {
+        let rig = linked_rig(&[]).await;
+        rig.store("chat:77:session", json!("s_1"));
+        rig.bus.lock().unwrap().pair_ok = false;
+        channel::connect(&rig.deps, ConnectRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(rig.stored("chat:77:session"), None);
+        if lost {
+            rig.bus.lock().unwrap().kv.remove("channel:sender");
+        }
+        // Bob first, then the chat of before: neither is taken.
+        for update in [
+            from_chat(300, "private", 300, "hello"),
+            private_message(PAIRED, "are you there?", None),
+        ] {
+            webhook::process_update(&rig.deps, update).await.unwrap();
+        }
+        assert!(said(&rig).is_empty(), "{lost}: {:?}", said(&rig));
+        for update in [
+            from_chat(300, "private", 300, "/start"),
+            from_chat(300, "private", 300, "/model"),
+            group_message("/start"),
+        ] {
+            webhook::process_update(&rig.deps, update).await.unwrap();
+        }
+        let first = ACCEPT_FIRST.to_string();
+        assert_eq!(
+            said(&rig),
+            [(300, first.clone()), (300, first.clone()), (-100, first)],
+            "{lost}"
+        );
+        let received = rig.calls_of("control-plane::messages::received");
+        let texts: Vec<_> = received.iter().map(|r| r.data["text"].clone()).collect();
+        assert_eq!(texts, ["hello", "are you there?"], "{lost}");
+        assert!(rig.calls_of("harness::send").is_empty());
+
+        // An approval asked before is answered by nobody, here or there.
+        let held =
+            json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec" });
+        rig.store("cb:t1", held);
+        for missing in [vec![], vec!["control-plane::"]] {
+            rig.bus.lock().unwrap().missing = missing;
+            for chat in [PAIRED, 300] {
+                webhook::process_update(&rig.deps, press_in(chat, chat, "a:t1"))
+                    .await
+                    .unwrap();
+                assert_eq!(answered_with(&rig), CANNOT_ANSWER);
+            }
+        }
+        assert!(rig.calls_of("approval::resolve").is_empty(), "{lost}");
+        rig.bus.lock().unwrap().missing = Vec::new();
+
+        rig.bus.lock().unwrap().pair_ok = true;
+        channel::connect(&rig.deps, connected()).await.unwrap();
+        webhook::process_update(&rig.deps, private_message(PAIRED, "hi", None))
+            .await
+            .unwrap();
+        assert_eq!(rig.stored("channel:sender"), Some(json!("77")), "{lost}");
+        let last = said(&rig)
+            .into_iter()
+            .find(|(_, text)| text.contains("Linked"));
+        assert_eq!(last.unwrap().0, PAIRED);
+    }
+}
+
+/// The person's Connect, on a channel that sends nowhere.
+fn connected() -> ConnectRequest {
+    ConnectRequest {
+        connected: true,
+        ..ConnectRequest::default()
+    }
+}
+
+/// D-81: a worker that lost where it sends learns it from the control plane, and
+/// who wrote first is one more who writes to the person.
+#[tokio::test]
+async fn a_strangers_message_does_not_take_the_link_the_control_plane_still_has() {
     let rig = linked_rig(&[]).await;
-    channel::connect(&rig.deps, ConnectRequest { connected: false })
-        .await
-        .unwrap();
-    assert_eq!(rig.stored("channel:sender"), None);
+    rig.bus.lock().unwrap().kv.remove("channel:sender");
+    rig.bus.lock().unwrap().sends_to = Some("123");
     webhook::process_update(&rig.deps, from_chat(300, "private", 300, "hello"))
         .await
         .unwrap();
-    let pair = &rig.calls_of("control-plane::channels::pair")[0].data;
-    assert_eq!(pair["sender"]["id"], "300");
-    assert_eq!(pair["by"], "message");
-    // The chat of before is now one that writes to the person.
-    webhook::process_update(&rig.deps, private_message(PAIRED, "are you there?", None))
-        .await
-        .unwrap();
+    assert_eq!(rig.stored("channel:sender"), Some(json!("123")));
+    assert!(rig.telegram.calls("sendMessage").is_empty());
+    assert!(rig.calls_of("harness::send").is_empty());
     let received = rig.calls_of("control-plane::messages::received");
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].data["text"], "are you there?");
+    assert_eq!(received[0].data["text"], "hello");
 }
 
 #[tokio::test]
@@ -434,8 +552,9 @@ async fn a_first_message_in_a_group_does_not_take_the_destination() {
 }
 
 #[tokio::test]
-async fn when_the_control_plane_does_not_take_the_destination_the_next_message_asks_again() {
-    let rig = rig(false, polling()).await;
+async fn while_the_control_plane_is_away_the_next_message_asks_again() {
+    let rig = rig(true, polling()).await;
+    rig.bus.lock().unwrap().missing = vec!["control-plane::"];
     let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "hello", None)).await;
     let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "hello", None)).await;
     assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
@@ -469,7 +588,7 @@ async fn a_webhook_without_a_secret_is_no_channel() {
 }
 
 #[tokio::test]
-async fn anybody_may_press_and_the_reply_carries_who_with_their_label() {
+async fn anybody_there_may_press_and_the_reply_carries_who_and_where() {
     let rig = rig(true, polling()).await;
     channel::deliver(&rig.deps, approval("r_1")).await;
     let other = update(json!({ "update_id": 2, "callback_query": {
@@ -480,7 +599,7 @@ async fn anybody_may_press_and_the_reply_carries_who_with_their_label() {
     assert_eq!(
         *reply,
         json!({ "channel": "telegram", "item_ref": "r_1", "action_id": "approve",
-                "sender": { "id": "88", "verified": true, "label": "@bo" } })
+                "sender": { "id": "88", "verified": true, "label": "@bo" }, "given_in": "77" })
     );
     assert_eq!(answered_with(&rig), "Sent");
 }
@@ -538,7 +657,7 @@ async fn a_text_reply_to_the_items_message_answers_it_and_starts_no_turn() {
 }
 
 #[tokio::test]
-async fn the_approval_buttons_of_a_session_chat_accept_anybody() {
+async fn the_approval_buttons_of_the_linked_chat_accept_anybody_there() {
     let rig = rig(true, polling()).await;
     rig.store("channel:sender", json!(PAIRED.to_string()));
     rig.store(
@@ -925,18 +1044,13 @@ async fn with_no_chat_linked_nothing_changes() {
 }
 
 #[tokio::test]
-async fn a_command_from_another_chat_is_not_a_message_for_the_person() {
+async fn a_command_from_another_chat_runs_nothing_and_is_no_message_for_the_person() {
     let rig = linked_rig(&[]).await;
     webhook::process_update(&rig.deps, from_chat(300, "private", 300, "/help"))
         .await
         .unwrap();
     assert!(rig.calls_of("control-plane::messages::received").is_empty());
-    assert!(
-        rig.telegram.calls("sendMessage")[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("/start")
-    );
+    assert_eq!(said(&rig), [(300, ACCEPT_FIRST.to_owned())]);
 }
 
 #[tokio::test]
@@ -1178,4 +1292,208 @@ async fn a_message_the_control_plane_cannot_read_holds_nothing() {
     .await;
     assert_eq!(rig.calls_of("control-plane::messages::received").len(), 1);
     telegram_bot::ingress::shutdown(&rig.deps).await;
+}
+
+/// D-81: a linked bot answers whoever else sends `/start` with one line, the
+/// same each time, and gives them nothing: no session, no model, no link.
+#[tokio::test]
+async fn start_in_another_chat_asks_the_person_and_opens_nothing() {
+    let rig = linked_rig(&[]).await;
+    rig.bus.lock().unwrap().sends_to = Some("77");
+    for _ in 0..2 {
+        let start = from_chat(300, "private", 300, "/start");
+        webhook::process_update(&rig.deps, start).await.unwrap();
+    }
+    let line = (300, ACCEPT_FIRST.to_owned());
+    assert_eq!(said(&rig), [line.clone(), line]);
+    let pair = &rig.calls_of("control-plane::channels::pair")[0].data;
+    assert_eq!(
+        (&pair["by"], &pair["sender"]["id"]),
+        (&json!("request"), &json!("300"))
+    );
+    assert_eq!(rig.stored("channel:sender"), Some(json!("77")));
+    assert_eq!(rig.stored("chat:300:fsm"), None);
+    assert!(rig.calls_of("router::models::list").is_empty());
+    assert!(rig.calls_of("control-plane::messages::received").is_empty());
+
+    // A button left from before does not pick a model either.
+    webhook::process_update(&rig.deps, press_in(300, 300, "m:p:other"))
+        .await
+        .unwrap();
+    assert_eq!(answered_with(&rig), ACCEPT_FIRST);
+    assert_eq!(rig.stored("chat:300:model").unwrap()["id"], "m");
+}
+
+/// Asking while the control plane is off is asked again when it is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn start_in_another_chat_waits_for_a_control_plane_that_is_off() {
+    let rig = linked_rig(&[]).await;
+    rig.bus.lock().unwrap().sends_to = Some("77");
+    rig.missing(&["control-plane::"]);
+    *rig.waiting.lock().unwrap() = vec![sent(10, 300, "/start")];
+    rig.poll().await;
+    until("two tries", || {
+        rig.calls_of("control-plane::channels::pair").len() >= 2
+    })
+    .await;
+    assert_eq!(rig.waiting.lock().unwrap().len(), 1);
+    assert_eq!(said(&rig), [], "nobody was asked yet");
+    rig.missing(&[]);
+    until("the confirmation", || {
+        rig.waiting.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(said(&rig), [(300, ACCEPT_FIRST.to_owned())]);
+    telegram_bot::ingress::shutdown(&rig.deps).await;
+}
+
+#[tokio::test]
+async fn a_chat_that_may_use_the_bridge_keeps_its_commands_while_it_waits() {
+    let rig = linked_rig(&["300"]).await;
+    rig.bus.lock().unwrap().sends_to = Some("77");
+    let mut cfg = (*rig.deps.cfg().await).clone();
+    cfg.default_model = Some(ModelRef {
+        provider: "p".into(),
+        id: "m".into(),
+    });
+    *rig.deps.config.write().await = Arc::new(cfg);
+    let start = from_chat(300, "private", 300, "/start");
+    webhook::process_update(&rig.deps, start).await.unwrap();
+    let said = said(&rig);
+    assert_eq!(said[0].1, ACCEPT_FIRST);
+    assert!(said[1].1.starts_with("Ready."), "{said:?}");
+}
+
+/// D-81: whoever does not receive decides nothing, in an old message either.
+/// The control plane says where the channel sends; without it, what this worker
+/// was last told.
+#[tokio::test]
+async fn an_answer_from_another_chat_decides_nothing_even_in_an_old_message() {
+    for control_plane in [true, false] {
+        let rig = linked_rig(&["300"]).await;
+        let held =
+            json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec" });
+        rig.store("cb:t1", held);
+        if control_plane {
+            // It moved while this worker was away: what it remembers is old.
+            rig.store("channel:sender", json!("300"));
+            rig.bus.lock().unwrap().sends_to = Some("77");
+        }
+        for button in ["a:t1", "d:t1", "w:t1"] {
+            webhook::process_update(&rig.deps, press_in(300, 300, button))
+                .await
+                .unwrap();
+            assert_eq!(answered_with(&rig), CANNOT_ANSWER);
+        }
+        assert!(rig.calls_of("approval::resolve").is_empty());
+        let edits = rig.telegram.calls("editMessageReplyMarkup");
+        assert_eq!(edits[0]["chat_id"], 300, "the old buttons go away");
+        // The same press where the channel sends decides.
+        webhook::process_update(&rig.deps, press(PAIRED, "a:t1"))
+            .await
+            .unwrap();
+        assert_eq!(rig.calls_of("approval::resolve").len(), 1);
+    }
+
+    // An item's button, and a reply to its message.
+    let rig = linked_rig(&["300"]).await;
+    webhook::process_update(&rig.deps, press_in(300, 300, "i:a:r_1"))
+        .await
+        .unwrap();
+    assert_eq!(answered_with(&rig), CANNOT_ANSWER);
+    let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
+    assert_eq!(reply["given_in"], "300");
+    rig.store("channel:msg:300:500", json!("r_1"));
+    webhook::process_update(&rig.deps, private_message(300, "main", Some(500)))
+        .await
+        .unwrap();
+    assert_eq!(said(&rig), [(300, CANNOT_ANSWER.to_owned())]);
+    assert!(rig.calls_of("harness::send").is_empty());
+}
+
+#[tokio::test]
+async fn work_another_chat_started_waits_for_the_person_without_buttons_there() {
+    let rig = linked_rig(&["300"]).await;
+    rig.store("session:s_9:chat", json!(300));
+    let held = json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+        "arguments_excerpt": { "cmd": "ls" } });
+    telegram_bot::functions::bindings::pending_created::handle_internal(
+        &rig.deps,
+        serde_json::from_value(held).unwrap(),
+    )
+    .await
+    .unwrap();
+    let sent = &rig.telegram.calls("sendMessage")[0];
+    assert_eq!(sent["chat_id"], 300);
+    assert!(sent.get("reply_markup").is_none(), "{sent}");
+    assert!(!sent["text"].as_str().unwrap().contains("shell"), "{sent}");
+}
+
+/// The control plane hands every item over; the conversation that opened the
+/// work asks there itself only when it is where the channel sends.
+#[tokio::test]
+async fn an_item_of_this_very_conversation_is_not_said_twice() {
+    let rig = linked_rig(&[]).await;
+    rig.store(&format!("chat:{PAIRED}:session"), json!("s_9"));
+    let of = |chat: i64| {
+        let mut request = approval("r_1");
+        request.origin_ref = Some(webhook::origin_ref(chat));
+        request
+    };
+    let here = channel::deliver(&rig.deps, of(PAIRED)).await;
+    assert_eq!(
+        (here.delivered, here.reason.as_deref()),
+        (false, Some("already_in_thread"))
+    );
+    assert!(said(&rig).is_empty());
+    assert!(channel::deliver(&rig.deps, of(300)).await.delivered);
+    assert_eq!(said(&rig)[0].0, PAIRED);
+}
+
+/// D-81: the person says where it sends. The new chat hears it once; the one of
+/// before hears nothing, and the agent's session there shows it nothing more.
+#[tokio::test]
+async fn the_person_makes_it_send_somewhere_else() {
+    let rig = linked_rig(&[]).await;
+    rig.store(&format!("chat:{PAIRED}:session"), json!("s_9"));
+    rig.store("session:s_9:chat", json!(PAIRED));
+    let to = |to: &str| ConnectRequest {
+        connected: true,
+        check: true,
+        sends_to: Some(to.into()),
+        machine_name: Some("Work laptop".into()),
+    };
+    for wrong in ["999", "@bob", ""] {
+        let error = channel::connect(&rig.deps, to(wrong)).await.unwrap_err();
+        assert!(error.to_string().contains("unknown_destination"), "{error}");
+    }
+    assert_eq!(rig.stored("channel:sender"), Some(json!("77")));
+    for _ in 0..2 {
+        let place = channel::connect(&rig.deps, to(" 300 ")).await.unwrap();
+        assert_eq!(place.sends_to.unwrap().id, "300");
+    }
+    assert_eq!(rig.stored("channel:sender"), Some(json!("300")));
+    let line = "Linked to Work laptop. What needs you there will arrive in this chat.";
+    assert_eq!(said(&rig), [(300, line.to_owned())]);
+    assert_eq!(rig.stored("session:s_9:chat"), None);
+    // Whom the person accepted is taken as it is, whatever Telegram says.
+    let accepted = ConnectRequest {
+        check: false,
+        ..to("888")
+    };
+    channel::connect(&rig.deps, accepted).await.unwrap();
+    assert_eq!(rig.stored("channel:sender"), Some(json!("888")));
+    // A reminder of where it sends is no news to that chat.
+    let reminder = ConnectRequest {
+        check: false,
+        machine_name: None,
+        ..to("300")
+    };
+    let before = said(&rig).len();
+    channel::connect(&rig.deps, reminder).await.unwrap();
+    assert_eq!(said(&rig).len(), before);
+    // A Connect that names nobody: it sends nowhere, and what this worker still
+    // had is from before a Disconnect it did not hear of.
+    channel::connect(&rig.deps, connected()).await.unwrap();
+    assert_eq!(rig.stored("channel:sender"), None);
 }

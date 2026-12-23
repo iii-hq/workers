@@ -22,7 +22,7 @@ import { type ReactNode, useState } from 'react'
 import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList } from './approval-view'
-import { fixNote } from './company'
+import { rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
@@ -143,7 +143,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
   const ask = askOf(item)
   // What is approved, and which works are in the same place, are read whole.
   const whole = item.kind === 'conflict' || item.kind === 'approval'
-  const note = fixNote(item)
+  const note = rowNote(item)
   const run = async (action: AttentionAction) => {
     if (action.id === 'open_chat') {
       if (item.activity_id) handlers.onOpenChat({ id: item.activity_id })

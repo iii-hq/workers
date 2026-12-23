@@ -179,7 +179,9 @@ func newInboundService(client *iii.Client, manager *Manager, attention *attentio
 		desk:   engineLink{client, manager.arrivals.begin},
 		config: manager.ConfigContext,
 		isItemsChat: func(chat string) bool {
-			return attention != nil && attention.isDestination(chat)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			return attention != nil && attention.isDestination(ctx, chat)
 		},
 		isDelivery: func(id string) bool {
 			return attention != nil && attention.isDelivery(id)
@@ -299,7 +301,7 @@ func (s *inboundService) onNative(ctx context.Context, in nativeInbound) error {
 		return nil
 	}
 	chat := in.Chat.ToNonAD()
-	if s.isItemsChat(chat.String()) {
+	if s.isItemsChat(chat.String()) || !in.FromMe && !in.IsGroup && attentionStart(in.Text) {
 		return nil
 	}
 	threadRef := in.Session + ":" + chat.String()
@@ -486,7 +488,7 @@ func (s *inboundService) onCloud(ctx context.Context, in cloudInbound) error {
 	s.mu.Unlock()
 	// The chat that receives items is where the person answers them, and a
 	// message quoting one is that answer.
-	if s.isItemsChat(in.Sender) || (in.QuotedID != "" && s.isDelivery(in.QuotedID)) {
+	if s.isItemsChat(in.Sender) || attentionStart(in.Text) || (in.QuotedID != "" && s.isDelivery(in.QuotedID)) {
 		return nil
 	}
 	label := in.Name

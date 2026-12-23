@@ -160,12 +160,18 @@ while the functions keep this worker's `telegram-bot::` prefix.
 
 - **Where it sends.** No code. The worker calls `control-plane::channels::pair`
   with `{channel: "telegram", sender: {id: <chat id>, label}}` when a chat sends
-  `/start` (every time, in a private chat or a group; the label is `@username`,
-  else the first name, or the group's title) and on the first message a private
-  chat sends while the worker has no destination yet (kept in the worker's own
-  state; the next message asks again if the control plane did not take it). The
-  newest call wins. The bot answers "Linked to <machine>." with the machine's
-  name from the response. `/start` still starts a session as before.
+  `/start` (every time, in a private chat or a group; the label is `Ana (@ana)`,
+  or the group's title) and on the first message a private chat sends while the
+  worker has no destination yet (kept in the worker's own state; the next message
+  asks again if the control plane did not take it). The bot answers "Linked to
+  <machine>." with the machine's name from the response, and `/start` starts a
+  session as before.
+- **Another chat.** Once it sends somewhere, only the person changes it, in the
+  Console. `/start` from another chat asks them, and that chat hears "The owner
+  of this machine has to accept this chat first."; no session starts. Its
+  commands and model buttons run nothing, unless its user is in `bridge_users`.
+  When the person accepts the chat, or writes its id in the Console,
+  `telegram-bot::attention::connect {sends_to}` moves the channel at once.
 - **Delivery.** `deliver` sends a message to that chat, with an inline keyboard
   whose `callback_data` is `i:<action>:<item_ref>` (`a` approve, `d` deny, `x`
   dismiss, `o<n>` the question's n-th option). Telegram caps `callback_data` at 64
@@ -176,8 +182,9 @@ while the functions keep this worker's `telegram-bot::` prefix.
 - **Answers.** A button press, or a text message that replies to the item's
   message (`reply_to_message`), goes to `control-plane::channels::reply` with the
   sender's `from.id`, `verified: true` and a `label` (`@username`, else the first
-  name). Anybody in the chat may answer. A refusal is told in a short note that
-  names nothing of the item: already closed, an option that does not exist, an
+  name), and the chat it was given in. Only the chat the channel sends to
+  answers (anybody there, in a group), also on an old message. A refusal is told
+  in a short note that names nothing of the item: a chat that can't answer it, already closed, an option that does not exist, an
   answer the item does not take, or a failure.
 - **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
   "Answered in Slack.", and so on, and takes the keyboard away.
@@ -188,11 +195,17 @@ while the functions keep this worker's `telegram-bot::` prefix.
   why) and a press on an item's button is not an answer. Long polling needs
   nothing more.
 - **Session chats.** The approval buttons in the chats of harness sessions (`a:`,
-  `d:`, `w:`) accept anybody in the chat. An approval resolved somewhere else
+  `d:`, `w:`) work only in the chat the channel sends to, once it has one. A
+  `bridge_users` chat that talks to the agent is told that its owner has to
+  answer, and the approval goes to that chat. An approval resolved somewhere else
   already edits its prompt and removes its buttons.
 - **Disconnect.** `telegram-bot::attention::connect {connected: false}`: the bot
-  forgets the chat at once. The next private message, or a `/start` anywhere,
-  links its chat; the chat of before is then one more that writes to the bot.
+  forgets the chat at once, and no message links another, also after a restart,
+  until the person presses Connect in the Console. Meanwhile every chat is one
+  more that writes to the bot, unless `bridge_users` lists it: `/start` hears that
+  the owner has to accept it, the rest is a message for the person, and no
+  approval button answers. After Connect (`{connected: true}`) the next private
+  message, or a `/start` anywhere, links its chat.
 - **Status, link and more kinds.** `telegram-bot::attention::status` answers
   `{ready, account}` (the bot's @name); `telegram-bot::origin::link {ref}` answers the
   `url` of the thread or conversation that started a session (no url for an

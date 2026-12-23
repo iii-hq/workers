@@ -204,6 +204,16 @@ pub async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(
     let Some(target) = kv::session_target(deps, &rec.session_id).await else {
         return Ok(());
     };
+    // Somebody `bridge_users` lets talk to the agent does not decide for the
+    // person, who is asked where the channel posts.
+    let asked = target.recipient_user_id.as_deref();
+    if !crate::channel::may_decide(deps, &target.channel, asked).await {
+        let waits = "This needs the owner of this machine. It goes on when they answer.";
+        let line =
+            json!({ "channel": target.channel, "thread_ts": target.thread_ts, "text": waits });
+        slack::call(deps, "chat.postMessage", line).await?;
+        return Ok(());
+    }
     let token = &ApprovalCallback::token(&rec.function_call_id, rec.pending_at);
     let blocks = json!([
         { "type": "section", "text": { "type": "mrkdwn",

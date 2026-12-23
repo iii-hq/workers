@@ -6,7 +6,7 @@ import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
 import { AskWords, CommandList } from './approval-view'
 import { fetchRecords, respond } from './api'
-import { actedWords, channelTrail, closedWords, commitsOf, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
+import { actedWords, channelTrail, closedWords, commitsOf, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
 import { afterName, asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button } from './held'
 import { KIND_ICON } from './kinds'
@@ -87,7 +87,8 @@ const readWhole = (item: AttentionItem) => item.kind === 'approval' || !item.act
 /** The work's kind as a square: amber when it waits for the person, red when it is stuck. */
 function Tile({ item, activity, done }: { item: AttentionItem; activity: ActivitySummary | null; done: boolean }) {
   const about = activity ? null : item.subject?.type
-  const Icon = about === 'machine' ? Laptop : KIND_ICON[activity ? rowKindOf(activity, null) : item.activity_kind?.startsWith('workflow') ? 'workflow' : 'agent']
+  const channel = CHANNEL_ICON[(item.subject?.value ?? '').toLowerCase() as keyof typeof CHANNEL_ICON] ?? MessageSquare
+  const Icon = about === 'machine' ? Laptop : about === 'channel' ? channel : KIND_ICON[activity ? rowKindOf(activity, null) : item.activity_kind?.startsWith('workflow') ? 'workflow' : 'agent']
   const stuck = item.kind === 'failure' || item.kind === 'orphan'
   return (
     <span className={`cp-wk-tile ${done ? 'is-done' : stuck ? 'is-fail' : 'is-warn'}`} aria-hidden="true">
@@ -211,7 +212,7 @@ export function NeedsYouRow({
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
-  const note = fixNote(item)
+  const note = rowNote(item)
   const more = answersOf(item).find((a) => a === SEE_ALL || a === SEE_LIST)
   const finish = (action: AttentionAction | null) => {
     setPicked(action)

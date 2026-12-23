@@ -31,6 +31,11 @@ type standInControlPlane struct {
 	offered  []string
 	reported []string
 	replies  int
+	// sendsTo is where it already sends: another chat does not take it.
+	sendsTo string
+	// off: the person disconnected the channel.
+	off   bool
+	pairs []attentionPairRequest
 }
 
 func startControlPlane(t *testing.T) *standInControlPlane {
@@ -52,9 +57,7 @@ func startControlPlane(t *testing.T) *standInControlPlane {
 				Type         string          `json:"type"`
 				FunctionID   string          `json:"function_id"`
 				InvocationID json.RawMessage `json:"invocation_id"`
-				Data         struct {
-					Text string `json:"text"`
-				} `json:"data"`
+				Data         json.RawMessage `json:"data"`
 			}
 			if json.Unmarshal(body, &frame) != nil {
 				continue
@@ -69,7 +72,7 @@ func startControlPlane(t *testing.T) *standInControlPlane {
 				continue
 			}
 			reply := map[string]any{"type": "invocationresult", "function_id": frame.FunctionID, "invocation_id": frame.InvocationID}
-			if result, code := p.answer(frame.FunctionID, frame.Data.Text); code != "" {
+			if result, code := p.answer(frame.FunctionID, frame.Data); code != "" {
 				reply["error"] = map[string]any{"code": code, "message": code}
 			} else {
 				reply["result"] = result
@@ -85,7 +88,12 @@ func startControlPlane(t *testing.T) *standInControlPlane {
 	return p
 }
 
-func (p *standInControlPlane) answer(function, text string) (any, string) {
+func (p *standInControlPlane) answer(function string, data json.RawMessage) (any, string) {
+	var said struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(data, &said)
+	text := said.Text
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if function == "engine::workers::info" {
@@ -103,7 +111,17 @@ func (p *standInControlPlane) answer(function, text string) (any, string) {
 	}
 	switch function {
 	case attentionPairFn:
-		return map[string]any{"paired": true, "machine_name": "Work laptop"}, ""
+		var request attentionPairRequest
+		_ = json.Unmarshal(data, &request)
+		p.pairs = append(p.pairs, request)
+		if p.off {
+			return map[string]any{"paired": false}, ""
+		}
+		answer := map[string]any{"paired": p.sendsTo == "" || p.sendsTo == request.Sender.ID, "machine_name": "Work laptop"}
+		if p.sendsTo != "" {
+			answer["sends_to"] = p.sendsTo
+		}
+		return answer, ""
 	case attentionReplyFn:
 		p.replies++
 		return map[string]any{"result": "applied"}, ""
@@ -130,6 +148,11 @@ func (p *standInControlPlane) tells(t *testing.T, function string, data any) {
 	if err := p.conn.Write(context.Background(), websocket.MessageText, frame); err != nil {
 		t.Fatal(err)
 	}
+}
+func (p *standInControlPlane) disconnect(off bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.off = off
 }
 func (p *standInControlPlane) seen() (offered, reported []string) {
 	p.mu.Lock()
@@ -196,6 +219,12 @@ func startChannelWorker(t *testing.T, p *standInControlPlane, config Config) *ch
 	return w
 }
 
+func (w *channelWorker) heard() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.said)
+}
+
 // receives is WhatsApp giving messages to the session, once each.
 func (w *channelWorker) receives(t *testing.T, chat string, texts ...string) {
 	t.Helper()
@@ -224,7 +253,7 @@ func TestWhatArrivesWhileTheControlPlaneIsAwayIsReportedOnceAndInOrder(t *testin
 	config.DataDir = t.TempDir()
 	first := startChannelWorker(t, p, config)
 	first.receives(t, adaChat, "hello")
-	eventually(t, "the link", func() bool { return first.manager.attention.isDestination(adaChat) })
+	eventually(t, "the link", func() bool { return first.manager.attention.isDestination(context.Background(), adaChat) })
 	first.receives(t, inboundBobJID, "while on")
 	eventually(t, "the live report", func() bool { _, reported := p.seen(); return len(reported) == 1 })
 
@@ -287,7 +316,7 @@ func TestMetaIsToldThatADeliveryArrivedOnlyWhenTheControlPlaneTookIt(t *testing.
 	if status := deliver(cloudTestMessage("wamid.LINK")); status != 200 {
 		t.Fatalf("the first message: %d", status)
 	}
-	eventually(t, "the link", func() bool { return worker.manager.attention.isDestination("15551234567") })
+	eventually(t, "the link", func() bool { return worker.manager.attention.isDestination(context.Background(), "15551234567") })
 
 	bob := map[string]any{"id": "wamid.BOB", "from": "15557654321", "timestamp": "1700000000", "type": "text", "text": map[string]any{"body": "Lunch?"}}
 	press := map[string]any{"id": "wamid.PRESS", "from": "15551234567", "timestamp": "1700000000", "type": "interactive",
@@ -314,23 +343,93 @@ func TestMetaIsToldThatADeliveryArrivedOnlyWhenTheControlPlaneTookIt(t *testing.
 	}
 }
 
-// D-82: after Disconnect the next message connects its chat, and what the chat
-// of before writes is a message for the person again.
-func TestADisconnectIsForgottenAtOnceAndNoMessageIsLost(t *testing.T) {
+// D-81: a number the person disconnected takes nobody until they press Connect,
+// also after the worker restarts. What anybody writes is a message for the
+// person, and /start hears that they have to accept it.
+func TestADisconnectedNumberTakesNobodyUntilThePersonConnectsIt(t *testing.T) {
 	p := startControlPlane(t)
 	config := DefaultConfig()
 	config.DataDir = t.TempDir()
 	worker := startChannelWorker(t, p, config)
+	bobReceives := func() bool {
+		return worker.manager.attention.isDestination(context.Background(), inboundBobJID)
+	}
 	worker.receives(t, inboundBobJID, "hello")
-	eventually(t, "the link", func() bool { return worker.manager.attention.isDestination(inboundBobJID) })
+	eventually(t, "the link", bobReceives)
 
+	p.disconnect(true)
 	p.tells(t, "whatsapp::attention::connect", map[string]any{"connected": false})
-	eventually(t, "the disconnect", func() bool { return !worker.manager.attention.isDestination(inboundBobJID) })
-	worker.receives(t, adaChat, "hi")
-	eventually(t, "the new link", func() bool { return worker.manager.attention.isDestination(adaChat) })
-	worker.receives(t, inboundBobJID, "are you there?")
+	eventually(t, "the disconnect", func() bool { return !bobReceives() })
+	var want []string
+	for _, restarted := range []bool{false, true} {
+		if restarted {
+			worker.stop()
+			worker = startChannelWorker(t, p, config)
+		}
+		before := len(worker.heard())
+		for asked, chat := range []string{adaChat, inboundBobJID} {
+			worker.receives(t, chat, "hi from "+chat)
+			want = append(want, "hi from "+chat)
+			eventually(t, "the report", func() bool { _, reported := p.seen(); return slices.Equal(reported, want) })
+			worker.receives(t, chat, "/start")
+			eventually(t, "the answer to /start", func() bool { return len(worker.heard()) == before+asked+1 })
+		}
+		if to := worker.manager.attention.sendsTo(); to != "" {
+			t.Fatalf("restarted %t: it sends to %q", restarted, to)
+		}
+		for _, text := range worker.heard()[before:] {
+			if text != attentionAcceptFirst {
+				t.Fatalf("restarted %t: said %q", restarted, text)
+			}
+		}
+	}
+
+	p.disconnect(false)
+	p.tells(t, "whatsapp::attention::connect", map[string]any{"connected": true})
+	eventually(t, "the new link", func() bool {
+		worker.receives(t, adaChat, "it's me")
+		return worker.manager.attention.isDestination(context.Background(), adaChat)
+	})
+}
+
+// D-81: the control plane keeps where the channel sends, so after a restart who
+// writes first does not take it: they are one more who writes to the person.
+func TestAfterARestartWhoWritesFirstDoesNotTakeTheDestination(t *testing.T) {
+	p := startControlPlane(t)
+	p.sendsTo = adaChat
+	config := DefaultConfig()
+	config.DataDir = t.TempDir()
+	worker := startChannelWorker(t, p, config)
+	worker.receives(t, inboundBobJID, "Thanks! Found the page.")
 	eventually(t, "the report", func() bool { _, reported := p.seen(); return len(reported) == 1 })
-	if _, reported := p.seen(); !slices.Equal(reported, []string{"are you there?"}) {
+	if !worker.manager.attention.isDestination(context.Background(), adaChat) {
+		t.Fatal("the channel does not send to Ada any more")
+	}
+	worker.receives(t, adaChat, "hi")
+	worker.receives(t, inboundBobJID, "One more thing")
+	eventually(t, "the second report", func() bool { _, reported := p.seen(); return len(reported) == 2 })
+	if _, reported := p.seen(); !slices.Equal(reported, []string{"Thanks! Found the page.", "One more thing"}) {
 		t.Fatalf("reported: %q", reported)
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if len(worker.said) != 0 {
+		t.Fatalf("a chat that did not change was told: %q", worker.said)
+	}
+}
+
+// D-81: when Ada writes first after a restart, nothing is new to her either.
+func TestAfterARestartTheDestinationIsNotGreetedAgain(t *testing.T) {
+	p := startControlPlane(t)
+	p.sendsTo = adaChat
+	config := DefaultConfig()
+	config.DataDir = t.TempDir()
+	worker := startChannelWorker(t, p, config)
+	worker.receives(t, adaChat, "hi")
+	eventually(t, "the link", func() bool { return worker.manager.attention.isDestination(context.Background(), adaChat) })
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if len(worker.said) != 0 {
+		t.Fatalf("said: %q", worker.said)
 	}
 }

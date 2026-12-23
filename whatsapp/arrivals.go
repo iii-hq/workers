@@ -209,7 +209,7 @@ func (a *arrivals) run(ctx context.Context) {
 // message to the person.
 func (m *Manager) takeArrival(ctx context.Context, arrival *nativeArrival) error {
 	if !arrival.answered {
-		if err := m.attention.onNative(ctx, arrival.Session, arrival.Chat, arrival.Sender, arrival.FromMe, arrival.Text, arrival.QuotedID); err != nil {
+		if err := m.attention.onNative(ctx, arrival.Session, arrival.Chat, arrival.Sender, arrival.Report.PushName, arrival.FromMe, arrival.Text, arrival.QuotedID); err != nil {
 			return err
 		}
 		arrival.answered = true

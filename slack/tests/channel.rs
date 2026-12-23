@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_activity::channel::{
-    CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, ConnectRequest, DeliverRequest,
-    DeliverTo, LinkRequest, WithdrawRequest,
+    ACCEPT_FIRST, CANNOT_ANSWER, CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion,
+    ConnectRequest, DeliverRequest, DeliverTo, LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -42,8 +42,13 @@ struct Call {
 struct Bus {
     kv: HashMap<String, Value>,
     calls: Vec<Call>,
-    /// What `channels::pair` answers.
+    /// What `channels::pair` answers. Without it, the person disconnected Slack.
     pair_ok: bool,
+    /// The control plane does not answer.
+    away: bool,
+    /// Where the control plane says the channel sends already; without it, it
+    /// does not say (an older one, or none).
+    sends_to: Option<&'static str>,
 }
 
 struct Rig {
@@ -89,14 +94,25 @@ impl Rig {
 
 async fn rig(pair_ok: bool) -> Rig {
     let slack = standin::start(|r| match r.path.as_str() {
-        "/api/conversations.open" => Response::json(json!({ "ok": true, "channel": { "id": "D1" } })),
-        "/api/conversations.info" => {
-            Response::json(json!({ "ok": true, "channel": { "id": "C7", "name": "alerts" } }))
-        }
+        "/api/conversations.open" => Response::json(match body_of(r)["users"].as_str() {
+            Some("UBOB") => json!({ "ok": true, "channel": { "id": "DBOB" } }),
+            Some("UNOBODY") => json!({ "ok": false, "error": "user_not_found" }),
+            _ => json!({ "ok": true, "channel": { "id": "D1" } }),
+        }),
+        "/api/conversations.info" => Response::json(match body_of(r)["channel"].as_str() {
+            Some("D1") => json!({ "ok": true, "channel": { "id": "D1", "user": "UANA" } }),
+            Some("DBOB") => json!({ "ok": true, "channel": { "id": "DBOB", "user": "UBOB" } }),
+            Some("DTWO" | "C404") => json!({ "ok": false, "error": "channel_not_found" }),
+            _ => json!({ "ok": true, "channel": { "id": "C7", "name": "alerts" } }),
+        }),
         "/api/auth.test" => Response::json(
             json!({ "ok": true, "team": "Acme", "team_id": "T1", "user_id": "UINST" }),
         ),
-        "/api/chat.postMessage" => Response::json(json!({ "ok": true, "ts": "100.1" })),
+        "/api/chat.postMessage" => Response::json(match body_of(r)["channel"].as_str() {
+            Some("CNOAPP") => json!({ "ok": false, "error": "not_in_channel" }),
+            Some("#alerts") => json!({ "ok": true, "ts": "100.1", "channel": "C7" }),
+            _ => json!({ "ok": true, "ts": "100.1" }),
+        }),
         "/api/users.info" => Response::json(
             json!({ "ok": true, "user": { "name": "ana.s", "profile": { "display_name": "ana" } } }),
         ),
@@ -129,6 +145,9 @@ async fn rig(pair_ok: bool) -> Rig {
         });
         let key = |data: &Value| data["key"].as_str().unwrap_or_default().to_string();
         let result = match function_id.as_str() {
+            control_plane if bus.away && control_plane.starts_with("control-plane::") => {
+                Err(control_plane.to_string())
+            }
             "state::get" => Ok(bus.kv.get(&key(&data)).cloned().unwrap_or(Value::Null)),
             "state::set" => {
                 bus.kv.insert(key(&data), data["value"].clone());
@@ -138,6 +157,25 @@ async fn rig(pair_ok: bool) -> Rig {
                 bus.kv.remove(&key(&data));
                 Ok(Value::Null)
             }
+            "state::entries" => {
+                let prefix = data["prefix"].as_str().unwrap_or_default();
+                let of = |(key, value): (&String, &Value)| json!({ "key": key, "value": value });
+                let entries = bus.kv.iter().filter(|(key, _)| key.starts_with(prefix));
+                Ok(json!({ "entries": entries.map(of).collect::<Vec<_>>() }))
+            }
+            "control-plane::channels::destination" if !bus.pair_ok => {
+                Ok(json!({ "disconnected": true }))
+            }
+            "control-plane::messages::received" => {
+                Ok(json!({ "accepted": true, "thread_id": "th_1" }))
+            }
+            "control-plane::channels::destination" if bus.sends_to.is_some() => {
+                Ok(json!({ "sends_to": bus.sends_to }))
+            }
+            "control-plane::channels::pair" if bus.sends_to.is_some() => {
+                let asks = data["by"] != "message";
+                Ok(json!({ "paired": false, "sends_to": bus.sends_to, "pending": asks }))
+            }
             "control-plane::channels::pair" => Ok(if bus.pair_ok {
                 json!({ "paired": true, "machine_name": "Work laptop" })
             } else {
@@ -145,6 +183,8 @@ async fn rig(pair_ok: bool) -> Rig {
             }),
             "control-plane::channels::reply" => Ok(if data["item_ref"] == "r_closed" {
                 json!({ "result": "refused", "reason": "item_closed" })
+            } else if data["given_in"] != DEST && data["given_in"] != "#alerts" {
+                json!({ "result": "refused", "reason": "not_destination" })
             } else {
                 json!({ "result": "applied" })
             }),
@@ -219,6 +259,7 @@ fn approval(item_ref: &str) -> DeliverRequest {
         to: DeliverTo {
             sender_id: DEST.into(),
         },
+        origin_ref: None,
     }
 }
 
@@ -239,21 +280,35 @@ fn question(item_ref: &str) -> DeliverRequest {
 }
 
 fn message(user: &str, text: &str, ts: &str, thread_ts: Option<&str>) -> EventCallback {
+    message_in("D1", user, text, ts, thread_ts)
+}
+
+fn message_in(
+    channel: &str,
+    user: &str,
+    text: &str,
+    ts: &str,
+    thread_ts: Option<&str>,
+) -> EventCallback {
     serde_json::from_value(json!({
         "team_id": "T1",
         "event_id": format!("Ev{ts}"),
-        "event": { "type": "message", "user": user, "text": text, "channel": "D1",
+        "event": { "type": "message", "user": user, "text": text, "channel": channel,
                    "channel_type": "im", "ts": ts, "thread_ts": thread_ts }
     }))
     .unwrap()
 }
 
 fn click(user: &str, action_id: &str, value: &str) -> InteractionPayload {
+    click_in("D1", user, action_id, value)
+}
+
+fn click_in(channel: &str, user: &str, action_id: &str, value: &str) -> InteractionPayload {
     serde_json::from_value(json!({
         "type": "block_actions",
         "user": { "id": user, "team_id": "T1" },
         "team": { "id": "T1" },
-        "channel": { "id": "D1" },
+        "channel": { "id": channel },
         "message": { "ts": "1.1" },
         "actions": [{ "action_id": action_id, "value": value }]
     }))
@@ -381,10 +436,17 @@ async fn a_disconnect_is_forgotten_at_once_and_connect_says_where_it_posts_again
     let rig = rig(true).await;
     with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
     channel::announce(&rig.deps, true).await;
-    let connect = |connected| channel::connect(&rig.deps, ConnectRequest { connected });
+    let connect = |connected| {
+        let request = ConnectRequest {
+            connected,
+            ..ConnectRequest::default()
+        };
+        channel::connect(&rig.deps, request)
+    };
     connect(false).await.unwrap();
-    assert_eq!(rig.stored("channel:sender"), None);
-    // A message to the bot is for the agent: the channel stays disconnected.
+    assert_eq!(rig.stored("channel:sender"), Some(json!("")));
+    // With a channel configured anybody talks to the agent, linked or not, and
+    // that does not connect it.
     slack::dispatch::process_event(&rig.deps, message("UANA", "hello", "1.1", None)).await;
     assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
 
@@ -397,27 +459,88 @@ async fn a_disconnect_is_forgotten_at_once_and_connect_says_where_it_posts_again
     assert_eq!(rig.stored("channel:sender"), Some(json!("C7")));
 }
 
+/// D-81: with nowhere configured, a Slack the person disconnected takes no DM,
+/// runs nothing and lets nobody decide, also when the worker lost that it was
+/// disconnected. What anybody writes to the bot is a message for the person.
+/// After Connect the first DM links.
 #[tokio::test]
-async fn with_nowhere_configured_the_next_dm_connects_slack_again() {
-    let rig = rig(true).await;
-    slack::dispatch::process_event(&rig.deps, message("UANA", "hello", "1.1", None)).await;
-    channel::connect(&rig.deps, ConnectRequest { connected: false })
-        .await
-        .unwrap();
-    slack::dispatch::process_event(&rig.deps, message("UANA", "again", "1.2", None)).await;
-    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
-    assert_eq!(rig.stored("channel:sender"), Some(json!("D1")));
+async fn a_disconnected_slack_takes_nobody_until_the_person_connects_it() {
+    for lost in [false, true] {
+        let rig = rig(true).await;
+        rig.store("channel:sender", json!(DEST));
+        rig.store(
+            "session:s_9:target",
+            json!({ "channel": DEST, "thread_ts": "5.0" }),
+        );
+        rig.bus.lock().unwrap().pair_ok = false;
+        channel::connect(&rig.deps, ConnectRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(rig.stored("session:s_9:target"), None);
+        if lost {
+            rig.bus.lock().unwrap().kv.remove("channel:sender");
+        }
+        // Bob first, then the person of before: neither is taken.
+        for event in [
+            message_in("DBOB", "UBOB", "hello", "1.1", None),
+            message("UANA", "are you there?", "1.2", None),
+        ] {
+            slack::dispatch::process_event(&rig.deps, event).await;
+        }
+        assert!(rig.slack_calls("chat.postMessage").is_empty(), "{lost}");
+        let start = message_in("DBOB", "UBOB", "start", "1.3", None);
+        slack::dispatch::process_event(&rig.deps, start).await;
+        let said = rig.slack_calls("chat.postMessage");
+        assert_eq!(said.len(), 1, "{lost}: {said:?}");
+        assert_eq!(said[0]["channel"], "DBOB");
+        assert_eq!(said[0]["text"], ACCEPT_FIRST);
+        let received = rig.calls_of("control-plane::messages::received");
+        let texts: Vec<_> = received.iter().map(|r| r.data["text"].clone()).collect();
+        assert_eq!(texts, ["hello", "are you there?"], "{lost}");
+        assert!(rig.calls_of("harness::send").is_empty());
+
+        // An approval asked before is answered by nobody, here or there.
+        rig.store(
+            "cb:c_1",
+            json!({ "session_id": "s_9", "function_call_id": "c_1",
+                    "function_id": "shell::exec", "channel": DEST, "message_ts": "5.5" }),
+        );
+        for away in [false, true] {
+            rig.bus.lock().unwrap().away = away;
+            for (place, user) in [(DEST, "UANA"), ("DBOB", "UBOB")] {
+                let press = click_in(place, user, "slack_approve", "c_1");
+                slack::dispatch::process_interaction(&rig.deps, press).await;
+            }
+        }
+        let told = rig.slack_calls("chat.postEphemeral");
+        assert_eq!(told.len(), 4);
+        assert!(told.iter().all(|t| t["text"] == CANNOT_ANSWER), "{told:?}");
+        assert!(rig.calls_of("approval::resolve").is_empty(), "{lost}");
+        rig.bus.lock().unwrap().away = false;
+
+        rig.bus.lock().unwrap().pair_ok = true;
+        let connected = ConnectRequest {
+            connected: true,
+            ..ConnectRequest::default()
+        };
+        channel::connect(&rig.deps, connected).await.unwrap();
+        slack::dispatch::process_event(&rig.deps, message("UANA", "hi", "1.4", None)).await;
+        assert_eq!(rig.stored("channel:sender"), Some(json!(DEST)), "{lost}");
+    }
 }
 
 /// Disconnected while the worker was off: the control plane does not take where
-/// it posts, and the worker forgets it.
+/// it posts, and the worker keeps that nobody receives.
 #[tokio::test]
 async fn a_worker_that_was_off_learns_of_the_disconnect_as_it_starts() {
     let rig = rig(false).await;
     with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
     rig.store("channel:sender", json!("C7"));
-    channel::announce(&rig.deps, true).await;
-    assert_eq!(rig.stored("channel:sender"), None);
+    assert_eq!(
+        channel::announce(&rig.deps, true).await,
+        channel::Announced::NoTarget
+    );
+    assert_eq!(rig.stored("channel:sender"), Some(json!("")));
 }
 
 #[tokio::test]
@@ -434,17 +557,6 @@ async fn without_a_channel_the_installers_dm_is_where_it_posts() {
         pairs[0].data,
         json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" }, "by": "config" })
     );
-}
-
-#[tokio::test]
-async fn a_control_plane_that_does_not_take_the_channel_leaves_nothing_remembered() {
-    let rig = rig(false).await;
-    with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
-    assert_eq!(
-        channel::announce(&rig.deps, true).await,
-        channel::Announced::NoTarget
-    );
-    assert_eq!(rig.stored("channel:sender"), None);
 }
 
 #[tokio::test]
@@ -470,8 +582,25 @@ async fn with_a_bot_token_alone_the_first_dm_is_where_it_posts() {
     assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
 }
 
+/// D-81: a worker that lost where it posts learns it from the control plane.
 #[tokio::test]
-async fn anybodys_click_is_applied_and_carries_who_pressed_with_their_name() {
+async fn a_strangers_dm_does_not_take_the_place_the_control_plane_still_has() {
+    let rig = rig(true).await;
+    rig.bus.lock().unwrap().sends_to = Some("DADA");
+    slack::dispatch::process_event(&rig.deps, message("UBOB", "hello", "1.1", None)).await;
+    assert_eq!(rig.stored("channel:sender"), Some(json!("DADA")));
+    assert!(
+        rig.slack_calls("chat.postMessage")
+            .iter()
+            .all(|m| { !m["text"].as_str().unwrap_or_default().contains("Linked to") })
+    );
+    // The next one asks nothing.
+    slack::dispatch::process_event(&rig.deps, message("UBOB", "again", "1.2", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
+}
+
+#[tokio::test]
+async fn anybodys_click_there_is_applied_and_carries_who_pressed_and_where() {
     let rig = rig(true).await;
     channel::deliver(&rig.deps, approval("r_1")).await;
     slack::dispatch::process_interaction(&rig.deps, click("UBOB", "iii_approve", "r_1")).await;
@@ -479,7 +608,7 @@ async fn anybodys_click_is_applied_and_carries_who_pressed_with_their_name() {
     assert_eq!(
         *reply,
         json!({ "channel": "slack", "item_ref": "r_1", "action_id": "approve",
-                "sender": { "id": "T1:UBOB", "verified": true, "label": "@ana" } })
+                "sender": { "id": "T1:UBOB", "verified": true, "label": "@ana" }, "given_in": "D1" })
     );
     assert!(rig.slack_calls("chat.postEphemeral").is_empty());
 }
@@ -534,7 +663,7 @@ async fn a_text_reply_in_the_items_thread_answers_it_and_starts_no_turn() {
 }
 
 #[tokio::test]
-async fn the_buttons_of_a_session_thread_accept_anybody() {
+async fn a_session_threads_buttons_accept_anybody_where_the_channel_posts() {
     let rig = rig(true).await;
     rig.store("channel:sender", json!(DEST));
     rig.store(
@@ -832,4 +961,239 @@ async fn status_names_the_workspace_and_link_gives_the_threads_permalink() {
     )
     .await;
     assert_eq!(unknown.url, None);
+}
+
+fn posted(rig: &Rig) -> Vec<(String, String)> {
+    let said = |m: &Value| {
+        let of = |key: &str| m[key].as_str().unwrap().to_owned();
+        (of("channel"), of("text"))
+    };
+    rig.slack_calls("chat.postMessage")
+        .iter()
+        .map(said)
+        .collect()
+}
+
+/// D-81: a configuration that names another place does not move anything: the
+/// control plane asks the person, and the app posts where it did.
+#[tokio::test]
+async fn a_changed_configuration_asks_and_moves_nothing() {
+    let rig = rig(true).await;
+    rig.store("channel:sender", json!("D1"));
+    rig.bus.lock().unwrap().sends_to = Some("D1");
+    with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
+    for force in [false, true] {
+        assert_eq!(
+            channel::announce(&rig.deps, force).await,
+            channel::Announced::Said
+        );
+    }
+    let asked = &rig.calls_of("control-plane::channels::pair")[0].data;
+    assert_eq!(
+        (&asked["by"], &asked["sender"]["id"]),
+        (&json!("config"), &json!("C7"))
+    );
+    assert_eq!(rig.stored("channel:sender"), Some(json!("D1")));
+    assert!(posted(&rig).is_empty());
+}
+
+/// D-81: `start` in another DM of the bot asks, with one line, the same each time.
+#[tokio::test]
+async fn start_in_another_dm_asks_the_person_and_nothing_else() {
+    let rig = rig(true).await;
+    rig.store("channel:sender", json!("D1"));
+    rig.bus.lock().unwrap().sends_to = Some("D1");
+    for (n, word) in ["start", " /Start "].into_iter().enumerate() {
+        let start = message_in("DBOB", "UBOB", word, &format!("1.{n}"), None);
+        slack::dispatch::process_event(&rig.deps, start).await;
+    }
+    let line = ("DBOB".to_owned(), ACCEPT_FIRST.to_owned());
+    assert_eq!(posted(&rig), [line.clone(), line]);
+    let pairs = rig.calls_of("control-plane::channels::pair");
+    assert_eq!(
+        pairs[0].data,
+        json!({ "channel": "slack", "sender": { "id": "DBOB", "label": "@ana" }, "by": "request" })
+    );
+    assert_eq!(rig.stored("channel:sender"), Some(json!("D1")));
+    assert!(rig.calls_of("harness::send").is_empty());
+    assert!(rig.calls_of("control-plane::messages::received").is_empty());
+    // Between two other people, the app is not who it is said to.
+    let elsewhere = message_in("DTWO", "UBOB", "start", "2.1", None);
+    slack::dispatch::process_event(&rig.deps, elsewhere).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
+}
+
+/// D-81: a thread's buttons, old ones too, are for whoever the channel posts to
+/// now: anybody in that place, and who that DM is with in any thread.
+#[tokio::test]
+async fn a_click_from_elsewhere_decides_nothing_even_on_an_old_card() {
+    let card = |rig: &Rig| {
+        rig.store(
+            "cb:c_1",
+            json!({ "session_id": "s_9", "function_call_id": "c_1",
+                    "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" }),
+        );
+    };
+    let refused = async |rig: &Rig, channel: &str, user: &str| {
+        card(rig);
+        let before = rig.slack_calls("chat.postEphemeral").len();
+        for button in ["slack_approve", "slack_reject", "slack_approve_always"] {
+            let click = click_in(channel, user, button, "c_1");
+            slack::dispatch::process_interaction(&rig.deps, click).await;
+        }
+        assert!(rig.calls_of("approval::resolve").is_empty());
+        assert!(rig.calls_of("approval::approve_always").is_empty());
+        let told = rig.slack_calls("chat.postEphemeral");
+        assert_eq!(told.len(), before + 3);
+        assert_eq!(told.last().unwrap()["text"], CANNOT_ANSWER);
+        assert!(rig.stored("cb:c_1").is_some(), "it still waits");
+    };
+
+    // The channel posts to Ana's DM, by the control plane or by memory alone.
+    for control_plane in [true, false] {
+        let rig = rig(true).await;
+        rig.store("channel:sender", json!("D1"));
+        if control_plane {
+            rig.store("channel:sender", json!("DBOB"));
+            rig.bus.lock().unwrap().sends_to = Some("D1");
+        }
+        refused(&rig, "C9", "UBOB").await;
+        refused(&rig, "DBOB", "UBOB").await;
+        let ana = click_in("C9", "UANA", "slack_approve", "c_1");
+        slack::dispatch::process_interaction(&rig.deps, ana).await;
+        assert_eq!(rig.calls_of("approval::resolve").len(), 1);
+    }
+
+    // It moved to #alerts: Ana's own DM, and whose token the app has, do not count.
+    let rig = rig(true).await;
+    with_config(&rig, |cfg| cfg.user_token = Some("xoxp-installer".into()));
+    rig.store("channel:sender", json!("D1"));
+    rig.bus.lock().unwrap().sends_to = Some("C7");
+    refused(&rig, "D1", "UANA").await;
+    refused(&rig, "C9", "UINST").await;
+    let there = click_in("C7", "UBOB", "slack_approve", "c_1");
+    slack::dispatch::process_interaction(&rig.deps, there).await;
+    assert_eq!(rig.calls_of("approval::resolve").len(), 1);
+
+    // The buttons of an item.
+    let click = click_in("DBOB", "UBOB", "iii_approve", "r_1");
+    slack::dispatch::process_interaction(&rig.deps, click).await;
+    let told = rig.slack_calls("chat.postEphemeral");
+    assert_eq!(told.last().unwrap()["text"], CANNOT_ANSWER);
+}
+
+#[tokio::test]
+async fn work_somebody_else_started_waits_for_the_person_without_buttons_there() {
+    let rig = rig(true).await;
+    rig.store("channel:sender", json!("D1"));
+    let held =
+        json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec" });
+    for (who, buttons) in [("UBOB", false), ("UANA", true)] {
+        rig.store(
+            "session:s_9:target",
+            json!({ "channel": "C9", "thread_ts": "5.0", "recipient_user_id": who }),
+        );
+        let held = serde_json::from_value(held.clone()).unwrap();
+        slack::functions::bindings::post_approval(&rig.deps, &held)
+            .await
+            .unwrap();
+        let card = rig.slack_calls("chat.postMessage").pop().unwrap();
+        assert_eq!(card["channel"], "C9");
+        assert_eq!(card.get("blocks").is_some(), buttons, "{card}");
+        assert_eq!(card["text"].as_str().unwrap().contains("shell"), buttons);
+    }
+}
+
+/// The control plane hands every item over; the thread that opened the work asks
+/// there itself only when whoever the channel posts to may answer there.
+#[tokio::test]
+async fn an_item_of_the_persons_own_thread_is_not_said_twice() {
+    let rig = rig(true).await;
+    let origin =
+        |channel: &str, user: &str| json!({ "channel": channel, "thread_ts": "5.0", "user": user });
+    for (at, said) in [
+        (origin("C9", "UANA"), false),
+        (origin("D1", "UBOB"), false),
+        (origin("C9", "UBOB"), true),
+        (json!({ "channel": "C9", "thread_ts": "5.0" }), true),
+    ] {
+        rig.store("origin:o_1", at.clone());
+        let mut request = approval("r_1");
+        request.origin_ref = Some("o_1".into());
+        let answer = channel::deliver(&rig.deps, request).await;
+        assert_eq!(answer.delivered, said, "{at}: {answer:?}");
+        if !said {
+            assert_eq!(answer.reason.as_deref(), Some("already_in_thread"));
+        }
+    }
+}
+
+/// D-81: the person says where it posts. The new place hears it once; the DM of
+/// before hears nothing, and the agent's threads there show nothing more.
+#[tokio::test]
+async fn the_person_makes_it_post_somewhere_else() {
+    let rig = rig(true).await;
+    rig.store("channel:sender", json!("D1"));
+    rig.store(
+        "session:s_9:target",
+        json!({ "channel": "D1", "thread_ts": "5.0" }),
+    );
+    rig.store(
+        "session:s_8:target",
+        json!({ "channel": "C9", "thread_ts": "6.0" }),
+    );
+    let to = |to: &str| ConnectRequest {
+        connected: true,
+        check: true,
+        sends_to: Some(to.into()),
+        machine_name: Some("Work laptop".into()),
+    };
+    for wrong in ["#alerts", "C404", "UNOBODY", "CNOAPP", "bob"] {
+        let error = channel::connect(&rig.deps, to(wrong)).await.unwrap_err();
+        assert!(error.to_string().contains("unknown_destination"), "{error}");
+    }
+    assert_eq!(rig.stored("channel:sender"), Some(json!("D1")));
+    let before = posted(&rig).len();
+
+    let place = channel::connect(&rig.deps, to("UBOB")).await.unwrap();
+    let place = place.sends_to.unwrap();
+    assert_eq!(
+        (place.id.as_str(), place.label.as_deref()),
+        ("DBOB", Some("@ana"))
+    );
+    channel::connect(&rig.deps, to("DBOB")).await.unwrap();
+    assert_eq!(rig.stored("channel:sender"), Some(json!("DBOB")));
+    let line = "Linked to Work laptop. What needs you there will arrive in this chat.";
+    assert_eq!(
+        posted(&rig)[before..],
+        [("DBOB".to_owned(), line.to_owned())]
+    );
+    assert_eq!(rig.stored("session:s_9:target"), None);
+    assert!(rig.stored("session:s_8:target").is_some());
+
+    let place = channel::connect(&rig.deps, to("C7")).await.unwrap();
+    assert_eq!(place.sends_to.unwrap().label.as_deref(), Some("#alerts"));
+
+    // Whom the person accepted is taken as it is, whatever Slack says.
+    let accepted = ConnectRequest {
+        check: false,
+        ..to("CNOAPP")
+    };
+    channel::connect(&rig.deps, accepted).await.unwrap();
+    assert_eq!(rig.stored("channel:sender"), Some(json!("CNOAPP")));
+}
+
+/// Slack takes a channel's name too, and answers its id: the answers given there
+/// are the ones of that destination.
+#[tokio::test]
+async fn a_destination_written_by_name_still_answers() {
+    let rig = rig(true).await;
+    let mut request = approval("r_1");
+    request.to.sender_id = "#alerts".into();
+    assert!(channel::deliver(&rig.deps, request).await.delivered);
+    let click = click_in("C7", "UBOB", "iii_approve", "r_1");
+    slack::dispatch::process_interaction(&rig.deps, click).await;
+    let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
+    assert_eq!(reply["given_in"], "#alerts");
+    assert!(rig.slack_calls("chat.postEphemeral").is_empty());
 }

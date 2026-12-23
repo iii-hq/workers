@@ -31,7 +31,7 @@ pub enum Verdict {
 /// Q14: whether this chat or user may talk to the agent besides the linked
 /// chat. Empty means only the linked chat; `*` means everybody. One function,
 /// so the other option (the bridge stays open) is a small change.
-fn may_bridge(cfg: &WorkerConfig, chat_id: i64, user_id: Option<i64>) -> bool {
+pub(crate) fn may_bridge(cfg: &WorkerConfig, chat_id: i64, user_id: Option<i64>) -> bool {
     cfg.bridge_users.iter().any(|id| {
         id == "*"
             || *id == chat_id.to_string()

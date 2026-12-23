@@ -15,6 +15,10 @@
 //! when somebody presses a button or answers an item. The control plane checks
 //! the caller is the worker that registers the channel's `deliver`.
 //!
+//! The first `pair` connects the channel. From then on only the person changes
+//! where it sends, in the Console, and only that place answers (D-81): any
+//! other `pair` is a request the person accepts or refuses.
+//!
 //! Messages people send the person (stage 4, D80) take the same shape: a
 //! worker whose manifest names [`InboundManifest`] reports each message
 //! addressed to the person with `control-plane::messages::received`
@@ -40,10 +44,20 @@ pub const CHANNEL_CONTRACT: u32 = 1;
 pub const PAIR_FN: &str = "control-plane::channels::pair";
 /// What a channel worker calls when the person answers an item.
 pub const REPLY_FN: &str = "control-plane::channels::reply";
+/// What a channel worker calls to learn where the channel sends now.
+pub const DESTINATION_FN: &str = "control-plane::channels::destination";
 /// What a channel worker calls with a message addressed to the person.
 pub const RECEIVED_FN: &str = "control-plane::messages::received";
 /// Version of the inbound message contract, written in every [`InboundMessage`].
 pub const INBOUND_CONTRACT: u32 = 1;
+/// What a chat that asked to receive (`/start`) is told while the channel sends
+/// somewhere else ([`PairResponse::pending`]). The same before the person
+/// decides, after they refused and each time it asks: it says nothing of the
+/// owner, nor of what the machine does.
+pub const ACCEPT_FIRST: &str = "The owner of this machine has to accept this chat first.";
+/// What whoever answers from a place the channel does not send to is told
+/// (`not_destination`).
+pub const CANNOT_ANSWER: &str = "Nothing was changed: this chat can't answer that.";
 /// The longest text of one message the control plane keeps (the chat's limit).
 pub const MAX_INBOUND_TEXT: usize = 24 * 1024;
 /// The most earlier messages the first message of a thread carries.
@@ -212,6 +226,12 @@ pub struct DeliverTo {
 pub struct DeliverRequest {
     pub item: ChannelItem,
     pub to: DeliverTo,
+    /// Only when the item's work was started from this channel: the
+    /// `started_from_ref` the worker wrote. When that conversation is at the
+    /// destination it asks there itself, and the worker answers
+    /// `already_in_thread`; from anywhere else the item goes to the destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -228,7 +248,9 @@ pub struct DeliverResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WithdrawRequest {
     pub item_ref: String,
-    /// `approved`, `denied`, `answered`, `dismissed` or `closed`.
+    /// `approved`, `denied`, `answered`, `dismissed`, `closed`, or `moved`: the
+    /// channel sends somewhere else now, and the item is still open there. Take
+    /// the buttons away and write nothing new.
     pub outcome: String,
     /// `console`, `iii_cloud`, `slack`, `telegram`, ... where it was resolved;
     /// empty when nobody resolved it (it closed on its own: the work ended, it
@@ -254,43 +276,80 @@ pub struct PairSender {
     pub label: Option<String>,
 }
 
-/// The input of `control-plane::channels::pair`: the newest one says where
-/// the channel sends.
+/// The input of `control-plane::channels::pair`. It connects a channel that
+/// sends nowhere; it never changes where one already sends: only the person
+/// does, in the Console (D-81).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairRequest {
     pub channel: String,
     pub sender: PairSender,
-    /// What makes the worker say it. A channel the person disconnected stays
-    /// so while only the worker's own configuration says where it sends.
+    /// What makes the worker say it. None of them connects a channel the person
+    /// disconnected: only their Connect does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<PairedBy>,
+    /// The message that connects the channel, when nothing else takes it: the
+    /// person reads it with who the channel now sends to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// What makes a worker say where its channel sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PairedBy {
-    /// Its configuration, as it starts or when it changes.
+    /// Its configuration, as it starts or when it changes. While the channel
+    /// sends somewhere else, a change of it becomes a request to the person.
     Config,
-    /// Somebody wrote while the worker knew of nowhere to send.
+    /// Somebody wrote while the worker knew of nowhere to send. It asks for
+    /// nothing: while the channel sends somewhere else, nothing comes of it.
     Message,
-    /// Somebody asked for it: `/start`, or Connect in the Console.
+    /// Somebody asked for it: `/start`, or Connect in the Console. While the
+    /// channel sends somewhere else, it becomes a request to the person.
     Request,
 }
 
 /// The input of `<c>::attention::connect`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectRequest {
     /// `false`, the person disconnected the channel: the worker forgets where
-    /// it sends, at once, and treats every chat as before any was connected.
-    /// `true`: a worker whose configuration says where it sends calls
-    /// `channels::pair` ([`PairedBy::Request`]); one that learns it from a
-    /// message has nothing to do.
+    /// it sends, at once. Until they connect it, nobody is who it sends to: it
+    /// takes no decision, and what anybody writes is a message for the person.
+    /// `true` without `sends_to`, it is as a new channel: a worker whose
+    /// configuration says where it sends calls `channels::pair`
+    /// ([`PairedBy::Request`]); one that learns it from a message waits for it.
     pub connected: bool,
+    /// Where the channel sends, by the person's word: the worker sends there
+    /// from now on and nowhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_to: Option<String>,
+    /// The person typed `sends_to`: it may be no id, or nowhere this worker
+    /// reaches. The answer says the place it names; one it cannot reach is
+    /// [`unknown_destination`], and then nothing changes. Without this,
+    /// `sends_to` is the `sender.id` of a `pair`, and it is taken as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
+    /// It is news to that place: the worker says there, once, what it receives
+    /// from now on and from which machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ConnectResponse {}
+pub struct ConnectResponse {
+    /// The place a `check` named, by the id its messages come with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_to: Option<PairSender>,
+}
+
+/// The error of a [`ConnectRequest::check`]: the worker cannot send there.
+/// `message` is shown to the person: what is wrong and what to do.
+pub fn unknown_destination(message: &str) -> Error {
+    Error::Remote {
+        code: "unknown_destination".into(),
+        message: message.to_owned(),
+        stacktrace: None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairResponse {
@@ -298,6 +357,32 @@ pub struct PairResponse {
     /// The machine's name, for the confirmation the worker sends back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_name: Option<String>,
+    /// The `sender.id` the channel was already sending to. With `paired: false`
+    /// it still does, and the worker keeps that one. With `paired: false` and
+    /// no `sends_to`, the person disconnected the channel
+    /// ([`ConnectRequest::connected`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_to: Option<String>,
+    /// The person was asked, and has to accept it first: the worker says
+    /// [`ACCEPT_FIRST`] in the chat that asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+}
+
+/// The input of `control-plane::channels::destination`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DestinationRequest {
+    pub channel: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DestinationResponse {
+    /// The `sender.id` the channel sends to; `None` when it sends nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_to: Option<String>,
+    /// The person disconnected the channel: nobody decides there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disconnected: bool,
 }
 
 /// What the person chose or wrote.
@@ -313,7 +398,8 @@ pub struct ReplyInput {
     pub text: Option<String>,
 }
 
-/// Who answered, for the record: anybody in the channel may answer.
+/// Who answered, for the record: whether they may is a matter of where
+/// ([`ChannelReply::given_in`]).
 /// `verified` is the worker's word that the platform proved it (a signed
 /// payload, `from.id`, an HMAC webhook, DKIM aligned with `From`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -335,14 +421,20 @@ pub struct ChannelReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<ReplyInput>,
     pub sender: ReplySender,
+    /// Where the answer was given, by the id [`PairSender`] has there: only the
+    /// place the channel sends to now answers, whatever message it answers.
+    /// Without it, `sender.id` is that place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_in: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReplyResponse {
     /// `applied` or `refused`.
     pub result: String,
-    /// Why it was refused (an item already closed, an option that does not
-    /// exist): the worker answers in the channel without naming the item.
+    /// Why it was refused (`not_destination`, an item already closed, an option
+    /// that does not exist): the worker answers in the channel without naming
+    /// the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -732,6 +824,14 @@ async fn call<Req: Serialize, Resp: serde::de::DeserializeOwned>(
 /// Calls `control-plane::channels::pair`.
 pub async fn pair(iii: &IIIClient, request: &PairRequest) -> Result<PairResponse, Error> {
     call(iii, PAIR_FN, request).await
+}
+
+/// Calls `control-plane::channels::destination`: where the channel sends now, as
+/// the person last said. An error is no answer (there is no control plane, or
+/// it is not up): the worker goes by what it was last told.
+pub async fn destination(iii: &IIIClient, channel: &str) -> Result<DestinationResponse, Error> {
+    let channel = channel.to_owned();
+    call(iii, DESTINATION_FN, &DestinationRequest { channel }).await
 }
 
 /// Calls `control-plane::channels::reply`.

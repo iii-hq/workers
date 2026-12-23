@@ -195,18 +195,31 @@ async fn find_person(deps: &Deps) -> Option<String> {
     if !cfg.has_bot() {
         return None;
     }
-    let dm = state::get_string(&deps.iii, STATE_SCOPE, "channel:sender", cfg.timeout_ms).await?;
+    let dm = state::get_string(&deps.iii, STATE_SCOPE, "channel:sender", cfg.timeout_ms)
+        .await
+        .filter(|dm| !dm.is_empty())?;
+    other_side(deps, &dm).await
+}
+
+/// Who a DM of the bot is with.
+pub(crate) async fn other_side(deps: &Deps, dm: &str) -> Option<String> {
     let info = slack::call(deps, "conversations.info", json!({ "channel": dm }))
         .await
         .ok()?;
     info["channel"]["user"].as_str().map(str::to_string)
 }
 
+/// Whether `user` may talk to the agent through the bot.
+pub(crate) async fn talks_to_the_agent(deps: &Deps, user: Option<&str>) -> bool {
+    let Some(user) = user else { return false };
+    person(deps).await.as_deref() == Some(user) || may_bridge(&*deps.cfg().await, user)
+}
+
 /// Whether the bot is a member of `channel`. A DM between two other people
 /// answers `channel_not_found` to the bot's token. Any other failure leaves it
 /// unknown, and unknown counts as a member (what happened before this module),
 /// without being remembered.
-async fn bot_in(deps: &Deps, channel: &str) -> bool {
+pub(crate) async fn bot_in(deps: &Deps, channel: &str) -> bool {
     if let Some(known) = deps.runtime.inbound.bot_in.get(channel) {
         return *known;
     }
@@ -359,10 +372,18 @@ pub async fn route(
     else {
         return Ok(Verdict::Bridge);
     };
-    let Some(person) = person(deps).await else {
-        return Ok(Verdict::Bridge);
-    };
     let cfg = deps.cfg().await;
+    let person = match person(deps).await {
+        Some(person) => person,
+        // Only a DM said who the person was, and they disconnected it: whoever
+        // writes is not known to be them. A channel in the settings never says.
+        None if cfg.default_channel.as_deref().is_none_or(str::is_empty)
+            && crate::channel::is_off(deps).await? =>
+        {
+            String::new()
+        }
+        None => return Ok(Verdict::Bridge),
+    };
     let text = m.text.as_deref().unwrap_or_default();
     let me = user == person;
     let thread_ts = m.thread_ts.as_deref();

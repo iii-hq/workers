@@ -28,6 +28,16 @@ pub async fn handle_internal(
         return Ok(BindingAck { ok: true });
     };
 
+    // Somebody `bridge_users` lets talk to the agent does not decide for the
+    // person, who is asked where the channel sends.
+    if !crate::channel::may_decide(deps, chat_id).await? {
+        let waits = "This needs the owner of this machine. It goes on when they answer.";
+        let message_id = telegram::send_message(deps, chat_id, waits, None, None).await?;
+        let (session, call) = (&record.session_id, &record.function_call_id);
+        kv::set_approval_message_id(deps, session, call, message_id).await?;
+        return Ok(BindingAck { ok: true });
+    }
+
     // A call can be held again, for something else: each message's buttons
     // carry the hold it shows.
     let token = short_token(&match record.pending_at {

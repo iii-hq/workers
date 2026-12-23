@@ -31,7 +31,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -345,11 +345,24 @@ A kind whose provider says `adoptable: false` is never adopted.
 with the question's text and options. A channel's worker says where it sends with `channels::pair` (Telegram
 and WhatsApp: the chat of `/start` or of the first message; e-mail: the configured address; Slack: the channel
 the installed app posts to). Disconnect (`channels::unpair`) forgets it at once, here and in the worker (one that is
-off hears of it when it is back), and it holds: a worker that starts again does not connect the channel by itself. The
-next message to Telegram or WhatsApp connects it again, to the chat it came from; `channels::connect` does it for
-Slack and e-mail, whose settings say where they send. Anybody in the
-channel may answer an item it was sent; the record names who answered. A terminal agent's wait goes with
-Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
+off hears of it when it is back), and it holds, also after a restart: no message, no `/start` and no worker's settings
+connect the channel again, nor ask the person anything (`awaits_connect` in `channels::list`). Only Connect
+(`channels::connect`) does: Slack and e-mail then say where their settings send, and Telegram and WhatsApp take the
+next message, as a new channel does. A Connect the worker does not answer leaves the channel disconnected.
+This machine keeps who receives, by name: a worker that lost it in a restart is told who it is (`sends_to`). When a
+channel gets its first one, an item goes to Needs you: "WhatsApp now sends what needs you to Bob (+5511999990002).",
+with "Got it" and "Disconnect".
+**Only the person changes who receives, and only in the Console** (`bind` in `src/channels/destination.rs` is the one
+rule). `/start` from another chat, or a worker whose settings now name another place, is a request: one per place and
+channel, in `channels::list` (`change_requests`) and in Needs you, with "Accept" and "Refuse" (`channels::accept`,
+`::refuse`); repeating it makes no other notice, and the chat hears only that the owner of the machine has to accept.
+`channels::change {channel, to}` does it by hand. Until then everything goes where it went. From then on the old place
+gets nothing, and what still waited there goes to the new one. These functions, `connect` and `unpair` answer
+`forbidden` to an agent, a conversation, a channel's worker and iii cloud.
+When what is kept of the channels cannot be read, they answer `database_error` and nothing changes.
+Only the place a channel sends to answers (`given_in` in `channels::reply`; an answer from anywhere else is refused as
+`not_destination`), an old message too; the record names who answered. In a group or a Slack channel that is anybody
+there. A terminal agent's wait goes with Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
 off and chooses the kinds it receives; `channels::test` sends a test notice.
 
 **After a time off.** Every minute the control plane notes that the machine is on; more than 90 seconds without that

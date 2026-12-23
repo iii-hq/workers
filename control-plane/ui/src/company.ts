@@ -232,6 +232,7 @@ const ACTED: Record<string, { text: string; chip: string }> = {
   stop: { text: 'stopped', chip: 'Stopped' },
   keep: { text: 'done', chip: 'Kept' },
   dismiss: { text: 'was dismissed', chip: 'Dismissed' },
+  disconnect: { text: 'sends nothing now', chip: 'Disconnected' },
   // Accepted, not live yet: the project's line says how it goes from here.
   deploy: { text: 'is on its way', chip: 'Deploying' },
   check_again: { text: 'is being checked again', chip: 'Asked' },
@@ -245,9 +246,15 @@ export function commitsOf(item: { id?: string; title?: string | null }): string 
   return (isFix(item) && /^Ready to deploy · (?!\d+ files?$)(.+)$/.exec(item.title ?? '')?.[1]) || null
 }
 
-/** What putting a fix live does, or why the last try was refused: the item says it in a sentence, and it goes to production. */
-export function fixNote(item: Pick<AttentionItem, 'id' | 'description'>): string | null {
-  return isFix(item) ? item.description || null : null
+/** Who a channel now sends to. */
+const isReceiver = (item: { id?: string }) => item.id?.startsWith('control-plane:destination:') ?? false
+
+/**
+ * The sentence under a row, for the two items that need one: what putting a fix live does, or why the last try was refused; and
+ * the message that made somebody the one a channel sends to.
+ */
+export function rowNote(item: Pick<AttentionItem, 'id' | 'description'>): string | null {
+  return isFix(item) || isReceiver(item) ? item.description || null : null
 }
 
 /** What a row says after the person acted on it here. */
@@ -690,7 +697,7 @@ export function channelStatus(row: ChannelRow | undefined, label: string): strin
       return `Off · ${row?.channel === 'email' ? 'answers by reply' : kindsLine(row?.kinds ?? [])}`
     default: {
       const closed = row?.window && !row.window.open
-      const tail = closed ? 'the 24-hour window is closed' : row?.channel === 'email' ? 'answers by reply' : 'to you'
+      const tail = closed ? 'the 24-hour window is closed' : row?.channel === 'email' ? 'answers by reply' : `to ${row?.sends_to?.label ?? 'you'}`
       return `On · ${kindsLine(row?.kinds ?? [])} · ${tail}`
     }
   }

@@ -103,8 +103,11 @@ pub async fn handle_addressed(
     crate::channel::remember_origin(
         deps,
         &origin_ref(team, channel, thread_ts),
-        channel,
-        thread_ts,
+        crate::channel::Origin {
+            channel: channel.to_string(),
+            thread_ts: thread_ts.to_string(),
+            user: user_id.map(str::to_string),
+        },
     )
     .await;
 

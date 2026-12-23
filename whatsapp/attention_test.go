@@ -16,12 +16,14 @@ import (
 )
 
 type fakeLink struct {
-	mu       sync.Mutex
-	pairs    []attentionPairRequest
-	replies  []attentionReplyRequest
-	paired   bool
-	applied  bool
-	reason   string
+	mu      sync.Mutex
+	pairs   []attentionPairRequest
+	replies []attentionReplyRequest
+	paired  bool
+	applied bool
+	reason  string
+	// sendsTo is where the control plane says the channel sends already.
+	sendsTo  string
 	notified chan struct{}
 	// err is what a control plane that is away answers.
 	err error
@@ -35,6 +37,9 @@ func (l *fakeLink) Pair(_ context.Context, request attentionPairRequest) (attent
 	}
 	l.pairs = append(l.pairs, request)
 	l.signal()
+	if l.sendsTo != "" && l.sendsTo != request.Sender.ID {
+		return attentionPairResponse{SendsTo: l.sendsTo, Pending: request.By == "request"}, nil
+	}
 	return attentionPairResponse{Paired: l.paired, MachineName: "Work laptop"}, nil
 }
 func (l *fakeLink) Reply(_ context.Context, request attentionReplyRequest) (attentionReplyResponse, error) {
@@ -45,6 +50,9 @@ func (l *fakeLink) Reply(_ context.Context, request attentionReplyRequest) (atte
 	}
 	l.replies = append(l.replies, request)
 	l.signal()
+	if l.sendsTo != "" && l.sendsTo != request.GivenIn {
+		return attentionReplyResponse{Result: "refused", Reason: "not_destination"}, nil
+	}
 	if l.applied {
 		return attentionReplyResponse{Result: "applied"}, nil
 	}
@@ -103,6 +111,7 @@ func newAttentionFixture(applied, paired bool) *attentionFixture {
 		nativeName:    func(string) string { return "Ada" },
 		now:           func() time.Time { return f.clock },
 	}
+	f.service.nativeAlias = func(context.Context, string, types.JID) types.JID { return types.EmptyJID }
 	// The person wrote to the Cloud number just now: the window is open.
 	f.service.lastSeen.put("15551234567", f.clock)
 	return f
@@ -273,15 +282,18 @@ func TestNativeDeliveryNumbersTheOptionsAndAnAnswerQuotesTheMessage(t *testing.T
 	other := types.NewJID("5511888880000", types.DefaultUserServer)
 
 	// Without quoting the message, a number is not an answer.
-	f.service.onNative(ctx, "main", person, person, false, "2", "")
-	// Anybody quoting the message is accepted: the quoted message names the item.
-	f.service.onNative(ctx, "main", other, other, false, "1", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", false, "2", "")
+	// Who answers and in which chat both go: the control plane says whether it counts.
+	f.service.onNative(ctx, "main", other, other, "", false, "1", "NATIVEB")
 	if len(f.link.replies) != 1 || f.link.replies[0].ActionID != "approve" || f.link.replies[0].Sender.ID != "5511888880000@s.whatsapp.net" || f.link.replies[0].Sender.Label == nil || *f.link.replies[0].Sender.Label != "+5511888880000" {
-		t.Fatalf("a stranger was not accepted: replies=%+v", f.link.replies)
+		t.Fatalf("a stranger's answer: replies=%+v", f.link.replies)
+	}
+	if f.link.replies[0].GivenIn != "5511888880000@s.whatsapp.net" {
+		t.Fatalf("given in: %+v", f.link.replies[0])
 	}
 	f.link.replies = nil
-	f.service.onNative(ctx, "main", person, person, true, "2", "NATIVEB")
-	f.service.onNative(ctx, "main", person, person, false, "2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", true, "2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", false, "2", "NATIVEB")
 	if len(f.link.replies) != 1 {
 		t.Fatalf("the quoted number was not sent: %+v", f.link.replies)
 	}
@@ -302,9 +314,9 @@ func TestNativeAnswersToAQuestionAreOptionsOrText(t *testing.T) {
 	ctx := context.Background()
 	f.service.deliver(ctx, deliverTo(questionItem("r_q1", "main", "staging"), "5511999990000@s.whatsapp.net"))
 	person := types.NewJID("5511999990000", types.DefaultUserServer)
-	f.service.onNative(ctx, "main", person, person, false, "2", "NATIVEB")
-	f.service.onNative(ctx, "main", person, person, false, "release/2", "NATIVEB")
-	f.service.onNative(ctx, "main", person, person, false, "approve", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", false, "2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", false, "release/2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", false, "approve", "NATIVEB")
 	if len(f.link.replies) != 3 {
 		t.Fatalf("replies: %+v", f.link.replies)
 	}
@@ -327,7 +339,7 @@ func TestARefusalSaysWhyWithoutNamingTheItem(t *testing.T) {
 		ctx := context.Background()
 		f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
 		person := types.NewJID("5511999990000", types.DefaultUserServer)
-		f.service.onNative(ctx, "main", person, person, false, "1", "NATIVEB")
+		f.service.onNative(ctx, "main", person, person, "", false, "1", "NATIVEB")
 		last := f.native[len(f.native)-1]
 		if last.Text != want || strings.Contains(last.Text, "r_abc123") {
 			t.Fatalf("%s: unexpected answer: %q", reason, last.Text)
@@ -370,7 +382,7 @@ func TestTheFirstMessageWithNoDestinationSaysWhereTheChannelSends(t *testing.T) 
 	// A native chat is paired by its JID.
 	n := newAttentionFixture(true, true)
 	person := types.NewJID("5511999990000", types.DefaultUserServer)
-	n.service.onNative(ctx, "main", person, person, false, "hi", "")
+	n.service.onNative(ctx, "main", person, person, "", false, "hi", "")
 	if len(n.link.pairs) != 1 || n.link.pairs[0].Sender.ID != "5511999990000@s.whatsapp.net" {
 		t.Fatalf("native pair: %+v", n.link.pairs)
 	}
@@ -381,12 +393,43 @@ func TestTheFirstMessageWithNoDestinationSaysWhereTheChannelSends(t *testing.T) 
 	if len(d.link.pairs) != 0 {
 		t.Fatalf("paired although the channel has a destination: %+v", d.link.pairs)
 	}
-	// A refused pairing leaves the destination unset, so the next message tries again.
+	// The person disconnected it: who writes hears nothing, and the next message
+	// asks again, for they may have connected it.
 	r := newAttentionFixture(true, false)
 	r.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
 	r.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
-	if len(r.link.pairs) != 2 || !strings.Contains(r.cloud[0].Message.Text, "could not be linked") {
-		t.Fatalf("refused: pairs=%d cloud=%+v", len(r.link.pairs), r.cloud)
+	if len(r.link.pairs) != 2 || len(r.cloud) != 0 {
+		t.Fatalf("disconnected: pairs=%d cloud=%+v", len(r.link.pairs), r.cloud)
+	}
+	r.link.err = &iii.InvocationError{Code: "database_error"}
+	r.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
+	if len(r.cloud) != 1 || !strings.Contains(r.cloud[0].Message.Text, "could not be linked") {
+		t.Fatalf("failed: %+v", r.cloud)
+	}
+}
+
+// D-81: the Console shows who receives, with the name they give themselves.
+func TestWhoReceivesIsSaidByName(t *testing.T) {
+	for _, tc := range []struct{ name, id, want string }{
+		{"Bob", "5511999990002", "Bob (+5511999990002)"},
+		{"Bob", "5511999990002@s.whatsapp.net", "Bob (+5511999990002)"},
+		{"", "5511999990002", "+5511999990002"},
+		{" Bob\n", "123456789@lid", "Bob"},
+	} {
+		if got := attentionReceiver(tc.name, tc.id); got != tc.want {
+			t.Errorf("%q %q: %q", tc.name, tc.id, got)
+		}
+	}
+	f := newAttentionFixture(true, true)
+	config := CloudConfig{BusinessAccountID: "waba", PhoneNumberID: "phone"}
+	raw := []byte(`{"entry":[{"id":"waba","changes":[{"field":"messages","value":{"metadata":{"phone_number_id":"phone"},
+		"contacts":[{"wa_id":"5511999990002","profile":{"name":"Bob"}}],
+		"messages":[{"id":"wamid.1","from":"5511999990002","type":"text","text":{"body":"Found the page."}}]}}]}]}`)
+	if err := f.service.onCloudDelivery(context.Background(), config, raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.link.pairs) != 1 || *f.link.pairs[0].Sender.Label != "Bob (+5511999990002)" || f.link.pairs[0].Text != "Found the page." {
+		t.Fatalf("pairs: %+v", f.link.pairs)
 	}
 }
 
@@ -463,13 +506,173 @@ func TestCloudButtonAnswerNeedsTheSignedWebhookAndReadsTheButtonId(t *testing.T)
 	}
 }
 
-func TestCloudButtonFromAnotherNumberIsAccepted(t *testing.T) {
+// D-81: an answer from a chat the channel does not send to changes nothing.
+func TestAnAnswerFromAnotherChatIsRefused(t *testing.T) {
 	f := newAttentionFixture(true, true)
+	f.link.sendsTo = "15551234567"
 	ctx := context.Background()
 	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
-	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", ButtonID: "iii:r_abc123:approve", QuotedID: "wamid.OUTB"})
-	if len(f.link.replies) != 1 || f.link.replies[0].Sender.ID != "15550000000" || f.cloud[len(f.cloud)-1].To != "15550000000" || f.cloud[len(f.cloud)-1].Message.Text != attentionApplied {
-		t.Fatalf("a stranger's button: replies=%+v cloud=%+v", f.link.replies, f.cloud)
+	last := func() sentCloud { return f.cloud[len(f.cloud)-1] }
+	for _, in := range []attentionInbound{
+		{ButtonID: "iii:r_abc123:approve", QuotedID: "wamid.OUTB"},
+		{Text: "approve", QuotedID: "wamid.OUTB"},
+	} {
+		in.Transport, in.Sender = "cloud", "15550000000"
+		f.service.onInbound(ctx, in)
+		if last().To != "15550000000" || last().Message.Text != attentionCannotAnswer {
+			t.Fatalf("a stranger's answer: %+v", last())
+		}
+	}
+	if len(f.link.replies) != 2 || f.link.replies[0].GivenIn != "15550000000" || f.link.replies[0].Sender.ID != "15550000000" {
+		t.Fatalf("replies: %+v", f.link.replies)
+	}
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_abc123:approve"})
+	if last().Message.Text != attentionApplied {
+		t.Fatalf("the person's own answer: %+v", last())
+	}
+	// Where it was resolved is the person's business.
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_abc123", Outcome: "approved", Where: "whatsapp"})
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", ButtonID: "iii:r_abc123:deny"})
+	if last().Message.Text != attentionCannotAnswer {
+		t.Fatalf("a stranger was told where: %+v", last())
+	}
+}
+
+// D-81: only /start asks for the channel, once it sends somewhere; the chat
+// hears one line, the same each time, and nothing else changes.
+func TestStartFromAnotherChatAsksThePerson(t *testing.T) {
+	ctx := context.Background()
+	for name, restarted := range map[string]bool{"a worker that knows": false, "a worker that restarted": true} {
+		f := newAttentionFixture(true, true)
+		f.link.sendsTo = "15551234567"
+		if !restarted {
+			f.service.destination = "15551234567"
+		}
+		f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", Text: "hello"})
+		if len(f.cloud) != 0 {
+			t.Fatalf("%s: a message was answered: %+v", name, f.cloud)
+		}
+		for n := 0; n < 2; n++ {
+			f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", Name: "Bob", Text: " /start "})
+			if len(f.cloud) != n+1 || f.cloud[n].To != "15550000000" || f.cloud[n].Message.Text != attentionAcceptFirst {
+				t.Fatalf("%s: %+v", name, f.cloud)
+			}
+		}
+		asked := f.link.pairs[len(f.link.pairs)-1]
+		if asked.By != "request" || asked.Sender.ID != "15550000000" || *asked.Sender.Label != "Bob (+15550000000)" {
+			t.Fatalf("%s: %+v", name, asked)
+		}
+		if f.service.sendsTo() != "15551234567" {
+			t.Fatalf("%s: it sends to %q", name, f.service.sendsTo())
+		}
+		// Where it already sends, there is nothing to ask.
+		before := len(f.link.pairs)
+		f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "/start"})
+		if len(f.link.pairs) != before {
+			t.Fatalf("%s: the destination asked for itself", name)
+		}
+	}
+	// A control plane that is away hears it later.
+	f := newAttentionFixture(true, true)
+	f.service.destination = "15551234567"
+	f.link.err = &iii.InvocationError{Code: "function_not_found"}
+	if err := f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", Text: "/start"}); err == nil {
+		t.Fatal("the request was lost")
+	}
+}
+
+// WhatsApp names one person by their number and by a hidden id: both are the
+// chat the channel sends to.
+func TestThePersonsHiddenIdIsTheirChatToo(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	number, hidden := types.NewJID("5511999990000", types.DefaultUserServer), types.NewJID("123456789", types.HiddenUserServer)
+	f.service.nativeAlias = func(_ context.Context, _ string, person types.JID) types.JID {
+		if person == number {
+			return hidden
+		}
+		return types.EmptyJID
+	}
+	f.link.sendsTo = number.String()
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), number.String()))
+	f.service.onNative(ctx, "main", hidden, hidden, "Ada", false, "1", "NATIVEB")
+	if len(f.link.replies) != 1 || f.link.replies[0].GivenIn != number.String() || f.native[len(f.native)-1].Text != attentionApplied {
+		t.Fatalf("replies=%+v native=%+v", f.link.replies, f.native)
+	}
+	f.service.onNative(ctx, "main", hidden, hidden, "Ada", false, "/start", "")
+	if len(f.link.pairs) != 0 || !f.service.isDestination(ctx, hidden.String()) {
+		t.Fatalf("the person asked for their own chat: %+v", f.link.pairs)
+	}
+	other := types.NewJID("987", types.HiddenUserServer)
+	f.service.onNative(ctx, "main", other, other, "", false, "2", "NATIVEB")
+	if f.native[len(f.native)-1].Text != attentionCannotAnswer {
+		t.Fatalf("another hidden id: %+v", f.native)
+	}
+}
+
+// D-81: the person says where it sends. The new chat hears it once, the one of
+// before nothing, and its old messages answer nothing.
+func TestThePersonMakesItSendSomewhereElse(t *testing.T) {
+	ctx := context.Background()
+	unknown := func(err error) bool {
+		invocation, ok := err.(*iii.InvocationError)
+		return ok && invocation.Code == "unknown_destination" && invocation.Message != ""
+	}
+	typed := func(to string) attentionConnectRequest {
+		return attentionConnectRequest{Connected: true, SendsTo: to, Check: true, MachineName: "Work laptop"}
+	}
+	f := newAttentionFixture(true, true)
+	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
+	f.service.lastSeen.put("15550000000", f.clock)
+	for _, wrong := range []string{"bob", "+1 555 999 9999"} {
+		if _, err := f.service.connect(ctx, typed(wrong)); !unknown(err) {
+			t.Fatalf("%q: %v", wrong, err)
+		}
+	}
+	for n := 0; n < 2; n++ {
+		answer, err := f.service.connect(ctx, typed("+1 (555) 000-0000"))
+		if err != nil || answer.SendsTo == nil || answer.SendsTo.ID != "15550000000" || *answer.SendsTo.Label != "+15550000000" {
+			t.Fatalf("%+v %v", answer, err)
+		}
+	}
+	if len(f.cloud) != 2 || f.cloud[1].To != "15550000000" || !strings.Contains(f.cloud[1].Message.Text, "from Work laptop") {
+		t.Fatalf("confirmation: %+v", f.cloud)
+	}
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_abc123", Outcome: attentionMoved})
+	if len(f.cloud) != 2 {
+		t.Fatalf("the old chat heard of it: %+v", f.cloud)
+	}
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_abc123:approve"})
+	if len(f.link.replies) != 0 || f.cloud[2].Message.Text != attentionCannotAnswer {
+		t.Fatalf("an old button: replies=%+v cloud=%+v", f.link.replies, f.cloud)
+	}
+	// Whom the person accepted is taken as it is, whenever they last wrote.
+	if _, err := f.service.connect(ctx, attentionConnectRequest{Connected: true, SendsTo: "15557777777", MachineName: "Work laptop"}); err != nil || f.service.sendsTo() != "15557777777" {
+		t.Fatalf("accepted: %q %v", f.service.sendsTo(), err)
+	}
+	// Disconnected, and connected with nobody to send to: as a new channel.
+	for _, connected := range []bool{false, true} {
+		f.service.destination = "15557777777"
+		if _, err := f.service.connect(ctx, attentionConnectRequest{Connected: connected}); err != nil || f.service.sendsTo() != "" {
+			t.Fatalf("connected %t: %q %v", connected, f.service.sendsTo(), err)
+		}
+	}
+
+	// A linked phone: the number is the one WhatsApp knows.
+	n := newAttentionFixture(true, true)
+	n.service.config = func(context.Context) (Config, error) { return DefaultConfig(), nil }
+	n.service.nativeFind = func(_ context.Context, _ string, phone string) (types.JID, error) {
+		if phone == "+5511999990000" {
+			return types.NewJID("551199990000", types.DefaultUserServer), nil
+		}
+		return types.EmptyJID, nil
+	}
+	if _, err := n.service.connect(ctx, typed("+55 11 88888-0000")); !unknown(err) {
+		t.Fatalf("a number without WhatsApp: %v", err)
+	}
+	answer, err := n.service.connect(ctx, typed("+55 11 99999-0000"))
+	if err != nil || answer.SendsTo.ID != "551199990000@s.whatsapp.net" || len(n.native) != 1 {
+		t.Fatalf("%+v %v %+v", answer, err, n.native)
 	}
 }
 
@@ -627,7 +830,7 @@ func TestAnotherMachinesItemGetsNoAnswerBack(t *testing.T) {
 	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
 	before := len(f.native)
 	person := types.NewJID("5511999990000", types.DefaultUserServer)
-	f.service.onNative(ctx, "main", person, person, false, "1", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, "", false, "1", "NATIVEB")
 	if len(f.link.replies) != 1 || len(f.native) != before {
 		t.Fatalf("replies %d, native %d -> %d", len(f.link.replies), before, len(f.native))
 	}

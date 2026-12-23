@@ -6,7 +6,11 @@
 //! `ChannelItem`). This worker is the transport: a message in the chat it sends
 //! to, an inline keyboard whose `callback_data` carries the item's opaque
 //! `item_ref`, and the `from.id` Telegram sent with each callback or message
-//! as who answered. Anybody in the chat may answer.
+//! as who answered. Anybody in the chat it sends to may answer, and nobody
+//! anywhere else, in an old message either (D-81).
+//!
+//! The first private message or `/start` links its chat. From then on only the
+//! person changes it, in the Console: a `/start` from any other chat asks them.
 //!
 //! The channel id is `telegram` (what `started_from` and the Console say); its
 //! functions keep this worker's prefix: `telegram-bot::attention::deliver` and
@@ -22,8 +26,8 @@ use std::sync::atomic::Ordering;
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectRequest,
     ConnectResponse, DeliverRequest, DeliverResponse, InboundManifest, LinkRequest, LinkResponse,
-    PairRequest, PairSender, PairedBy, ReplyInput, ReplySender, SendsAs, StatusResponse,
-    WithdrawRequest, WithdrawResponse,
+    PairRequest, PairResponse, PairSender, PairedBy, ReplyInput, ReplySender, SendsAs,
+    StatusResponse, WithdrawRequest, WithdrawResponse, unknown_destination,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -214,6 +218,10 @@ pub(crate) fn destination_key() -> &'static str {
     "channel:sender"
 }
 
+/// Kept as the destination once the person disconnected the channel: it is no
+/// chat's id, so every chat is another one until they connect it.
+const OFF: &str = "";
+
 /// The chat the channel sends to; `None` when none is linked. `Err` when the
 /// state does not answer, which says nothing about the link: a message then
 /// waits, for a stranger's must neither take the link nor reach the agent.
@@ -223,6 +231,37 @@ pub(crate) async fn destination(deps: &Deps) -> Result<Option<String>, Error> {
         .await
         .map_err(not_taken)?;
     Ok(value.as_str().map(str::to_string))
+}
+
+/// Whether what a chat decides counts: only where the channel sends now, which
+/// the control plane says. Without it, where this worker last sent. While the
+/// person has the channel disconnected, none does; while no chat was ever
+/// linked, every chat with the bot decides its own work, as before.
+pub(crate) async fn may_decide(deps: &Deps, chat_id: i64) -> Result<bool, Error> {
+    let linked = match channel::destination(&deps.iii, CHANNEL).await {
+        Ok(answer) if answer.disconnected => return Ok(false),
+        Ok(answer) => answer.sends_to,
+        Err(_) => destination(deps).await?,
+    };
+    Ok(match linked {
+        Some(linked) => linked == chat_id.to_string() && identity_proven(&*deps.cfg().await),
+        None => true,
+    })
+}
+
+/// Whether a chat runs the bot's commands: the linked one, those `bridge_users`
+/// lists, and every one while none was ever linked.
+pub(crate) async fn may_use(
+    deps: &Deps,
+    chat_id: i64,
+    user_id: Option<i64>,
+) -> Result<bool, Error> {
+    let cfg = deps.cfg().await;
+    if !identity_proven(&cfg) || crate::inbound::may_bridge(&cfg, chat_id, user_id) {
+        return Ok(true);
+    }
+    let linked = destination(deps).await?;
+    Ok(linked.is_none_or(|linked| linked == chat_id.to_string()))
 }
 
 /// The code of an update nobody took: what it needs is not up.
@@ -244,23 +283,120 @@ pub(crate) fn is_not_taken(error: &Error) -> bool {
 }
 
 /// `telegram-bot::attention::connect`: after the person's Disconnect the bot
-/// sends nowhere, and the next private message or `/start` links its chat. For
-/// a Connect there is nothing to do: a message says which chat.
+/// sends nowhere, and the next private message or `/start` links its chat. A
+/// Connect has nothing to do (a message says which chat), unless the person says
+/// where it sends.
 pub async fn connect(deps: &Deps, request: ConnectRequest) -> Result<ConnectResponse, Error> {
+    let timeout = Some(deps.cfg().await.timeout_ms);
     if !request.connected {
-        let timeout = deps.cfg().await.timeout_ms;
-        state::delete(&deps.iii, STATE_SCOPE, destination_key(), Some(timeout)).await?;
+        let before = destination(deps).await?;
+        state::set(
+            &deps.iii,
+            STATE_SCOPE,
+            destination_key(),
+            json!(OFF),
+            timeout,
+        )
+        .await?;
+        if let Some(before) = before.and_then(|before| before.parse().ok()) {
+            leave(deps, before).await;
+        }
+        return Ok(ConnectResponse::default());
     }
-    Ok(ConnectResponse {})
+    let Some(to) = request.sends_to else {
+        state::delete(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+        return Ok(ConnectResponse::default());
+    };
+    let place = match request.check {
+        true => named(deps, to.trim()).await?,
+        false => PairSender {
+            id: to,
+            label: None,
+        },
+    };
+    let before = destination(deps).await?;
+    if before.as_ref() != Some(&place.id) {
+        if let (Some(machine), Ok(chat_id)) = (&request.machine_name, place.id.parse()) {
+            let text = linked_text(Some(machine));
+            let said = telegram::send_message(deps, chat_id, &text, None, None).await;
+            // It says whether the bot may write there at all.
+            if said.is_err() && request.check {
+                return Err(no_such_chat());
+            }
+        }
+        let key = destination_key();
+        state::set(&deps.iii, STATE_SCOPE, key, json!(place.id), timeout).await?;
+        if let Some(before) = before.and_then(|before| before.parse().ok()) {
+            leave(deps, before).await;
+        }
+    }
+    Ok(ConnectResponse {
+        sends_to: Some(place),
+    })
 }
 
-async fn remember_destination(deps: &Deps, chat_id: i64) {
+fn no_such_chat() -> Error {
+    unknown_destination(
+        "No chat with that id has written to the bot. Send it a message from there, then try again.",
+    )
+}
+
+/// The chat an id the person wrote names.
+async fn named(deps: &Deps, id: &str) -> Result<PairSender, Error> {
+    let chat_id: i64 = id.parse().map_err(|_| no_such_chat())?;
+    if !identity_proven(&*deps.cfg().await) {
+        return Err(unknown_destination(
+            "The bot's webhook has no secret. Set one in its configuration, then try again.",
+        ));
+    }
+    let chat = telegram::get_chat(deps, chat_id).await;
+    let chat = chat.map_err(|error| match reason_of(&error).as_str() {
+        "telegram_unavailable" => {
+            unknown_destination("Telegram did not answer. Try again in a minute.")
+        }
+        _ => no_such_chat(),
+    })?;
+    Ok(PairSender {
+        id: chat_id.to_string(),
+        label: label_of_chat(&chat),
+    })
+}
+
+/// The chat the channel sent to until now: the agent's session there shows it
+/// nothing more, unless `bridge_users` lets it talk to the agent.
+async fn leave(deps: &Deps, chat_id: i64) {
+    if crate::inbound::may_bridge(&*deps.cfg().await, chat_id, None) {
+        return;
+    }
+    if let Err(error) = crate::kv::clear_chat_session(deps, chat_id).await {
+        tracing::warn!(%error, "the chat of before kept its session");
+    }
+}
+
+/// How `getChat` names a chat, as [`chat_label`] names one from a message.
+fn label_of_chat(chat: &Value) -> Option<String> {
+    let of = |key: &str| chat[key].as_str().filter(|text| !text.is_empty());
+    match (of("title"), of("first_name"), of("username")) {
+        (Some(title), _, _) => Some(title.to_owned()),
+        (_, Some(name), Some(user)) => Some(format!("{name} (@{user})")),
+        (_, Some(name), _) => Some(name.to_owned()),
+        (_, _, Some(user)) => Some(format!("@{user}")),
+        _ => None,
+    }
+}
+
+fn linked_text(machine: Option<&str>) -> String {
+    let machine = machine.unwrap_or("your machine");
+    format!("Linked to {machine}. What needs you there will arrive in this chat.")
+}
+
+async fn remember_destination(deps: &Deps, chat_id: &str) {
     let timeout = deps.cfg().await.timeout_ms;
     let _ = state::set(
         &deps.iii,
         STATE_SCOPE,
         destination_key(),
-        json!(chat_id.to_string()),
+        json!(chat_id),
         Some(timeout),
     )
     .await;
@@ -389,6 +525,13 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     let Ok(chat_id) = req.to.sender_id.parse::<i64>() else {
         return not("bad_sender");
     };
+    // The conversation that opened the work asks there itself, when it is this one.
+    if let Some(origin_ref) = &req.origin_ref
+        && *origin_ref == crate::functions::webhook::origin_ref(chat_id)
+        && crate::kv::chat_session(deps, chat_id).await.is_some()
+    {
+        return not("already_in_thread");
+    }
     let (text, rows) = compose(&req.item);
     if rows
         .iter()
@@ -548,6 +691,7 @@ fn refusal_of(reason: Option<&str>) -> Answered {
             tracing::debug!("channels::reply: the item is another machine's; staying silent");
             return Answered::Silent;
         }
+        Some("not_destination") => channel::CANNOT_ANSWER,
         Some("item_closed") => "That one is already closed.",
         Some("invalid_input") => "That option does not exist.",
         Some("action_not_allowed") => "That answer is not available for this item.",
@@ -556,11 +700,18 @@ fn refusal_of(reason: Option<&str>) -> Answered {
     Answered::Say(text.to_string())
 }
 
-/// How the chat shows to the person: the title of a group, else `@name`.
+/// How the chat shows to the person: the title of a group, else who it is,
+/// `Ana (@ana)`.
 fn chat_label(message: &TelegramMessage) -> String {
     match (&message.chat.title, &message.from) {
         (Some(title), _) if !title.is_empty() => title.clone(),
-        (_, Some(from)) => label_of(from),
+        (_, Some(from)) => {
+            let label = label_of(from);
+            match &from.first_name {
+                Some(name) if !name.is_empty() && *name != label => format!("{name} ({label})"),
+                _ => label,
+            }
+        }
         _ => message.chat.id.to_string(),
     }
 }
@@ -568,7 +719,8 @@ fn chat_label(message: &TelegramMessage) -> String {
 /// A message in a chat with the bot. Returns whether it was taken here: a
 /// reply to a delivered item. Anything else is for the harness as before; a
 /// `/start`, and the first message while the bot sends nowhere, also tell the
-/// control plane where to send.
+/// control plane where it could send. A `/start` that waits for the person is
+/// taken here too: it opens nothing.
 pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, Error> {
     let chat_id = message.chat.id;
     let private = message.chat.kind.as_deref() == Some("private");
@@ -583,7 +735,11 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, 
         } else {
             PairedBy::Message
         };
-        link_chat(deps, message, by).await;
+        let waits = link_chat(deps, message, by).await?;
+        let user_id = message.from.as_ref().map(|from| from.id);
+        if waits && !crate::inbound::may_bridge(&*deps.cfg().await, chat_id, user_id) {
+            return Ok(true);
+        }
     }
     let Some(text) = text else {
         return Ok(false);
@@ -617,6 +773,7 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, 
             verified: true,
             label: Some(label_of(from)),
         },
+        given_in: Some(chat_id.to_string()),
     };
     if let Answered::Say(text) = refusal(deps, &reply).await? {
         say(deps, chat_id, &text).await;
@@ -624,13 +781,14 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, 
     Ok(true)
 }
 
-/// Tells the control plane this chat is where the channel sends, and confirms
-/// in the chat with the machine's name.
-async fn link_chat(deps: &Deps, message: &TelegramMessage, by: PairedBy) {
+/// Tells the control plane this chat is where the channel could send, and
+/// confirms in the chat with the machine's name. Whether it waits for the
+/// person instead, and the chat was told so.
+async fn link_chat(deps: &Deps, message: &TelegramMessage, by: PairedBy) -> Result<bool, Error> {
     let chat_id = message.chat.id;
     if !identity_proven(&*deps.cfg().await) {
         say(deps, chat_id, NEEDS_SECRET).await;
-        return;
+        return Ok(false);
     }
     let request = PairRequest {
         channel: CHANNEL.to_string(),
@@ -639,21 +797,46 @@ async fn link_chat(deps: &Deps, message: &TelegramMessage, by: PairedBy) {
             label: Some(chat_label(message)),
         },
         by: Some(by),
+        text: None,
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {
-            remember_destination(deps, chat_id).await;
-            let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
-            say(
-                deps,
-                chat_id,
-                &format!("Linked to {machine}. What needs you there will arrive in this chat."),
-            )
-            .await;
+            remember_destination(deps, &request.sender.id).await;
+            let text = linked_text(answer.machine_name.as_deref());
+            say(deps, chat_id, &text).await;
         }
-        Ok(_) => {}
+        // It sends somewhere else, which this worker may have lost.
+        Ok(PairResponse {
+            sends_to: Some(chat),
+            pending,
+            ..
+        }) => {
+            remember_destination(deps, &chat).await;
+            if pending {
+                say(deps, chat_id, channel::ACCEPT_FIRST).await;
+            }
+            return Ok(pending);
+        }
+        // The person disconnected it, which this worker may have lost.
+        Ok(_) => {
+            remember_destination(deps, OFF).await;
+            if by == PairedBy::Request {
+                say(deps, chat_id, channel::ACCEPT_FIRST).await;
+                return Ok(true);
+            }
+        }
+        // It would ask the person: asked again when the control plane is back.
+        Err(error)
+            if channel::unreachable(&error)
+                && destination(deps)
+                    .await?
+                    .is_some_and(|linked| linked != request.sender.id) =>
+        {
+            return Err(not_taken(error));
+        }
         Err(error) => tracing::warn!(error = %error, "channels::pair failed"),
     }
+    Ok(false)
 }
 
 /// Whether a callback belongs to this channel's buttons.
@@ -709,6 +892,13 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) -> Result<(), 
                 .unwrap_or_default(),
             label: cb.from.as_ref().map(label_of),
         },
+        // Without its message there is no telling where it was pressed.
+        given_in: Some(
+            cb.message
+                .as_ref()
+                .map(|message| message.chat.id.to_string())
+                .unwrap_or_default(),
+        ),
     };
     match refusal(deps, &reply).await? {
         Answered::Applied => answer("Sent".to_string()).await,
