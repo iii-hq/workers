@@ -16,12 +16,14 @@ priv struct Args {
 priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
+/// A save that takes longer than this no longer holds up a new connection.
+priv const SAVE_MS: u64 = 10_000
 /// How long the loop may go on after a signal to stop, before its waits for the socket end.
 priv const GRACE_MS: u64 = 1_000
 
 /// entry is the name of the configuration entry, and settings what it says now. kv is from the start and
 /// stays. save_at is the clock reading of the next save. tickets is the number of the last reply that was
-/// held.
+/// held. running is .None when no save runs.
 priv struct Worker {
     url: str
     entry: str
@@ -38,7 +40,13 @@ priv struct Worker {
     assets: Vec<ui.Asset>
     held: Vec<Held>
     tickets: u64
+    running: Option<Running> = .None
 }
+
+/// The save that runs. It has the time until connect_at, a clock reading, for itself. hangs: it took all of
+/// that time, and the log says so.
+@derive(Copy)
+priv struct Running { connect_at: u64, hangs: bool }
 
 /// A reply that waits for a save.
 priv struct Held { ticket: u64, invocation_id: str, function_id: str, reply: canon.Json }
@@ -201,8 +209,8 @@ priv fn connect(mut w: Worker, mut link: session.Session, asked: std.sync.WaitFl
 {
     // Before each attempt: the signal may have ended the connection.
     while !asked.is_set() {
-        // An attempt can hold this task for 10 s, and the writer would wait for its next scope.
-        if !w.saver.busy() && std.sys.Clock.now() >= link.retry_at() {
+        if std.sys.Clock.now() >= link.retry_at() && may_connect(mut w) {
+            let from = std.sys.Clock.now()
             try {
                 link.connect()?
                 // The engine says who watches on this connection. If it does not take on-changed, nobody does.
@@ -211,11 +219,27 @@ priv fn connect(mut w: Worker, mut link: session.Session, asked: std.sync.WaitFl
             } catch {
                 e => note("cannot connect to ${w.url}: ${e.why}"),
             }
+            // As long as the attempt took: a save that is only slow must go on too.
+            let now = std.sys.Clock.now()
+            if w.running is .Some(r) { w.running = .Some(Running { connect_at: now + (now - from), ..r }) }
         }
         save(mut w, mut link, writer)
         let _ = asked.wait_timeout(turn_ms(w) * 1_000_000)
     }
     false
+}
+
+/// Whether an attempt to connect may start now. It can hold this task for 10 s, and the writer would wait for
+/// its next scope. So a save comes first, but not one that hangs.
+priv fn may_connect(mut w: Worker) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+    if !w.saver.busy() { return true }
+    let .Some(r) = w.running else { return false }
+    if std.sys.Clock.now() < r.connect_at { return false }
+    if !r.hangs {
+        note("the save has not ended after ${SAVE_MS / 1_000} s; connecting without waiting for it")
+        w.running = .Some(Running { hangs: true, ..r })
+    }
+    true
 }
 
 /// Answers calls until the connection ends. .None means connect again.
@@ -377,7 +401,7 @@ priv fn release(mut w: Worker, mut link: session.Session, b: saver.Batch) needs 
 
 /// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed. The
 /// connection is closed, so nobody gets a reply that waits for this.
-priv fn save_rest(mut w: Worker, writer: Writer) -> u64 {
+priv fn save_rest(mut w: Worker, writer: Writer) -> u64 needs { std.sys.Clock } {
     if w.kv.in_memory { return 0 }
     w.saver.request(.None)
     loop {
@@ -390,7 +414,7 @@ priv fn save_rest(mut w: Worker, writer: Writer) -> u64 {
 }
 
 /// Gives the writer its next job, if it is free. Returns the saves that ended.
-priv fn send_next(mut w: Worker, writer: Writer) -> Vec<saver.Batch> {
+priv fn send_next(mut w: Worker, writer: Writer) -> Vec<saver.Batch> needs { std.sys.Clock } {
     if w.saver.next(mut w.store) is .Some(job) {
         let sent = writer.jobs.try_send(move job)
         // The writer had no job, so there was room.
@@ -398,6 +422,11 @@ priv fn send_next(mut w: Worker, writer: Writer) -> Vec<saver.Batch> {
     }
     let ended: Vec<saver.Batch> = []
     while w.saver.take_batch() is .Some(b) { ended.push(b) }
+    if !w.saver.busy() {
+        w.running = .None
+    } else if w.running is .None || !ended.is_empty() {
+        w.running = .Some(Running { connect_at: after(SAVE_MS), hangs: false })
+    }
     ended
 }
 

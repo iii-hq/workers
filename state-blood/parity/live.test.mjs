@@ -36,6 +36,8 @@ async function withWorker({ dataDir = join(tempDir(), 'data'), ...options }, bod
     await body(worker)
   } catch (error) {
     error.message += '\n--- worker log\n' + worker.logs
+    // It may wait for a disk that the test holds.
+    worker.proc.kill('SIGKILL')
     throw error
   } finally {
     await worker.stop()
@@ -1876,6 +1878,39 @@ test('stops in time while the engine does not answer the upgrade', async () => {
       assert.doesNotMatch(worker.logs, /cannot connect/)
       await stopsInTime(worker)
       assert.match(readFileSync(join(dataDir, 's.bin'), 'latin1'), /"k":42/)
+    })
+  } finally {
+    relay.close()
+  }
+})
+
+test('connects again while a save hangs', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const relay = await startRelay(engine.url)
+  const saved = () => readdirSync(dataDir).filter((file) => file.endsWith('.bin')).length
+  const again = (ms) => waitFor(async () => (await call('get', { scope: 'a', key: 'k' })) === 1, ms)
+  try {
+    await withWorker({ url: relay.url, dataDir, saveMs: 3000 }, async (worker) => {
+      // The writer waits at the first scope until somebody reads what it writes.
+      assert.equal(spawnSync('mkfifo', [join(dataDir, 'a.bin.tmp')]).status, 0)
+      await call('set', { scope: 'a', key: 'k', value: 1 })
+      for (let i = 0; i < 40; i++) await call('set', { scope: 's' + i, key: 'k', value: i })
+      await sleep(3500)
+      assert.equal(saved(), 0)
+      const from = Date.now()
+      relay.cut()
+      await again(15000)
+      // A save that only takes its time comes first.
+      assert.ok(Date.now() - from > 5000)
+      relay.cut()
+      await again(5000)
+      assert.equal(worker.logs.match(/the save has not ended/g).length, 1)
+
+      // This attempt takes 10 s. The disk works again meanwhile, and the next attempt does not come before the scopes.
+      relay.silence()
+      await sleep(3000)
+      assert.match(spawnSync('cat', [join(dataDir, 'a.bin.tmp')], { encoding: 'latin1', timeout: 5000 }).stdout, /"k":1/)
+      await waitFor(() => saved() === 41, 12000)
     })
   } finally {
     relay.close()
