@@ -66,6 +66,7 @@ const EVENT_ARGS = {
   sort: { '*': 'column: string' },
   filter: { '*': 'column: string, value: JsonValue' },
   open: { Markdown: 'href: string', Canvas: 'pin: string', '*': 'id: string' },
+  play: { '*': 'board: string' },
   hold: { '*': 'phase: HoldPhase' },
   shortcut: { '*': 'id: string' },
   region: {
@@ -262,6 +263,7 @@ const HAND_TYPED = {
     before: 'Prop<HostFile>',
     after: 'Prop<HostFile>',
     pins: 'Prop<readonly ComparePin[]>',
+    region: 'Prop<PictureRegion>',
   },
   Blocks: { items: 'Prop<readonly Block[]>' },
   Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },

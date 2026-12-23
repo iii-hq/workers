@@ -115,6 +115,7 @@ function Root() {
             add('select', id)
             setSelected(id)
           }}
+          onPlay={(board) => add('play', board)}
           onOpen={(pin) => add('open', pin)}
           onRegion={(...region) => add('region', ...region)}
           onLink={(href) => add('link', href)}

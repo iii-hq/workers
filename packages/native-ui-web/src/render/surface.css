@@ -227,6 +227,10 @@
   min-height: 100%;
 }
 
+.nui-root .nui-compare-picture[data-fit="placed"] > img {
+  height: 100%;
+}
+
 .nui-root .nui-compare-wipe {
   cursor: ew-resize;
 }
@@ -670,6 +674,11 @@
     transition:
       left 200ms var(--nui-ease-out),
       clip-path 200ms var(--nui-ease-out);
+  }
+
+  .nui-root .nui-compare[data-walks] .nui-compare-picture {
+    transition: 300ms var(--nui-ease-out);
+    transition-property: left, top, width, height;
   }
 
   .nui-root .nui-canvas-bar {

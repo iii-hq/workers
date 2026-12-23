@@ -19,6 +19,7 @@ import {
   List,
   ListRow,
   type PageSize,
+  type PictureRegion,
   Pin,
   type PinState,
   Row,
@@ -118,9 +119,13 @@ export function SizesPage() {
 const ADDRESS = { before: file('addr-before.webp', 'addr-before'), after: file('addr.webp', 'addr') }
 const PAYMENT = { before: file('pay-before.webp', 'pay-before'), after: file('pay.webp', 'pay') }
 
-/** The three ways to compare, two shapes, a frame that is low, and pictures that don't come. */
+/** Where Payment has its ways to pay, in fractions of it. */
+const PAYS: PictureRegion = [0, 0.2, 1, 0.3]
+
+/** The three ways to compare, a part of both, two shapes, a frame that is low, and pictures that don't come. */
 export function ComparePage() {
   const [at, setAt] = createSignal(0.5)
+  const [part, setPart] = createSignal<PictureRegion | null>(PAYS)
   return (
     <Sheet title="Compare" tag="cp" last={`line at ${short(at())}`}>
       <Section title="WIPE">
@@ -167,6 +172,29 @@ export function ComparePage() {
       </Section>
       <Section title="COVER: THE TOP OF A PHONE IN A LOW FRAME">
         <Compare testTag="cp-cover" label="Address" {...ADDRESS} fit="cover" height={160} radius={8} />
+      </Section>
+      <Section title="A PART OF BOTH: THE FRAME HAS ITS SHAPE">
+        <Row gap={8} wrap>
+          <Acts
+            tag="cp"
+            acts={[
+              ['whole', 'All of it', () => setPart(null)],
+              ['part', 'The ways to pay', () => setPart(PAYS)],
+              ['near', 'Nearer', () => setPart([0.4, 0.2, 0.6, 0.15])],
+            ]}
+          />
+        </Row>
+        <Compare
+          testTag="cp-region"
+          label="Payment, the ways to pay"
+          {...PAYMENT}
+          beforeLabel="Before, round 3"
+          afterLabel="Now"
+          region={part()}
+          height={320}
+          radius={12}
+          pins={[{ x: 0.7, y: 0.3, n: 2, state: 'done' }]}
+        />
       </Section>
       <Section title="TWO SHAPES: THE FRAME IS THE AFTER’S">
         <Compare

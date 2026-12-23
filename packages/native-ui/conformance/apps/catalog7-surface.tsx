@@ -41,6 +41,7 @@ function Root() {
   const [view, setView] = createSignal<CanvasView | null>({ all: true, pad: 16 })
   const [playing, setPlaying] = createSignal<CanvasPlaying | null>(null)
   const [said, setSaid] = createSignal('')
+  const play = () => setPlaying({ board: 'cart', src: file('cart.html'), page: { w: 390, h: 844 } })
   return (
     <Page
       title="Checkout"
@@ -83,14 +84,7 @@ function Root() {
         playing={playing()}
         cursor={{ board: 'pay', x: 0.4, y: 0.6, label: 'Claude Code' }}
         map={false}
-        bar={
-          <IconButton
-            testTag="play"
-            icon="play"
-            label="Play"
-            onPress={() => setPlaying({ board: 'cart', src: file('cart.html'), page: { w: 390, h: 844 } })}
-          />
-        }
+        bar={<IconButton testTag="play" icon="play" label="Play" onPress={play} />}
         onPress={(board, x, y) => {
           setSaid(`press ${board} ${x} ${y}`)
           setSelected(board)
@@ -101,6 +95,10 @@ function Root() {
           setSelected(id)
         }}
         onOpen={(pin) => setSaid(`open ${pin}`)}
+        onPlay={(board) => {
+          setSaid(`play ${board}`)
+          play()
+        }}
         onRegion={(x, y, w, h, zoom) => setSaid(`region ${[x, y, w, h, zoom].join(' ')}`)}
         onReady={() => setSaid('ready')}
         onLink={(href) => setSaid(`link ${href}`)}

@@ -85,14 +85,16 @@ describe('what catalogue 7 adds to the schema', () => {
     expect(type('Canvas').slots).toEqual([expect.objectContaining({ slot: 0, name: 'bar', many: true })])
   })
 
-  it('no event of its own: the meanings were there, with arguments by type', () => {
-    expect(Math.max(...catalog.events.map((e: { tag: number }) => e.tag))).toBe(27)
+  it('one event of its own, play: the other meanings were there, with arguments by type', () => {
+    expect(event('play').tag).toBe(28)
+    expect(Math.max(...catalog.events.map((e: { tag: number }) => e.tag))).toBe(28)
     const args = (name: string, of: string) => event(name).argsByType?.[of] ?? event(name).args
     expect(Object.fromEntries(type('Canvas').events.map((e) => [e, args(e, 'Canvas')]))).toEqual({
       press: ['board', 'x', 'y'],
       longPress: ['board', 'x', 'y'],
       select: ['id'],
       open: ['pin'],
+      play: ['board'],
       region: ['x', 'y', 'w', 'h', 'zoom'],
       link: ['href'],
       dismiss: [],
@@ -347,6 +349,21 @@ describe('a Canvas under the person’s hand', () => {
     // A pin of a board that isn't there is drawn nowhere.
     await step(h, 'without-pay')
     await expect(h.open('canvas', 'n2')).rejects.toThrow(/"n2" is no pin on a board/)
+  })
+
+  it('plays from the arrow in a title, where a board has one', async () => {
+    const h = await surface('root')
+    await h.play('canvas', 'pay')
+    expect(log(h)).toBe('play pay')
+    // One that plays has its title over it still.
+    await step(h, 'play')
+    await h.play('canvas', 'pay')
+    expect(log(h)).toBe('play pay, play pay')
+    await expect(h.play('canvas', 'cart')).rejects.toThrow(/"cart" is no playable board with a place/)
+    await expect(h.play('canvas', 'lost')).rejects.toThrow(/"lost" is no playable board/)
+    await expect(h.play('log', 'pay')).rejects.toThrow(/is a Text/)
+    await step(h, 'without-pay')
+    await expect(h.play('canvas', 'pay')).rejects.toThrow(/"pay" is no playable board/)
   })
 
   it('takes the arrows from the board selected, and none where there is no other', async () => {

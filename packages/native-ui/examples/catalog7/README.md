@@ -81,7 +81,7 @@ buttons are `<prefix>-<name>`, and each asks again every time it is pressed.
 
 | Page | Tags |
 |---|---|
-| `checkout` | `cv-canvas`: 8 boards, 3 labels, 4 pins (one in each state). A tap selects, the bar has `cv-play`, `cv-note` (`mode` point: the next tap leaves a pin, Escape goes back) and `cv-near`; `cv-all`, `cv-closer`, `cv-further`, `cv-late` (two boards), `cv-point`, `cv-stop`. `cv-last` says the last event, then where the surface is |
+| `checkout` | `cv-canvas`: 8 boards, 3 labels, 4 pins (one in each state, the done one smaller). A tap selects, the arrow in a title plays its board (`play`), the bar has `cv-play`, `cv-note` (`mode` point: the next tap leaves a pin, Escape goes back) and `cv-near` (a tap beside the board then moves nothing: the bar's room stays); `cv-all`, `cv-closer`, `cv-further`, `cv-late` (two boards), `cv-point`, `cv-stop`. `cv-last` says the last event, then where the surface is |
 | `table` | `tb-canvas`: 200 boards in 25 groups, a name under each from 4 % on. A tap selects a group: one outline. `tb-all`, `tb-first`, `tb-final` |
 | `playing` | `pl-canvas`: a page plays from the start. In the params: `board` (`cart`, `addr`, `pay`, `done`, `fold`, `wide`), `page` (`{ w, h }`), `path` (another file: `missing.html`, `never.html`). `pl-play`, `pl-stop`, `pl-narrow` and `pl-twice` (the same page laid out at 320 and at 780), `pl-near`, `pl-larger`, `pl-smaller`, `pl-all`. A pin under the page is not drawn, one beside it is; a tap beside it stops it |
 | `view` | `vw-canvas` with `vw-all`, `vw-all-tight` (no pad), `vw-one`, `vw-two`, `vw-gone` (waits), `vw-part` (its `region` is that part), `vw-far` (held: 48 dp of the boards stay), `vw-larger`, `vw-smaller`, `vw-none` (null), `vw-inset` (132 dp at the bottom and 40 at the end, or none) |
@@ -93,7 +93,7 @@ buttons are `<prefix>-<name>`, and each asks again every time it is pressed.
 | `still` | In a page that scrolls: `sl-canvas` (`mode` still, taps select), `sl-browse` (takes the drag), `sl-empty`, `sl-words` (a label alone), `sl-tall` (no height, no map) |
 | `size` | `sz-page`: an HtmlView with `page`, `resize`, `cover`, and `fold` at 851. `sz-phone`, `sz-unfolded`, `sz-computer`, `sz-tall` (no height), `sz-box` (`page` null). `path` in the params: another file |
 | `sizes` | `ss-phone`, `ss-wide`, `ss-least` (100 is 240), `ss-cover` (its page never comes), `ss-missing` (neither does) |
-| `compare` | `cp-wipe` with `cp-start`, `cp-middle`, `cp-end`; `cp-side`, `cp-hold`, `cp-cover`, `cp-shapes`; `cp-only`, `cp-gone`, `cp-never` |
+| `compare` | `cp-wipe` with `cp-start`, `cp-middle`, `cp-end`; `cp-side`, `cp-hold`, `cp-cover`, `cp-shapes`; `cp-region`, a part from the start, with `cp-part`, `cp-near`, `cp-whole` (null): the frame takes the part's shape at once, the pictures move in 300 ms, the line stays; `cp-only`, `cp-gone`, `cp-never` |
 | `book` | `bk-compare` (`fold`): the hinge is its line while `env.posture` is book. `bk-last` says the posture and the hinge |
 | `blocks` | `bl-tile`, `bl-line`, `bl-past`, `bl-steps` with `bl-next`, `bl-hues`, `bl-low`, `bl-wide`, `bl-narrow` and `bl-many` (`+N`), `bl-none` |
 | `pin` | `pi-draft`, `pi-waiting`, `pi-doing`, `pi-done`, `pi-none`, `pi-hundred`, `pi-too-many` (1000: no number); `pi-n1` to `pi-n4`, rows of notes |

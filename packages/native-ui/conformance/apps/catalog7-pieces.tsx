@@ -66,6 +66,7 @@ function Root() {
           at={step() === 0 ? 0.25 : undefined}
           fold
           fit="cover"
+          region={step() === 1 ? [0, 0.25, 1, 0.5] : undefined}
           height={320}
           radius={12}
           pins={[
