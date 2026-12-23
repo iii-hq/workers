@@ -254,6 +254,10 @@ pub struct GetResponse {
     pub news: Option<News>,
     /// Lines in agreed.md: canvas::agreed::read.
     pub agreed: usize,
+    /// Bytes its old versions and pictures take on disk, once they are over
+    /// 500 MB. They go as rounds grow old: `keep_days` of canvas::settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<NoPictures>,
     /// For its times, when `viewer_timezone` was given.
@@ -314,6 +318,7 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
                 shown: ask.round,
                 news,
                 agreed: agreed_lines(&canvas.agreed().unwrap_or_default()),
+                history_bytes: canvas.heavy_history()?,
                 no_pictures,
                 clock: None,
             })

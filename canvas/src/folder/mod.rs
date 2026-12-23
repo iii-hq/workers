@@ -87,6 +87,7 @@ pub struct Store {
     root: Dir,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     facts: FactsShelf,
+    sizes: keep::Sizes,
     hear: Hear,
     open: Mutex<watched::Table>,
     /// Added to the clock, by tests that can't wait.
@@ -126,6 +127,7 @@ pub struct Canvas<'a> {
     pub dir: Dir,
     pub file: CanvasFile,
     pub facts: &'a FactsShelf,
+    sizes: &'a keep::Sizes,
     /// Milliseconds since 1970.
     pub now: i64,
     /// The conversation that works on it now, when it is known.
@@ -151,6 +153,7 @@ impl Store {
             root,
             locks: Mutex::default(),
             facts: FactsShelf::default(),
+            sizes: keep::Sizes::default(),
             hear: Box::new(hear),
             open: Mutex::default(),
             ahead: AtomicI64::new(0),
@@ -229,7 +232,13 @@ impl Store {
                 format!("{id}/{CANVAS} can't be read, and nothing was written over it: {error}"),
             )
         })?;
-        let mut canvas = Canvas::new(id.to_string(), dir, file, &self.facts, self.now());
+        let mut canvas = Canvas::new(
+            id.to_string(),
+            dir,
+            file,
+            (&self.facts, &self.sizes),
+            self.now(),
+        );
         canvas.find_rounds()?;
         Ok(canvas)
     }
@@ -256,7 +265,7 @@ impl Store {
             ..CanvasFile::default()
         };
         let dir = Dir::new(self.root.root().join(&id));
-        let mut canvas = Canvas::new(id.clone(), dir, file, &self.facts, now);
+        let mut canvas = Canvas::new(id.clone(), dir, file, (&self.facts, &self.sizes), now);
         canvas.changed(What::Canvas);
         // Nothing is on disk while it can still be refused.
         let value = work(&mut canvas)?;
@@ -348,12 +357,19 @@ fn title_from(title: &str) -> Res<String> {
 }
 
 impl<'a> Canvas<'a> {
-    fn new(id: String, dir: Dir, file: CanvasFile, facts: &'a FactsShelf, now: i64) -> Self {
+    fn new(
+        id: String,
+        dir: Dir,
+        file: CanvasFile,
+        (facts, sizes): (&'a FactsShelf, &'a keep::Sizes),
+        now: i64,
+    ) -> Self {
         Self {
             id,
             dir,
             file,
             facts,
+            sizes,
             now,
             hand: None,
             heard: watched::Heard::default(),

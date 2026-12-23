@@ -119,6 +119,10 @@ checkout-in-one-page-7f3a/
 The files are the truth. Edit `boards/cart.html` with any tool, or put a new
 page in `boards/`, and the canvas sees it at the next call.
 
+A round keeps how every screen was when it began and when it ended. What the
+agent drew in between can be gone back to until a day after the round, and then
+it goes. `canvas::get` says how much the history takes once it is over 500 MB.
+
 In a page, addresses under `assets/` and Google Fonts work, and
 `<a href="payment.html">` goes to that screen while it plays. Nothing else is
 fetched, ever: `canvas::check` says what won't load.
