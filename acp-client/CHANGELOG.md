@@ -206,6 +206,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **An engine URL with a path or a fragment is no longer passed to agents.** It
+  may hold a secret, and `iii call` refuses it. As with a user name, a password
+  or a query string, agents get no `III_URL` and no note: their `iii` tool then
+  uses the entry's own `env.III_URL` if it has one, else the project's compose
+  file or the local default engine.
 - **Text typed for a choice with no free text is no longer dropped.** A choice the agent
   gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
   what the person typed there never reached the agent. Such a question now takes only its
