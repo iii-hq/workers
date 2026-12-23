@@ -367,7 +367,7 @@ pub async fn check(
     req: CheckRequest,
 ) -> Result<CheckReply, Error> {
     // The key may have been typed a moment ago.
-    cache.invalidate();
+    cache.forget_resolved();
     let Resolved {
         credential,
         api_url,

@@ -1,0 +1,167 @@
+{
+  "description": "Speech to text while it is said, through provider::<id>::transcribe_live: {model?, provider?, audio, sample_rate?, partials, language?}. audio is a stream of mono pcm16 to read, partials a stream to write {text} messages into; the reply, once audio ends, is router::transcribe's. The service is paid for all the sound sent, silence too.",
+  "function_id": "router::transcribe_live",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChannelDirection": {
+        "description": "Which end of a pipe a [`StreamChannelRef`] opens: `read` is received as an [`InputStream`](crate::InputStream), `write` as an [`OutputStream`](crate::OutputStream).",
+        "enum": [
+          "read",
+          "write"
+        ],
+        "type": "string"
+      },
+      "StreamChannelRef": {
+        "description": "One end of an engine pipe as a payload carries it: `{ channel_id, access_key, direction }`. The JSON is the same in every SDK and release, so new and old SDKs read each other's refs.",
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "$ref": "#/definitions/ChannelDirection"
+          }
+        },
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "(No `PartialEq`: `iii_sdk::StreamChannelRef` doesn't implement it.)",
+    "properties": {
+      "audio": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StreamChannelRef"
+          }
+        ],
+        "description": "The sound while it is said: the `read` end of a stream of 16-bit little-endian mono PCM. Its end is the end of the speech; aborted, nothing is written."
+      },
+      "language": {
+        "default": null,
+        "description": "BCP-47 language hint; the model detects the language when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "default": null,
+        "description": "Speech-to-text model id (an `stt` model with `speech.streaming`); the provider's default when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "partials": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StreamChannelRef"
+          }
+        ],
+        "description": "The `write` end of a stream that gets the text so far as messages, `{text}`, each in place of the one before. The reply holds the final text."
+      },
+      "provider": {
+        "default": null,
+        "description": "Provider id; resolved from the model's catalog owner when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sample_rate": {
+        "default": null,
+        "description": "Samples a second of `audio`; 16000 when omitted.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "audio",
+      "partials"
+    ],
+    "title": "RouterTranscribeLiveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TranscriptSegment": {
+        "description": "One timed span of a transcript; times are absent when the provider gives none.",
+        "properties": {
+          "end_secs": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "start_secs": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "duration_secs": {
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "language": {
+        "description": "Language the provider detected or was told (BCP-47).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "type": "string"
+      },
+      "provider": {
+        "type": "string"
+      },
+      "segments": {
+        "description": "Timed spans when the provider produces them.",
+        "items": {
+          "$ref": "#/definitions/TranscriptSegment"
+        },
+        "type": "array"
+      },
+      "text": {
+        "description": "The whole transcript.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "provider",
+      "text"
+    ],
+    "title": "RouterTranscribeResponse",
+    "type": "object"
+  }
+}
