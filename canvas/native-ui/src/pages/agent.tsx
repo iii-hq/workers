@@ -27,13 +27,13 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { hand, send } from '../actions'
+import { batchOf, hand, openChat, send } from '../actions'
 import { useAnswer, useDrawing } from '../drawing'
 import { type Agents, type Choice, type Handed, newChats, openChats, readAgents, readAgreed } from '../model/agents'
 import type { Agent, Drawing } from '../model/api'
-import { agentName, count, screens } from '../model/words'
+import { agentName, count, screens, why } from '../model/words'
 import { clock, FN, now, read } from '../store'
-import { isRoomy, isWide, Waiting } from '../ui'
+import { isRoomy, isWide, ROW, Slow, Waiting } from '../ui'
 
 /** Open conversations shown before one asks for more. */
 const FEW = 5
@@ -54,16 +54,12 @@ export function AgentPage(props: { params: JsonObject }) {
   const open = createMemo(() => openChats(agents.value() ?? NOBODY, clock(), now()))
   /** The one picked, else the first there is. One found by its words isn't among the others. */
   const choice = () => picked() ?? fresh().find((c) => !c.trouble) ?? open()[0]
-  const give = async (to: Choice['to']) => {
+  const give = async ({ to, name }: Pick<Choice, 'to' | 'name'>) => {
     if (busy()) return
     setBusy(true)
     const before = agent()
-    let done = await hand(id, to)
+    const done = await hand(id, to, name, before)
     await canvas.reload()
-    const has = drawing()?.head.agent
-    // Its answer can be lost on the way with the canvas given: who has it now says so.
-    if (!done && has && has.session !== before?.session)
-      done = { agent: has, reaches: null, whyNot: null, stopped: null }
     setBusy(false)
     if (!done) return
     pick(null)
@@ -73,7 +69,8 @@ export function AgentPage(props: { params: JsonObject }) {
   const sendAll = async () => {
     if (busy()) return
     setBusy(true)
-    const sent = await send(id, agentName(agent()))
+    const sent = await send(id, agentName(agent()), batchOf(drawing()?.drafts ?? []))
+    if (!sent) await canvas.reload()
     setBusy(false)
     if (sent) page.pop()
   }
@@ -83,6 +80,7 @@ export function AgentPage(props: { params: JsonObject }) {
       when={handed()}
       fallback={
         <Column gap={8}>
+          <Slow />
           <Show when={drawing()?.drawing && agent()}>
             <Text testTag="stops" role="small" tone="muted">
               {`${agentName(agent())} is drawing round ${drawing()?.drawing?.round.round ?? 0}. That stops there, and what it drew stays.`}
@@ -95,9 +93,9 @@ export function AgentPage(props: { params: JsonObject }) {
             enabled={!!choice() && iii.env.online}
             loading={busy()}
             a11yLabel={choice() ? `Hand it to ${choice()?.name}` : undefined}
-            onPress={() => void give((choice() as Choice).to)}
+            onPress={() => void give(choice() as Choice)}
           >
-            Hand it over
+            Hand it to another chat
           </Button>
         </Column>
       }
@@ -165,7 +163,7 @@ export function AgentPage(props: { params: JsonObject }) {
       />
       <Show when={!fresh().length && !open().length}>
         <Text testTag="nobody" tone="muted" padding={[4, 16]}>
-          No harness is on this engine, and no conversation is open.
+          No agent is set up on this engine, and no chat is open. Set one up in the Chat, then come back.
         </Text>
       </Show>
     </Show>
@@ -192,7 +190,7 @@ export function AgentPage(props: { params: JsonObject }) {
           fallback={
             <Text testTag="not-agreed" role="small" tone="muted">
               {agreed.error()
-                ? `Couldn’t read it: ${agreed.error()}`
+                ? `Couldn’t read it. ${agreed.error()}`
                 : agreed.value()
                   ? 'Nothing is written down yet. An agent does it when you settle something, and the next one reads it.'
                   : ''}
@@ -224,7 +222,7 @@ export function AgentPage(props: { params: JsonObject }) {
             testTag="deaf"
             variant="warn"
             headline="Your notes don’t reach it yet"
-            detail={given.of.whyNot ?? 'Its harness doesn’t hear them.'}
+            detail="Open the chat and say that there are notes, or hand the canvas to another one."
           />
         </Show>
         <Checks lines={lines()} done />
@@ -236,7 +234,7 @@ export function AgentPage(props: { params: JsonObject }) {
               alignSelf="stretch"
               enabled={iii.env.online && !busy()}
               a11yLabel={`Give it back to ${agentName(before())}`}
-              onPress={() => void give({ session_id: before().session })}
+              onPress={() => void give({ to: { session_id: before().session }, name: agentName(before()) })}
             >
               Give it back
             </Button>
@@ -262,8 +260,8 @@ export function AgentPage(props: { params: JsonObject }) {
           {nowLine()}
         </Text>
       </Column>
-      <Button testTag="chat" small visible={!!agent()} onPress={() => void iii.chat.open(agent()?.session as string)}>
-        Open chat
+      <Button testTag="chat" small visible={!!agent()} onPress={() => void openChat(agent()?.session as string)}>
+        Open the chat
       </Button>
     </Row>
   )
@@ -380,6 +378,7 @@ const Checks = (props: { lines: readonly string[]; done?: boolean }) => (
 const Somebody = (props: { one: Choice; on: boolean; onPick: (one: Choice) => void }) => (
   <ListRow
     testTag={`to-${props.one.key}`}
+    padding={ROW}
     leading={<Pin state={props.on ? 'done' : 'draft'} a11yLabel={props.on ? 'Chosen' : 'Not chosen'} />}
     title={props.one.title}
     subtitle={props.one.trouble ? `${props.one.line}: ${props.one.trouble}` : props.one.line}
@@ -401,16 +400,22 @@ function Conversations(props: {
   const [looking, setLooking] = createSignal(false)
   const [text, setText] = createSignal('')
   const [far, setFar] = createSignal<readonly Choice[] | null>(null)
+  const [error, setError] = createSignal('')
   let asked = 0
+  /** What was found for other words is gone at once: until these are answered, the ones that are here are looked through. */
   const look = (words: string) => {
     setText(words)
+    setFar(null)
+    setError('')
     if (!props.more) return
     const mine = ++asked
     void read(FN.agents, { canvas_id: props.id, text: words.trim() }).then(
       (answer) => {
         if (mine === asked) setFar(openChats(readAgents(answer), clock(), now()))
       },
-      () => undefined,
+      (e) => {
+        if (mine === asked) setError(why(e))
+      },
     )
   }
   const shown = () => {
@@ -441,13 +446,18 @@ function Conversations(props: {
           </>
         )}
       </For>
-      <Show when={looking() && !shown().length}>
+      <Show when={looking() && error()}>
+        <Text testTag="look-error" role="small" tone="danger" padding={[8, 16]}>
+          {`Only the last chats were looked through. ${error()}`}
+        </Text>
+      </Show>
+      <Show when={looking() && !error() && !shown().length}>
         <Text role="small" tone="muted" padding={[8, 16]}>
-          No open conversation has these words.
+          No open chat has these words.
         </Text>
       </Show>
       <Show when={!looking() && (props.all.length > FEW || props.more)}>
-        <ListRow testTag="others" icon="search" title="Another conversation" onPress={() => setLooking(true)} />
+        <ListRow testTag="others" padding={ROW} icon="search" title="Another chat" onPress={() => setLooking(true)} />
       </Show>
     </>
   )

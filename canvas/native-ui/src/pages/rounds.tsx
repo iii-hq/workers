@@ -17,18 +17,19 @@ import {
   Row,
   Scroll,
   Show,
+  StatusPanel,
   Text,
 } from '@iii-dev/native-ui'
 import { bringBackWithUndo, open } from '../actions'
-import { useDrawing, useRound } from '../drawing'
-import { type Changed, list, type Note, obj, type Round, type RoundView, readRound } from '../model/api'
+import { useAnswer, useDrawing, useRound } from '../drawing'
+import { type Changed, list, type Note, obj, type Round, type RoundView, readRound, readUnreadable } from '../model/api'
 import { fileFor, strip, thumb } from '../model/library'
 import { momentText } from '../model/time'
-import { aboutOf, roundLine, why } from '../model/words'
+import { aboutOf, listed, roundLine, why } from '../model/words'
 import { Asks } from '../notes'
 import { answer } from '../pen'
 import { clock, FN, now, read } from '../store'
-import { isWide, Shot, Waiting } from '../ui'
+import { isWide, Notices, Shot, Waiting } from '../ui'
 
 /** Earlier rounds read at a time: each brings its pictures. */
 const PAGE = 6
@@ -47,6 +48,10 @@ export function RoundsPage(props: { params: JsonObject }) {
     return [...mine, ...older().filter((r) => !known.has(r.round))].filter((r) => r.status === 'done')
   })
   const last = () => all()[0]
+  /** The ones whose files can't be read, which are in no list. */
+  const lost = useAnswer(() => read(FN.rounds, { canvas_id: id, limit: 30 }).then(readUnreadable))
+  const [olderLost, setOlderLost] = createSignal<readonly number[]>([])
+  const unreadable = () => [...new Set([...(lost.value() ?? []), ...olderLost()])].sort((a, b) => a - b)
   const seeMore = async () => {
     const until = shown() + PAGE
     if (until > all().length && more()) {
@@ -54,6 +59,7 @@ export function RoundsPage(props: { params: JsonObject }) {
       try {
         const answer = obj(await read(FN.rounds, { canvas_id: id, before: oldest, limit: 30 }))
         setOlder((had) => [...had, ...list(answer?.rounds).flatMap((r) => readRound(r) ?? [])])
+        setOlderLost((had) => [...had, ...readUnreadable(answer)])
         setMore(answer?.more === true)
         setMoreError('')
       } catch (e) {
@@ -71,12 +77,22 @@ export function RoundsPage(props: { params: JsonObject }) {
   }
   return (
     <Page title="Rounds" subtitle={under()}>
+      <Notices stale={drawing() ? error() : ''} disk={drawing()?.diskTrouble} retry={() => void reload()} />
+      <StatusPanel
+        testTag="unreadable"
+        visible={unreadable().length > 0}
+        variant="warn"
+        padding={[10, 16]}
+        headline={`${unreadable().length === 1 ? 'Round' : 'Rounds'} ${listed(unreadable())} can’t be read`}
+        detail="The files are damaged. The other rounds and the canvas itself are as they were."
+      />
       <Show when={drawing()} fallback={<Waiting what="the rounds" error={error()} retry={() => void reload()} />}>
         <Show
           when={last()}
           fallback={
             <EmptyState
               testTag="none"
+              visible={!unreadable().length}
               icon="history"
               title="No round is done yet"
               description="Each time the agent draws, what was there before stays here, and it can come back."
@@ -179,11 +195,7 @@ function LastRound(props: { id: string; round: number }) {
                 {(each) => {
                   const side = each.after ?? each.before
                   if (!side) return null
-                  const picture = thumb(
-                    { id: each.board, title: each.title, files: side.files },
-                    side.w > side.h ? 80 : 44,
-                    64,
-                  )
+                  const picture = thumb({ id: each.board, title: each.title, ...side }, side.w > side.h ? 80 : 44, 64)
                   // Only the one that is looked at stands on a plate.
                   return (
                     <Show

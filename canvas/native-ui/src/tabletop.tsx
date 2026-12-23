@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Column,
+  createEffect,
   createMemo,
   Divider,
   iii,
@@ -19,7 +20,7 @@ import type { OpenCanvas } from './drawing'
 import type { BoardView } from './model/api'
 import { playable } from './model/play'
 import { count, roundWithTitle } from './model/words'
-import { Drafts, NoteLine, NoteLines } from './notes'
+import { Drafts, NoteLine, NoteLines, Waits } from './notes'
 import { answer, useNotebook } from './pen'
 import { Each } from './ui'
 
@@ -49,18 +50,20 @@ export function Tabletop(props: Given) {
     return drawing()?.boards.find((b) => b.id === spot.board)?.title ?? 'the whole canvas'
   }
   const type = (words: string) => {
-    if (!words.trim() && !book.writing()?.note) return book.cancel()
     const now = book.writing()
-    if (!now || (!book.words().trim() && !now.note)) {
-      book.setWriting({
-        spot: { board: props.board, x: null, y: null },
-        note: null,
-        replyTo: now?.replyTo ?? null,
-        asked: now?.asked ?? null,
-      })
-    }
+    if (!words.trim() && !now?.note) return book.cancel()
+    if (!now || (!book.words().trim() && !now.note && !now.replyTo)) book.write(whole())
     book.setWords(words)
   }
+  const whole = () => ({ board: props.board, x: null, y: null })
+  // Words that wait for the screen above are in the field as soon as it is free.
+  createEffect(() => {
+    if (book.writing()) return
+    const here = book
+      .aside()
+      .find(({ writing: { spot, note } }) => !note && spot.board === props.board && spot.x === null)
+    if (here) book.goOn(here)
+  })
   const title = () => {
     const open = underWay()
     if (open && !book.drafts().length) return roundWithTitle(drawing()?.head.agent ?? null, open)
@@ -118,13 +121,14 @@ export function Tabletop(props: Given) {
             </Match>
             <Match when={underWay()?.notes.length}>
               <NoteLines notes={underWay()?.notes ?? []}>
-                {(note) => <NoteLine note={note} under="state" onReply={() => answer(props.id, note)} />}
+                {(note) => <NoteLine note={note()} under="state" onReply={() => answer(props.id, note())} />}
               </NoteLines>
             </Match>
             <Match when={!underWay()}>
               <Text tone="muted">Use the screen above, and write here what you would rather see.</Text>
             </Match>
           </Choose>
+          <Waits of={book} boards={drawing()?.boards ?? []} />
         </Scroll>
         <Row gap={10} padding={[12, 0, 0, 0]}>
           <TextField

@@ -21,7 +21,8 @@ export interface OpenCanvas {
   error: Accessor<string>
   /** Somebody deleted it. */
   gone: Accessor<boolean>
-  reload: () => Promise<void>
+  /** False when it couldn't be read, or isn't there any more. */
+  reload: () => Promise<boolean>
 }
 
 export function useDrawing(id: string): OpenCanvas {
@@ -30,25 +31,33 @@ export function useDrawing(id: string): OpenCanvas {
   const [error, setError] = createSignal('')
   const [gone, setGone] = createSignal(false)
   let generation = 0
+  let over = false
   /** What `followed` was when it was read: a change since then makes it 0. */
   let readAt = 0
   let soon: ReturnType<typeof setTimeout> | undefined
+  let newest: Promise<boolean> = Promise.resolve(false)
 
-  async function reload(): Promise<void> {
-    const mine = ++generation
+  /** Who asks while a newer reading is on its way hears how that one went. */
+  function reload(): Promise<boolean> {
+    newest = readIt(++generation)
+    return newest
+  }
+  async function readIt(mine: number): Promise<boolean> {
     readAt = untrack(followed)
     try {
       const answer = readDrawing(await readTimed(FN.get, { canvas_id: id }))
-      if (mine !== generation) return
+      if (mine !== generation) return over ? false : newest
       batch(() => {
         keepClock(answer.clock)
         setDrawing(answer)
         setError('')
       })
+      return true
     } catch (e) {
-      if (mine !== generation) return
+      if (mine !== generation) return over ? false : newest
       if ((e as { code?: unknown }).code === 'not_found') setGone(true)
       else setError(why(e))
+      return false
     }
   }
 
@@ -63,6 +72,7 @@ export function useDrawing(id: string): OpenCanvas {
     }, TOGETHER)
   })
   onCleanup(() => {
+    over = true
     generation++
     clearTimeout(soon)
   })
@@ -131,8 +141,7 @@ export function useAnswer<T>(ask: () => Promise<T>): Read<T> {
   let generation = 0
   createEffect(() => {
     again()
-    followed()
-    if (!shown() || !iii.env.visible) return
+    if (!followed() || !shown() || !iii.env.visible) return
     const mine = ++generation
     ask().then(
       (answer) => {

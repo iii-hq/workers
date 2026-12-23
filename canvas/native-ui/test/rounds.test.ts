@@ -91,7 +91,11 @@ describe('the rounds', () => {
     expect(has('round-34')).toBe(false)
     for (let i = 0; i < 6; i++) await host.press('older')
     await host.settle()
-    expect(called(host, 'canvas::rounds::list')).toEqual([{ canvas_id: 'checkout', before: 11, limit: 30 }])
+    // The first time only for the ones that can't be read: the canvas brings the newest.
+    expect(called(host, 'canvas::rounds::list')).toEqual([
+      { canvas_id: 'checkout', limit: 30 },
+      { canvas_id: 'checkout', before: 11, limit: 30 },
+    ])
     expect(has('round-1')).toBe(true)
     expect(has('older')).toBe(false)
   })

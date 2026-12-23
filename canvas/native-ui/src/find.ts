@@ -6,11 +6,13 @@ import { count, canvases as many, screens, why } from './model/words'
 import { FN, read } from './store'
 
 const PAUSE = 250
+/** What was found for the words before stays this long, so that nothing blinks; after that it would answer for the new ones. */
+const STAYS = 1_000
 /** Letters the worker takes. */
 export const MOST_LETTERS = 200
 
 export interface Finding {
-  /** What was found for `asked`; it stays while the next words are looked for. Null: nothing was asked. */
+  /** What was found for `asked`; it stays a moment while the next words are looked for. Null: nothing was asked, or it isn't known. */
   found: Accessor<Found | null>
   asked: Accessor<string>
   busy: Accessor<boolean>
@@ -31,6 +33,7 @@ export function useFind(text: Accessor<string>, canvas?: string): Finding {
       return
     }
     setBusy(true)
+    const old = setTimeout(() => mine === generation && setAnswer(null), PAUSE + STAYS)
     const timer = setTimeout(async () => {
       try {
         const found = readFound(await read(FN.find, { text: words, ...(canvas ? { canvas_id: canvas } : {}) }))
@@ -38,11 +41,18 @@ export function useFind(text: Accessor<string>, canvas?: string): Finding {
         setAnswer({ text: words, found })
         setError('')
       } catch (e) {
-        if (mine === generation) setError(why(e))
+        if (mine === generation) {
+          setAnswer(null)
+          setError(why(e))
+        }
       }
+      clearTimeout(old)
       if (mine === generation) setBusy(false)
     }, PAUSE)
-    onCleanup(() => clearTimeout(timer))
+    onCleanup(() => {
+      clearTimeout(timer)
+      clearTimeout(old)
+    })
   })
   onCleanup(() => generation++)
   return { found: () => answer()?.found ?? null, asked: () => answer()?.text ?? '', busy, error }

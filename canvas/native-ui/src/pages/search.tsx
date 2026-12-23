@@ -27,7 +27,7 @@ import type { FoundBoard } from '../model/api'
 import { type Picture, thumb } from '../model/library'
 import { canvases, screens } from '../model/words'
 import { keep, kept } from '../store'
-import { Shot } from '../ui'
+import { ROW, Shot } from '../ui'
 
 const RECENT = 'words'
 const MOST_RECENT = 8
@@ -52,7 +52,7 @@ export function SearchPage() {
   const remember = (words: string) => {
     const all = [words, ...recent().filter((w) => w !== words)].slice(0, MOST_RECENT)
     setRecent(all)
-    keep(RECENT, all)
+    void keep(RECENT, all)
   }
   createEffect(() => {
     const words = finding.asked()
@@ -92,7 +92,13 @@ export function SearchPage() {
         <Show when={!text().trim()}>
           <For each={recent()}>
             {(words) => (
-              <ListRow testTag={`recent-${words}`} icon="history" title={words} onPress={() => setText(words)} />
+              <ListRow
+                testTag={`recent-${words}`}
+                padding={ROW}
+                icon="history"
+                title={words}
+                onPress={() => setText(words)}
+              />
             )}
           </For>
           <Show when={!recent().length}>

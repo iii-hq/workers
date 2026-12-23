@@ -16,6 +16,8 @@ export const MAX_UNITS = 1_000_000
 const MIN_PAGE = [240, 40]
 const MAX_PAGE = [3840, 16384]
 const MAX_STOPS = 8
+/** Under it a page that starts to play is too small to read and to touch. */
+const LEAST_SCALE = 0.5
 
 /** What stays in view of the whole box, and the least room that insets and pads may leave. */
 const LEAST = 48
@@ -25,7 +27,7 @@ const PAD = 24
 const OVER = 6
 const UNDER = 10
 /** Under this a board has no title. */
-const TITLED = 40
+export const TITLED = 64
 /** Between the bar and its board, and the bar and the edges. */
 const BAR = 12
 /** Beside a page with handles. */
@@ -216,9 +218,10 @@ export function enlarge(camera, n, [px, py], world, free, lines = LINES) {
  * Where `view` takes the camera (surface.view); null when it asks for
  * nothing, or waits for boards that aren't there. `from`: the camera now
  * (for `{by}`). `selected`: the ids, `bar`: its height when there is
- * something in it.
+ * something in it. `most`: the largest zoom for `{boards}`, of a page that
+ * plays (toPlay).
  */
-export function goTo(view, { world, free, from, selected = [], bar = 0, lines = LINES }) {
+export function goTo(view, { world, free, from, selected = [], bar = 0, lines = LINES, most = MAX_ZOOM }) {
   if (view === null || typeof view !== 'object') return null
   const { all, boards, by } = view
   const pad = view.pad ?? PAD
@@ -235,7 +238,7 @@ export function goTo(view, { world, free, from, selected = [], bar = 0, lines = 
     const top = there.some(titled) ? OVER + lines.smallStrong : 0
     const bottom = bar && there.some((b) => selected.includes(b.id)) ? BAR + bar : 0
     const { room, zoom } = fit(free, rect, { pad, top, bottom })
-    return centred(rect, room, zoom, world, free, lines)
+    return centred(rect, room, Math.min(zoom, most), world, free, lines)
   }
   if ([view.x, view.y, view.w, view.h].every(isNumber) && view.w > 0 && view.h > 0) {
     const { room, zoom } = fit(free, view, { pad })
@@ -274,11 +277,28 @@ export function resized(camera, before, after, world) {
   return hold({ x: x - (after.x + after.w / 2) / zoom, y: y - (after.y + after.h / 2) / zoom, zoom }, world, after)
 }
 
+const isWhole = (at, free) =>
+  at.x >= free.x && at.y >= free.y && at.x + at.w <= free.x + free.w && at.y + at.h <= free.y + free.h
+
+/** The zoom at which the page of a board that plays is drawn at its own size: its scale is the zoom over this. */
+export const pageZoom = (board, page) => clamp(isNumber(page?.w) ? page.w : board.w, MIN_PAGE[0], MAX_PAGE[0]) / board.w
+
+/**
+ * Where a board that starts to play takes the camera (surface.playing):
+ * nowhere when it is whole in the free area and its page is drawn at half its
+ * size or more; else to it, with the page no larger than its size. `given` as
+ * goTo's.
+ */
+export function toPlay(camera, board, page, given) {
+  const most = pageZoom(board, page)
+  if (isWhole(drawnRect(camera, board), given.free) && camera.zoom / most >= LEAST_SCALE) return camera
+  return goTo({ boards: [board.id] }, { ...given, most }) ?? camera
+}
+
 /** What an arrow's new board asks: when it isn't whole in the free area, the least move that shows it with 24 dp around (surface.keys). */
 export function bringIn(camera, board, world, free) {
   const at = drawnRect(camera, board)
-  const whole = at.x >= free.x && at.y >= free.y && at.x + at.w <= free.x + free.w && at.y + at.h <= free.y + free.h
-  if (whole) return camera
+  if (isWhole(at, free)) return camera
   const move = (from, size, start, room) => {
     if (size + 2 * PAD > room) return from + size / 2 - (start + room / 2)
     return from - clamp(from, start + PAD, start + room - PAD - size)
@@ -337,6 +357,24 @@ export function pictureFor(widths, board, zoom, density, has = []) {
   const there = [...has].sort((a, b) => a - b)
   const enough = there.find((w) => w >= takes)
   return { need, takes, asks: enough === undefined ? takes : null, draws: enough ?? there.at(-1) ?? null }
+}
+
+// ── The outline ─────────────────────────────────────────────────────────────
+
+/**
+ * What the line around the selected `boards` goes around, its inner edge
+ * (surface.look, selected): one board, 3 dp outside; several, 7 dp outside
+ * them and their titles.
+ */
+export function outlineOf(camera, boards, lines = LINES) {
+  const drawnAt = boards.map((b) => drawnRect(camera, b))
+  const several = boards.length > 1
+  const titles = drawnAt.flatMap((r, i) =>
+    several && titled(boards[i]) && r.w >= TITLED ? [{ x: r.x, y: r.y - OVER - lines.smallStrong }] : [],
+  )
+  const rect = around([...drawnAt, ...titles])
+  const out = several ? 7 : 3
+  return rect && { x: rect.x - out, y: rect.y - out, w: rect.w + 2 * out, h: rect.h + 2 * out }
 }
 
 // ── The bar ─────────────────────────────────────────────────────────────────

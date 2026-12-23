@@ -1,13 +1,24 @@
 /** All the canvases of a project, or the ones put away. */
 
-import { createEffect, createMemo, createSignal, EmptyState, type JsonObject, Page, Show } from '@iii-dev/native-ui'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  EmptyState,
+  type JsonObject,
+  onCleanup,
+  Page,
+  Show,
+  Text,
+  untrack,
+} from '@iii-dev/native-ui'
 import { canvasMenu, open } from '../actions'
-import { type Listing, readListing } from '../model/api'
+import type { Listing } from '../model/api'
 import { NO_PROJECT } from '../model/library'
-import { canvases, why } from '../model/words'
+import { canvases, count, why } from '../model/words'
 import { CanvasList, useCanvasRows } from '../rows'
-import { FN, listing, load, loadError, read, useListing } from '../store'
-import { Waiting } from '../ui'
+import { listing, load, loadError, readWhole, useListing } from '../store'
+import { Notices, Waiting } from '../ui'
 
 export function ShelfPage(props: { params: JsonObject }) {
   const away = props.params.away === true
@@ -16,39 +27,41 @@ export function ShelfPage(props: { params: JsonObject }) {
   useListing()
   const [put, setPut] = createSignal<Listing | null>(null)
   const [error, setError] = createSignal('')
-  const again = () =>
-    read(FN.list, { archived: true, limit: 200 }).then(
-      (answer) => {
-        setPut(readListing(answer))
-        setError('')
-      },
-      (e) => setError(why(e)),
-    )
-  // The library says how many are put away each time one goes or comes back.
-  if (away) {
-    createEffect(() => {
-      listing()
-      void again()
-    })
+  /** Read on its own: what is put away, and a project of a library too large to be here whole. */
+  const own = () => away || (project !== null && !!listing()?.cursor)
+  let generation = 0
+  const again = async () => {
+    const mine = ++generation
+    try {
+      const all = await readWhole(away ? { archived: true } : { project: project ?? '' })
+      if (mine !== generation) return
+      setPut(all)
+      setError('')
+    } catch (e) {
+      if (mine === generation) setError(why(e))
+    }
   }
-  const from = () => (away ? put() : listing())
+  onCleanup(() => generation++)
+  // The library says when one goes or comes back.
+  createEffect(() => {
+    listing()
+    if (own()) void untrack(again)
+  })
+  const from = () => (own() ? put() : listing())
+  const wrong = () => (own() ? error() : loadError())
+  const readAgain = () => (own() ? again() : load())
+  const retry = () => void readAgain()
   const mine = createMemo(() =>
     (from()?.canvases ?? []).filter((c) => (away || c.project === project) && (tag === null || c.tags.includes(tag))),
   )
-  const rows = useCanvasRows(() => [{ key: 'all', name: '', hue: 'none', canvases: mine() }])
+  /** More than are read of it. */
+  const rest = () => (own() && from()?.cursor ? (from()?.total ?? 0) - mine().length : 0)
+  const rows = useCanvasRows(() => [{ key: 'all', name: '', hue: 'none', canvases: mine(), count: mine().length }])
   const title = away ? 'Put away' : (project ?? NO_PROJECT)
   return (
     <Page title={title} subtitle={`${canvases(mine().length)}${tag === null ? '' : ` with the tag ${tag}`}`}>
-      <Show
-        when={from()}
-        fallback={
-          <Waiting
-            what="the canvases"
-            error={away ? error() : loadError()}
-            retry={() => void (away ? again() : load())}
-          />
-        }
-      >
+      <Show when={from()} fallback={<Waiting what="the canvases" error={wrong()} retry={retry} />}>
+        <Notices stale={wrong()} disk={from()?.diskTrouble} retry={retry} />
         <CanvasList
           testTag="canvases"
           source={rows}
@@ -57,7 +70,12 @@ export function ShelfPage(props: { params: JsonObject }) {
             const c = mine().find((one) => one.id === id)
             if (c) void canvasMenu(c, c.count, null)
           }}
-          onRefresh={() => void (away ? again() : load())}
+          again={readAgain}
+          footer={
+            <Text role="small" tone="muted" padding={[10, 16]} visible={rest() > 0} testTag="rest">
+              {`${count(rest(), 'older canvas', 'older canvases')} not shown here. Look for words on their screens.`}
+            </Text>
+          }
           empty={
             <EmptyState
               testTag="none"

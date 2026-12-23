@@ -23,9 +23,9 @@ import type { Canvas, Listing, SmallBoard } from '../model/api'
 import { groupsOf, tight } from '../model/library'
 import { agentLine, canvasLine, screens } from '../model/words'
 import { CanvasList, useCanvasRows, useFoundRows } from '../rows'
-import { canvas, clock, hues, load, now } from '../store'
-import { NoPicturesNotice } from '../ui'
-import { AgentRow, Away, libraryLine, Unreadable } from './library'
+import { canvas, clock, hues, load, loadError, now } from '../store'
+import { NoPicturesNotice, Notices } from '../ui'
+import { AgentRow, Away, libraryLine, NotAll, Unreadable } from './library'
 
 const LIST = 300
 /** Between the screens of the canvas picked, seen small. */
@@ -36,7 +36,12 @@ export function PairPage(props: { listing: Listing }) {
   const finding = useFind(text)
   const [chosen, setChosen] = createSignal<{ id: string; board: string | null } | null>(null)
   const groups = createMemo(() =>
-    groupsOf(props.listing.canvases, 'project', { clock: clock(), now: now(), hues: hues() }),
+    groupsOf(props.listing.canvases, 'project', {
+      clock: clock(),
+      now: now(),
+      hues: hues(),
+      projects: props.listing.projects,
+    }),
   )
   /** The one picked, while it is there; else the one that says something new, else the last that changed. */
   const picked = createMemo(() => {
@@ -79,6 +84,7 @@ export function PairPage(props: { listing: Listing }) {
             clearable
             onChange={setText}
           />
+          <Notices stale={loadError()} disk={props.listing.diskTrouble} retry={() => void load()} />
           <NoPicturesNotice why={props.listing.noPictures} />
           <Show
             when={finding.found() || finding.error()}
@@ -92,9 +98,10 @@ export function PairPage(props: { listing: Listing }) {
                   const c = canvas(id)
                   if (c) void canvasMenu(c, c.count, null)
                 }}
-                onRefresh={() => void load()}
+                again={load}
                 footer={
                   <Column>
+                    <NotAll listing={props.listing} />
                     <Show when={props.listing.archived}>
                       <Away count={props.listing.archived} />
                     </Show>

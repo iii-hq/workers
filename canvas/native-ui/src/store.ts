@@ -18,10 +18,21 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Canvas, type Listing, obj, type Pictures, readChange, readListing, readPictures, str } from './model/api'
+import {
+  type Canvas,
+  type Listing,
+  type News,
+  obj,
+  type Pictures,
+  readChange,
+  readListing,
+  readPictures,
+  readRoundView,
+  str,
+} from './model/api'
 import { type Kept, readKept, withHues } from './model/hues'
 import { type Clock, MINUTE, SECOND } from './model/time'
-import { why } from './model/words'
+import { newsTitle, why } from './model/words'
 
 export const FN = {
   list: 'canvas::list',
@@ -48,6 +59,9 @@ export const FN = {
 export const OnScreen = createContext<Accessor<boolean>>(() => true)
 /** The pages open now, the one on top last. */
 const [pages, setPages] = createSignal<readonly symbol[]>([])
+
+/** The page on top: what took long is only said to who is still there. */
+export const onTop = (): symbol | undefined => untrack(pages)[untrack(pages).length - 1]
 
 /** In a page: whether it is the one on top. */
 export function usePlace(): Accessor<boolean> {
@@ -193,6 +207,16 @@ export async function load(): Promise<void> {
   }
 }
 
+/** All the canvases that `payload` asks for, as far as a library is read. */
+export async function readWhole(payload: JsonObject): Promise<Listing> {
+  let whole = readListing(await read(FN.list, { ...payload, limit: PAGE }))
+  for (let page = 1; whole.cursor && page < PAGES; page++) {
+    const more = readListing(await read(FN.list, { ...payload, limit: PAGE, cursor: whole.cursor }))
+    whole = { ...whole, canvases: [...whole.canvases, ...more.canvases], cursor: more.cursor }
+  }
+  return whole
+}
+
 /** In a page that shows the library, or something of it. */
 export function useListing(): void {
   const shown = useContext(OnScreen)
@@ -318,6 +342,48 @@ async function askPictures(payload: JsonObject): Promise<void> {
   }
 }
 
+// ── What an agent asks ──────────────────────────────────────────────────────
+
+const [asked, setAsked] = createSignal<ReadonlyMap<string, { at: number; words: string | null }>>(new Map())
+const asking = new Set<string>()
+/** Rounds looked through for it, the newest first. */
+const BACK = 3
+
+/** The library says that something is asked, the round has the words. */
+async function readQuestion(c: Canvas, news: News): Promise<void> {
+  const key = `${c.id} ${c.updatedAt}`
+  if (asking.has(key)) return
+  asking.add(key)
+  try {
+    let words: string | null = null
+    for (let n = news.round; !words && n > 0 && n > news.round - Math.min(BACK, news.rounds); n--) {
+      const round = readRoundView(await read(FN.round, { canvas_id: c.id, round: n }))
+      words = round.notes.find((note) => note.state === 'asked' && note.question)?.question ?? null
+    }
+    setAsked((all) => new Map([...all, [c.id, { at: c.updatedAt, words }]]))
+  } catch {
+    // It is still said that something is asked.
+  } finally {
+    asking.delete(key)
+  }
+}
+
+/** What is new on a canvas: the question itself, when its agent asks one. */
+export function useNews(of: Accessor<Canvas>): { title: Accessor<string>; question: Accessor<string | null> } {
+  createEffect(() => {
+    const c = of()
+    if (c.news?.questions && untrack(asked).get(c.id)?.at !== c.updatedAt) void readQuestion(c, c.news)
+  })
+  const question = () => (of().news?.questions ? (asked().get(of().id)?.words ?? null) : null)
+  return {
+    question,
+    title: () => {
+      const { news } = of()
+      return question() ?? (news ? newsTitle(of(), news) : '')
+    },
+  }
+}
+
 /** Downloads what makes them: it goes on when nobody looks. */
 export const installPictures = (): Promise<void> => {
   setPictures({ state: 'installing', progress: null, why: null })
@@ -340,9 +406,13 @@ export function usePictures(missing: Accessor<boolean>): void {
 
 /** What the device keeps under `key`; null when it has nothing, or doesn't answer. */
 export const kept = (key: string): Promise<JsonValue | null> => iii.storage.get(key).catch(() => null)
-export function keep(key: string, value: JsonValue | null): void {
+/** False when the device has no room for it. */
+export function keep(key: string, value: JsonValue | null): Promise<boolean> {
   const done = value === null ? iii.storage.remove(key) : iii.storage.set(key, value)
-  void done.catch(() => undefined)
+  return done.then(
+    () => true,
+    () => false,
+  )
 }
 
 /** The screen the person keeps on Home. */
@@ -368,7 +438,26 @@ export function readHome(): void {
 }
 export function keepAtHome(of: AtHome | null): void {
   setAtHome(of)
-  keep(HOME, of && { ...of })
+  void keep(HOME, of && { ...of })
+}
+
+// ── What takes long ─────────────────────────────────────────────────────────
+
+/** After this long a wait says what it is for. */
+export const LONG = 5 * SECOND
+const [waits, setWaits] = createSignal<readonly { words: string }[]>([])
+
+/** What is waited for since a while, in words; the last thing asked for speaks. */
+export const waitingFor = (): string => waits()[waits().length - 1]?.words ?? ''
+
+/** While `work` goes on past `LONG`, the page on top says `words`. */
+export function aloud<T>(words: string, work: Promise<T>): Promise<T> {
+  const mine = { words }
+  const timer = setTimeout(() => setWaits((all) => [...all, mine]), LONG)
+  return work.finally(() => {
+    clearTimeout(timer)
+    setWaits((all) => all.filter((one) => one !== mine))
+  })
 }
 
 /** Says how an action went, unless another one's toast is what matters. */

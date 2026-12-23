@@ -18,9 +18,9 @@ import type { NodeComponent, NodeProps } from './node'
 
 // ── The hatch, and a pin ─────────────────────────────────────────────────────
 
-/** What is being drawn (surface.hatch): lines at 45° in the ink, or in `color`, that move to the right. */
-export function Hatch({ color }: { color?: string | null }): ReactNode {
-  return <span className="nui-hatch" style={color ? { color } : undefined} />
+/** What is being drawn (surface.hatch): lines at 45° in the ink, or in `color`, that move to the right; quiet on a board. */
+export function Hatch({ color, board }: { color?: string | null; board?: boolean }): ReactNode {
+  return <span className="nui-hatch" data-on={board ? 'board' : undefined} style={color ? { color } : undefined} />
 }
 
 export interface PinMark {

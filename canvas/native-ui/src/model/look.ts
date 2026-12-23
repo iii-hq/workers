@@ -1,43 +1,181 @@
-/** Where an open canvas is looked at first: all of it when it can be read from there, else its beginning, or what something is said about. */
+/** What of an open canvas is looked at: all of it at first when it can be read from there, else its beginning, or what something is said about. */
 
 import type { CanvasView } from '@iii-dev/native-ui'
 import type { Rect } from './api'
 
-/** The least a screen is drawn at to be read: closer on a phone, where two of them side by side are enough. */
-const READ = { compact: 1 / 3, wide: 1 / 4 }
-/** Room for the names over the first line, in dp. */
-const OVER = 64
-const BESIDE = 36
+/** The width of a phone's screen: how large one is drawn says how well the others can be read. */
+const PHONE = 390
+/** On a phone, one is a third of the surface and never narrower than this. */
+const THIRD = 104
+/** Where there is room, from this on every screen of a canvas can be read, and all of it is shown. */
+const READ = 1 / 4
+/** Its beginning is shown between these two: under the first a screen loses its title, over the second only one is seen. */
+const [LEAST, MOST] = [64 / PHONE, 1 / 2]
+
+/** The words over a line of screens, in dp, as the host draws them at the person's text size 1: a section's name over the titles of its screens. */
+const WORDS = { gap: 6, title: 16, heading: 22, letter: 9 }
+const TITLES = WORDS.gap + WORDS.title
+const NAME = TITLES + WORDS.gap + WORDS.heading
+/** Between the bar of the page and the first of those words, and the least at the sides. */
+const UNDER_BAR = 12
+/** Free around everything. */
+const AROUND = { across: 36, along: 64 }
+/** Beside a screen that takes the whole width of a phone. */
+const EDGE = 16
 
 const around = (some: readonly Rect[]): Rect => {
   const [x, y] = [Math.min(...some.map((r) => r.x)), Math.min(...some.map((r) => r.y))]
   return { x, y, w: Math.max(...some.map((r) => r.x + r.w)) - x, h: Math.max(...some.map((r) => r.y + r.h)) - y }
 }
 
-/** Along one axis: everything in the middle when it goes in, else `from` kept after `before`, and never past the end. */
-function place(all: [at: number, size: number], from: number, before: number, room: number): number {
-  const [start, size] = all
-  if (size + before * 2 <= room) return start - (room - size) / 2
-  return Math.max(start - before, Math.min(from, start + size + before - room))
+export interface Size {
+  w: number
+  h: number
 }
 
+/** A screen, and the section it is in. */
+export type Placed = Rect & { section?: string | null }
+
+/** Along x: everything in the middle when it goes in, else `from` at the start, and never past the end. */
+function across(all: Rect, from: number, room: number, free: number): number {
+  if (all.w + free * 2 <= room) return all.x - (room - all.w) / 2
+  return Math.max(all.x - free, Math.min(from, all.x + all.w + free - room))
+}
+
+/**
+ * How a canvas opens. All of it, when it can be read from there. Else, on a
+ * phone, a screen of a phone takes a third of the width, and where there is
+ * room the first section is whole; either way what is looked at is at the top,
+ * and the map has the rest. `said`: the screens something is said about, which
+ * go before the first ones.
+ */
 export function firstLook(
-  boards: readonly Rect[],
-  said: readonly Rect[],
-  box: { w: number; h: number },
+  boards: readonly Placed[],
+  said: readonly Placed[],
+  box: Size,
   compact: boolean,
+  named = boards.some((b) => b.section),
 ): CanvasView {
   const all = around(boards)
-  const least = compact ? READ.compact : READ.wide
-  const whole = Math.min((box.w - BESIDE * 2) / all.w, (box.h - OVER * 2) / all.h)
-  if (whole >= least) return { all: true }
-  const [w, h] = [box.w / least, box.h / least]
-  const on = said.length ? around(said.slice(0, 2)) : null
+  const first = boards.reduce((a, b) => (b.y < a.y || (b.y === a.y && b.x < a.x) ? b : a))
+  const mine = said[0] ?? first
+  const section = around(boards.filter((b) => (mine.section ? b.section === mine.section : sameLine(b, mine))))
+  const whole = Math.min((box.w - AROUND.across * 2) / all.w, (box.h - AROUND.along * 2) / all.h)
+  const over = UNDER_BAR + (named ? NAME : TITLES)
+  const fits = (side: number) => Math.min(MOST, (box.w - side * 2) / section.w, (box.h - over - UNDER_BAR) / section.h)
+  const zoom = Math.max(
+    LEAST,
+    compact
+      ? Math.min(Math.max(THIRD, box.w / 3) / PHONE, MOST, (box.w - EDGE * 2) / mine.w)
+      : // The free room at its sides goes before its size does.
+        Math.max(Math.min(READ, fits(UNDER_BAR)), fits(AROUND.across)),
+  )
+  if (whole >= (compact ? zoom : READ)) return { all: true }
+  const [w, h] = [box.w / zoom, box.h / zoom]
+  const beside = (box.w - section.w * zoom) / 2
+  const free = (compact ? EDGE : Math.max(UNDER_BAR, Math.min(AROUND.across, beside))) / zoom
+  const on = compact ? around(together(said.length ? said : [first], box, zoom)) : section
+  // Several that something is said about are in the middle; what is wider begins at its start.
+  const x = compact && said.length && on.w <= w ? on.x + on.w / 2 - w / 2 : on.x - free
+  const end = all.y + all.h + AROUND.along / zoom - h
   return {
-    x: place([all.x, all.w], on ? on.x + on.w / 2 - w / 2 : all.x - BESIDE / least, BESIDE / least, w),
-    y: place([all.y, all.h], (on ?? all).y - OVER / least, OVER / least, h),
+    x: across(all, x, w, free),
+    y: Math.min(on.y - over / zoom, Math.max(end, all.y - over / zoom)),
     w,
     h,
     pad: 0,
   }
+}
+
+const sameLine = (a: Rect, b: Rect): boolean => a.y < b.y + b.h && b.y < a.y + a.h
+
+/** The first of `some`, with as many of the next ones as are seen with it at `zoom`. */
+export function together<T extends Rect>(some: readonly T[], box: Size, zoom: number): T[] {
+  const kept = some.slice(0, 1)
+  for (const b of some.slice(1)) {
+    const { w, h } = around([...kept, b])
+    if (w * zoom <= box.w && h * zoom <= box.h) kept.push(b)
+  }
+  return kept
+}
+
+/** What a round did, `done` with the most wanted first: on a phone the first screen, whole; where there is room, with the ones of its line that can be read with it. */
+export function doneLook(
+  boards: readonly Placed[],
+  done: readonly (Placed & { id: string })[],
+  box: Size,
+  compact: boolean,
+): CanvasView {
+  const [first] = done
+  if (compact) return { boards: [first.id], pad: 24 }
+  const over = UNDER_BAR + (first.section ? NAME : TITLES)
+  const room = { w: box.w - AROUND.across * 2, h: box.h - over - AROUND.across }
+  const some = together(
+    done.filter((b) => sameLine(b, first)),
+    room,
+    READ,
+  )
+  const on = around(some)
+  const zoom = Math.min(1, room.w / on.w, room.h / on.h)
+  const [w, h] = [box.w / zoom, box.h / zoom]
+  // Under the bar, as a canvas opens, and in the middle across.
+  const x = across(around(boards), on.x + on.w / 2 - w / 2, w, AROUND.across / zoom)
+  return { x, y: on.y - over / zoom, w, h, pad: 0 }
+}
+
+/** Whether the surface came to rest where `view` asks: then nobody moved it since. */
+export function restsAt(view: CanvasView, region: Region, boards: readonly Rect[]): boolean {
+  if ('all' in view) return boards.every((b) => inside(b, region))
+  if (!('w' in view)) return false
+  const { x, y, w, h, zoom } = region
+  const asked = Math.min((w * zoom) / view.w, (h * zoom) / view.h)
+  const far = Math.max(Math.abs(x + w / 2 - view.x - view.w / 2), Math.abs(y + h / 2 - view.y - view.h / 2))
+  return Math.abs(asked / zoom - 1) < 0.02 && far * zoom < 3
+}
+
+/**
+ * From which zoom on a section's name is drawn: its words keep their size
+ * while the lines come close, and under it they would lie on the screens
+ * above. Null: at none.
+ */
+export function nameZoom(name: { x: number; y: number; text: string }, boards: readonly Rect[]): number | null {
+  const long = name.text.length * WORDS.letter
+  let least = 0
+  for (const b of boards) {
+    if (b.y >= name.y || b.x + b.w <= name.x) continue
+    // It goes over it with enough room between the lines, or ends before it.
+    const gap = name.y - b.y - b.h
+    const over = gap > 0 ? (NAME + WORDS.gap) / gap : Number.POSITIVE_INFINITY
+    const before = b.x > name.x ? long / (b.x - name.x) : Number.POSITIVE_INFINITY
+    least = Math.max(least, Math.min(over, before))
+  }
+  return least < 8 ? least : null
+}
+
+/** The part of the world in view, in units, and how many dp one takes. */
+export interface Region extends Rect {
+  zoom: number
+}
+
+const inside = (a: Rect, b: Rect): boolean =>
+  a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h
+
+const meet = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+export const inView = <T extends Rect>(boards: readonly T[], region: Region): T[] =>
+  boards.filter((b) => meet(b, region))
+
+/** The small map of a surface, as the host draws it: its longer side, the plate around it, and its distance to the edges. */
+const MAP = { side: 132, small: 96, room: 600, plate: 8, edge: 12 }
+
+/** Whether the map lies on `board`. */
+export function mapCovers(boards: readonly Rect[], region: Region, board: Rect, wide: boolean): boolean {
+  if (!region.w || !boards.length) return false
+  const box = { w: region.w * region.zoom, h: region.h * region.zoom }
+  const all = around(boards)
+  const scale = (box.w < MAP.room ? MAP.small : MAP.side) / Math.max(all.w, all.h)
+  const [w, h] = [all.w * scale + MAP.plate * 2, all.h * scale + MAP.plate * 2]
+  const map = { x: wide ? MAP.edge : box.w - MAP.edge - w, y: box.h - MAP.edge - h, w, h }
+  const { x, y, zoom } = region
+  return meet(map, { x: (board.x - x) * zoom, y: (board.y - y) * zoom, w: board.w * zoom, h: board.h * zoom })
 }

@@ -3,31 +3,94 @@
 import { type HostFile, iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import { type Choice, type Handed, readHanded } from './model/agents'
 import {
+  type Agent,
+  type Drawing,
   type Exported,
   type Head,
+  type Listing,
   type Note,
   type Round,
+  readDrawing,
   readExport,
   readNote,
   readRound,
   readSent,
   type Sent,
 } from './model/api'
-import { count, screens, why } from './model/words'
-import { FN, listing, toast } from './store'
+import { count, isLost, screens, why } from './model/words'
+import { aloud, FN, listing, onTop, read, toast } from './store'
+
+interface Patience {
+  timeoutMs?: number
+  /** What the page says once it takes long. */
+  slow?: string
+}
+
+/** Calls a write, and says nothing of how it went. */
+async function attempt(
+  fn: string,
+  payload: JsonObject,
+  { timeoutMs = 30_000, slow = 'The engine is slow to answer. Still waiting.' }: Patience = {},
+): Promise<{ answer: JsonObject; failed?: undefined } | { answer: null; failed: unknown }> {
+  if (!iii.env.online) return { answer: null, failed: { code: 'not_connected' } }
+  try {
+    return { answer: (await aloud(slow, iii.call<JsonObject>(fn, payload, { timeoutMs }))) ?? {} }
+  } catch (failed) {
+    return { answer: null, failed }
+  }
+}
+
+/** What was asked and isn't known to be done, each with the key it was asked with. */
+const asked = new Map<string, string>()
+
+/**
+ * A write that must not happen twice: the same thing asked again, after an answer that was lost, goes with the same
+ * key, and the worker does it once. `of` tells it from the same call made for something else.
+ */
+async function once(fn: string, payload: JsonObject, of: string, patience?: Patience) {
+  const what = JSON.stringify([fn, payload, of])
+  const key = asked.get(what) ?? newKey()
+  asked.set(what, key)
+  const went = await attempt(fn, { ...payload, request_id: key }, patience)
+  if (went.answer) asked.delete(what)
+  return { ...went, found: () => asked.delete(what) }
+}
+const letters = () => Math.random().toString(36).slice(2)
+const newKey = (): string => `${Date.now().toString(36)}-${letters()}${letters()}`.slice(0, 64)
+
+const cant = (what: string, e: unknown): null => {
+  toast(`Couldn’t ${what}. ${why(e)}`, 'error')
+  return null
+}
 
 /** Calls a write; a failure is a toast that begins with `what`. */
-async function act(what: string, fn: string, payload: JsonObject, timeoutMs = 30_000): Promise<JsonObject | null> {
-  if (!iii.env.online) {
-    toast('The engine is not connected', 'error')
-    return null
+async function act(what: string, fn: string, payload: JsonObject, patience?: Patience): Promise<JsonObject | null> {
+  const { answer, failed } = await attempt(fn, payload, patience)
+  return answer ?? cant(what, failed)
+}
+
+/**
+ * What became of a write whose answer was lost: `find` looks for it in the canvas as it is now. Only when it isn't
+ * there is it said that it failed.
+ */
+async function orFound<T>(
+  what: string,
+  id: string,
+  failed: unknown,
+  find: (now: Drawing) => T | null | undefined,
+  /** Of a write with a key: what to do once it is found. Without one, asking again could do it twice. */
+  found?: () => void,
+): Promise<T | null> {
+  if (!isLost(failed)) return cant(what, failed)
+  const now = await read(FN.get, { canvas_id: id }).then(readDrawing, () => null)
+  const made = now && find(now)
+  if (made) {
+    found?.()
+    return made
   }
-  try {
-    return (await iii.call<JsonObject>(fn, payload, { timeoutMs })) ?? {}
-  } catch (e) {
-    toast(`Couldn’t ${what}: ${why(e)}`, 'error')
-    return null
-  }
+  if (now || found) return cant(what, failed)
+  toast(`No answer came: look here again before you ${what} once more`, 'error')
+  return null
 }
 
 // ── The library ─────────────────────────────────────────────────────────────
@@ -42,9 +105,41 @@ export const play = (id: string, board: string): void => {
   void iii.nav.push('play', { id, board })
 }
 
+/** Runs what opens the Chat; when it stays closed and the person is still there, it says what to do. */
+async function chat(opens: () => Promise<boolean>, instead: string): Promise<void> {
+  const from = onTop()
+  const opened = await opens().catch(() => false)
+  if (!opened && onTop() === from) toast(`The chat didn’t open. ${instead}`, 'error')
+}
+
 /** Asks an agent for one, in words the person finishes. */
-export const ask = (): Promise<boolean> =>
-  iii.chat.start('Draw this on a canvas, so that I can see every screen and write notes on them: ')
+export const ask = (): Promise<void> =>
+  chat(
+    () => iii.chat.start('Draw this on a canvas, so that I can see every screen and write notes on them: '),
+    'Open the Chat yourself, and ask an agent there for a canvas',
+  )
+
+/** Asks an agent to repair the canvases that can't be read: it is told where they are, and why. */
+export const askRepair = (broken: Listing['unreadable']): Promise<void> => {
+  const one = broken.length === 1
+  const each = broken.slice(0, 20).map(({ folder, why }) => `- ${folder}${why ? `: ${why}` : ''}`)
+  const rest = broken.length - each.length
+  return chat(
+    () =>
+      iii.chat.start(
+        [
+          `${one ? 'This canvas' : 'These canvases'} can’t be read. Repair ${one ? 'it' : 'them'}, and lose nothing of what is there:`,
+          ...each,
+          ...(rest > 0 ? [`- and ${rest} more: canvas::list names them all`] : []),
+        ].join('\n'),
+      ),
+    'Open the Chat yourself, and ask an agent there to repair it',
+  )
+}
+
+/** Opens the conversation of who draws a canvas. */
+export const openChat = (session: string): Promise<void> =>
+  chat(() => iii.chat.open(session), 'Look for it in the Chat, or hand the canvas to another one')
 
 export async function rename(head: Head): Promise<void> {
   const title = await iii.ui.prompt({ title: 'Rename', initial: head.title, confirm: 'Rename' })
@@ -104,7 +199,12 @@ async function remove(head: Head, boards: number): Promise<boolean> {
 async function saveAll(head: Head): Promise<void> {
   const make = async () => {
     toast('Putting the screens together', 'info')
-    const answer = await act('save the screens', FN.export, { canvas_id: head.id, as: 'zip' }, 120_000)
+    const answer = await act(
+      'save the screens',
+      FN.export,
+      { canvas_id: head.id, as: 'zip' },
+      { timeoutMs: 120_000, slow: 'Putting the screens together. Many of them can take two minutes.' },
+    )
     return readExport(answer)[0]
   }
   await leaves(`${head.id} zip ${head.updatedAt}`, 'save the screens', 'Save it', make, async (zip) => {
@@ -171,7 +271,8 @@ async function leaves(
   } catch (e) {
     const code = (e as { code?: unknown }).code
     if (code === 'cancelled') return
-    if (code !== 'forbidden' || waited) return toast(`Couldn’t ${what}: ${why(e)}`, 'error')
+    if (code === 'forbidden' && waited) return toast(`Couldn’t ${what}. This device didn’t allow it`, 'error')
+    if (code !== 'forbidden') return void cant(what, e)
     late.set(key, made)
     if (await iii.ui.toast(`${made.name} is ready`, { action: go })) await leaves(key, what, go, make, out)
   }
@@ -186,7 +287,14 @@ interface Leaving {
 
 /** A screen's file in one of the ways it can leave. */
 const exported = (what: string, id: string, board: Leaving, as: 'png' | 'html') => async () =>
-  readExport(await act(what, FN.export, { canvas_id: id, as, boards: [board.id] }, 60_000))[0]
+  readExport(
+    await act(
+      what,
+      FN.export,
+      { canvas_id: id, as, boards: [board.id] },
+      { timeoutMs: 60_000, slow: `Making a file of ${board.title}. A large screen takes up to a minute.` },
+    ),
+  )[0]
 const keyFor = (id: string, board: Leaving, as: 'png' | 'html') => `${id} ${board.id} ${as} ${board.version}`
 
 /** To the clipboard: a picture, to paste where pictures go, or the page's HTML. */
@@ -221,16 +329,31 @@ const at = (spot: Spot): JsonObject =>
     ? {}
     : { board: spot.board, ...(spot.x === null || spot.y === null ? {} : { x: spot.x, y: spot.y }) }
 
-export async function addNote(id: string, spot: Spot, words: string, replyTo?: string): Promise<Note | null> {
+/** `known`: the notes that were there before, so that this one is told from them. */
+export async function addNote(
+  id: string,
+  spot: Spot,
+  words: string,
+  replyTo?: string,
+  known: readonly Note[] = [],
+): Promise<Note | null> {
   const payload = { canvas_id: id, words, ...at(spot), ...(replyTo ? { reply_to: replyTo } : {}) }
-  const answer = await act('keep the note', FN.noteAdd, payload)
-  const note = answer?.note
+  const { answer, failed, found } = await once(FN.noteAdd, payload, '')
+  if (!answer) {
+    const isNew = (n: Note) => n.words === words && !known.some((old) => old.id === n.id)
+    return orFound('keep the note', id, failed, (now) => now.drafts.find(isNew), found)
+  }
+  const note = answer.note
   return note && typeof note === 'object' && !Array.isArray(note) ? readNote(note) : null
 }
 
 /** True when it was changed. */
-export const editNote = async (id: string, note: string, words: string): Promise<boolean> =>
-  !!(await act('change the note', FN.noteEdit, { canvas_id: id, note, words }))
+export async function editNote(id: string, note: string, words: string): Promise<boolean> {
+  const { answer, failed } = await attempt(FN.noteEdit, { canvas_id: id, note, words })
+  if (answer) return true
+  const found = (now: Drawing) => now.drafts.find((n) => n.id === note && n.words === words)
+  return !!(await orFound('change the note', id, failed, found))
+}
 
 /** Takes a note off, with a way back for as long as the toast stays. */
 export async function removeNote(id: string, note: Note): Promise<void> {
@@ -239,32 +362,52 @@ export async function removeNote(id: string, note: Note): Promise<void> {
   await addNote(id, note, note.words, note.replyTo ?? undefined)
 }
 
-/** All the notes go together, as one round. */
-export async function send(id: string, agent: string): Promise<Sent | null> {
-  const answer = await act('send the notes', FN.send, { canvas_id: id })
-  const sent = answer && readSent(answer)
+/** All the notes go together, as one round. `batch` tells these notes from the ones of another time. */
+export async function send(id: string, agent: string, batch: string): Promise<Sent | null> {
+  const slow = 'Sending your notes. The engine is slow to answer.'
+  const { answer, failed, found } = await once(FN.send, { canvas_id: id }, batch, { slow })
+  const sent = answer ? readSent(answer) : await orFound('send the notes', id, failed, wereSent, found)
   if (!sent) return null
-  if (!sent.reaches) toast(`Sent, but nobody hears them yet${sent.whyNot ? `: ${sent.whyNot}` : ''}`, 'info')
+  if (sent.nothingNew) toast(`${sent.count === 1 ? 'Your note was' : 'Your notes were'} sent a moment ago`, 'info')
+  else if (!sent.reaches) toast('Sent, but no chat hears them. Hand the canvas to another chat', 'info')
   else if (sent.next) toast(`${count(sent.count, 'note')} sent. ${agent} reads them when this round is done`)
   return sent
+}
+
+/** What tells a batch from another: the notes in it. */
+export const batchOf = (drafts: readonly Note[]): string => drafts.map((n) => n.id).join(' ')
+
+/** None is left to send, and a round has them. */
+function wereSent(now: Drawing): Sent | null {
+  const last = now.waiting ?? now.drawing
+  if (now.drafts.length || !last) return null
+  const next = !!(now.waiting && now.drawing)
+  return { round: last.round.round, count: last.notes.length, nothingNew: false, next, reaches: !!now.head.agent }
 }
 
 /** Tells the agent once more of a round nobody read. */
 export async function tellAgain(id: string, round: number, agent: string): Promise<void> {
   const answer = await act('tell the agent again', FN.send, { canvas_id: id, round })
   if (!answer) return
-  const sent = readSent(answer)
-  if (sent.reaches) toast(`Told ${agent} again`)
-  else toast(sent.whyNot ? `Nobody hears them: ${sent.whyNot}` : 'Nobody hears them', 'error')
+  if (readSent(answer).reaches) toast(`Told ${agent} again`)
+  else toast('No chat hears them. Hand the canvas to another chat', 'error')
 }
 
 // ── Rounds ──────────────────────────────────────────────────────────────────
 
-/** Makes a new round of the screens of an earlier one, the whole canvas or only `boards`. Nothing is lost. */
-export async function bringBack(id: string, round: number, boards?: readonly string[]): Promise<Round | null> {
+/** Makes a new round of the screens of an earlier one, the whole canvas or only `boards`. `now` is the last round there was. Nothing is lost. */
+export async function bringBack(
+  id: string,
+  round: number,
+  now: number,
+  boards?: readonly string[],
+): Promise<Round | null> {
   const payload = { canvas_id: id, round, ...(boards ? { boards: [...boards] } : {}) }
-  const answer = await act('bring it back', FN.bringBack, payload)
-  return answer && readRound(answer.round)
+  const { answer, failed } = await attempt(FN.bringBack, payload)
+  if (answer) return readRound(answer.round)
+  return orFound('bring it back', id, failed, ({ rounds }) =>
+    rounds.find((made) => made.round > now && made.kind === 'brought'),
+  )
 }
 
 /** Brings one back and says so, with a way to the round that was there: `said` ends the toast. */
@@ -272,17 +415,34 @@ export async function bringBackWithUndo(
   id: string,
   given: { round: number; now: number; boards?: readonly string[]; said: (made: Round) => string },
 ): Promise<void> {
-  const made = await bringBack(id, given.round, given.boards)
+  const made = await bringBack(id, given.round, given.now, given.boards)
   if (!made) return
   if (!(await iii.ui.toast(given.said(made), { kind: 'success', action: 'Undo' }))) return
-  const back = await bringBack(id, given.now, given.boards)
+  const back = await bringBack(id, given.now, made.round, given.boards)
   if (back) toast(`It is as it was, as round ${back.round}`)
 }
 
 // ── Who draws ───────────────────────────────────────────────────────────────
 
-/** Gives the canvas to somebody else. A new chat takes a while to begin. */
-export async function hand(id: string, to: Choice['to']): Promise<Handed | null> {
-  const answer = await act('hand it over', FN.hand, { canvas_id: id, to: { ...to } }, 120_000)
-  return answer && readHanded(answer)
+/** Gives the canvas to somebody else, who isn't `before`. A new chat takes a while to begin. */
+export async function hand(id: string, to: Choice['to'], name: string, before: Agent | null): Promise<Handed | null> {
+  const slow =
+    'session_id' in to
+      ? `Telling ${name} what the canvas is about. It can take a minute.`
+      : `Starting a new chat with ${name}, and telling it of the canvas. It can take a minute.`
+  const patience = { timeoutMs: 120_000, slow }
+  const { answer, failed, found } = await once(
+    FN.hand,
+    { canvas_id: id, to: { ...to } },
+    before?.session ?? '',
+    patience,
+  )
+  if (answer) return readHanded(answer)
+  if ((failed as { code?: unknown }).code === 'not_found') {
+    toast(`${name} isn’t there any more. Choose another one`, 'error')
+    return null
+  }
+  const handed = ({ head: { agent } }: Drawing) =>
+    agent && agent.session !== before?.session ? { agent, reaches: null, stopped: null } : null
+  return orFound('hand it over', id, failed, handed, found)
 }

@@ -4,7 +4,7 @@ import type { Block, PinState, Tone } from '@iii-dev/native-ui'
 import type { Agent, Canvas, Drawing, News, Note, NoteState, OpenRound, Rect, Round } from './api'
 import { type Clock, whenText } from './time'
 
-const grouped = (n: number): string => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ',')
+export const grouped = (n: number): string => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ',')
 
 /** `3 screens`, `1 screen`. */
 export const count = (n: number, one: string, many = `${one}s`): string => `${grouped(n)} ${n === 1 ? one : many}`
@@ -17,6 +17,9 @@ const ordinal = (n: number): string => {
   return `${n}${one === 1 ? 'st' : one === 2 ? 'nd' : one === 3 ? 'rd' : 'th'}`
 }
 
+/** `2`, `2 and 5`, `2, 5 and 7`. */
+export const listed = (all: readonly (string | number)[]): string =>
+  all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all[all.length - 1]}`
 export const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1)
 
 // ── A canvas ────────────────────────────────────────────────────────────────
@@ -33,7 +36,7 @@ export function agentLine(agent: Agent | null, drawing = false): string {
   const what = drawing ? 'drawing now' : 'your notes reach it'
   return agent.harness ? `${agent.harness} · ${what}` : capital(what)
 }
-export const agentName = (agent: Agent | null): string => agent?.title ?? (agent ? 'A conversation' : 'Nobody')
+export const agentName = (agent: Agent | null): string => agent?.title ?? (agent ? 'A chat' : 'Nobody')
 
 // ── What is new ─────────────────────────────────────────────────────────────
 
@@ -43,10 +46,15 @@ function changedText(n: number, round: Round | null): string {
   return n ? `${screens(n)} changed` : 'No screen changed'
 }
 
+/** Every round it has is new: nobody opened it yet. */
+const unopened = (c: Canvas, news: News): boolean => c.count > 0 && c.last?.round === news.rounds
+
 /** `Your 3 notes are done`. */
-export function newsTitle(news: News, last: Round | null): string {
+export function newsTitle(c: Canvas, news: News): string {
+  const { last } = c
   if (news.questions)
     return news.questions === 1 ? 'The agent asks you something' : `${news.questions} questions for you`
+  if (unopened(c, news)) return `New: ${screens(c.count)}`
   if (news.rounds > 1) return `${news.rounds} rounds are done`
   if (last?.round !== news.round) return 'There is something new'
   if (last.kind === 'notes' && last.notes) {
@@ -57,9 +65,10 @@ export function newsTitle(news: News, last: Round | null): string {
 }
 
 export const newsLine = (c: Canvas, news: News): string => {
+  if (unopened(c, news)) return c.title
   const what = changedText(news.boards, news.rounds === 1 ? c.last : null)
   const end = /[.!?…]$/.test(c.title) ? '' : '.'
-  return what === newsTitle(news, c.last) ? c.title : `${c.title}${end} ${what}.`
+  return what === newsTitle(c, news) ? c.title : `${c.title}${end} ${what}.`
 }
 
 /** `Drawing the 4th of 6 screens`. */
@@ -104,6 +113,16 @@ export function openBlocks(round: Round, boards: readonly (Rect & { id: string }
     state: s.state === 'done' ? 'done' : s.state === 'drawing' ? 'doing' : 'todo',
     ...(wide(boards.find((b) => b.id === s.board)) ? { w: 2 } : {}),
   }))
+}
+
+/** Why a round has no answer yet, as far as is known, and what comes of it. */
+export function stuckText(round: Round, agent: Agent, clock: Clock | null, now: number): string {
+  const [name, sent] = [agentName(agent), round.status === 'sent']
+  if (round.busySince !== null) {
+    const since = clock ? ` since ${whenText(clock, round.busySince, now)}` : ''
+    return `${name} has been busy with something else${since}. It reads your notes when that ends.`
+  }
+  return sent ? `${name} was told, and hasn’t read them. It may have stopped.` : `${name} may have stopped.`
 }
 
 /** What a screen reader says for them. */
@@ -167,20 +186,35 @@ export const beginnings = (other: string | null): string[] => [
 
 // ── What went wrong ─────────────────────────────────────────────────────────
 
-/** The codes this app says in its own words; the worker's own messages are written for a person already. */
+/** What each code means for the person, and what to do about it. */
 const CODES: Record<string, string> = {
-  busy: 'The worker is busy. Try again in a moment',
-  bad_answer: 'The worker’s answer made no sense',
-  function_not_found: 'The canvas worker on this engine is older than this app',
-  connection_lost: 'The connection was lost. Look before you ask again',
-  not_connected: 'The engine is not connected',
-  timeout: 'No answer came in time',
+  bad_answer: 'The answer made no sense. Update the canvas worker, then try again',
+  broken_canvas: 'Its file can’t be read. Ask an agent to repair it',
+  busy: 'The engine is busy. Try again in a moment',
+  changed_meanwhile: 'Somebody changed it a moment ago. Look at it again, then try once more',
+  connection_lost: 'The connection was lost. Try again',
+  disk: 'The engine can’t write to its disk. Make room there, then try again',
+  dropped: 'Its pictures were thrown away to save room. Newer rounds can still come back',
+  forbidden: 'This isn’t allowed here. See what the canvas worker may do, then try again',
+  function_not_found: 'The canvas worker on this engine is older than this app. Update it, then try again',
+  not_connected: 'The engine is not connected. Try again when it is',
+  not_found: 'It isn’t there any more. Go back and open it again',
+  notes_wait: 'The agent has notes to read first. Try again once it has',
+  offline: 'Something this needs isn’t running on the engine. Start it, then try again',
+  round_open: 'A round is being drawn. Try again once it is done',
+  timeout: 'No answer came in time. Try again',
+  too_big: 'It is too long or too large. Make it smaller, then try again',
+  unsupported: 'This kind of file can’t be used. Try another one',
 }
 
-/** An error as a person reads it. */
-export function why(error: unknown): string {
-  const e = error as { code?: unknown; message?: unknown } | null
-  const code = typeof e?.code === 'string' ? e.code : ''
-  const message = typeof e?.message === 'string' && e.message ? e.message : String(error)
-  return CODES[code] ?? capital(message.replace(/\.$/, ''))
+const codeOf = (error: unknown): string => {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : ''
 }
+
+/** An error as a person reads it: never in the worker's own words, which are for an agent. */
+export const why = (error: unknown): string =>
+  CODES[codeOf(error)] ?? 'Something went wrong on the engine. Try again in a moment'
+
+/** Nobody knows whether it was done: its answer was lost on the way. */
+export const isLost = (error: unknown): boolean => ['timeout', 'connection_lost'].includes(codeOf(error))

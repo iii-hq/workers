@@ -12,14 +12,16 @@ import {
   List,
   ListRow,
   type ListSource,
+  type PictureRegion,
   Row,
   StatusDot,
   Text,
 } from '@iii-dev/native-ui'
 import type { Canvas, Found } from './model/api'
-import { fileFor, type Group, recent } from './model/library'
+import { type Group, recent, thumb } from './model/library'
 import { canvasLine } from './model/words'
 import { clock, now } from './store'
+import { ROW, usePull } from './ui'
 
 /** A row's picture: the top of a screen in a square. */
 const THUMB = 52
@@ -35,15 +37,29 @@ interface LibraryRow {
   hue: Hue
   dot: boolean
   file: HostFile | null
+  region: PictureRegion | null
   selected: boolean
 }
 
-const EMPTY = { id: '', board: null, line: '', hue: 'none' as const, dot: false, file: null, selected: false }
+const EMPTY = {
+  id: '',
+  board: null,
+  line: '',
+  hue: 'none' as const,
+  dot: false,
+  file: null,
+  region: null,
+  selected: false,
+}
+
+const pictureOf = (of?: Parameters<typeof thumb>[0]): Pick<LibraryRow, 'kind' | 'file' | 'region'> => {
+  const picture = of && thumb(of, THUMB, THUMB)
+  return { kind: picture?.file ? 1 : 2, file: picture?.file ?? null, region: picture?.region ?? null }
+}
 
 const rowOf = (c: Canvas, line: string, picked: string | null): LibraryRow => {
-  const file = fileFor(c.boards.find((b) => b.files.length)?.files ?? [], THUMB) ?? null
-  const kind = file ? 1 : 2
-  return { ...EMPTY, key: c.id, kind, id: c.id, title: c.title, line, file, selected: c.id === picked }
+  const of = c.boards.find((b) => b.files.length)
+  return { ...EMPTY, ...pictureOf(of), key: c.id, id: c.id, title: c.title, line, selected: c.id === picked }
 }
 
 export type Rows = ListSource<LibraryRow>
@@ -75,7 +91,7 @@ export function useCanvasRows(
                 key: `head ${group.key}`,
                 kind: 0 as const,
                 title: group.name,
-                line: String(group.canvases.length),
+                line: String(group.count),
                 hue: group.hue,
                 dot: group.hue !== 'none',
               },
@@ -106,17 +122,15 @@ export function useFoundRows(found: () => Found | null, picked: () => string | n
     rows.set(
       (found()?.canvases ?? []).flatMap((c) =>
         c.boards.map((b): LibraryRow => {
-          const file = fileFor(b.files, THUMB) ?? null
           const key = `${c.id}/${b.board}`
           return {
             ...EMPTY,
+            ...pictureOf({ ...b, id: b.board }),
             key,
-            kind: file ? 1 : 2,
             id: c.id,
             board: b.board,
             title: b.title,
             line: c.title,
-            file,
             selected: key === picked(),
           }
         }),
@@ -133,16 +147,19 @@ export function CanvasList(props: {
   onMenu?: (id: string) => void
   /** The older ones of a group are asked for. */
   onMore?: (group: string) => void
-  onRefresh?: () => void
+  /** Reads them again. */
+  again?: () => Promise<unknown>
   header?: JSX.Element
   footer?: JSX.Element
   empty?: JSX.Element
 }) {
+  const pull = usePull(() => props.again?.() ?? Promise.resolve())
   const press = (row: LibraryRow) => props.onPick(row.id, row.board)
   const menu = (row: LibraryRow) => props.onMenu?.(row.id)
   const more = (row: LibraryRow) => props.onMore?.(row.id)
   const row = (r: Bound<LibraryRow>) => (
     <ListRow
+      padding={ROW}
       title={r.title}
       subtitle={r.line}
       selected={r.selected}
@@ -150,7 +167,7 @@ export function CanvasList(props: {
       onLongPress={menu}
       leading={
         <Column padding={[8, 0]}>
-          <Image file={r.file} width={THUMB} height={THUMB} fit="cover" anchor="top" radius={8} />
+          <Image file={r.file} width={THUMB} height={THUMB} fit="cover" anchor="top" region={r.region} radius={8} />
         </Column>
       }
     />
@@ -160,7 +177,8 @@ export function CanvasList(props: {
       testTag={props.testTag}
       weight={1}
       source={props.source}
-      onRefresh={props.onRefresh}
+      refreshing={pull.refreshing}
+      onRefresh={props.again && pull.onRefresh}
       header={props.header}
       footer={props.footer}
       empty={props.empty}
@@ -175,6 +193,7 @@ export function CanvasList(props: {
         row,
         (r: Bound<LibraryRow>) => (
           <ListRow
+            padding={ROW}
             title={r.title}
             subtitle={r.line}
             selected={r.selected}
@@ -183,7 +202,9 @@ export function CanvasList(props: {
             onLongPress={menu}
           />
         ),
-        (r: Bound<LibraryRow>) => <ListRow icon="chevron-down" title={r.title} tone="muted" onPress={more} />,
+        (r: Bound<LibraryRow>) => (
+          <ListRow padding={ROW} icon="chevron-down" title={r.title} tone="muted" onPress={more} />
+        ),
       ]}
     />
   )

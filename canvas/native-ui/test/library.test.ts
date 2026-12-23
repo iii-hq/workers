@@ -117,14 +117,21 @@ describe('on a phone', () => {
     expect(files.every((f) => f.fn === 'canvas::file' && f.key)).toBe(true)
     expect(host.findAll({ type: 'Image' } as never).some((n) => n.props?.src)).toBe(false)
   })
-  it('says which folder can’t be read, and that there is no Chromium', async () => {
+  it('says which canvas can’t be read, and that there is no Chromium', async () => {
     await library(
       world({
-        unreadable: [{ folder: '/home/ana/.iii/canvas/old', why: 'canvas.json is not JSON' }],
+        unreadable: [{ canvas_id: 'old', folder: '/home/ana/.iii/canvas/old', why: 'canvas.json is not JSON' }],
         noPictures: { code: 'chromium_missing', why: 'no Chromium' },
       }),
     )
-    expect(words(host)).toContain('1 folder can’t be read')
+    expect(words(host)).toContain('1 canvas can’t be read')
+    expect(words(host).join()).not.toContain('/home/ana')
+    await host.press('repair')
+    expect(host.chats).toEqual([
+      {
+        text: 'This canvas can’t be read. Repair it, and lose nothing of what is there:\n- /home/ana/.iii/canvas/old: canvas.json is not JSON',
+      },
+    ])
     expect(words(host)).toContain('The screens have no pictures yet')
   })
   it('looks again at what makes the pictures when the worker says so, once for all the canvases', async () => {

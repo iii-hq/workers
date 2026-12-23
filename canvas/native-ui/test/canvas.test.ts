@@ -100,7 +100,8 @@ describe('the surface', () => {
     expect(text('panel-title')).toBe('Payment')
     expect(words(host)).toContain('390 × 844')
     await host.press('surface', 'cart')
-    expect(words(host)).toContain('This page took too long to draw')
+    expect(words(host)).toContain('It can’t be shown. Write a note on it, and the agent sees to it')
+    expect(words(host)).not.toContain('This page took too long to draw')
     expect(board('cart')?.files ?? []).toEqual([])
   })
   it('takes 120 screens', async () => {
@@ -206,7 +207,7 @@ describe('a screen that goes out', () => {
     await canvas(only(checkout('draft'), { broken: { 'canvas::export': { code: 'timeout', message: 'x' } } }), DESKTOP)
     await host.press('surface', 'pay')
     await host.press('bar-png')
-    expect(lastToast()).toMatch(/^Couldn’t copy Payment: /)
+    expect(lastToast()).toMatch(/^Couldn’t copy Payment. No answer/)
     expect(host.clipboardFiles).toEqual([])
   })
 })
@@ -307,12 +308,14 @@ describe('writing a note', () => {
     await host.press('add')
     expect(called(host, 'canvas::notes::add')).toEqual([{ canvas_id: 'checkout', words: 'More air everywhere' }])
   })
-  it('moves to where the person taps next, with its words', async () => {
+  it('goes to where the person taps next while nothing is said in it', async () => {
     await at('draft')
-    await write('Smaller')
+    await write('')
     await host.press('surface', 'addr', 0.1, 0.2)
+    await host.type('words', 'Smaller')
     await host.press('add')
     expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ board: 'addr', x: 0.1, y: 0.2, words: 'Smaller' })
+    expect(has('waits')).toBe(false)
   })
   it('keeps the words when they couldn’t be kept by the worker', async () => {
     const w = await at('draft')
@@ -355,7 +358,7 @@ describe('writing a note', () => {
     await write('Ha')
     await host.unmount((host.deck[host.deck.length - 1] as { inst: number } | undefined)?.inst ?? 1)
     await host.settle()
-    expect(host.storage.get('note checkout')).toMatchObject({ words: 'Ha', board: 'pay' })
+    expect(host.storage.get('note checkout')).toMatchObject({ now: { words: 'Ha', board: 'pay' } })
   })
   it('stays while the canvas changes under it', async () => {
     const w = await at('draft')
@@ -441,7 +444,7 @@ describe('sending them', () => {
     await canvas(only(checkout('draft'), { deaf: 'its conversation was deleted' }))
     await host.press('send')
     await host.settle()
-    expect(lastToast()).toBe('Sent, but nobody hears them yet: its conversation was deleted')
+    expect(lastToast()).toBe('Sent, but no chat hears them. Hand the canvas to another chat')
   })
   it('tells the agent again of a round nobody reads', async () => {
     const w = only(checkout('waiting'))
@@ -450,6 +453,17 @@ describe('sending them', () => {
     await host.press('tell-again')
     expect(called(host, 'canvas::notes::send')).toEqual([{ canvas_id: 'checkout', round: 4 }])
     expect(lastToast()).toBe('Told Checkout redesign again')
+  })
+  it('says since when the agent is busy with something else: then telling it again is no use', async () => {
+    const w = only(checkout('waiting'))
+    Object.assign(theOne(w).rounds[3], { stuck: true, busySince: NOW - 40 * 60_000 })
+    await canvas(w)
+    expect(host.prop('stuck', 'detail')).toBe(
+      'Checkout redesign has been busy with something else since 13:52. It reads your notes when that ends.',
+    )
+    expect(words(host)).not.toContain('Tell it again')
+    await host.press('tell-again')
+    expect(host.chats).toEqual([{ session: theOne(w).agent?.session_id }])
   })
   it('has the way to choose an agent when the canvas has none', async () => {
     const w = only(checkout('waiting'))
@@ -485,7 +499,7 @@ describe('while it is drawn', () => {
     ends(w, 'checkout', { addr: 'co-addr', pay: 'co-pay' })
     await changed(host, 'checkout', 'round')
     expect(text('panel-title')).toBe('2 screens changed')
-    expect(host.prop('surface', 'view')).toMatchObject({ boards: ['addr', 'pay'] })
+    expect(host.prop('surface', 'view')).toMatchObject({ boards: ['addr'] })
     expect(pins().map((p) => p.state)).toEqual(['done', 'done', 'done'])
   })
   it('doesn’t take a person who writes away from their words', async () => {

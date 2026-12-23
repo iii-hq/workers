@@ -1719,6 +1719,199 @@
       }
     }
   ],
+  "plays": [
+    {
+      "name": "whole, its page at exactly half: it stays",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.5
+      },
+      "board": "addr",
+      "to": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.5
+      }
+    },
+    {
+      "name": "whole, its page under half: to it",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.49
+      },
+      "board": "addr",
+      "to": {
+        "x": 36.28115942,
+        "y": -56.266666667,
+        "zoom": 0.817535545
+      }
+    },
+    {
+      "name": "large enough, and not whole: to it",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": 300,
+        "zoom": 0.8
+      },
+      "board": "addr",
+      "to": {
+        "x": 36.28115942,
+        "y": -56.266666667,
+        "zoom": 0.817535545
+      }
+    },
+    {
+      "name": "room for more than its size: at its size",
+      "set": "checkout",
+      "box": [1920, 2000],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.3
+      },
+      "board": "addr",
+      "to": {
+        "x": -295,
+        "y": -589,
+        "zoom": 1
+      }
+    },
+    {
+      "name": "whole and larger than its size: it stays",
+      "set": "checkout",
+      "box": [1920, 2000],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 1.5
+      },
+      "board": "cart",
+      "to": {
+        "x": 0,
+        "y": -100,
+        "zoom": 1.5
+      }
+    },
+    {
+      "name": "larger than its size, and not whole: back to its size",
+      "set": "checkout",
+      "box": [1920, 2000],
+      "from": {
+        "x": 100,
+        "y": -100,
+        "zoom": 1.5
+      },
+      "board": "cart",
+      "to": {
+        "x": -765,
+        "y": -589,
+        "zoom": 1
+      }
+    },
+    {
+      "name": "a page twice as wide as its board is at half its scale",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.8
+      },
+      "board": "cart",
+      "page": {
+        "w": 780,
+        "h": 1688
+      },
+      "to": {
+        "x": -433.71884058,
+        "y": -56.266666667,
+        "zoom": 0.817535545
+      }
+    },
+    {
+      "name": "and one of half the width at twice: it stays",
+      "set": "checkout",
+      "box": [1920, 2000],
+      "from": {
+        "x": -100,
+        "y": -100,
+        "zoom": 0.4
+      },
+      "board": "fold",
+      "page": {
+        "w": 425
+      },
+      "to": {
+        "x": -100,
+        "y": -100,
+        "zoom": 0.4
+      }
+    },
+    {
+      "name": "one narrower than limits.minPageWidth is at that",
+      "set": "checkout",
+      "box": [1920, 2000],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.2
+      },
+      "board": "cart",
+      "page": {
+        "w": 100
+      },
+      "to": {
+        "x": -1365,
+        "y": -1220.875,
+        "zoom": 0.615384615
+      }
+    },
+    {
+      "name": "a computer's on a phone: as large as there is room, under half still",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 900,
+        "y": 1000,
+        "zoom": 0.2
+      },
+      "board": "wide",
+      "to": {
+        "x": 836.054945055,
+        "y": 3.626373626,
+        "zoom": 0.252777778
+      }
+    },
+    {
+      "name": "over a strip, with room for its bar",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "selected": "pay",
+      "bar": 44,
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.3
+      },
+      "board": "pay",
+      "to": {
+        "x": 270.824701195,
+        "y": -77.338645418,
+        "zoom": 0.59478673
+      }
+    }
+  ],
   "taps": [
     {
       "name": "on a board",
@@ -2065,6 +2258,118 @@
       "draws": 640
     }
   ],
+  "outlines": [
+    {
+      "name": "one, under its title",
+      "set": "checkout",
+      "selected": "cart",
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [47, 97, 201, 428]
+    },
+    {
+      "name": "two, over their titles",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [43, 71, 444, 458]
+    },
+    {
+      "name": "two of two rows",
+      "set": "checkout",
+      "selected": ["addr", "fold"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.4
+      },
+      "at": [33, 51, 358, 844.8]
+    },
+    {
+      "name": "too small for their titles: around the boards",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.1
+      },
+      "at": [3, 13, 100, 98.4]
+    },
+    {
+      "name": "62 dp wide: still too small",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.16
+      },
+      "at": [9, 25, 151.6, 149.04]
+    },
+    {
+      "name": "66 dp wide: over their titles",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.17
+      },
+      "at": [10, 5, 160.2, 179.48]
+    },
+    {
+      "name": "the narrow one on top has no title, the wide one under it has",
+      "set": "checkout",
+      "selected": ["late", "fold"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.1
+      },
+      "at": [3, 13, 249, 216.2]
+    },
+    {
+      "name": "with no titles",
+      "set": "library",
+      "selected": ["a", "b", "c"],
+      "camera": {
+        "x": -20,
+        "y": -20,
+        "zoom": 1
+      },
+      "at": [13, 13, 669, 436]
+    },
+    {
+      "name": "a title that is lower than the top of the other",
+      "set": "beside",
+      "selected": ["plan", "note"],
+      "camera": {
+        "x": -50,
+        "y": -50,
+        "zoom": 0.4
+      },
+      "at": [13, 13, 454, 614]
+    },
+    {
+      "name": "a title that goes past the top of the other",
+      "set": "inside",
+      "selected": ["plan", "note"],
+      "camera": {
+        "x": -50,
+        "y": -50,
+        "zoom": 0.4
+      },
+      "at": [13, -1, 454, 628]
+    }
+  ],
   "bars": [
     {
       "name": "under it",
@@ -2133,6 +2438,32 @@
       },
       "size": [180, 44],
       "plate": [329.5, 594, 180, 44]
+    },
+    {
+      "name": "over one of 62 dp, still too small",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -2500,
+        "y": -3900,
+        "zoom": 0.16
+      },
+      "size": [180, 44],
+      "plate": [341.2, 568, 180, 44]
+    },
+    {
+      "name": "over the title of one of 66 dp",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -2500,
+        "y": -3700,
+        "zoom": 0.17
+      },
+      "size": [180, 44],
+      "plate": [368.15, 551, 180, 44]
     },
     {
       "name": "no room at either end: at the bottom, over the board",

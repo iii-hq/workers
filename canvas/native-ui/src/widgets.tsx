@@ -33,18 +33,8 @@ import { useDrawing } from './drawing'
 import type { BoardView, Canvas, Drawing, News, Round } from './model/api'
 import { filling, forHome, homeLine, momentOf, type Said, SILENT, speaks, type Wanted, whole } from './model/home'
 import { fileFor, type Picture, thumb } from './model/library'
-import {
-  agentName,
-  blocksLabel,
-  canvasLine,
-  count,
-  newsLine,
-  newsTitle,
-  openBlocks,
-  openLine,
-  screens,
-} from './model/words'
-import { atHome, canvas, clock, listing, loadError, now, readHome, useCanvases, useListing } from './store'
+import { agentName, blocksLabel, canvasLine, count, newsLine, openBlocks, openLine, screens } from './model/words'
+import { atHome, canvas, clock, listing, loadError, now, readHome, useCanvases, useListing, useNews } from './store'
 import { Each, pictured, Shot } from './ui'
 
 /** The widget's view once there is something to draw; before that, why not. */
@@ -175,16 +165,18 @@ function Saying(props: {
   const c = () => props.said.canvas
   const moment = () => props.said.moment
   const news = () => c().news as News
+  const said = useNews(c)
   const justSent = () => props.sent() === c().id && moment() === 'waiting' && !c().open?.stuck
   const title = (): string => {
-    if (moment() === 'asks' || moment() === 'new') return newsTitle(news(), c().last)
+    if (moment() === 'asks' || moment() === 'new') return said.title()
     if (moment() === 'notes') return `${count(c().drafts, 'note')}, not sent`
     if (justSent()) return 'Sent'
     const round = c().open
     return round ? openLine(round).replace(/ screens$/, '') : 'Nothing waits for you'
   }
   const line = (): string => {
-    if (moment() === 'asks') return 'Open it to answer'
+    if (moment() === 'asks')
+      return news().questions > 1 && said.question() ? `1 of ${news().questions} questions` : 'Open it to answer'
     if (moment() === 'new') return newsLine(c(), news()).slice(c().title.length).replace(/^\. ?/, '').replace(/\.$/, '')
     if (moment() === 'notes') {
       if (!c().agent) return props.small ? 'No agent yet' : 'No agent hears them yet'
@@ -208,7 +200,7 @@ function Saying(props: {
   const sendThem = async () => {
     if (busy()) return
     setBusy(true)
-    const went = await send(c().id, agentName(c().agent))
+    const went = await send(c().id, agentName(c().agent), String(c().updatedAt))
     setBusy(false)
     if (went) props.onSent(c().id)
   }

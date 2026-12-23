@@ -125,6 +125,9 @@ for (const way of all('[data-way]')) {
 
 // ── What a host's test reads ────────────────────────────────────────────────
 
+/** Where the last touch was: in the page, in CSS px; what it was on; and that thing's own middle there. */
+let touch = null // before the tries: one that is refused at once reports at once
+
 /** The network, tried in five ways: none may answer (media.sealed). What did is named. */
 const out = []
 let tried = 0
@@ -139,8 +142,6 @@ tries('picture', (yes, no) => Object.assign(new Image(), { onload: yes, onerror:
 tries('socket', (yes, no) => Object.assign(new WebSocket('wss://shop.acme.test/live'), { onopen: yes, onerror: no }))
 tries('script', (yes, no) => document.head.append(Object.assign(document.createElement('script'), { onload: yes, onerror: no, src: `${ADDRESS}.js` })))
 
-/** Where the last touch was: in the page, in CSS px; what it was on; and that thing's own middle there. */
-let touch = null
 addEventListener('pointerdown', (e) => {
   const on = e.target.closest('button, a, input') ?? e.target
   const r = on.getBoundingClientRect()

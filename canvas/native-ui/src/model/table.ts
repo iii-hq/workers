@@ -6,7 +6,7 @@
 
 import type { Board, BoardFile, CanvasLabel } from '@iii-dev/native-ui'
 import type { Canvas, Rect, SmallBoard } from './api'
-import { type Group, recent, tight } from './library'
+import { type Group, inColumns, recent, tight } from './library'
 
 export interface Table {
   boards: readonly Board[]
@@ -20,6 +20,8 @@ export interface Table {
 /** In units: a canvas's screens, the room between two, the names under them, the heading over them. */
 const TALL = 340
 const WIDEST = 1000
+/** As wide as one is before its lines go in columns. */
+const USUAL = 620
 const GAP = 90
 const ROW = 230
 const HEAD = 90
@@ -63,7 +65,7 @@ const alone = new WeakMap<Canvas, Alone>()
 function aloneOf(canvas: Canvas): Alone {
   const known = alone.get(canvas)
   if (known) return known
-  const boards = tight(boardsOf(canvas), BETWEEN)
+  const boards = inColumns(tight(boardsOf(canvas), BETWEEN), BETWEEN, { w: USUAL, h: TALL })
   const [x, y] = [Math.min(...boards.map((b) => b.x)), Math.min(...boards.map((b) => b.y))]
   const made = {
     boards: boards.map((b) => ({ id: b.id, x: b.x - x, y: b.y - y, w: b.w, h: b.h })),
@@ -100,6 +102,8 @@ interface Place {
 interface Way {
   places: readonly Place[]
   heads: readonly { group: Group; x: number; y: number }[]
+  /** Under the piles that begin a line of their own: nothing beside them says what they are. */
+  older: readonly { key: string; x: number; y: number }[]
   w: number
   h: number
 }
@@ -127,6 +131,7 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
   const bottoms = Array.from({ length: columns }, () => 0)
   const places: Place[] = []
   const heads: { group: Group; x: number; y: number }[] = []
+  const older: { key: string; x: number; y: number }[] = []
   let right = 0
   for (const { group, whole } of groups) {
     const column = bottoms.indexOf(Math.min(...bottoms))
@@ -150,14 +155,16 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
         x = 0
         y += TALL + ROW
       }
-      for (let n = 0; n < 3 && i + n < canvases.length; n++)
-        places.push({ canvas: canvases[i + n], scale: 0, x: left + x, y: y + n * SMALL_STEP })
+      const n = Math.min(3, canvases.length - i)
+      for (let one = 0; one < n; one++)
+        places.push({ canvas: canvases[i + one], scale: 0, x: left + x, y: y + one * SMALL_STEP })
+      if (!x) older.push({ key: `${group.key} ${i}`, x: left, y: y + (n - 1) * SMALL_STEP + SMALL })
       right = Math.max(right, left + x + SMALL_WIDTH)
     }
     bottoms[column] = y + TALL + ROW + 60
     if (bottoms[column] - COLUMN > most) return null
   }
-  return { places, heads, w: right, h: Math.max(...bottoms) - COLUMN }
+  return { places, heads, older, w: right, h: Math.max(...bottoms) - COLUMN }
 }
 
 /** The way that shows all of it as large as can be in a window of `box`, in dp. */
@@ -200,17 +207,42 @@ export interface TableGiven {
   picked: { id: string; files: ReadonlyMap<string, readonly BoardFile[]> } | null
 }
 
+/** The ones a Canvas has room for: first the ones seen whole, then of the older ones the last that changed. */
+function drawn(plan: Plan): { place: Place; laid: Alone }[] {
+  const all: { place: Place; laid: Alone }[] = []
+  let count = 0
+  const take = (places: readonly Place[], most: number, layOf: (c: Canvas) => Alone) => {
+    for (const place of places) {
+      const laid = layOf(place.canvas)
+      if (count + laid.boards.length > most) continue
+      count += laid.boards.length
+      all.push({ place, laid })
+    }
+  }
+  const older = plan.places.filter((p) => !p.scale)
+  take(
+    plan.places.filter((p) => p.scale > 0),
+    MOST_WHOLE,
+    aloneOf,
+  )
+  take(
+    older.sort((a, b) => b.canvas.updatedAt - a.canvas.updatedAt),
+    MOST_BOARDS,
+    (canvas) => pileOf(canvas, plan.blocks),
+  )
+  return all
+}
+
 /** What a Canvas draws of it. */
 export function tableOf(plan: Plan | null, given: TableGiven): Table {
   if (!plan) return { boards: [], labels: [], places: new Map(), whole: { x: 0, y: 0, w: 1, h: 1 } }
   const boards: Board[] = []
   const names: CanvasLabel[] = []
   const places = new Map<string, Rect>()
-  for (const { canvas, scale, x, y } of plan.places) {
+  for (const { place, laid } of drawn(plan)) {
+    const { canvas, scale, x, y } = place
     const whole = scale > 0
-    const laid = whole ? aloneOf(canvas) : pileOf(canvas, plan.blocks)
     const size = scale || 1
-    if (boards.length + laid.boards.length > (whole ? MOST_WHOLE : MOST_BOARDS)) continue
     const rect = { x, y, w: laid.w * size, h: laid.h * size }
     places.set(canvas.id, rect)
     const of = boardsOf(canvas)
@@ -250,13 +282,22 @@ export function tableOf(plan: Plan | null, given: TableGiven): Table {
     x,
     y,
     text: group.name,
-    detail: String(group.canvases.length),
+    detail: String(group.count),
     hue: group.hue,
+  }))
+  const older = plan.older.map(({ key, x, y }) => ({
+    id: `older ${key}`,
+    x,
+    y,
+    text: 'older',
+    role: 'small' as const,
+    place: 'below' as const,
+    minZoom: 0.2,
   }))
   const w = Math.max(plan.w, LEAST_WIDTH)
   return {
     boards,
-    labels: [...heads, ...names].slice(0, MOST_LABELS),
+    labels: [...heads, ...older, ...names].slice(0, MOST_LABELS),
     places,
     whole: { x: (plan.w - w) / 2, y: 0, w, h: plan.h },
   }

@@ -1,6 +1,6 @@
 /** The canvases, put together by project, by tag or by when they last changed. */
 
-import type { BoardFile, Hue } from '@iii-dev/native-ui'
+import type { BoardFile, Hue, PictureRegion } from '@iii-dev/native-ui'
 import type { Canvas, Listing, Rect } from './api'
 import { AGES, AGES_AGO, ageOf, type Clock, DAY } from './time'
 
@@ -12,6 +12,8 @@ export interface Group {
   name: string
   hue: Hue
   canvases: readonly Canvas[]
+  /** How many there are of it, also the ones that weren't read. */
+  count: number
 }
 
 export const NO_PROJECT = 'No project'
@@ -21,6 +23,8 @@ export interface Given {
   clock: Clock | null
   now: number
   hues: ReadonlyMap<string, Hue>
+  /** How many each project has, when not all of the canvases are here. */
+  projects?: Listing['projects']
 }
 
 /** Every canvas is in one group: under its first tag, when it has several. The groups with the most canvases first; the ones with no name last. */
@@ -28,12 +32,10 @@ export function groupsOf(canvases: readonly Canvas[], by: By, given: Given): Gro
   if (by === 'when') {
     const names = given.clock ? AGES : AGES_AGO
     return names
-      .map((name, age) => ({
-        key: `when ${age}`,
-        name,
-        hue: 'none' as const,
-        canvases: canvases.filter((c) => ageOf(given.clock, c.updatedAt, given.now) === age),
-      }))
+      .map((name, age) => {
+        const mine = canvases.filter((c) => ageOf(given.clock, c.updatedAt, given.now) === age)
+        return { key: `when ${age}`, name, hue: 'none' as const, canvases: mine, count: mine.length }
+      })
       .filter((group) => group.canvases.length)
   }
   const nameOf = (c: Canvas): string => (by === 'project' ? c.project : c.tags[0]) ?? ''
@@ -44,14 +46,16 @@ export function groupsOf(canvases: readonly Canvas[], by: By, given: Given): Gro
     if (group) group.push(c)
     else all.set(name, [c])
   }
+  const counts = new Map(by === 'project' ? given.projects?.map((p) => [p.name, p.canvases]) : [])
   return [...all]
     .map(([name, mine]) => ({
       key: `${by} ${name}`,
       name: name || (by === 'project' ? NO_PROJECT : NO_TAG),
       hue: (by === 'project' && given.hues.get(name)) || ('none' as const),
       canvases: mine,
+      count: Math.max(mine.length, counts.get(name) ?? 0),
     }))
-    .sort((a, b) => Number(a.key === `${by} `) - Number(b.key === `${by} `) || b.canvases.length - a.canvases.length)
+    .sort((a, b) => Number(a.key === `${by} `) - Number(b.key === `${by} `) || b.count - a.count)
 }
 
 /** The tags, the ones on the most canvases first. */
@@ -80,7 +84,13 @@ export interface Picture {
   file: BoardFile | undefined
   w: number
   h: number
+  /** The part that is shown, from its top left, when its sides are cut: a wide screen has its name there. */
+  region?: PictureRegion
 }
+
+/** The start of a screen in a frame that is narrower than it. */
+const startOf = (of: { w: number; h: number }, w: number, h: number): Pick<Picture, 'region'> =>
+  of.w * h > of.h * w * 1.01 ? { region: [0, 0, (w * of.h) / (h * of.w), 1] } : {}
 
 /** Less than this of a screen says nothing. */
 const LEAST = 48
@@ -98,7 +108,14 @@ export function strip(
     const w = Math.round((b.w * height) / b.h)
     if (pictures.length && w > left && left < LEAST) break
     const cut = Math.min(w, left)
-    pictures.push({ board: b.id, title: b.title, file: fileFor(b.files, cut), w: cut, h: height })
+    pictures.push({
+      board: b.id,
+      title: b.title,
+      file: fileFor(b.files, cut),
+      w: cut,
+      h: height,
+      ...startOf(b, cut, height),
+    })
     left -= cut + gap
   }
   return pictures
@@ -128,9 +145,15 @@ export function goesOn(
   })
 }
 
-/** The same screens with no more than `gap` between two lines, and between two of a line: what matters small is what they are. */
-export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
-  const lines: { from: number; to: number; on: T[] }[] = []
+interface Line<T> {
+  from: number
+  to: number
+  on: T[]
+}
+
+/** The screens beside each other, from the top. */
+function linesOf<T extends Rect>(boards: readonly T[]): Line<T>[] {
+  const lines: Line<T>[] = []
   for (const b of [...boards].sort((a, c) => a.y - c.y)) {
     const last = lines[lines.length - 1]
     if (last && b.y < last.to) {
@@ -138,6 +161,38 @@ export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
       last.to = Math.max(last.to, b.y + b.h)
     } else lines.push({ from: b.y, to: b.y + b.h, on: [b] })
   }
+  return lines
+}
+
+/** The same screens with their lines in columns, when they are much larger so in `room`: one with a line for each moment would be a thread. */
+export function inColumns<T extends Rect>(boards: readonly T[], gap: number, room: { w: number; h: number }): T[] {
+  const lines = linesOf(boards)
+  const size = (all: readonly T[]) =>
+    Math.min(
+      room.w / (Math.max(...all.map((b) => b.x + b.w)) - Math.min(...all.map((b) => b.x))),
+      room.h / (Math.max(...all.map((b) => b.y + b.h)) - Math.min(...all.map((b) => b.y))),
+    )
+  let best = [...boards]
+  for (let columns = 2; columns <= Math.min(4, lines.length); columns++) {
+    const each = Math.ceil(lines.length / columns)
+    const moved = new Map<T, T>()
+    let left = 0
+    for (let i = 0; i < lines.length; i += each) {
+      const mine = lines.slice(i, i + each)
+      const on = mine.flatMap((line) => line.on)
+      const [x, y] = [Math.min(...on.map((b) => b.x)), mine[0].from - lines[0].from]
+      for (const b of on) moved.set(b, { ...b, x: b.x - x + left, y: b.y - y })
+      left += Math.max(...on.map((b) => b.x + b.w)) - x + gap
+    }
+    const now = boards.map((b) => moved.get(b) as T)
+    if (size(now) > size(best) * 1.25) best = now
+  }
+  return best
+}
+
+/** The same screens with no more than `gap` between two lines, and between two of a line: what matters small is what they are. */
+export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
+  const lines = linesOf(boards)
   const at = new Map<T, { x: number; y: number }>()
   let up = 0
   lines.forEach((line, i) => {
@@ -152,9 +207,9 @@ export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
   return boards.map((b) => ({ ...b, ...at.get(b) }))
 }
 
-/** A screen's top in a frame of its own size. */
+/** The top left of a screen in a frame of its own size. */
 export const thumb = (
-  of: { id: string; title: string; files: readonly BoardFile[] },
+  of: { id: string; title: string; files: readonly BoardFile[]; w: number; h: number },
   w: number,
   h: number,
-): Picture => ({ board: of.id, title: of.title, file: fileFor(of.files, w), w, h })
+): Picture => ({ board: of.id, title: of.title, file: fileFor(of.files, w), w, h, ...startOf(of, w, h) })

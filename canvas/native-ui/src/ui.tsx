@@ -4,6 +4,7 @@ import {
   type Accessor,
   Button,
   Card,
+  Column,
   type Component,
   createEffect,
   createMemo,
@@ -15,6 +16,7 @@ import {
   type JSX,
   type JsonObject,
   onCleanup,
+  Row,
   Show,
   Spinner,
   StatusPanel,
@@ -23,7 +25,7 @@ import {
 import { ask } from './actions'
 import type { NoPictures } from './model/api'
 import type { Picture } from './model/library'
-import { installPictures, OnScreen, pictures, useCanvases, usePictures, usePlace } from './store'
+import { installPictures, LONG, OnScreen, pictures, useCanvases, usePictures, usePlace, waitingFor } from './store'
 
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
@@ -38,6 +40,24 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
 /** Room for the whole table, or for a surface with its notes beside it at their full width. */
 export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 1000
+
+/** A row's own room is 14 dp: on a page its words begin where all the others do. */
+export const ROW: [number, number] = [0, 16]
+
+/** Pull to refresh: the circle turns while `again` reads, and stops when it answers or fails. */
+export function usePull(again: () => Promise<unknown>) {
+  const [refreshing, setRefreshing] = createSignal(false)
+  return {
+    get refreshing() {
+      return refreshing()
+    },
+    onRefresh: () => {
+      setRefreshing(true)
+      const over = () => setRefreshing(false)
+      void again().then(over, over)
+    },
+  }
+}
 
 /** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
 export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>
@@ -75,8 +95,26 @@ export function Each<T>(props: {
 
 /** Before there is anything to show: reading, or why not. */
 export function Waiting(props: { what: string; error: string; retry: () => void }) {
+  const [late, setLate] = createSignal(false)
+  createEffect(() => {
+    if (props.error) return void setLate(false)
+    const timer = setTimeout(() => setLate(true), LONG)
+    onCleanup(() => clearTimeout(timer))
+  })
   return (
-    <Show when={props.error} fallback={<Spinner testTag="loading" padding={32} alignSelf="center" />}>
+    <Show
+      when={props.error}
+      fallback={
+        <Column gap={12} padding={32} align="center">
+          <Spinner testTag="loading" />
+          <Show when={late()}>
+            <Text testTag="late" role="small" tone="muted" align="center">
+              The engine is slow to answer. Still reading.
+            </Text>
+          </Show>
+        </Column>
+      }
+    >
       <EmptyState
         testTag="error"
         icon={iii.env.online ? 'circle-alert' : 'wifi-off'}
@@ -88,6 +126,46 @@ export function Waiting(props: { what: string; error: string; retry: () => void 
           </Button>
         }
       />
+    </Show>
+  )
+}
+
+/** What was asked for and takes long, in words. */
+export const Slow = () => (
+  <Show when={waitingFor()}>
+    <Row gap={10} padding={[8, 0]} testTag="slow">
+      <Spinner size={16} />
+      <Text role="small" tone="muted" weight={1}>
+        {waitingFor()}
+      </Text>
+    </Row>
+  </Show>
+)
+
+/** Over what a page shows: what takes long, that it couldn't be read again, and that nothing can be written (`disk`). */
+export const Notices = (props: { stale: string; disk?: boolean; retry: () => void }) => {
+  const said = () =>
+    props.stale
+      ? // The button beside it says that.
+        `This may be out of date. ${props.stale.replace(/\. Try again$/, '')}`
+      : props.disk
+        ? 'The engine can’t write to its disk. You can look at everything, but notes can’t be kept until there is room on it.'
+        : ''
+  return (
+    <Show when={said() || waitingFor()}>
+      <Column padding={[4, 16]}>
+        <Slow />
+        <Show when={said()}>
+          <Row gap={12} padding={[4, 0]}>
+            <Text testTag={props.stale ? 'stale' : 'disk'} role="small" tone="warning" weight={1}>
+              {said()}
+            </Text>
+            <Button testTag="refresh" small enabled={iii.env.online} onPress={() => props.retry()}>
+              Try again
+            </Button>
+          </Row>
+        </Show>
+      </Column>
     </Show>
   )
 }
@@ -127,6 +205,7 @@ export function Shot(props: {
           height={props.picture.h}
           fit="cover"
           anchor="top"
+          region={props.picture.region}
           radius={props.radius}
           onPress={props.onPress}
         />
@@ -170,8 +249,12 @@ function NoPicturesNow(props: { why: NoPictures }) {
       const far = pictures()?.progress
       return `${typeof far === 'number' ? `${Math.floor(far * 100)}% so far. ` : ''}It goes on when you leave.`
     }
-    if (missing()) return pictures()?.why ?? 'The engine needs a browser to draw them with, about 200 MB.'
-    return props.why.why || 'The browser that draws them doesn’t answer.'
+    if (!missing()) return 'The browser that draws them doesn’t answer. They come by themselves once it does.'
+    if (pictures()?.state === 'off')
+      return 'The engine can’t install a browser by itself. Install Chrome on its computer.'
+    if (pictures()?.why)
+      return 'The browser couldn’t be installed. See that the engine has room and the internet, then try again.'
+    return 'The engine needs a browser to draw them with, about 200 MB.'
   }
   return (
     <StatusPanel

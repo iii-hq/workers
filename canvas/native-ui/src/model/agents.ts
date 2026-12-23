@@ -25,7 +25,7 @@ export function readAgents(v: unknown): Agents {
       const session = str(c.session_id)
       const updatedAt = typeof c.updated_at === 'number' ? c.updated_at : 0
       return session
-        ? { session, title: str(c.title) ?? 'A conversation', harness: str(c.harness) ?? '', busy: !!c.busy, updatedAt }
+        ? { session, title: str(c.title) ?? 'A chat', harness: str(c.harness) ?? '', busy: !!c.busy, updatedAt }
         : null
     }),
     more: o.more === true,
@@ -95,7 +95,6 @@ export interface Handed {
   agent: Agent
   /** Null: nobody said. */
   reaches: boolean | null
-  whyNot: string | null
   /** The round the one before was drawing. */
   stopped: number | null
 }
@@ -108,7 +107,6 @@ export function readHanded(v: unknown): Handed | null {
     ? {
         agent,
         reaches: typeof notes?.reach_you === 'boolean' ? notes.reach_you : null,
-        whyNot: str(notes?.why_not),
         stopped: typeof o?.stopped === 'number' ? o.stopped : null,
       }
     : null

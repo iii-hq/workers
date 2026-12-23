@@ -2,11 +2,11 @@
 import { describe, expect, it } from 'vitest'
 import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
-import { type Group, goesOn, groupsOf, recent, strip, tight } from '../src/model/library'
+import { type Group, goesOn, groupsOf, inColumns, recent, strip, tight } from '../src/model/library'
 import { firstLook } from '../src/model/look'
 import { boardId, canvasOf, tableOf as drawn, planOf, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
-import { answer, at, checkout, DAY, MINUTE, NOW, SAO_PAULO, type World, world } from './world'
+import { answer, at, checkout, DAY, MINUTE, NOW, repair, SAO_PAULO, type World, world } from './world'
 
 const listing = (w: World = world()) =>
   readListing(answer(w, 'canvas::list', { limit: 200, viewer_timezone: SAO_PAULO }, NOW))
@@ -49,6 +49,23 @@ describe('screens seen small', () => {
     expect((place('late')?.x ?? 0) - (place('done')?.x ?? 0)).toBe(390 + 36)
     expect(place('fold')).toMatchObject({ x: 0, y: 844 + 36 })
   })
+  it('puts the lines of one with many of them in columns, so that it isn’t a thread', () => {
+    const room = { w: 620, h: 340 }
+    const thread = tight(repair().scene, 36)
+    const seen = inColumns(thread, 36, room)
+    const place = (id: string) => seen.find((b) => b.id === id)
+    expect(place('repair-phone')).toMatchObject({ x: 0, y: 0 })
+    expect(place('ready-phone')).toMatchObject({ x: 4 * 36 + 390 * 3 + 1440, y: 0 })
+    expect(place('unsure-computer')?.y).toBe(place('with-us-computer')?.y)
+    expect(new Set(seen.map((b) => `${b.x} ${b.y}`)).size).toBe(14)
+    // One that is seen well as it is keeps its shape.
+    const usual = tight(checkout().scene, 36)
+    expect(inColumns(usual, 36, room)).toEqual(usual)
+    const two = [0, 936].map((y) => ({ x: 0, y, w: 1400, h: 900 }))
+    expect(inColumns(two, 36, room)).toEqual(two)
+    const [w] = [Math.max(...seen.map((b) => b.x + b.w))]
+    expect(w * (340 / Math.max(...seen.map((b) => b.y + b.h)))).toBeGreaterThan(500)
+  })
   it('leaves screens that overlap where they are', () => {
     const [a, b] = tight(
       [
@@ -81,6 +98,17 @@ describe('the table', () => {
     expect(ids[1]).toEqual(ids[0])
     expect(ids[2]).toEqual(ids[0])
   })
+  it('says older under a line of older ones, and nowhere else', () => {
+    const { labels, places } = tableOf(groups('project'), box, given)
+    const older = labels.filter((l) => l.id.startsWith('older '))
+    expect(older.map((l) => l.text)).toEqual(older.map(() => 'older'))
+    expect(older.length).toBeGreaterThan(0)
+    for (const { x, y } of older) {
+      const beside = [...places.values()].filter((p) => p.y < y && p.y + p.h > y - 400 && p.x < x)
+      const line = beside.filter((p) => x - (p.x + p.w) < 130 && p.y + p.h > y - 103 && p.y < y)
+      expect(line).toEqual([])
+    }
+  })
   it('puts no canvas over another', () => {
     const { places } = tableOf(groups('project'), box, given)
     const all = [...places]
@@ -92,7 +120,7 @@ describe('the table', () => {
   })
   it('names the ones of the last month, and only counts the others', () => {
     const { labels, boards } = tableOf(groups('project'), box, given)
-    const named = labels.filter((l) => !l.id.startsWith('head '))
+    const named = labels.filter((l) => !/^(head|older) /.test(l.id))
     // The twelve of the month, and the first of a project that has only older ones.
     expect(named).toHaveLength(13)
     expect(boards.find((b) => b.id.startsWith('wish-list/'))).not.toHaveProperty('files')
@@ -120,6 +148,24 @@ describe('the table', () => {
     expect(boards.length).toBeLessThanOrEqual(1000)
     expect(labels.length).toBeLessThanOrEqual(200)
   })
+  it('leaves out the oldest ones when there is no room for all, and none that is seen whole', () => {
+    const w = world()
+    w.canvases = Array.from({ length: 1000 }, (_, i) => ({
+      ...w.canvases[0],
+      id: `c${i}`,
+      project: `p${i % 40}`,
+      updated: at(i < 40 ? 1 : 40 + i, 9),
+    }))
+    const all = [0, 200, 400, 600, 800].flatMap(
+      (from) => readListing(answer(w, 'canvas::list', { limit: 200, cursor: String(from) }, NOW)).canvases,
+    )
+    const { places } = tableOf(groupsOf(all, 'project', { clock: null, now: NOW, hues: new Map() }), box, given)
+    const out = all.map((c, i) => ({ i, on: places.has(c.id) }))
+    expect(out.filter((c) => c.i < 40 && !c.on)).toEqual([])
+    const [last, first] = [out.findLast((c) => c.on)?.i ?? 0, out.find((c) => !c.on)?.i ?? 0]
+    expect(first).toBeGreaterThan(40)
+    expect(last).toBeLessThan(first)
+  })
   it('has every name whole, however far it is seen', () => {
     for (const by of ['project', 'tag', 'when'] as const)
       for (const size of [
@@ -129,7 +175,7 @@ describe('the table', () => {
       ]) {
         const { whole, labels } = tableOf(groups(by), size, given)
         const zoom = Math.min(size.w / whole.w, size.h / whole.h)
-        for (const { id, x, text } of labels.filter((l) => !l.id.startsWith('head ')))
+        for (const { id, x, text } of labels.filter((l) => !/^(head|older) /.test(l.id)))
           expect((whole.x + whole.w - x) * zoom, `${id}, by ${by}`).toBeGreaterThan(text.length * 7)
       }
   })

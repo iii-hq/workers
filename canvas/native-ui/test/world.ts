@@ -71,6 +71,7 @@ export interface Round {
   created_at: number
   done_at?: number
   stuck?: boolean
+  busySince?: number
   dropped?: boolean
   before: Scene
   after: Scene | null
@@ -118,6 +119,12 @@ export interface World {
   lost: Set<string>
   noPictures?: Json
   unreadable?: Json[]
+  /** Why nothing can be written to the engine's disk. */
+  disk?: string
+  /** Rounds whose files are broken, by their numbers: they are only named. */
+  brokenRounds?: number[]
+  /** What each request that has an id was answered. */
+  answered?: Map<string, unknown>
   /** Nobody hears the notes, and why. */
   deaf?: string
   talks: Talk[]
@@ -586,6 +593,100 @@ export const world = (more: Partial<World> = {}): World => ({
 /** One canvas alone. */
 export const only = (canvas: Canvas, more: Partial<World> = {}): World => world({ canvases: [canvas], ...more })
 
+const placedAt = (section: string, id: string, title: string, img: string, x: number, y: number, w = 390, h = 844) =>
+  board(id, title, x, y, img, { w, h, section })
+
+/** A canvas as an agent laid it out: a line for each moment, a phone beside a computer, and every screen changed in its third round. */
+export function repair(stage: 'draft' | 'done' = 'draft', seen = stage === 'done' ? 2 : 3): Canvas {
+  const lines = [
+    ['booked', 'Booked', 'Booked'],
+    ['with-us', 'While you have the bike', 'Where is my bike'],
+    ['ready', 'Ready to collect', 'Ready'],
+    ['moved', 'When the day moves', 'The day moved'],
+    ['unsure', 'When nobody can say the day yet', 'Not sure what it needs'],
+  ]
+  const scene: Scene = [
+    placedAt('booking', 'repair-phone', 'What does it need', 'co-cart', 0, 0),
+    placedAt('booking', 'day-phone', 'The day', 'co-pay', 510, 0),
+    placedAt('booking', 'details-phone', 'Your details', 'co-addr', 1020, 0),
+    placedAt('booking', 'book-computer', 'Booking, all in one page', 'co-wide', 1530, 0, 1440, 900),
+    ...lines.flatMap(([id, , title], i) => [
+      placedAt(id, `${id}-phone`, title, 'co-done', 0, 1200 * (i + 1)),
+      placedAt(id, `${id}-computer`, title, 'co-wide', 510, 1200 * (i + 1), 1440, 900),
+    ]),
+  ]
+  const before = scene.map((b) => ({ ...b, img: b.img === 'co-pay' ? 'co-addr' : 'co-pay' }))
+  const canvas = plain('repair', 'Booking a repair', 'acme/bikes', ['web'], 'Bike repairs', at(0, 14, 10), scene)
+  const note = (n: number, on: string, words: string, answer: string): Note => ({
+    id: `r${n}`,
+    n,
+    state: 'done',
+    board: on,
+    x: 0.24,
+    y: 0.27,
+    words,
+    answer,
+  })
+  const third: Round = {
+    round: 3,
+    kind: 'notes',
+    status: 'done',
+    title: 'Round 3',
+    notes: [
+      note(
+        1,
+        'day-phone',
+        'We open on Sundays and close on Mondays.',
+        'Every screen now opens Sundays and closes Mondays. Tell me if a holiday is different.',
+      ),
+      note(2, 'book-computer', 'Say the price before the day.', 'The price is on the first line now.'),
+    ],
+    created_at: at(0, 13, 50),
+    done_at: at(0, 14, 10),
+    before,
+    after: scene,
+  }
+  return {
+    ...canvas,
+    sections: [{ id: 'booking', title: 'Booking' }, ...lines.map(([id, title]) => ({ id, title }))],
+    rounds: [
+      { ...canvas.rounds[0], after: before },
+      asked(2, 'Bigger screens', 'Show me all of it on a computer.', at(0, 13, 20), before, before),
+      third,
+    ],
+    seen,
+  }
+}
+
+/** Two lines of a computer beside a tablet, in one section; its agent asks something. */
+export function loans(seen = 0): Canvas {
+  const scene: Scene = [
+    placedAt('loans', 'loans-computer', 'Loans at the desk', 'us-wide', 0, 0, 1440, 900),
+    placedAt('loans', 'loans-tablet', 'Checking books in', 'cr-fold', 1560, 0, 820, 1180),
+    placedAt('loans', 'returned-computer', 'Two books returned', 'co-wide', 0, 1480, 1440, 900),
+    placedAt('loans', 'nomatch-tablet', 'Title not found', 'cr-fold', 1560, 1480, 820, 1180),
+  ]
+  const canvas = plain('loans', 'Loans desk', 'acme/library', ['web'], 'Loans desk', at(0, 14, 5), scene)
+  const asks: Note = {
+    id: 'q1',
+    n: 1,
+    state: 'asked',
+    board: 'nomatch-tablet',
+    words: 'What happens when the title isn’t in the list?',
+    answer: 'The desk can type it in by hand.',
+    question: 'Should a title typed by hand go to the list for everybody, or only to this loan?',
+  }
+  return {
+    ...canvas,
+    sections: [{ id: 'loans', title: 'Loans' }],
+    rounds: [
+      ...canvas.rounds,
+      { ...asked(2, 'Round 2', '', at(0, 14, 5), scene, scene), kind: 'notes', notes: [asks] },
+    ],
+    seen,
+  }
+}
+
 /** 120 screens in ten rows, for a canvas that is large. */
 export function large(boards = 120): Canvas {
   const line = Array.from({ length: 12 }, (_, i) => `${['co-cart', 'co-pay', 'fr-1', 'tr-map'][i % 4]}:Step ${i + 1}`)
@@ -661,6 +762,7 @@ const roundHead = (r: Round): Json => {
     created_at: r.created_at,
     ...(r.done_at ? { done_at: r.done_at } : {}),
     ...(r.stuck ? { stuck: true } : {}),
+    ...(r.busySince ? { busy_since: r.busySince } : {}),
   }
 }
 
@@ -723,7 +825,12 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
   }
   const functions: Record<string, () => unknown> = {
     'canvas::list': () => {
-      const all = w.canvases.filter((c) => !!c.archived === (payload.archived === true))
+      const all = w.canvases.filter(
+        (c) =>
+          !!c.archived === (payload.archived === true) &&
+          (!payload.project || c.project === payload.project) &&
+          (!payload.tag || c.tags.includes(String(payload.tag))),
+      )
       const from = Number(payload.cursor ?? 0)
       const until = from + Number(payload.limit ?? 50)
       return {
@@ -750,6 +857,7 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
               }
             }),
             drafts: c.drafts.length,
+            ...(w.disk ? { disk_trouble: w.disk } : {}),
             ...(open ? { open: roundHead(open) } : {}),
             ...(last ? { last: roundHead(last) } : {}),
             ...(news ? { news } : {}),
@@ -788,12 +896,17 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         notes: c.drafts.map((n) => noteView(c, n)),
         ...(drawing ? { drawing: view(drawing) } : {}),
         ...(waiting ? { waiting: view(waiting) } : {}),
-        rounds: [...c.rounds].reverse().slice(0, 30).map(roundHead),
+        rounds: [...c.rounds]
+          .reverse()
+          .slice(0, 30)
+          .filter((r) => !w.brokenRounds?.includes(r.round))
+          .map(roundHead),
         more_rounds: c.rounds.length > 30,
         ...(of ? { shown: of.round } : {}),
         ...(news ? { news } : {}),
         agreed: c.agreed?.length ?? 0,
         ...(w.noPictures ? { no_pictures: w.noPictures } : {}),
+        ...(w.disk ? { disk_trouble: w.disk } : {}),
       }
     },
     'canvas::rounds::list': () => {
@@ -802,7 +915,19 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         .reverse()
         .filter((r) => payload.before === undefined || r.round < Number(payload.before))
       const limit = Number(payload.limit ?? 30)
-      return { rounds: all.slice(0, limit).map(roundHead), more: all.length > limit }
+      const isBroken = (r: Round) => !!w.brokenRounds?.includes(r.round)
+      const some = all.slice(0, limit)
+      const unreadable = some.filter(isBroken).map(({ round }) => ({
+        round,
+        file: `/home/ana/.iii/canvas/${c.id}/rounds/${round}.json`,
+        why: 'expected value at line 1 column 1',
+      }))
+      return {
+        rounds: some.filter((r) => !isBroken(r)).map(roundHead),
+        more: all.length > limit,
+        ...(unreadable.length ? { unreadable } : {}),
+        ...(w.disk ? { disk_trouble: w.disk } : {}),
+      }
     },
     'canvas::rounds::get': () => {
       const c = find(payload.canvas_id)
@@ -879,6 +1004,9 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         const r = c.rounds.find((one) => one.round === payload.round)
         return { round: payload.round, count: r?.notes.length ?? 0, next: false, ...reach }
       }
+      const last = c.rounds[c.rounds.length - 1]
+      if (!c.drafts.length && last?.status === 'sent' && now - last.created_at < MINUTE)
+        return { round: last.round, count: last.notes.length, nothing_new: true, next: false, ...reach }
       if (!c.drafts.length) throw new Refused('bad_request', 'there are no notes to send')
       const drawing = c.rounds.some((r) => r.status === 'drawing')
       const made: Round = {
@@ -998,7 +1126,12 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
   }
   const run = functions[fn]
   if (!run) throw new Refused('function_not_found', `there is no ${fn}`)
-  return run()
+  if (payload.request_id === undefined) return run()
+  // Asked again: only answered.
+  w.answered ??= new Map()
+  const request = `${fn} ${payload.canvas_id} ${payload.request_id}`
+  if (!w.answered.has(request)) w.answered.set(request, run())
+  return w.answered.get(request)
 }
 
 /** A part of a file, as `canvas::file` gives it. */
