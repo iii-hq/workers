@@ -379,6 +379,46 @@ describe('MessageList paged history', () => {
     expect(shown('calling')).toBeNull()
   })
 
+  it('says it on a batch that opens with observer records', () => {
+    const fired = (n: number): Message[] => [
+      {
+        id: `e_obsfired_obs_${n}_1`,
+        role: 'system',
+        kind: 'observer-fired',
+        content: 'build · notified this chat',
+        observer: {
+          observer_id: `obs_${n}`,
+          target: 'harness::send',
+          once: false,
+          retired: false,
+          fired_at: 1,
+        },
+        createdAt: 1_000,
+      },
+      {
+        id: `e_fire_obs_${n}_1`,
+        role: 'user',
+        content: '[notification] build: {"ok":true}',
+        createdAt: 1_000,
+        notification: true,
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          ...fired(1),
+          ...fired(2),
+          { ...call('e_t_1_0_assistant:1'), createdAt: 2_000 },
+          {
+            ...assistant('e_t_1_1_assistant:0', 'Done.', 'end'),
+            createdAt: 9_000,
+          },
+        ]}
+      />,
+    )
+    expect(html).toContain('Worked for 8s')
+  })
+
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(
       <MessageList

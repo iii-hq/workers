@@ -741,7 +741,7 @@ export function ChatAside({
     [setTab, phone, onSheetOpenChange, listLoading, ensureFork, engine],
   )
 
-  // An outside request (a message's "Ask in side chat", the palette).
+  // An outside request (a side chat's mark, the palette).
   const handledRequest = useRef(0)
   useEffect(() => {
     if (!request || request.seq === handledRequest.current) return

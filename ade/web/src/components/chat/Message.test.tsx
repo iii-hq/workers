@@ -504,6 +504,17 @@ describe('the header of a reply whose agent or model changed', () => {
     expect(names(header(claude, false))).toEqual(['Claude Code', 'Opus 5.6'])
   })
 
+  it.each([
+    ['claude-haiku-4-5-20251001', 'Haiku 4.5'],
+    ['gpt-4o-2024-08-06', 'GPT-4o'],
+    ['llama-3-8b-instruct', 'Llama 3 8b Instruct'],
+    ['gemma-3-27b-it', 'Gemma 3 27b It'],
+    ['claude-3-5-sonnet-20241022', '3.5 Sonnet'],
+    ['gpt-5.6-luna', 'GPT-5.6 Luna'],
+  ])('spells %s out as %s', (model, name) => {
+    expect(names(header({ provider: 'x', model }, false))[1]).toBe(name)
+  })
+
   it('shows no model when the agent reported none', () => {
     expect(names(header({ ...codex, model: 'acp-codex' }))).toEqual(['Codex'])
   })

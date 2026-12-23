@@ -30,52 +30,70 @@ export interface TurnTimes {
  * How long each turn took, from what started it to its closing reply. A turn
  * is told apart by its harness id, so a message sent while it runs (a steer,
  * a nudge, an observer's report) does not split it. A turn a message started
- * runs from that message. One that started without one (`harness::retry`
+ * runs from that message, or from the end of the turn before it when the
+ * message waited for that. One that started without one (`harness::retry`
  * re-runs a failed turn) runs from the start this tab noted when it asked
  * for it, or has no time: never one measured from the failed turn's message.
- * None either when the turn did not close on a reply (stopped in its calls:
- * the transcript does not say when), when what started it is not loaded, and
- * when no time passed (a copied history) or the clock ran backwards.
+ *
+ * No time is better than a wrong one, so there is none either when the turn
+ * did not close on a reply (stopped in its calls: the transcript does not say
+ * when), when no time passed (a copied history) or the clock ran backwards,
+ * for rows that name no turn (a fork gives its copies new ids), and for the
+ * first turn on the page while older messages are not loaded (`partial`):
+ * the message above it may be one sent while it ran.
  *
  * Every turn but the last is over. The last is when the chat is `idle`, or
  * was since (`ended`): a message just sent does not reopen it.
  */
 export function turnTimes(
   messages: readonly Message[],
-  idle: boolean,
-  ended: ReadonlySet<string> = new Set(),
-  startedAt: (turnId: string) => number | undefined = turnStartedAt,
+  {
+    idle,
+    partial = false,
+    ended,
+    startedAt = turnStartedAt,
+  }: {
+    idle: boolean
+    partial?: boolean
+    ended?: ReadonlySet<string>
+    startedAt?: (turnId: string) => number | undefined
+  },
 ): TurnTimes {
   interface Turn {
-    key: string
+    id: string | null
     start: number | null
     end: number | null
     firstCall?: string
   }
   const turns: Turn[] = []
   let turn: Turn | undefined
-  // The message no turn has answered yet.
-  let asked: Message | null = null
+  // When the message no turn has answered yet was sent.
+  let asked: number | null = null
+  let lastRowAt = 0
   for (const m of messages) {
     if (m.role === 'user') {
       // A `/compact` sent while the turn ran starts nothing.
-      if (!m.command) asked = m
+      if (!m.command) asked = m.createdAt
       continue
     }
     if (m.role === 'system') {
       if (m.kind === 'turn-failure') asked = null
       continue
     }
-    const key: string = harnessTurnOf(m.id) ?? asked?.id ?? turn?.key ?? ''
-    if (turn?.key !== key) {
+    const id = harnessTurnOf(m.id)
+    if (!turn || turn.id !== id) {
+      const known = !(partial && turns.length === 0)
       turn = {
-        key,
-        start: startedAt(key) ?? asked?.createdAt ?? null,
+        id,
+        start:
+          (id === null ? undefined : startedAt(id)) ??
+          (known && asked !== null ? Math.max(asked, lastRowAt) : null),
         end: null,
       }
       turns.push(turn)
     }
     asked = null
+    lastRowAt = m.createdAt
     if (m.role === 'assistant') turn.end = m.createdAt
     if (m.role === 'function-call') {
       turn.end = null
@@ -83,13 +101,13 @@ export function turnTimes(
     }
   }
   const worked = new Map<string, number | null>()
-  for (const { key, start, end, firstCall } of turns) {
-    if (firstCall === undefined) continue
-    const over = key !== turn?.key || idle || ended.has(key)
+  for (const { id, start, end, firstCall } of turns) {
+    if (id === null || firstCall === undefined) continue
+    const over = id !== turn?.id || idle || ended?.has(id) === true
     const ms = over && start !== null && end !== null ? end - start : 0
     worked.set(firstCall, ms > 0 ? ms : null)
   }
-  return { worked, lastTurn: turn?.key ?? null }
+  return { worked, lastTurn: turn?.id ?? null }
 }
 
 /** `1.2s`, `48s`, `23m 37s`, `1h 05m`. */
@@ -138,6 +156,18 @@ export function formatReplyClock(ts: number, now = Date.now()): string {
 }
 
 /**
+ * The model a reply names. acp-client stores the agent's id as the model when
+ * the agent reported none, so that one is no model.
+ */
+export function replyModelId(message: {
+  agent?: string
+  model?: string
+}): string | undefined {
+  const model = message.model?.trim()
+  return model && model !== message.agent ? model : undefined
+}
+
+/**
  * The assistant replies that open with the agent / model header: those whose
  * agent or model differs from the reply before them. The first reply has
  * none (the composer already says who answers), and a reply that names no
@@ -152,11 +182,9 @@ export function assistantHeaderIds(
   for (const message of messages) {
     if (message.role !== 'assistant') continue
     const agent = message.agent || agentName || ''
-    const model = message.model || last?.model
-    if (
-      last &&
-      (agent !== last.agent || (last.model && model !== last.model))
-    ) {
+    const same = agent === last?.agent
+    const model = replyModelId(message) ?? (same ? last?.model : undefined)
+    if (last && (!same || (last.model && model !== last.model))) {
       ids.add(message.id)
     }
     last = { agent, model }

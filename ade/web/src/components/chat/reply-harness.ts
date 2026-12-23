@@ -1,6 +1,7 @@
 import { createContext } from 'react'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { type HarnessCatalog, harnessEntry } from '@/lib/harnesses'
+import { replyModelId } from '@/lib/turn-summary'
 import { CATALOG_MODEL_KEY_SEP, type ModelOption } from '@/types/chat'
 import {
   formatModelLabel,
@@ -34,15 +35,14 @@ export function replyAgentLabel(catalog: HarnessCatalog, id: string): string {
 /**
  * The reply's model by its name in the chat's list, else its id spelled out
  * (the list is the chat's own harness's, so a reply from before a switch may
- * not be in it). `null` when the reply names none: acp-client stores the
- * agent's id as the model when the agent reported none.
+ * not be in it). `null` when the reply names none.
  */
 export function replyModelLabel(
   options: readonly ModelOption[],
   message: { agent?: string; model?: string; provider?: string },
 ): string | null {
-  const model = message.model?.trim()
-  if (!model || model === message.agent) return null
+  const model = replyModelId(message)
+  if (!model) return null
   const key = message.provider
     ? makeCatalogModelKey(message.provider, model)
     : model
@@ -53,11 +53,11 @@ export function replyModelLabel(
     )
   return formatModelLabel(
     row?.label ??
-      // `claude-opus-5-6` is version 5.6; a longer number is a date.
-      replyModelName(model, message.provider ?? null).replace(
-        /(?<!\d)(\d{1,2})-(\d{1,2})(?!\d)/,
-        '$1.$2',
-      ),
+      replyModelName(model, message.provider ?? null)
+        // The release date is no part of the name; the tooltip has the id.
+        .replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, '')
+        // `claude-opus-5-6` is version 5.6; `llama-3-8b` is no 3.8.
+        .replace(/(?<!\d)(\d{1,2})-(\d{1,2})(?=-|$)/, '$1.$2'),
   )
 }
 

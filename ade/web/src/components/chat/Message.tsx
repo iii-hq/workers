@@ -627,6 +627,7 @@ function UserMessage({
     () => splitMessageBlocks(text, blockRenderers),
     [text, blockRenderers],
   )
+  const replyHarness = useContext(ReplyHarnessContext)
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
@@ -657,7 +658,13 @@ function UserMessage({
           className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-active @2xl:max-w-[80%]"
         >
           <Eyebrow className="text-ink-ghost">
-            Quoted · {quoted.quote.agent || 'Agent'}
+            Quoted ·{' '}
+            {quoted.quote.agent
+              ? replyAgentLabel(
+                  replyHarness?.catalog ?? BUILT_IN_CATALOG,
+                  quoted.quote.agent,
+                )
+              : 'Agent'}
           </Eyebrow>
           <span className="line-clamp-3 text-xs leading-4.5 text-ink-faint">
             {quoted.quote.text}

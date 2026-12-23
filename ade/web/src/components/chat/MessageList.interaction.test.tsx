@@ -3,7 +3,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { FunctionCallMessage } from '@/types/chat'
+import type { FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from './MessageList'
 
 const placeholder: FunctionCallMessage = {
@@ -299,5 +299,55 @@ describe('approval buttons for a call in another namespace', () => {
       'state::list',
       'laptop',
     )
+  })
+})
+
+describe('how long the last turn worked', () => {
+  it('stays while a /compact sent after it runs', () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const turn: Message[] = [
+      { id: 'e_idem_a', role: 'user', content: 'go', createdAt: 1_000 },
+      {
+        id: 'e_t_1_0_assistant:1',
+        role: 'function-call',
+        functionId: 'shell::run',
+        input: {},
+        output: { ok: true },
+        createdAt: 2_000,
+      },
+      {
+        id: 'e_t_1_1_assistant:0',
+        role: 'assistant',
+        content: 'Done.',
+        createdAt: 49_000,
+      },
+    ]
+    const show = (messages: Message[], phase: 'idle' | 'waiting') =>
+      act(() =>
+        root.render(
+          <MessageList messages={messages} turnVisualPhase={phase} />,
+        ),
+      )
+    const worked = () => host.querySelector('[data-turn-worked]')?.textContent
+    show(turn, 'waiting')
+    expect(worked()).toBeUndefined()
+    show(turn, 'idle')
+    expect(worked()).toBe('Worked for 48s')
+    show(
+      [
+        ...turn,
+        {
+          id: 'e_cmd_1',
+          role: 'user',
+          content: '/compact',
+          command: true,
+          createdAt: 50_000,
+        },
+      ],
+      'waiting',
+    )
+    expect(worked()).toBe('Worked for 48s')
+    act(() => root.unmount())
   })
 })

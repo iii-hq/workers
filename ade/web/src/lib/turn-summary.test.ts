@@ -76,6 +76,29 @@ describe('assistantHeaderIds', () => {
   })
 })
 
+describe('a reply of an ACP agent that reported no model', () => {
+  const codex = (id: string, model: string): Message => ({
+    id,
+    role: 'assistant',
+    content: id,
+    agent: 'acp-codex',
+    model,
+    createdAt: 0,
+  })
+
+  it('is no change of model, before or after one that names it', () => {
+    expect([
+      ...assistantHeaderIds([
+        codex('a1', 'acp-codex'),
+        codex('a2', 'gpt-6-astra'),
+        codex('a3', 'acp-codex'),
+        codex('a4', 'gpt-6-astra'),
+        codex('a5', 'gpt-6-luna'),
+      ]),
+    ]).toEqual(['a5'])
+  })
+})
+
 describe('turnTimes', () => {
   const user = (createdAt: number, more: Partial<Message> = {}): Message =>
     ({
@@ -108,7 +131,11 @@ describe('turnTimes', () => {
     idle = true,
     ended?: ReadonlySet<string>,
     startedAt: (turn: string) => number | undefined = none,
-  ) => Object.fromEntries(turnTimes(messages, idle, ended, startedAt).worked)
+    partial = false,
+  ) =>
+    Object.fromEntries(
+      turnTimes(messages, { idle, ended, startedAt, partial }).worked,
+    )
   const first = (turn: string, step = 0) => `e_${turn}_${step}_assistant:1`
 
   const turn = [
@@ -191,6 +218,45 @@ describe('turnTimes', () => {
     expect(
       worked([rerun[0], reply('t_1', 0, 1_400), ...rerun.slice(2)]),
     ).toEqual({ [first('t_2')]: null })
+  })
+
+  it('has no time for the first turn of a page that starts inside it', () => {
+    const page = [
+      user(40_000),
+      calls('t_1', 3, 41_000),
+      reply('t_1', 4, 61_000),
+      ...[user(70_000), calls('t_2', 0, 71_000), reply('t_2', 1, 75_000)],
+    ]
+    expect(worked(page, true, undefined, none, true)).toEqual({
+      [first('t_1', 3)]: null,
+      [first('t_2')]: 5_000,
+    })
+  })
+
+  it('does not count the time a message waited for the turn before it', () => {
+    expect(
+      worked([
+        ...turn.slice(0, 4),
+        user(5_000),
+        reply('t_1', 2, 95_000),
+        calls('t_2', 0, 96_000),
+        reply('t_2', 1, 100_000),
+      ]),
+    ).toEqual({ [first('t_1')]: 94_000, [first('t_2')]: null })
+    expect(
+      worked([
+        ...turn.slice(0, 4),
+        reply('t_1', 2, 95_000),
+        user(5_000),
+        calls('t_2', 0, 96_000),
+        reply('t_2', 1, 100_000),
+      ]),
+    ).toEqual({ [first('t_1')]: 94_000, [first('t_2')]: 5_000 })
+  })
+
+  it('has no time for copies that name no turn', () => {
+    const fork = turn.map((m, n) => ({ ...m, id: `e_${n}f3a:0` }))
+    expect(worked(fork)).toEqual({})
   })
 
   it('reads the turn off an entry id', () => {

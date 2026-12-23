@@ -635,8 +635,13 @@ export function MessageList({
   const idle = turnVisualPhase === 'idle'
   const endedTurnsRef = useRef(new Set<string>())
   const times = useMemo(
-    () => turnTimes(messages, idle, endedTurnsRef.current),
-    [messages, idle],
+    () =>
+      turnTimes(messages, {
+        idle,
+        partial: history?.hasMore,
+        ended: endedTurnsRef.current,
+      }),
+    [messages, idle, history?.hasMore],
   )
   useLayoutEffect(() => {
     if (idle && times.lastTurn) endedTurnsRef.current.add(times.lastTurn)
