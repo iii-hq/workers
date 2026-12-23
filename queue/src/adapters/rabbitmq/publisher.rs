@@ -25,6 +25,8 @@ pub enum PublisherError {
     Serialization(serde_json::Error),
     /// The broker did not ack the publish (a nack, e.g. `reject-publish`).
     Unconfirmed,
+    /// The broker has no queue for it, and gave it back.
+    NoQueue,
 }
 
 impl std::fmt::Display for PublisherError {
@@ -33,6 +35,7 @@ impl std::fmt::Display for PublisherError {
             PublisherError::Lapin(e) => write!(f, "RabbitMQ error: {}", e),
             PublisherError::Serialization(e) => write!(f, "Serialization error: {}", e),
             PublisherError::Unconfirmed => write!(f, "the broker did not confirm the publish"),
+            PublisherError::NoQueue => write!(f, "RabbitMQ has no queue that takes it"),
         }
     }
 }
@@ -51,18 +54,40 @@ impl From<serde_json::Error> for PublisherError {
     }
 }
 
-trait AckOrErr {
+pub(super) trait AckOrErr {
     fn ack_or_err(self) -> Result<()>;
 }
 
 impl AckOrErr for lapin::publisher_confirm::Confirmation {
     fn ack_or_err(self) -> Result<()> {
-        if self.is_ack() {
-            Ok(())
-        } else {
-            Err(PublisherError::Unconfirmed)
+        match self {
+            Self::Ack(None) => Ok(()),
+            // Only where it was published as `mandatory`: it is acked too.
+            Self::Ack(Some(_)) => Err(PublisherError::NoQueue),
+            _ => Err(PublisherError::Unconfirmed),
         }
     }
+}
+
+fn properties_of(
+    job: &Job,
+    headers: Option<FieldTable>,
+    expiration_ms: Option<u64>,
+) -> lapin::BasicProperties {
+    let mut properties = lapin::BasicProperties::default()
+        .with_content_type("application/json".into())
+        .with_delivery_mode(2)
+        .with_headers(headers.unwrap_or_default());
+    // Carry the job's priority through fanout publishes, requeues, and
+    // DLQ-redrive republishes so ordering survives retries on priority
+    // queues. No-op on queues without `x-max-priority`.
+    if let Some(p) = job.priority {
+        properties = properties.with_priority(p);
+    }
+    if let Some(ms) = expiration_ms {
+        properties = properties.with_expiration(ms.to_string().into());
+    }
+    properties
 }
 
 pub struct Publisher {
@@ -109,22 +134,33 @@ impl Publisher {
 
     /// Put a dead-lettered job back for a redrive: onto its own subscription's
     /// queue when the DLQ belongs to one, so the topic's other subscribers do
-    /// not get it again; fanned out otherwise.
+    /// not get it again; fanned out otherwise. An error when no queue takes it:
+    /// the dead letter must not go then.
     pub async fn redrive(
         &self,
         topic: &str,
         job: &Job,
         subscription_id: Option<&str>,
     ) -> Result<()> {
-        match subscription_id {
-            Some(id) => {
-                let queue = RabbitNames::new(topic).subscriber_queue(id);
-                let headers = self.build_headers(job);
-                self.publish_to_exchange("", &queue, job, Some(headers))
-                    .await
-            }
-            None => self.publish(topic, job).await,
-        }
+        let names = RabbitNames::new(topic);
+        let (exchange, key) = match subscription_id {
+            Some(id) => (String::new(), names.subscriber_queue(id)),
+            None => (names.exchange(), topic.to_string()),
+        };
+        self.channel
+            .basic_publish(
+                &exchange,
+                &key,
+                BasicPublishOptions {
+                    mandatory: true,
+                    ..Default::default()
+                },
+                &serde_json::to_vec(job)?,
+                properties_of(job, Some(self.build_headers(job)), None),
+            )
+            .await?
+            .await?
+            .ack_or_err()
     }
 
     pub async fn publish_to_dlq(
@@ -187,20 +223,7 @@ impl Publisher {
         expiration_ms: Option<u64>,
     ) -> Result<()> {
         let payload = serde_json::to_vec(job)?;
-
-        let mut properties = lapin::BasicProperties::default()
-            .with_content_type("application/json".into())
-            .with_delivery_mode(2)
-            .with_headers(headers.unwrap_or_default());
-        // Carry the job's priority through fanout publishes, requeues, and
-        // DLQ-redrive republishes so ordering survives retries on priority
-        // queues. No-op on queues without `x-max-priority`.
-        if let Some(p) = job.priority {
-            properties = properties.with_priority(p);
-        }
-        if let Some(ms) = expiration_ms {
-            properties = properties.with_expiration(ms.to_string().into());
-        }
+        let properties = properties_of(job, headers, expiration_ms);
 
         self.channel
             .basic_publish(

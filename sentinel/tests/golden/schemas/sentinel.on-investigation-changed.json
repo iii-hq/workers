@@ -19,6 +19,13 @@
               "recorded"
             ],
             "type": "string"
+          },
+          {
+            "description": "The agent left a note.",
+            "enum": [
+              "noted"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -105,6 +112,13 @@
             "description": "A diagnosis was recorded in it.",
             "enum": [
               "recorded"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent left a note.",
+            "enum": [
+              "noted"
             ],
             "type": "string"
           }

@@ -34,6 +34,7 @@ pub(crate) fn register(iii: &IIIClient) {
                 repo_boundary: true,
             })
         })
-        .description(INFO_DESC),
+        .description(INFO_DESC)
+        .metadata(crate::titles::metadata(INFO_ID)),
     );
 }
