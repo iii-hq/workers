@@ -12,6 +12,7 @@ export type Json = Record<string, unknown>
 export const obj = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null)
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 export const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+export const strs = (v: unknown): string[] => list(v).flatMap((s) => str(s) ?? [])
 export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const count = (v: unknown): number => Math.max(0, num(v) ?? 0)
 export const among = <T extends string>(v: unknown, of: readonly T[]): T | null =>
@@ -291,7 +292,7 @@ export function readChanges(raw: unknown): Changes | null {
             added: num(f.added),
             removed: num(f.removed),
             secret: f.secret === true,
-            workers: list(f.workers).flatMap((w) => str(w) ?? []),
+            workers: strs(f.workers),
           }
         : null
     }),
@@ -430,7 +431,7 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
                 ? {
                     status,
                     at: time(health.checked_at),
-                    looping: list(health.crashlooping).flatMap((w) => str(w) ?? []),
+                    looping: strs(health.crashlooping),
                   }
                 : null,
             current: readDeployment(e.current),
@@ -531,7 +532,7 @@ export const readGroups = (raw: unknown): Group[] =>
     return name
       ? {
           name,
-          workers: list(workers).flatMap((w) => str(w) ?? []),
+          workers: strs(workers),
           limit: memoryOfSize(size),
           replicas: count(obj(g.replicas)?.current),
         }
