@@ -50,6 +50,8 @@ export async function handOff(
     context?: ChatContext
     /** For `live_fix`: the environment, and the worker whose lines come first. */
     live?: LiveFix
+    /** A press of a button with `PressNote` beside it: the fix changes its copy and sends it without asking. */
+    pressed?: boolean
   } = {},
 ): Promise<boolean> {
   if (!hasAgentContext(status)) return false
@@ -69,7 +71,7 @@ export async function handOff(
     return true
   }
   if (kind === 'live_fix' || (kind === 'deploy_fix' && deploy && (isFailedDeploy(deploy) || planHeld(deploy))))
-    return startFix(host, status, kind, deploy, text, more.live)
+    return startFix(host, status, kind, deploy, text, more.live, more.pressed)
   // The pull request this asks for is open for the checked commit: the step is done, nothing is sent.
   if (!text && kind === 'pull_request' && usablePr(status)) return true
   const sentence =
@@ -100,6 +102,7 @@ export async function handOff(
       ...(more.problems?.length ? { problem_ids: more.problems } : {}),
       ...(kind === 'auto' && more.mode ? { mode: more.mode } : {}),
       ...(more.context ? { context: more.context } : {}),
+      ...(more.pressed && !more.auto ? { pressed: true } : {}),
       // A click leaves the message in the chat for the person to send (they may change the model first). A fix of the
       // items they pressed it on is sent at once: the worker starts its chat on their model, under the fix's policy.
       ...(more.auto || more.problems?.length ? {} : { draft: true }),
@@ -189,6 +192,7 @@ async function startFix(
   deploy: Deploy | undefined,
   text: string | undefined,
   live: LiveFix | undefined,
+  pressed: boolean | undefined,
 ): Promise<boolean> {
   const p = status.project
   const env = live?.env ?? deploy?.environment_id ?? p?.environment?.id
@@ -203,13 +207,14 @@ async function startFix(
         text: text ?? (deploy ? fixMessage(deploy, status) : undefined),
         ...(kind === 'deploy_fix' ? { deployment_id: deploy?.id } : {}),
         ...(live?.worker ? { worker: live.worker } : {}),
+        ...(pressed ? { pressed: true } : {}),
         target: { path: p.path, cloud_project_id: p.cloud_project.id, environment_id: env },
       },
       { timeoutMs: FIX_TIMEOUT_MS },
     )
   } catch (e) {
     const error = workerError(e, errorCode(e), errorMessage(e))
-    const retry = () => void startFix(host, status, kind, deploy, text, live)
+    const retry = () => void startFix(host, status, kind, deploy, text, live, pressed)
     setLaunch(error.code === 'NO_DEFAULT_MODEL' ? { kind: 'model', retry } : { kind: 'refused', error })
     return false
   }

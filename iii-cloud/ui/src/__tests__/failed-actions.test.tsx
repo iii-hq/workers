@@ -130,7 +130,13 @@ describe('"Fix with your agent" is one press (D-90)', () => {
   it('a failed deployment: the worker starts the chat on the project, and it opens; nothing waits to be sent', async () => {
     const { h, chat, sent } = await press(started)
     expect(sent).toEqual([
-      { kind: 'deploy_fix', deployment_id: 'dep-8', text: expect.stringMatching(/failed at .+\. Fix it\.$/), target },
+      {
+        kind: 'deploy_fix',
+        deployment_id: 'dep-8',
+        text: expect.stringMatching(/failed at .+\. Fix it\.$/),
+        pressed: true,
+        target,
+      },
     ])
     expect(chat.openConversation).toHaveBeenCalledWith('s-5')
     expect(chat.openDraft).not.toHaveBeenCalled()
@@ -181,6 +187,7 @@ describe('"Fix with your agent" is one press (D-90)', () => {
         kind: 'live_fix',
         text: expect.stringContaining('search keeps restarting since #6 went live on dev.'),
         worker: 'search',
+        pressed: true,
         target: {
           ...target,
           path: watching.status.project?.path,

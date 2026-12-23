@@ -9,6 +9,7 @@ import { boards } from '../fixtures'
 import { agent, apiPath, NOW } from '../fixtures/base'
 import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
 import { hubOf } from '../hub'
+import { PRESS_ALLOWS } from '../model'
 import { pathOf } from '../route'
 import type { BranchRef, Deploy, Status } from '../types'
 import { type Call, fakeHost, push } from './host'
@@ -870,6 +871,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     })
     const chat = { openDraft: vi.fn(), openConversation: vi.fn() }
     Object.assign(h.host.chat as object, chat)
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS_ALLOWS)
     await click(btn('Fix with your agent'))
     await flush()
     const p = boards['deploy-review'].status.project
@@ -878,6 +880,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
         kind: 'deploy_fix',
         deployment_id: 'dep-6',
         text: `iii cloud's plan blocks ${sha(blocked)} on registry · dev. Fix it.`,
+        pressed: true,
         target: { path: p?.path, cloud_project_id: p?.cloud_project?.id, environment_id: DEV.id },
       },
     ])

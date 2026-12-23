@@ -41,6 +41,7 @@ import {
   drafts,
   envName,
   needsAction,
+  PRESS_ALLOWS,
   plainDetail,
   plainMessage,
   type RowTone,
@@ -51,6 +52,14 @@ import {
 } from './model'
 import type { PathItem, Route } from './route'
 import type { Deploy, Project, Status, WorkerError } from './types'
+
+/**
+ * Beside every button that starts a fix with `pressed`: what the press lets it do without asking. The worker holds the
+ * fix to these words (`iii-cloud::handoff::allows`), so they change together.
+ */
+export function PressNote({ host }: { host: Host }) {
+  return host.chat?.compose ? <span className="iii-cloud-desc iii-cloud-pressnote">{PRESS_ALLOWS}</span> : null
+}
 
 /** The clock, ticking every `everyMs`; `null` does not tick (the value is the one at mount). */
 export function useNow(everyMs: number | null = 1000): number {

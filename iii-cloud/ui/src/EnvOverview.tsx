@@ -60,6 +60,7 @@ import {
   Dot,
   monoShas,
   NewTabHint,
+  PressNote,
   SectionCard as Section,
   StatePill,
   secretsNote,
@@ -588,12 +589,15 @@ export function NextCard({
   const locked = useLocked(host, status)
   const act = next.action
   const blocked = locked && !!act && (act.kind === 'check' || next.state === 'passed' || next.state === 'held')
+  // "Ask your agent to fix it": with no automatic fix, nothing asks it but this hand-off of the check's problems.
+  const fixes = act?.kind === 'check' && next.state === 'blocked' && !status.auto_fix
   const press = () => {
     if (act?.kind === 'go') return go(act.to)
     if (act?.kind !== 'check') return
-    // "Ask your agent to fix it": with no automatic fix, nothing asks it but this hand-off of the check's problems.
-    if (next.state === 'blocked' && !status.auto_fix) {
-      void handOff(host, status, 'ready').then((ok) => ok && go({ at: 'deploy', env: envId }))
+    if (fixes) {
+      void handOff(host, status, 'ready', undefined, undefined, undefined, { pressed: true }).then(
+        (ok) => ok && go({ at: 'deploy', env: envId }),
+      )
       return
     }
     // The check runs on; the Deploy place shows it from the hub's `checking` count.
@@ -654,6 +658,7 @@ export function NextCard({
           <p className="iii-cloud-desc iii-cloud-clamp4" title={next.detail}>
             {monoShas(next.detail)}
           </p>
+          {fixes && !buttons ? <PressNote host={host} /> : null}
           <OpenInIde host={host} context={next.ide ?? null} what="the uncommitted changes" />
         </div>
         {blocked ? (

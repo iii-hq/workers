@@ -91,6 +91,7 @@ import {
   Notice,
   PageAction,
   PathBar,
+  PressNote,
   SectionCard,
   Spinner,
   StaleNotice,
@@ -1333,14 +1334,19 @@ function Follow({
                 ) : next ? (
                   <NextButton next={next} />
                 ) : (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={launching || !host.chat?.compose}
-                    onClick={() => void handOff(host, status, 'deploy_fix', d)}
-                  >
-                    {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={launching || !host.chat?.compose}
+                      onClick={() =>
+                        void handOff(host, status, 'deploy_fix', d, undefined, undefined, { pressed: true })
+                      }
+                    >
+                      {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
+                    </Button>
+                    <PressNote host={host} />
+                  </>
                 )}
                 <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}

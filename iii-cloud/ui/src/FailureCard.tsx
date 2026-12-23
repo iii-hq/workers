@@ -23,7 +23,7 @@ import {
   stageRows,
   when,
 } from './model'
-import { Mono, useNow } from './parts'
+import { Mono, PressNote, useNow } from './parts'
 import { RetryDialog } from './RetryDialog'
 import type { Route } from './route'
 import type { Deploy, Status } from './types'
@@ -135,7 +135,7 @@ export function FixButton({
         size={size}
         disabled={disabled || launching || !host.chat?.compose}
         onClick={() => {
-          void handOff(host, status, kind, deploy, undefined, text, { live }).then((ok) => {
+          void handOff(host, status, kind, deploy, undefined, text, { live, pressed: true }).then((ok) => {
             if (ok && deploy) go?.(to ?? { at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
             else if (ok && to) go?.(to)
           })
@@ -144,6 +144,7 @@ export function FixButton({
         {icon}
         {sendLabel(status, kind, label)}
       </Button>
+      <PressNote host={host} />
       {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
     </>
   )

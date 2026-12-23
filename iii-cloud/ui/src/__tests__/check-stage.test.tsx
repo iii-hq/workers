@@ -16,7 +16,16 @@ import { rcValues, valueItem } from '../fixtures/values'
 import { handOff } from '../handoff'
 import { hubOf, useStatus } from '../hub'
 import { WithMiniChat } from '../MiniChat'
-import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
+import {
+  agentAsks,
+  checklist,
+  handoffMessage,
+  notConnected,
+  openProblems,
+  PRESS_ALLOWS,
+  runTail,
+  wayOf,
+} from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
 import type { ChangeEvent, Deploy, Status, WorkerError } from '../types'
@@ -351,8 +360,12 @@ describe('Your agent', () => {
     const click1 = await stage({ ...B('deploy-checking'), auto_fix: false }, marker)
     const clickDraft = draft(click1)
     await fire(click1, ended(found))
+    expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS_ALLOWS)
     await click(btn('Ask your agent to fix it'))
     expect(clickDraft).toHaveBeenCalledWith(expect.anything(), { show: true })
+    // Only the click says it was pressed: the page starts the other by itself.
+    expect(handoffs(auto).map((c) => c.payload?.pressed)).toEqual([undefined])
+    expect(handoffs(click1).map((c) => c.payload?.pressed)).toEqual([true])
   })
 
   it('Do it for me asks how far to go and opens the chat with the message ready, not sent', async () => {
@@ -2526,9 +2539,15 @@ describe("a local run that failed at the release stage is the agent's to fix", (
   const buttonsOf = () => [...(stop()?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
 
   it("the worker's owner decides: agent offers the agent, and the run is not counted as locking Deploy", async () => {
-    await stageRun(owned('agent'))
+    const h = await stageRun(owned('agent'), {
+      'iii-cloud::handoff': { id: 'ho-d', marker: '[m]', reused: true, sent: true, session_id: 'sess-1' },
+    })
     expect(title()).not.toMatch(/problem/)
     expect(buttonsOf()).toEqual(['Fix with your agent', 'Run again'])
+    expect(stop()?.textContent).toContain(PRESS_ALLOWS)
+    await click([...(stop()?.querySelectorAll('button') ?? [])][0])
+    await flush()
+    expect(handoffs(h)[0].payload).toMatchObject({ pressed: true, problem_ids: ['local_run'] })
   })
 
   it("person: a tool missing on this machine is the person's, no count; the agent can still be asked about it", async () => {
@@ -2544,6 +2563,9 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     await click([...(stop()?.querySelectorAll('button') ?? [])][1])
     await flush()
     expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
+    // It says nothing of what a fix may do, so it lets it do nothing without asking.
+    expect(stop()?.textContent).not.toContain(PRESS_ALLOWS)
+    expect(handoffs(h)[0].payload).not.toHaveProperty('pressed')
     expect(text()).not.toContain("Sent to your agent's chat")
   })
 

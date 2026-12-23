@@ -53,6 +53,13 @@
   line-height: 18px;
   color: var(--color-ink-faint);
 }
+/* What the press of a fix allows: a line of its own under the row of buttons it is in. */
+[data-iii-ui='iii-cloud'] .iii-cloud-pressnote {
+  flex: none;
+  order: 1;
+  width: 100%;
+  text-wrap: pretty;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-lbl {
   font-size: 12px;
   font-weight: var(--font-weight-medium);

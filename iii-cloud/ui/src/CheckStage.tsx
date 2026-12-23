@@ -92,6 +92,7 @@ import {
   noteOnlyFix,
   openProblems,
   opensToPublic,
+  PRESS_ALLOWS,
   plainDetail,
   plainMessage,
   planHeld,
@@ -121,7 +122,7 @@ import {
   wayOf,
   workingOnIds,
 } from './model'
-import { Dot, ErrorPanel, Mono, Notice, PageAction, Spinner, useNow } from './parts'
+import { Dot, ErrorPanel, Mono, Notice, PageAction, PressNote, Spinner, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentRun, ChatContext, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
@@ -1421,7 +1422,7 @@ export function CheckStage(props: CheckStageProps) {
   const checkAgain = () => void call('check', 'iii-cloud::check', retryPayload(host, s))
   // A reused local run did not run now: the person may ask for a real one.
   const runItAgain = () => void call('check', 'iii-cloud::check', { ...retryPayload(host, s), run: true, force: true })
-  const ask = () => void handOff(host, s, 'ready')
+  const ask = () => void handOff(host, s, 'ready', undefined, undefined, undefined, { pressed: true })
   const canAsk = !!host.chat?.compose && !launching
 
   // Only a merged pull request asks which deployment is serving (its "merged and live").
@@ -1822,6 +1823,7 @@ export function CheckStage(props: CheckStageProps) {
                   onClick: () =>
                     void handOff(host, s, 'ready', undefined, undefined, undefined, {
                       call: true,
+                      pressed: agentRun,
                       problems: ['local_run'],
                       ...(c ? { context: { place: 'check' as const, check_id: c.id, problem_id: 'local_run' } } : {}),
                     }),
@@ -1850,6 +1852,7 @@ export function CheckStage(props: CheckStageProps) {
             {asked && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
               ? " Answer your agent's question in the chat first, then press this again."
               : ''}
+            {agentRun && agentActs.length && !agentAsks(s) && host.chat?.compose ? ` ${PRESS_ALLOWS}` : ''}
           </>
         ),
         // The agent's to fix: its hand-off first; running again repeats the failure. Another failure: Run again, and
@@ -2793,6 +2796,7 @@ export function CheckStage(props: CheckStageProps) {
                     ? void handOff(host, s, 'ready', undefined, undefined, undefined, {
                         problems: [id],
                         call: true,
+                        pressed: true,
                         ...(c ? { context: { place: 'check' as const, check_id: c.id, problem_id: id } } : {}),
                       })
                     : ask()
@@ -2802,6 +2806,7 @@ export function CheckStage(props: CheckStageProps) {
                 {s.agent?.kind === 'ask' ? 'Fix this issue' : sendLabel(s, 'ready', 'Ask your agent to fix it')}
               </Button>
               {acts}
+              <PressNote host={host} />
               <span className="iii-cloud-desc">
                 {`fix in ${p?.workspace?.mode === 'checkout' ? 'your folder' : 'the repo'} · ${r.group === 'lock' ? 'Deploy waits for it' : "deploying doesn't wait for it"}`}
               </span>
