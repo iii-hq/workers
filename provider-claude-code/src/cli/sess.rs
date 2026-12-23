@@ -633,6 +633,9 @@ pub struct Left {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deleted {
     pub session_id: String,
+    /// For its settings file, written again at each boot.
+    #[serde(default)]
+    pub delegated: bool,
     pub left: Vec<Left>,
 }
 

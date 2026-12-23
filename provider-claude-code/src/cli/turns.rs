@@ -1014,6 +1014,7 @@ impl Worker {
             resume_as_it_was = false;
         }
         let plain_resume = has_transcript && resume_as_it_was;
+        let own_settings = own_settings || !plain_resume;
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
         // nothing recorded now either), else as its flags say.
@@ -1069,7 +1070,7 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
-        if let Err(error) = self.write_conversation_settings(id) {
+        if own_settings && let Err(error) = self.write_conversation_settings(id) {
             return Err(EnsureError::Failed(format!(
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
             )));
@@ -1092,7 +1093,7 @@ impl Worker {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
             Err(error) => {
-                self.keep_unnamed(id, &target, &error);
+                self.keep_unnamed(id, delegated, &target, &error);
                 // Claude Code refused the flag (its warning not accepted,
                 // root): told by who wanted it.
                 let printed = format!("{error:#}");
@@ -1126,7 +1127,7 @@ impl Worker {
                 skip_permissions: skip_recorded,
                 skip_seen,
                 mode_reset: false,
-                own_settings: own_settings || !plain_resume,
+                own_settings,
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1146,7 +1147,7 @@ impl Worker {
                 folder: target.config_dir.clone(),
                 bg: new_bg.clone(),
             };
-            self.world().leave(id, vec![session.clone()]);
+            self.world().leave(id, delegated, vec![session.clone()]);
             self.save_state();
             match bg::stop(&target, &new_bg).await {
                 Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
@@ -3199,7 +3200,8 @@ impl Worker {
                     folder: config.config_dir.clone(),
                     bg: bg.clone(),
                 });
-                w.leave(id, s.left.drain(..).chain(running.clone()).collect());
+                let left = s.left.drain(..).chain(running.clone()).collect();
+                w.leave(id, s.delegated, left);
                 Some((running, config, s.cwd.clone(), s.launching.clone()))
             }
         };

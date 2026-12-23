@@ -42,12 +42,13 @@ use crate::cli::worker::{Worker, World};
 impl World {
     /// The conversation `id`, deleted, has these sessions left. One with
     /// none is kept too, until its settings file is gone.
-    pub(crate) fn leave(&mut self, id: &str, left: Vec<Left>) {
+    pub(crate) fn leave(&mut self, id: &str, delegated: bool, left: Vec<Left>) {
         let at = match self.deleted.iter().position(|d| d.session_id == id) {
             Some(at) => at,
             None => {
                 self.deleted.push(Deleted {
                     session_id: id.to_string(),
+                    delegated,
                     left: Vec::new(),
                 });
                 self.deleted.len() - 1
@@ -69,6 +70,10 @@ impl Worker {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
+        self.write_settings_of(id, delegated)
+    }
+
+    fn write_settings_of(&self, id: &str, delegated: bool) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -79,7 +84,7 @@ impl Worker {
     }
 
     /// Writes again, at the boot, the file of each conversation that starts
-    /// on its own: its daemon may start it with no word from the worker (the
+    /// on its own, and of each deleted one with a session left: its daemon may start it with no word from the worker (the
     /// person opens it in `claude agents`), and the proxy or the engine may
     /// have another address since. A session that runs doesn't read it again
     /// (Claude Code 2.1.357). With no settings made (the boot failed), the
@@ -89,15 +94,23 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<String> = self
-            .world()
-            .sessions
-            .values()
-            .filter(|s| s.launch.as_ref().is_some_and(|l| l.own_settings))
-            .map(|s| s.session_id.clone())
-            .collect();
-        for id in own {
-            if let Err(error) = self.write_conversation_settings(&id) {
+        let own: Vec<(String, bool)> = {
+            let w = self.world();
+            let live = w.sessions.values();
+            let live = live.filter(|s| s.launch.as_ref().is_some_and(|l| l.own_settings));
+            let deleted = w.deleted.iter().filter(|d| {
+                !d.left.is_empty()
+                    && self
+                        .config
+                        .conversation_settings_file(&d.session_id)
+                        .exists()
+            });
+            live.map(|s| (s.session_id.clone(), s.delegated))
+                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated)))
+                .collect()
+        };
+        for (id, delegated) in own {
+            if let Err(error) = self.write_settings_of(&id, delegated) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -167,7 +180,13 @@ impl Worker {
     /// Claude Code did not start for the conversation `id`, in the folder of
     /// `config`: a session `error` says it may have left there is kept, for
     /// its settings file.
-    pub(crate) fn keep_unnamed(self: &Arc<Self>, id: &str, config: &Config, error: &anyhow::Error) {
+    pub(crate) fn keep_unnamed(
+        self: &Arc<Self>,
+        id: &str,
+        delegated: bool,
+        config: &Config,
+        error: &anyhow::Error,
+    ) {
         let Some(unnamed) = error.downcast_ref::<bg::Unnamed>() else {
             return;
         };
@@ -180,7 +199,7 @@ impl Worker {
             Some(s) if s.left.contains(&session) => {}
             Some(s) => s.left.push(session),
             // Deleted meanwhile.
-            None => w.leave(id, vec![session]),
+            None => w.leave(id, delegated, vec![session]),
         }
         drop(w);
         self.save_state();
@@ -417,6 +436,10 @@ esac
         before(&w);
         in_a_worktree(&root, "00000001");
         end(&w, &root, "s_ana");
+        // Nor does it need the file it doesn't start on.
+        let unused = w.config.conversation_settings_file("s_ana");
+        std::fs::remove_file(&unused).unwrap();
+        std::fs::create_dir(&unused).unwrap();
         say(&w, &root, "s_ana", "four", "opus").await;
         assert_eq!(shells(&root)[2..], ["00000001 []"]);
         assert_eq!(
@@ -534,6 +557,7 @@ esac
         let w = worker(&root);
         say(&w, &root, "s_ana", "one", "opus").await;
         say(&w, &root, "s_leo", "two", "opus").await;
+        w.with("s_leo", |s| s.delegated = true);
         say(&w, &root, "s_mira", "three", "opus").await;
         let file = |id: &str| w.config.conversation_settings_file(id);
         // One no record names (as after a lost sessions.json).
@@ -552,6 +576,16 @@ esac
         assert!(file("s_ana").exists() && file("s_leo").exists());
 
         let w = again(&w).await;
+        // Its daemon may still start them: they follow the worker too, each
+        // with what it may do.
+        w.settings.set(json!({ "hooks": "new" })).unwrap();
+        w.refresh_conversation_settings();
+        for (id, bypass) in [("s_ana", Value::Null), ("s_leo", json!("disable"))] {
+            let kept: Value = serde_json::from_str(&read(file(id))).unwrap();
+            assert_eq!(kept["hooks"], "new", "{id}");
+            assert_eq!(kept["env"]["III_SESSION_ID"], id);
+            assert_eq!(kept["permissions"]["disableBypassPermissionsMode"], bypass);
+        }
         w.sweep_conversation_settings().await;
         assert!(file("s_ana").exists() && file("s_leo").exists());
         // The person ran `claude rm` on both.
@@ -618,7 +652,7 @@ esac
                 bg: "00000009".into(),
             };
             if started {
-                w.world().leave(id, vec![session.clone()]);
+                w.world().leave(id, false, vec![session.clone()]);
             }
             drop(start);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -650,7 +684,7 @@ esac
             // Deleted, and about to remove the file.
             let mut world = w.world();
             world.sessions.remove("s_ana");
-            world.leave("s_ana", Vec::new());
+            world.leave("s_ana", false, Vec::new());
             let removal = {
                 let (w, launching) = (w.clone(), launching.clone());
                 let runtime = tokio::runtime::Handle::current();
@@ -684,8 +718,8 @@ esac
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
-        w.keep_unnamed("s_ana", &w.config, &error);
-        w.keep_unnamed("s_ana", &w.config, &error);
+        w.keep_unnamed("s_ana", false, &w.config, &error);
+        w.keep_unnamed("s_ana", false, &w.config, &error);
         assert_eq!(w.with("s_ana", |s| s.left.len()), Some(1));
         w.forget("s_ana").await;
         assert!(file("s_ana").exists());
@@ -693,7 +727,7 @@ esac
         let start = w.with("s_leo", |s| s.launching.clone()).unwrap();
         let start = start.lock_owned().await;
         w.forget("s_leo").await;
-        w.keep_unnamed("s_leo", &w.config, &error);
+        w.keep_unnamed("s_leo", false, &w.config, &error);
         drop(start);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(file("s_leo").exists());
