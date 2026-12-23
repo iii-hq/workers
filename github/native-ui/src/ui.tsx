@@ -33,9 +33,9 @@ import { fitting, ROOM } from './model/much'
 import { failureText, hueOf, nameOf, nothing } from './model/say'
 import { OnScreen, type Reading, settings, usePlace } from './store'
 
-/** A page of the app: what is in it knows when another page covers it. */
-export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => (
-  <OnScreen.Provider value={usePlace()}>
+/** A page of the app: what is in it knows when another page covers it. `first`: the one under all others. */
+export const screen = (View: Component<{ params: JsonObject }>, first?: boolean) => (props: { params: JsonObject }) => (
+  <OnScreen.Provider value={usePlace(first)}>
     <View params={props.params} />
   </OnScreen.Provider>
 )
