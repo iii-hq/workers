@@ -301,7 +301,8 @@ describe('chat read-aloud controls use current availability on every attempt', (
     vi.mocked(doctor).mockResolvedValueOnce({
       chat_controls: true, speech_version: 2, tts: { backend: 'host', available: true, playing: 0 },
     } as DoctorResponse)
-    const registration = createVoiceTurnSummary({ iii: { call: vi.fn() } } as unknown as Host)
+    const call = vi.fn()
+    const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
     const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
     const toggle = () => all(view()).find((node) => isValidElement(node)
@@ -318,7 +319,8 @@ describe('chat read-aloud controls use current availability on every attempt', (
 
   const voiceChat = async (first: object) => {
     vi.mocked(doctor).mockResolvedValueOnce(first as DoctorResponse)
-    const registration = createVoiceTurnSummary({ iii: { call: vi.fn() } } as unknown as Host)
+    const call = vi.fn()
+    const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
     const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
     const toggle = () => all(view()).find((node) => isValidElement(node)
@@ -331,7 +333,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
       vi.mocked(useSettingsChanged).mock.calls.at(-1)![1](choice as any)
       await Promise.resolve(); await Promise.resolve()
     }
-    return { view, toggle, change }
+    return { view, toggle, change, call }
   }
   const through = (backend: string) => ({ chat_controls: true, speech_version: 2, tts: { backend, available: true, playing: 0 } })
 
@@ -362,9 +364,29 @@ describe('chat read-aloud controls use current availability on every attempt', (
   })
 
   it('goes on when one voice of the engine takes over from another', async () => {
-    const { toggle, change } = await voiceChat(through('host'))
-    await change({ for: 'reading', state: 'chosen', option: 'engine:piper' }, through('piper'))
+    const { toggle, change, call } = await voiceChat({ ...through('host'), tts_revision: 1 })
+    const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
+    stream.onChunk('Already queued.')
+    await change({ for: 'reading', state: 'chosen', option: 'engine:piper' }, { ...through('piper'), tts_revision: 2 })
     expect(toggle().props['aria-pressed']).toBe(true)
+    await playback.enqueue.mock.calls[0][0]()
+    expect(call.mock.calls[0][1].local_only).toBe(true)
+    expect(call.mock.calls[0][1].if_tts_revision).toBeUndefined()
+  })
+
+  it('stops chat when a preset changes provider with the same local default', async () => {
+    const local = through('piper')
+    const first = { ...local, tts_revision: 1, tts: { ...local.tts, presets: { languages: 1, available: true } } }
+    const { toggle, change } = await voiceChat(first)
+    await change(undefined, { ...first, speech_version: 3, tts_revision: 2 })
+    expect(toggle().props['aria-pressed']).toBe(false)
+    expect(playback.stop).toHaveBeenCalled()
+  })
+
+  it('does not warn about sending text when reading is off', async () => {
+    const { view, change } = await voiceChat(through('host'))
+    await change(undefined, { tts: { backend: 'off', presets: { languages: 1 } } })
+    expect(all(view())).not.toContain('Language presets can send chat text to a speech provider even with a local engine.')
   })
 
   it('queues prepared streaming prose without replaying the final reply', async () => {

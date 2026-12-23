@@ -1161,7 +1161,7 @@ impl World for Chat {
 
     async fn speak(&self, text: &str) -> Result<Sound, String> {
         let state = self.state.upgrade().ok_or("the worker is stopping")?;
-        let spoken = speak::handle(
+        let spoken = speak::for_call(
             &state,
             speak::Request {
                 text: text.to_string(),

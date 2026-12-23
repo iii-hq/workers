@@ -264,7 +264,7 @@ export function Overview({
                 value={tts.backend}
                 disabled={busy !== null}
                 onChange={(next) =>
-                  choose(['tts', 'backend'], next, next === 'off' ? 'Read aloud is off.' : `Default engine set to ${next}. Language presets still take precedence.`)
+                  choose(['tts', 'backend'], next, next === 'off' ? 'Read aloud is off.' : `Default engine set to ${next}.${route.presetLanguages ? ' Language presets still take precedence.' : ''}`)
                 }
                 options={[
                   {

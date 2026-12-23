@@ -157,7 +157,7 @@ pub struct Response {
     pub speech_version: u64,
     /// Pass to voice::speak as if_instance to reject playback after a restart.
     pub worker_instance: String,
-    /// Pass as if_tts_revision to refuse a change to the reading backend.
+    /// Pass as if_tts_revision to refuse a change to the reading route.
     pub tts_revision: u64,
     /// Whether the Voice setup has applied the selected models.
     pub setup_completed: bool,

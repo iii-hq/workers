@@ -115,10 +115,10 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   cloned ones first, with a search. `sample.url` plays one for free; without it
   `voice::voices::sample` says a sentence, and `sample.says` tells that it uses
   your account.
-- **Voice never changes who does it by itself.** When a service fails, the error
+- **Service failures.** When a service fails, the error
   says what happened and the ways out (`ways_out`: another key, the account, try
-  again, choose another). It does not turn to another service or to a local
-  model.
+  again, choose another). Voice only tries another service when a
+  [speech preset](#speech-settings-and-presets) specifies a fallback chain.
 - **`voice::choices::remove`** tells what goes and what stays when you take a
   service out, and with `apply: true` lets go of it.
 
@@ -671,8 +671,10 @@ speech:
   out of the reply and pass it as `if_instance` alongside `if_version`
   on edits, or alongside `if_speech_version` on `voice::speak`.
   `voice::doctor` also returns the instance and a separate `tts_revision`.
-  The console passes the latter as `if_tts_revision` to reject queued
-  text when the reading configuration changes. The instance changes on every restart
+  For routes that can send text to a provider, the console passes
+  `if_tts_revision` to reject queued text after a change to the reading
+  engine, language settings or presets. Local-only playback can switch
+  between local engines. The instance changes on every restart
   and never goes in the stored settings. Older clients that omit this
   check should close stale editors and stop playback before restoring.
   Use one active Voice writer per deployment. Events are best effort.
@@ -697,8 +699,10 @@ speech:
   prevent recovery. Inspect storage before retrying. Edits to files the
   engine has not yet loaded are outside this check.
 - **Startup.** Voice needs a valid speech record before serving any
-  function. If the stored record is invalid, repair or restore it through
-  configuration. Starting with defaults could route audio or text to
+  function. For a broken speech record with the Voice name and wrapper,
+  startup restores its schema without replacing the value. Repair the named
+  entry with `configuration::set` and restart Voice. If the name or wrapper
+  is damaged, restore the entry from a known good backup. Starting with defaults could route audio or text to
   a different provider. On first use, Voice imports a preview build's
   `<deployment id>-speech` entry named `Voice speech settings` if present,
   then checks for inline `speech`, then uses a YAML seed or defaults.
@@ -801,8 +805,9 @@ iii call voice::call::push call_id=c_… call_token=… seq=1 pcm16_base64=…
 iii call voice::call::stop call_id=c_… call_token=…
 ```
 
-- `start` checks everything that would fail later: the side chat, the harness,
-  a model that writes the language and a voice that speaks it. Its refusals are
+- `start` checks the side chat, the harness, a model that writes the
+  language and a voice that speaks it. Calls use the reading backend and
+  bypass speech presets, even when no voice is named. Its refusals are
   JSON objects with a `code`: `not_a_side_chat`, `harness_missing`,
   `voice_unavailable`, `too_many_calls` (`max_sessions` at a time), and the ones
   of dictation. A side chat has one call; a second `start` ends the first.
@@ -1183,7 +1188,7 @@ The worker observes `configuration::on-updated` (filters on `input.id` and
 (through the shared console UI crate) to serve its console page. It observes
 `router::on-ready`, `router::provider::on-changed` and `router::models::on-changed`
 to know when a provider came or went. The console
-page observes `voice::on-choice`, `voice::on-model-progress` and
+page observes `voice::on-settings-changed`, `voice::on-choice`, `voice::on-model-progress` and
 `voice::on-hotkey`, and
 `harness::on-turn-started`, `harness::on-turn-completed` and
 `session::on-message-*` with filters on `input.session_id`.

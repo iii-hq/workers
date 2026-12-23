@@ -1808,12 +1808,14 @@ mod tests {
     #[test]
     fn a_default_choice_does_not_promise_the_route_of_every_language() {
         let facts = engine_with_eleven(true);
-        let mut cfg = WorkerConfig::default();
-        cfg.speech = serde_json::from_value(json!({
-            "languages":{"en":{"speak":"read","transcribe":{"final":"other::listen"}}},
-            "presets":{"read":{"chain":[{"model":"other::read"}]}}
-        }))
-        .unwrap();
+        let cfg = WorkerConfig {
+            speech: serde_json::from_value(json!({
+                "languages":{"en":{"speak":"read","transcribe":{"final":"other::listen"}}},
+                "presets":{"read":{"chain":[{"model":"other::read"}]}}
+            }))
+            .unwrap(),
+            ..WorkerConfig::default()
+        };
         let voices = reading(&cfg, &facts, None);
         let speech = find(&voices, "engine:host").goes_to.as_ref().unwrap();
         assert!(speech.says.contains("preset"));

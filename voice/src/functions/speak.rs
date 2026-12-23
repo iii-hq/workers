@@ -155,19 +155,48 @@ fn as_routed<'a>(cfg: &'a WorkerConfig, resolved: Option<&Resolved>) -> Cow<'a, 
     Cow::Owned(routed)
 }
 
-pub async fn handle(state: &AppState, mut req: Request) -> Result<Response, String> {
+pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
+    read(state, req, Reader::Speech).await
+}
+
+/// Calls use the backend and voice that call::start checks, including
+/// when the caller did not name a voice. A preset could send text elsewhere.
+pub(crate) async fn for_call(state: &AppState, req: Request) -> Result<Response, String> {
+    read(state, req, Reader::Call).await
+}
+
+enum Reader {
+    Speech,
+    Call,
+}
+
+impl Reader {
+    fn preset(
+        &self,
+        cfg: &WorkerConfig,
+        req: &Request,
+        text: &str,
+    ) -> Result<Option<Resolved>, String> {
+        if matches!(self, Self::Call) {
+            return Ok(None);
+        }
+        let ask = Ask {
+            preset: req.preset.as_deref(),
+            voice: req.voice.as_deref(),
+            language: req.language.as_deref(),
+        };
+        preset_speech::resolve(&cfg.speech, ask, text)
+    }
+}
+
+async fn read(state: &AppState, mut req: Request, reader: Reader) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
     if let Some(speed) = req.speed {
         check_speed("speed", speed)?;
     }
     let format = std::mem::take(&mut req.text_format);
     let text = crate::speech_text::prepare(&req.text, format, cfg.tts.max_speak_chars)?;
-    let ask = Ask {
-        preset: req.preset.as_deref(),
-        voice: req.voice.as_deref(),
-        language: req.language.as_deref(),
-    };
-    let resolved = preset_speech::resolve(&cfg.speech, ask, &text)?;
+    let resolved = reader.preset(&cfg, &req, &text)?;
     check_route(&req, &cfg, resolved.as_ref())?;
     if cfg.tts.backend == TtsBackend::Off {
         return Err(Problem::off(Side::Reading).into());
@@ -351,7 +380,13 @@ mod tests {
             "presets":{"reader":{"chain":[{"model":"first"},{"model":"second"}]}}
         }))
         .unwrap();
-        let route = preset_speech::resolve(&cfg.speech, Ask::default(), &req.text).unwrap();
+        let route = Reader::Speech.preset(&cfg, &req, &req.text).unwrap();
+        assert!(
+            Reader::Call
+                .preset(&cfg, &req, &req.text)
+                .unwrap()
+                .is_none()
+        );
         assert!(route.is_some());
         assert!(check_route(&req, &cfg, route.as_ref()).is_err());
         let mut allowed = Request {

@@ -325,7 +325,16 @@ async fn activate(cell: &ConfigCell, emitter: &Emitter, next: &SpeechSettings) {
         if cfg.speech == *next {
             return;
         }
-        Arc::make_mut(&mut *cfg).speech = next.clone();
+        let cfg = Arc::make_mut(&mut *cfg);
+        // A preset edit can redirect chat text without changing the backend.
+        // Changing speed alone keeps the same destination.
+        if cfg.speech.presets != next.presets
+            || cfg.speech.default_language != next.default_language
+            || cfg.speech.languages != next.languages
+        {
+            cfg.tts_revision = cfg.tts_revision.wrapping_add(1);
+        }
+        cfg.speech = next.clone();
     }
     emitter
         .emit(
@@ -495,6 +504,25 @@ mod tests {
             .contains("speak")
         );
         assert!(edit(at(u64::MAX, 1.0), None, |_| Ok(true)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_provider_change_behind_a_preset_invalidates_automatic_reading() {
+        let emitter = Emitter::new(Arc::new(RecordingDeliverer::default()));
+        let cell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let mut next: SpeechSettings = serde_json::from_value(json!({
+            "languages": {"en": {"speak": "reader"}},
+            "presets": {"reader": {"chain": [{"model": "first::voice"}]}}
+        }))
+        .unwrap();
+        activate(&cell, &emitter, &next).await;
+        let revision = cell.read().await.tts_revision;
+        next.speed = 1.2;
+        activate(&cell, &emitter, &next).await;
+        assert_eq!(cell.read().await.tts_revision, revision);
+        next.presets.get_mut("reader").unwrap().chain[0].model = "second::voice".into();
+        activate(&cell, &emitter, &next).await;
+        assert_ne!(cell.read().await.tts_revision, revision);
     }
 
     #[tokio::test]

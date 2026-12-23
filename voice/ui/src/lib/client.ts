@@ -76,12 +76,13 @@ export function speakFromReport(
   report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance' | 'tts_revision'>,
 ): Promise<SpeakResponse> {
   const route = readingRoute(report.tts)
+  const localOnly = route.engineIsLocal && route.presetLanguages === 0
   return speak(iii, {
     ...req,
-    local_only: route.engineIsLocal && route.presetLanguages === 0,
+    local_only: localOnly,
     if_speech_version: report.speech_version,
     if_instance: report.worker_instance,
-    if_tts_revision: report.tts_revision,
+    if_tts_revision: localOnly ? undefined : report.tts_revision,
   }, report.tts.presets?.max_attempts ?? 1)
 }
 

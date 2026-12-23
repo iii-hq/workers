@@ -143,7 +143,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     if (!shown) return null
     return (
       <div className="voice-turn-summary">
-        {(report.tts.presets?.languages ?? 0) > 0 ? (
+        {report.tts.backend !== 'off' && presetsRead ? (
           <span className="voice-sub">Language presets can send chat text to a speech provider even with a local engine.</span>
         ) : report.tts.backend === 'router' || report.tts.backend === 'openai' ? (
           <span className="voice-sub">Reading sends chat text to a speech provider.</span>
