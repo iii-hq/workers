@@ -137,6 +137,19 @@
     if (!unsure.has(key) && unsure.size < 10) unsure.set(key, words)
   }
 
+  /** Whether a person sees where the box is, and not only what is in it. */
+  const drawn = (style) => {
+    const filled = !/^rgba\(.*, 0\)$|^transparent$/.test(style.backgroundColor) || style.backgroundImage !== 'none'
+    return filled || ['Top', 'Bottom'].some((side) => Number.parseFloat(style[`border${side}Width`]) > 0)
+  }
+  const PRESSED =
+    'a[href], button, input:not([type="hidden"]), select, textarea, summary, [onclick], [role="button"], [role="link"], ' +
+    '[role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="option"]'
+  const nameOf = (it, main) => {
+    const label = attr(it, 'aria-label') || textOf(main).trim() || attr(it, 'placeholder') || attr(it, 'title') || ''
+    return says.test(label) ? quoted(label) : `this ${tagOf(it)}`
+  }
+
   // ---- words ----
 
   const SILENT = 'script, style, noscript, template, title, option, textarea'
@@ -291,30 +304,57 @@
     }
   }
 
-  // ---- pictures and fields past the edge, and the bottom ----
+  // ---- pictures, fields and what is pressed past the edge, and the bottom ----
 
+  /** The box that cuts this one where the screen ends, when none that it is in scrolls. */
+  const endsIn = (it, box) => {
+    let by = null
+    for (let link = known.get(it).within; link; link = link.up) {
+      if (link.scrollY) return null
+      if (link.cutY && box.top < link.box.bottom - 2 && box.bottom > link.box.bottom + 1) by ??= link
+    }
+    return by && by.box.bottom > H - 2 && by.box.bottom < H + 2 ? by : null
+  }
   for (const it of elements) {
-    const { box, shows } = known.get(it)
-    if (!shows || !matches(it, 'img, video, canvas, svg, button, input, select, textarea, iframe')) continue
+    const { box, shows, style } = known.get(it)
+    // The words of a link may end where its box doesn't.
+    const button = matches(it, PRESSED) && drawn(style) && style.display !== 'inline'
+    if (!shows || !(button || matches(it, 'img, video, canvas, svg, button, input, select, textarea, iframe'))) continue
     if (parentOf(it) && closest(parentOf(it), 'svg')) continue
     const part = shownPart(it, box)
     if (!empty(part)) anything = true
-    if (known.get(it).within || closest(it, '[aria-hidden="true"]')) continue
-    if (box.left >= 0 && box.left < W - 1 && box.right > W + 8 && box.top < H && !empty(box)) {
-      const past = Math.round(box.right - W)
-      tell('overflow', `edge${kindOf(it)}`, it, box, () => `this ${tagOf(it)} goes ${past} points past the right edge`, 'like it')
+    if (closest(it, '[aria-hidden="true"]')) continue
+    if (known.get(it).within) {
+      const by = button && !half && !empty(part) ? endsIn(it, box) : null
+      if (by) half = { words: textOf(it).trim() || nameOf(it, it), it: by.it }
+      continue
+    }
+    const right = box.left >= 0 && box.left < W - 1 && box.right > W + 8
+    const left = button && box.right <= W && box.right > 1 && box.left < -8
+    if ((right || left) && box.top < H && !empty(box)) {
+      const past = `${Math.round(right ? box.right - W : -box.left)} points past the ${right ? 'right' : 'left'} edge`
+      tell('overflow', `edge${kindOf(it)}`, it, box, () => `${button ? nameOf(it, it) : `this ${tagOf(it)}`} goes ${past}`, 'like it')
     }
     if (box.bottom > H + 1 && box.top > 0 && !empty(box) && (!lowest || box.bottom > lowest.box.bottom)) {
-      if (!matches(it, 'svg, canvas') && styleOf(it).position !== 'absolute') lowest = { it, box, words: '' }
+      const placed = style.position === 'absolute'
+      // Two or three points less of a button placed by hand is nothing to see.
+      const cut = placed ? button && box.bottom > H + 3 : !matches(it, 'svg, canvas')
+      if (cut) lowest = { it, box, words: '', button }
     }
     if (matches(it, 'input') && it.value && it.scrollWidth > it.clientWidth + 2 && styleOf(it).textOverflow === 'clip') {
       tell('cut_text', kindOf(it), it, box, () => `${quoted(String(it.value))} doesn't fit in its field`, 'like it')
     }
   }
   if (lowest && !(half && holds(half.it, lowest.it))) {
-    const to = `${Math.ceil(lowest.box.bottom)} points, and the screen ends at ${H}`
+    const { it, box } = lowest
+    const to = `${Math.ceil(box.bottom)} points, and the screen ends at ${H}`
     const last = lowest.words ? ` (${quoted(lowest.words)})` : ''
-    remarks.push(`the page goes on below to ${to}${last}: fine if you meant it. If all of it matters, make the screen taller`)
+    if (lowest.button && box.top < H - 1) {
+      const cut = `${Math.ceil(box.bottom - H)} of its ${Math.round(box.bottom - box.top)} points are below`
+      remarks.push(`${nameOf(it, it)} (${selectorOf(it)}) is cut where the screen ends: ${cut}. Move it up, or make the screen taller`)
+    } else {
+      remarks.push(`the page goes on below to ${to}${last}: fine if you meant it. If all of it matters, make the screen taller`)
+    }
   }
   // A box that scrolls says by itself that there is more: only one that doesn't is told of.
   if (half) {
@@ -326,13 +366,6 @@
 
   // ---- things to press ----
 
-  const PRESSED =
-    'a[href], button, input:not([type="hidden"]), select, textarea, summary, [onclick], [role="button"], [role="link"], ' +
-    '[role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="option"]'
-  const nameOf = (it, main) => {
-    const label = attr(it, 'aria-label') || textOf(main).trim() || attr(it, 'placeholder') || attr(it, 'title') || ''
-    return says.test(label) ? quoted(label) : `this ${tagOf(it)}`
-  }
   const OPENED = 'dialog, [popover], ' + ['dialog', 'alertdialog', 'menu', 'listbox', 'tooltip'].map((r) => `[role="${r}"]`)
   /** Something else is over it, where a finger would land. What opens over a page on purpose isn't told. */
   const covered = (it, main, labels, part) => {
@@ -359,10 +392,6 @@
       return
     }
     tell('covered', kindOf(main), it, part, () => `${name} can't be pressed: ${selectorOf(cover)} is over it`, 'like it')
-  }
-  const drawn = (style) => {
-    const filled = !/^rgba\(.*, 0\)$|^transparent$/.test(style.backgroundColor) || style.backgroundImage !== 'none'
-    return filled || ['Top', 'Bottom'].some((side) => Number.parseFloat(style[`border${side}Width`]) > 0)
   }
   const uneven = new Set()
   /** One line of words, alone in its button and in the middle of its width, that is clearly over or under the middle. */

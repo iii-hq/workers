@@ -160,7 +160,7 @@ page:
   script.
 
 What is wrong only if nobody meant it is said apart, in `remarks`: a page that
-goes on below the screen, a list cut there that doesn't scroll, a button whose
+goes on below the screen, a button or a list cut there, a button whose
 words aren't in its middle, a lower half with nothing in it.
 
 `canvas::check` says the same of up to 40 screens, without the pictures.

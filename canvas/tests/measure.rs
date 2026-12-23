@@ -87,6 +87,44 @@ const CASES: &[Case] = &[
         said: &[],
     },
     Case {
+        name: "a last button whose words are inside the screen and whose box isn't",
+        size: PHONE,
+        html: "<style>body{margin:0}main{height:816px}a{display:block;height:52px;background:#024;color:#fff;text-align:center;font:17px/28px sans-serif}</style>
+            <main>Repairs</main><a href=#>Bring it</a>",
+        said: &["remark: \"Bring it\" (a) is cut where the screen ends: 24 of its 52 points are below"],
+    },
+    Case {
+        name: "the same button in a screen that hides the rest",
+        size: PHONE,
+        html: "<style>body{margin:0}section{height:844px;overflow:hidden}main{height:816px}a{display:block;height:52px;background:#024;color:#fff;text-align:center;font:17px/28px sans-serif}</style>
+            <section><main>Repairs</main><a href=#>Bring it</a></section>",
+        said: &["remark: section is cut where the screen ends, at \"Bring it\""],
+    },
+    Case {
+        name: "the same button in a list that scrolls, and one that ends with the screen",
+        size: PHONE,
+        html: "<style>body{margin:0}section{height:792px;overflow-y:auto}main{height:764px}a{display:block;height:52px;background:#024;color:#fff;text-align:center;font:17px/52px sans-serif}</style>
+            <section><main>Repairs</main><a href=#>Bring it</a></section><a href=#>Ask</a>",
+        said: &[],
+    },
+    Case {
+        name: "buttons whose boxes go past the sides, and whose words don't",
+        size: PHONE,
+        html: "<style>body{margin:0}a{display:block;height:52px;width:200px;margin:20px 0;background:#024;color:#fff;font:17px/52px sans-serif}</style>
+            <p>Repairs</p><a href=# style='margin-left:260px'>Bring it</a><a href=# class=ask style='margin-left:-40px;text-align:right'>Ask first</a>",
+        said: &[
+            "overflow: \"Bring it\" goes 70 points past the right edge",
+            "overflow: \"Ask first\" goes 40 points past the left edge",
+        ],
+    },
+    Case {
+        name: "links in a text, and a row as wide as the screen and more",
+        size: PHONE,
+        html: "<style>body{margin:0}main{height:820px}.row{display:block;margin:0 -12px;height:52px;background:#eef;color:#024;font:17px/52px sans-serif;padding-left:32px}</style>
+            <main><a class=row href=#>Flat tyre</a></main><p style='margin:0;font:16px/22px sans-serif'>Read <a href=#>the terms</a> before you pay",
+        said: &[],
+    },
+    Case {
         name: "a button whose words are stuck to its top",
         size: PHONE,
         html: "<style>a{display:block;width:200px;height:56px;margin:20px;background:#024;color:#fff;text-align:center;font:17px sans-serif}</style>
