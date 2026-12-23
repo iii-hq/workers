@@ -44,7 +44,8 @@ pub fn resolve(
     ask: Ask<'_>,
     text: &str,
 ) -> Result<Option<Resolved>, String> {
-    let language = given(ask.language);
+    let normalized = crate::language_choice::normalized(ask.language);
+    let language = normalized.as_deref();
     if let Some(preset) = given(ask.preset) {
         if given(ask.voice).is_some() {
             return Err("pass preset or voice, not both".to_string());
@@ -306,6 +307,34 @@ mod tests {
             ..Ask::default()
         };
         assert_eq!(resolve(&s, ask, "x").unwrap(), None);
+    }
+
+    #[test]
+    fn a_region_or_auto_can_override_the_default_preset() {
+        let mut s = settings();
+        s.default_language = Some("en".into());
+        let ask = |tag| Ask {
+            language: Some(tag),
+            ..Ask::default()
+        };
+        assert_eq!(
+            resolve(&s, ask("de_DE"), "x").unwrap(),
+            resolved("deutsch", Some("de-DE"))
+        );
+        assert_eq!(
+            resolve(
+                &s,
+                ask("AUTO"),
+                "Der Build ist fertig und drei Tests sind fehlgeschlagen."
+            )
+            .unwrap(),
+            resolved("deutsch", Some("de"))
+        );
+        let named = Ask {
+            preset: Some("english"),
+            ..ask("auto")
+        };
+        assert_eq!(resolve(&s, named, "x").unwrap(), resolved("english", None));
     }
 
     #[test]

@@ -646,9 +646,8 @@ pub fn listening(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> S
             && option.types_model != Some(true)
             && let Some(where_to) = &mut option.goes_to
         {
-            where_to.says = format!(
-                "{} is the default. A language-specific transcription model can send audio to another provider.",
-                where_to.name
+            where_to.says.push_str(
+                " A language-specific transcription model can send audio to another provider instead.",
             );
         }
         let alone = models::find(option.id.trim_start_matches("engine:"))
@@ -693,9 +692,8 @@ pub fn reading(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Sid
     if cfg.speech.languages.values().any(|l| l.speak.is_some()) {
         for option in &mut options {
             if let Some(where_to) = &mut option.goes_to {
-                where_to.says = format!(
-                    "{} is the default. A matching language preset can send text to a speech provider instead.",
-                    where_to.name
+                where_to.says.push_str(
+                    " A matching language preset can send text to a speech provider instead.",
                 );
             }
         }
@@ -1819,12 +1817,31 @@ mod tests {
         let voices = reading(&cfg, &facts, None);
         let speech = find(&voices, "engine:host").goes_to.as_ref().unwrap();
         assert!(speech.says.contains("preset"));
-        assert!(!speech.says.contains("stays on"));
+        assert!(
+            speech
+                .says
+                .starts_with("The text read aloud stays on your engine.")
+        );
+        let service = find(&voices, "service:elevenlabs")
+            .goes_to
+            .as_ref()
+            .unwrap();
+        assert!(
+            service
+                .says
+                .starts_with("The text read aloud goes to ElevenLabs, under your own account.")
+        );
+        assert!(service.says.contains("preset"));
         let listeners = listening(&cfg, &facts, None);
         let sound = find(&listeners, "service:elevenlabs")
             .goes_to
             .as_ref()
             .unwrap();
+        assert!(
+            sound
+                .says
+                .starts_with("What you say goes to ElevenLabs, under your own account.")
+        );
         assert!(sound.says.contains("another provider"));
     }
 

@@ -90,7 +90,7 @@ pub struct LanguageSettings {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TranscribeSettings {
-    /// Streaming model for live words, where the client streams.
+    /// Stored for clients. Voice chooses live words through stt.live_words_from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
 
@@ -99,7 +99,7 @@ pub struct TranscribeSettings {
     #[serde(rename = "final")]
     pub final_model: String,
 
-    /// Clean-up profile id from `cleanup`.
+    /// Stored reference to a `cleanup` profile. Voice validates it but does not apply it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<String>,
 }
@@ -220,7 +220,7 @@ pub struct DictationMode {
     /// Language key from `languages`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Clean-up profile id from `cleanup`.
+    /// Stored reference to a `cleanup` profile. Voice validates it but does not apply it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<String>,
     /// `paste` the text, or `send` it.
