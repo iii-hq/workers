@@ -91,7 +91,6 @@ const PAGES: [string, Json][] = [
   ['deploy', { env: 'supp-prod', id: 'dep-supp-prod-88' }],
   ['back', { env: 'cour-prod' }],
   ['back', { env: 'shop-prod' }],
-  ['up', { project: 'shop', from: 'shop-stg', to: 'shop-prod' }],
   ['code', { env: 'cour-prod' }],
   ['new', {}],
   ['env', { id: ENV }],

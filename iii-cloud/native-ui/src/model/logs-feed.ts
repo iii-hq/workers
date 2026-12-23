@@ -6,6 +6,7 @@
 
 import {
   type Accessor,
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -27,6 +28,10 @@ const MOST = 600
 const PAGE = 200
 /** Once the engine can't stream it, the log is asked for so often. */
 const POLL = 5 * SECOND
+/** A list is at its end so long after it opened, or it isn't going there. */
+const OPENING = 3 * SECOND
+/** What came to its end is measured for a moment more: older lines over it would move it. */
+const SETTLED = SECOND / 2
 
 const SOURCE: Record<string, string> = {
   iii: 'engine',
@@ -84,6 +89,12 @@ export interface Feed {
   how: Accessor<'stream' | 'asked' | null>
   /** Lines written since it stopped following. */
   waiting: Accessor<number>
+  /**
+   * Where the list stands in the present, as far as it tells: `opening` until
+   * it came to its end for the first time, `away` once a person went up from
+   * there. Only at the end is what is seen the newest.
+   */
+  stands: Accessor<'opening' | 'end' | 'away'>
   busy: Accessor<'first' | 'older' | 'newer' | null>
   error: Accessor<unknown>
   /** Which of them couldn't be read last. */
@@ -94,13 +105,18 @@ export interface Feed {
   /** It is read towards the present, page by page: what comes stands below, and the list stays where it is. */
   down: Accessor<boolean>
   older: () => void
+  /** The list asks for what is older, as its first lines come in sight; `whole`: its last ones are in sight too. */
+  start: (whole: boolean) => void
+  /** Its last lines came in sight. */
   newer: () => void
   follow: () => void
   pause: () => void
   /** To a moment; its first lines on top. */
   goTo: (at: number) => void
-  /** The moment it was opened at; null: the present. `turn` counts the openings: each has a list of its own. */
+  /** The moment it was opened at; null: the present. */
   at: Accessor<{ at: number | null; turn: number }>
+  /** How many times it began: each has a list of its own, made with its first lines in it. */
+  begun: Accessor<number>
   again: () => void
 }
 
@@ -126,8 +142,14 @@ export function useFeed(
   const [down, setDown] = createSignal(false)
   /** Where the older ones go on, and what it was asked with. */
   let on: { cursor: string; query: JsonObject } | null = null
-  /** The person went up to read: what comes waits for them at the end. */
-  let away = false
+  const [begun, setBegun] = createSignal(0)
+  /** `away`: the person went up to read, and what comes waits for them at the end. */
+  const [stands, setStands] = createSignal<ReturnType<Feed['stands']>>('opening')
+  const away = () => untrack(stands) === 'away'
+  /** The list asked for older lines before it was at its end: it was drawn at its top, and nobody went there. */
+  let early = false
+  let landing: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(landing))
   /** How far the next look ahead goes: as wide as a few dozen lines were. */
   let reach = 30 * SECOND
   /** What was asked for since: an answer to an older question is let go. */
@@ -189,31 +211,41 @@ export function useFeed(
       setLines([])
       setHoles([])
       on = null
-      away = false
+      early = false
+      setStands('opening')
+      clearTimeout(landing)
       if (start === null) {
         const now = Date.now() + SECOND
         const query = { ...base(), since: since(now), until: iso(now) }
         const got = await newest(untrack(env), query)
         if (mine !== turn) return
         on = got.cursor ? { cursor: got.cursor, query } : null
-        setFirst(!got.cursor)
-        setLast(true)
-        // What came meanwhile is newer than what was asked for.
-        setLines((had) => join(got.lines, had))
+        batch(() => {
+          setFirst(!got.cursor)
+          setLast(true)
+          setBegun((n) => n + 1)
+          // What came meanwhile is newer than what was asked for.
+          setLines((had) => join(got.lines, had))
+        })
+        // A list that didn't get there shows older lines: they aren't said to be the newest.
+        landing = setTimeout(() => untrack(stands) === 'opening' && untrack(lines).length && setStands('away'), OPENING)
         return
       }
       reach = 30 * SECOND
       const got = await ahead(start)
       if (mine !== turn) return
-      setFirst(false)
-      setLast(got.end)
-      setHoles(got.hole ? [got.hole] : [])
-      setLines(got.lines)
+      batch(() => {
+        setFirst(false)
+        setLast(got.end)
+        setHoles(got.hole ? [got.hole] : [])
+        setBegun((n) => n + 1)
+        setLines(got.lines)
+      })
     })
-  const older = () => {
+  const older = (left = true) => {
     const had = untrack(lines)
     if (untrack(first) || !had.length) return
-    away = true
+    if (left) setStands('away')
     void run('older', async () => {
       const mine = turn
       const query = on?.query ?? { ...base(), since: since(Date.now()), until: iso(had[0].at + 1) }
@@ -232,7 +264,12 @@ export function useFeed(
   }
   const newer = () => {
     const had = untrack(lines)
-    if (untrack(last)) away = false
+    if (untrack(last) && had.length) {
+      setStands('end')
+      clearTimeout(landing)
+      if (early) landing = setTimeout(() => older(false), SETTLED)
+      early = false
+    }
     if (untrack(last) || !had.length || untrack(busy)) return
     // Before the lines are here: a list that keeps to its end would run to theirs.
     setDown(true)
@@ -242,7 +279,7 @@ export function useFeed(
       if (mine !== turn) return
       setLast(got.end)
       if (got.end) {
-        away = false
+        setStands('end')
         setWaiting(0)
         setDown(false)
       }
@@ -272,7 +309,7 @@ export function useFeed(
     // They come as they were sent: two workers are a little out of step.
     const mine = more.filter((l) => passes(l, f)).sort((a, b) => a.at - b.at)
     if (!mine.length) return
-    if (!untrack(live) || !untrack(last) || away) {
+    if (!untrack(live) || !untrack(last) || away()) {
       setLast(false)
       return void setWaiting((n) => n + mine.length)
     }
@@ -295,7 +332,7 @@ export function useFeed(
     // Nobody speaks in a stopped one: no stream is held for it.
     if (!looking() || !iii.env.online || at().at !== null || env().status === 'stopped') return void setHow(null)
     // While nobody looked nothing was heard: at the end it begins anew, elsewhere the person goes on reading.
-    if (left && untrack(live)) untrack(() => (away ? setLast(false) : void begin()))
+    if (left && untrack(live)) untrack(() => (away() ? setLast(false) : void begin()))
     left = false
     const e = untrack(env)
     const f = untrack(filter)
@@ -305,7 +342,7 @@ export function useFeed(
     let soon: ReturnType<typeof setTimeout> | undefined
     let poll: ReturnType<typeof setTimeout> | undefined
     const missed = (at: number, text: string) => {
-      if (untrack(live) && !away) setHoles((all) => [...all, { at, text }])
+      if (untrack(live) && !away()) setHoles((all) => [...all, { at, text }])
     }
     // Many at once are one drawing.
     const flush = () => {
@@ -387,13 +424,18 @@ export function useFeed(
     live: () => live() && at().at === null,
     how,
     waiting,
+    stands,
     busy,
     error,
     failed,
     first,
     last,
     down,
-    older,
+    older: () => older(),
+    start: (whole) => {
+      if (untrack(at).at === null && untrack(stands) === 'opening') early = true
+      else older(!whole)
+    },
     newer,
     follow: () => {
       setLive(true)
@@ -401,6 +443,7 @@ export function useFeed(
     },
     pause: () => setLive(false),
     at,
+    begun,
     goTo: (t) => {
       setLive(false)
       setAt((x) => ({ at: t, turn: x.turn + 1 }))

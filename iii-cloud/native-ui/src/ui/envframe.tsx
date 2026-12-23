@@ -29,7 +29,7 @@ import type { Env } from '../model/api'
 import type { World } from '../store'
 import { Tree } from './envrow'
 import { Gate } from './gate'
-import { huesOf, room, Silence } from './parts'
+import { huesOf, low, room, Silence } from './parts'
 
 /** Every tab, in order, and the page that draws it. */
 const TABS = [
@@ -42,6 +42,8 @@ const TABS = [
   { id: 'settings', name: 'Settings', page: 'settings' },
 ] as const
 export type Tab = (typeof TABS)[number]['id']
+/** What a bar on a phone on its side has beside the tabs: the app's own rail, the way back, a name in large text, the address. */
+const NAMED = 360
 
 export function EnvFrame(props: {
   world: World
@@ -75,11 +77,26 @@ export function EnvFrame(props: {
     if (props.onTab && tab.page === TABS[at()]?.page) props.onTab(tab.id)
     else iii.nav.replace(me, tab.page, { id: props.id, tab: tab.id })
   }
-  /** The bar has room for the tabs: a phone on its side too, where nothing else stands still. */
-  const wide = () => iii.env.windowClass === 'wide'
+  /** On a desk the bar has room for the tabs. On a phone on its side they are in it too, where nothing else stands still. */
+  const inBar = () => iii.env.windowClass === 'wide' && (low() || room() === 'desk')
   /** As wide as its longest word needs, in the text its person reads: a fixed width cuts "Machines" to another word. */
   const Tabs = () => (
-    <Segmented testTag="tabs" compact={wide()} options={TABS.map((t) => t.name)} selected={at()} onSelect={pick} />
+    <Segmented testTag="tabs" compact={inBar()} options={TABS.map((t) => t.name)} selected={at()} onSelect={pick} />
+  )
+  /** It rests at one end or the other, and opens at the one where the tab chosen is in sight. */
+  const Slide = (slide: { width?: number; padding: [number, number, number, number] }) => (
+    <Scroll
+      testTag="tabs-scroll"
+      axis="horizontal"
+      snap="start"
+      width={slide.width}
+      at={2 * at() >= TABS.length ? 1 : 0}
+    >
+      <Row padding={slide.padding}>
+        <Tabs />
+      </Row>
+      <Spacer size={0} />
+    </Scroll>
   )
   return (
     <Page
@@ -89,8 +106,11 @@ export function EnvFrame(props: {
       onShortcut={props.onShortcut}
       actions={
         <>
-          <Show when={at() >= 0 && wide() && env()}>
-            <Tabs />
+          <Show when={at() >= 0 && inBar() && env()}>
+            {/* Tabs in a bar take all they need, and the project's name what is left: on a phone, nothing. */}
+            <Show when={low()} fallback={<Tabs />}>
+              <Slide width={Math.max(200, iii.env.width - NAMED)} padding={[0, 0, 0, 0]} />
+            </Show>
           </Show>
           {props.actions}
           <Show when={at() < 0 && !props.alone && env()}>
@@ -116,14 +136,8 @@ export function EnvFrame(props: {
       top={
         <Column>
           <Silence world={props.world} />
-          <Show when={at() >= 0 && !wide() && env()}>
-            {/* It rests at one end or the other, and opens at the one where the tab chosen is in sight. */}
-            <Scroll testTag="tabs-scroll" axis="horizontal" snap="start" at={2 * at() >= TABS.length ? 1 : 0}>
-              <Row padding={[4, 16, 8, 16]}>
-                <Tabs />
-              </Row>
-              <Spacer size={0} />
-            </Scroll>
+          <Show when={at() >= 0 && !inBar() && env()}>
+            <Slide padding={[4, 16, 8, 16]} />
           </Show>
           {props.top}
         </Column>

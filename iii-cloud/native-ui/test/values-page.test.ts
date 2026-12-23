@@ -59,9 +59,10 @@ describe('the wall', () => {
     expect(host.prop('values-panes', 'showDetail')).toBe(true)
     expect([host.find('worth').type, host.prop('worth', 'title'), host.prop('worth', 'subtitle')]).toEqual([
       'Page',
-      NAME,
-      'shop production',
+      'A secret',
+      'shop',
     ])
+    expect(read(host, 'worth-name')).toEqual([NAME])
     await host.emit('values-panes', 'dismiss')
     expect([there('worth'), !!host.prop('values-panes', 'showDetail')]).toEqual([false, false])
     host.dispose()

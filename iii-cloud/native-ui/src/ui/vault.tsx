@@ -130,17 +130,24 @@ export function useKeeps(world: World, env: Accessor<Env>): Keeps {
 
 // ── A vault ─────────────────────────────────────────────────────────────────
 
-const [ACROSS, CELL, GAP] = [20, 12, 3]
-/** One a session: taken, taken later if the day goes on like the one before, and free. A picture a row: most are the same one. */
-function Squares(props: { login: { open: number; limit: number }; peak: Peak | null }) {
+const [CELL, GAP] = [12, 3]
+/** So wide are twenty of them in a row, in their card. */
+export const TWENTY = 20 * (CELL + GAP) - GAP + 28
+/**
+ * One a session: taken, taken later if the day goes on like the one before,
+ * and free. A picture a row: most are the same one. A picture has its own
+ * width, whatever its card has: in half a page they are ten in a row.
+ */
+function Squares(props: { login: { open: number; limit: number }; peak: Peak | null; half?: boolean }) {
+  const across = () => (props.half ? 10 : 20)
   const of = createMemo(() => squaresOf(props.login, props.peak))
   const total = () => of().open + of().soon + of().free
   const Some = (at: { row: number; from: number; to: number; color: InkColor; edge?: number; testTag?: string }) => {
     const cells = () => {
-      const [a, b] = [Math.max(at.from, at.row * ACROSS), Math.min(at.to, (at.row + 1) * ACROSS)]
+      const [a, b] = [Math.max(at.from, at.row * across()), Math.min(at.to, (at.row + 1) * across())]
       return Array.from(
         { length: Math.max(0, b - a) },
-        (_, k): Rect => ({ x: ((a + k) % ACROSS) * (CELL + GAP), y: 0, w: CELL, h: CELL, edge: at.edge }),
+        (_, k): Rect => ({ x: ((a + k) % across()) * (CELL + GAP), y: 0, w: CELL, h: CELL, edge: at.edge }),
       )
     }
     return (
@@ -149,7 +156,7 @@ function Squares(props: { login: { open: number; limit: number }; peak: Peak | n
       </Show>
     )
   }
-  const wide = () => Math.min(ACROSS, total()) * (CELL + GAP) - GAP
+  const wide = () => Math.min(across(), total()) * (CELL + GAP) - GAP
   const taken = () => of().open + of().soon
   return (
     <Column
@@ -157,7 +164,7 @@ function Squares(props: { login: { open: number; limit: number }; peak: Peak | n
       gap={GAP}
       a11yLabel={`${props.login.open} of ${props.login.limit} sessions are open${props.peak ? `, about ${props.peak.open} later` : ''}`}
     >
-      <For each={Array.from({ length: Math.ceil(total() / ACROSS) }, (_, row) => row)}>
+      <For each={Array.from({ length: Math.ceil(total() / across()) }, (_, row) => row)}>
         {(row) => (
           <Box width={wide()} height={CELL}>
             <Some row={row} from={0} to={of().open} color="grey" />
@@ -177,6 +184,8 @@ export function Vault(props: {
   /** A worker is looked at, and doesn't use it. */
   apart?: boolean
   weight?: number
+  /** It has less room than twenty squares in a row take. */
+  half?: boolean
   onPress: () => void
 }) {
   const s = () => props.s
@@ -216,7 +225,7 @@ export function Vault(props: {
       <Show when={s().read?.login} fallback={<Small maxLines={1}>{underIt(s())}</Small>}>
         {(login) => (
           <Column gap={8} padding={[6, 0, 0, 0]}>
-            <Squares login={login()} peak={peak()} />
+            <Squares login={login()} peak={peak()} half={props.half} />
             <Row gap={5} align="center" wrap>
               <Small testTag="sessions">
                 {`${opened(s())} sessions open${peak() ? `, about ${peak()?.open} at` : ''}`}

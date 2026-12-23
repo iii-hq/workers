@@ -267,7 +267,7 @@ export function useStream(p: LogPlace, from: number | null): Stream {
       const who = p.line()?.who
       if (id === 'voice' && (who || p.filter().worker !== null))
         p.ask({ worker: p.filter().worker === null && who ? who : null })
-      if (id === 'live') feed.live() && !feed.waiting() ? feed.pause() : goTo(null)
+      if (id === 'live') feed.live() && feed.stands() !== 'away' && !feed.waiting() ? feed.pause() : goTo(null)
     },
   }
 }
@@ -781,6 +781,8 @@ export function useRows(
 export const SIDE = 1280
 /** So wide is a column of a voice at least, with the panel of a line beside them all. */
 const LANE = 130
+/** So high is a row at least, and so much of the page the lines have at most. */
+const [LEAST, LINES] = [28, 0.7]
 /** Every line in its order, or side by side with a column for each voice. */
 export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean }) {
   const p = () => props.place
@@ -814,20 +816,20 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
     /** The list asks once for so many rows, and a page of what is routine may add none: it goes on until one is there. */
     let had = -1
     let more = 0
-    const reach = () => {
+    const ask = () => {
       had = rows.items().length
+      f().start(had * LEAST < iii.env.height * LINES)
+    }
+    const reach = () => {
       more = 4
-      f().older()
+      ask()
     }
     createEffect(() => {
       if (f().busy() || had < 0) return
       untrack(() => {
         const none = rows.items().length === had
         had = -1
-        if (none && !f().first() && !f().error() && more-- > 0) {
-          had = rows.items().length
-          f().older()
-        }
+        if (none && !f().first() && !f().error() && more-- > 0) ask()
       })
     })
     const failed = () => (f().busy() ? null : f().failed() === 'older')
@@ -893,8 +895,9 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
       />
     )
   }
-  // Each opening has a list of its own: it opens at its end in the present, and at its beginning at a moment.
-  const lists = createMemo(() => [{ at: f().at(), voices: voices() }])
+  // Each beginning has a list of its own, with its first lines in it: it opens at its end in the present, and at its
+  // beginning at a moment. One that is there before its lines would be drawn at its top first.
+  const lists = createMemo(() => [{ begun: f().begun(), voices: voices() }])
   return (
     <Column weight={1}>
       <Show when={props.lanes}>
@@ -925,7 +928,7 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
         </Text>
         <Divider />
       </Show>
-      <For each={lists()}>{(at) => <Rows live={at.at.at === null} />}</For>
+      <For each={lists()}>{() => <Rows live={untrack(f().at).at === null} />}</For>
     </Column>
   )
 }
@@ -1075,7 +1078,9 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
   /** On a phone the words take the whole line; beside an open line there is no room to read what one types. */
   const searching = () => phone() && props.place.typing()
   const field = () => searching() || (!phone() && !props.tight)
-  const follows = () => f().live() && !(waits() && f().waiting() > 0)
+  /** What is seen is the newest there is. */
+  const newest = () => f().stands() === 'end' || !f().lines().length
+  const follows = () => f().live() && f().stands() !== 'away' && !(waits() && f().waiting() > 0)
   const small = () =>
     [
       waits() && f().waiting() ? many(f().waiting(), 'new line') : null,
@@ -1086,17 +1091,19 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
   const Following = () => (
     <>
       <Row gap={6} align="center">
-        <StatusDot tone="ok" visible={f().live() && !!f().how()} />
+        <StatusDot testTag="following-dot" tone="ok" visible={f().live() && !!f().how() && newest()} />
         <Text role="smallStrong" maxLines={1} testTag="follows">
           {stopped()
             ? 'It is stopped'
             : paused() !== null
               ? 'Paused at'
-              : f().how() === 'asked'
-                ? 'Live, every 5 s'
-                : f().how() === 'stream'
-                  ? 'Live'
-                  : 'Connecting…'}
+              : f().stands() === 'away'
+                ? 'Earlier lines'
+                : !newest() || !f().how()
+                  ? 'Connecting…'
+                  : f().how() === 'asked'
+                    ? 'Live, every 5 s'
+                    : 'Live'}
         </Text>
         <Timestamp
           testTag="paused-at"

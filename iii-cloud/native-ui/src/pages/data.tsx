@@ -33,6 +33,7 @@ import {
   Layers,
   Passwords,
   StoreView,
+  TWENTY,
   useExport,
   useKeeps,
   Vault,
@@ -40,6 +41,8 @@ import {
 } from '../ui/vault'
 
 const PANEL = 340
+/** The app's rail, the environments down the side, what is around the cards. */
+const [RAIL, SIDE, AROUND] = [72, 250, 40]
 
 export function DataPage(props: { params: JsonObject }) {
   const [id, setId] = createSignal(String(props.params.id ?? ''))
@@ -146,6 +149,7 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
           keeps={keeps}
           s={s()}
           weight={at.weight}
+          half={share() < TWENTY}
           selected={worker() ? uses(s()) : !phone() && shown()?.id === at.id}
           apart={!!worker() && !uses(s())}
           onPress={() => open(s())}
@@ -155,6 +159,14 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
   )
   const vaults = createMemo(() => vaultsOf(all()))
   const pairs = createMemo(() => vaults().rest.flatMap((_, i, of) => (i % 2 ? [] : [of.slice(i, i + 2).join()])))
+  /** The big ones stand on one side and the others on the other. */
+  const sides = () => room() === 'desk' && !!vaults().wide.length && !!pairs().length
+  /** So wide is one of the big ones. */
+  const share = () => {
+    const w = iii.env.width
+    if (phone()) return w - 32
+    return sides() ? (w - RAIL - SIDE - PANEL - AROUND) / 2 : w - RAIL - PANEL - 32
+  }
   const Wide = () => <For each={vaults().wide}>{(id) => <One id={id} />}</For>
   const Rest = () => (
     <For each={pairs()}>
@@ -202,7 +214,7 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
         </Column>
       </Show>
       <Show
-        when={room() === 'desk' && vaults().wide.length && pairs().length}
+        when={sides()}
         fallback={
           <Column gap={8}>
             <Wide />

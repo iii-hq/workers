@@ -106,8 +106,9 @@ export function Tower(props: { history: History; d: Deployment }) {
     return new Map(all.map((s, i) => [s.name, at[i]]))
   })
   const end = () => Math.max(1, ...[...laid().values()].map((x) => Math.max(x.to, x.usualTo ?? 0))) * 1.04
+  // Three figures of a number whole in the largest text there is.
   const cell = (children: JSX.Element) => (
-    <Column width={BLOCK.w + 4} align="center">
+    <Column width={BLOCK.w + 6} align="center">
       {children}
     </Column>
   )
@@ -117,7 +118,7 @@ export function Tower(props: { history: History; d: Deployment }) {
         {(s, i) => (
           <>
             <Row
-              gap={room() === 'phone' ? 6 : 12}
+              gap={room() === 'phone' ? 5 : 12}
               align="center"
               testTag={`step:${s.name}`}
               a11yLabel={stepHeard(s, saysStep(s, workers()))}
