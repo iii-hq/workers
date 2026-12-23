@@ -15,7 +15,7 @@ use crate::measure::Measure;
 use crate::moment::{Evidence, Moment};
 use crate::power::{Acted, Given, Reach};
 use crate::types::*;
-use crate::verify::{Baseline, Verify};
+use crate::verify::{Baseline, Clock, Verify};
 
 /// What a hand-off about a running environment keeps beside the rest. One older than this has none of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +63,15 @@ pub struct Live {
     /// How the environment was when it started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Baseline>,
+    /// What showed the problem: the evidence it started with, and that of each time it came back. What an agent reads is
+    /// `evidence`, which may be about something else by now; a change is looked at for all of these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub showed: Vec<Evidence>,
+    /// When its first change served.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
+    /// How right and how late the log is.
+    pub clock: Clock,
     /// The deployment that served when it last changed a value or restarted something.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub served: Option<String>,

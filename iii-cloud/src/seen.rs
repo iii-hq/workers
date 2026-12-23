@@ -1,17 +1,9 @@
-//! What is said of a problem once the time to look for it is over. It begins at `not_known`. `held` takes every one of
-//! these, read at one moment, and the first that is missing, unread or late is the reason that is told:
+//! What is said of a problem that is looked for after a change. Nobody can see that it is gone, so that is never said:
+//! `not_seen` takes only what makes "not seen from `from` to `to`" true. It runs, what serves is what was changed, and
+//! the problem was looked for in all of that time and isn't there. Everything else that a person should weigh is a
+//! doubt: a fact, with its numbers.
 //!
-//! 1. it runs, with the worker the problem is about;
-//! 2. what serves is what was changed;
-//! 3. iii cloud has counted the requests until the end;
-//! 4. it was used: requests came, or messages went through the queue that failed;
-//! 5. nothing fails: no request, or no larger a share than before the problem, and no message;
-//! 6. the problem isn't there: the log doesn't say it, was read to the last line or searched, and has the right time;
-//!    and nothing restarted but what the agent did;
-//! 7. nothing new is wrong: the log has no error that it didn't have before;
-//! 8. it was watched for as long as the problem took to show.
-//!
-//! Nothing is read here: `verify.rs` reads, and `verdict` says what comes of it.
+//! Nothing is read here: `verify.rs` reads.
 
 use chrono::{DateTime, Duration, Utc};
 use schemars::JsonSchema;
@@ -19,10 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CloudError;
 use crate::moment::{
-    self, Counted, Evidence, Flow, HealthEvent, Moment, TrafficPoint, WorkerHealth, time,
+    self, Counted, Flow, HealthEvent, Moment, Part, WorkerHealth, stamp, sum, time,
 };
-use crate::said::{LogLevel, Said as Log, SaidGroup};
-use crate::verify::{Baseline, Sign, VerifyState, failing_at, not_read};
+use crate::verify::{Baseline, Sign, VerifyState, not_read};
 
 /// What was seen of the problem since what the agent changed serves. Only facts, and each is absent when it was not
 /// read.
@@ -65,7 +56,10 @@ pub struct RequestsBefore {
 pub struct SeenQueue {
     /// The function it calls.
     pub name: String,
-    /// Messages that went through, and tries that failed, since the change.
+    /// The time the two numbers are of: iii cloud keeps an hour of a queue.
+    pub from: String,
+    pub to: String,
+    /// Messages that went through, and tries that failed.
     pub out: u64,
     pub failed: u64,
     /// Messages that wait now, also to be tried again.
@@ -113,33 +107,29 @@ pub enum DoubtKind {
 
 /// iii cloud counts the requests this often, and tells them after that.
 pub(crate) const COUNTS_MINUTES: i64 = 5;
-/// Nobody waits longer than this.
+/// Nobody waits longer than this for the first watch.
 pub(crate) const MOST_MINUTES: i64 = 30;
+/// So many hours after the change it is looked for again.
+pub(crate) const HOURS: [u64; 6] = [1, 2, 4, 8, 16, 24];
 /// Fewer failed requests than this don't say that it is worse.
 const FAILED_LEAST: u64 = 3;
-/// A share of fewer requests than this is no share.
-const ENOUGH: u64 = 50;
 
 /// What the agent hears of a `came_back`, before what was seen.
 const BACK: &str = "The problem is back.";
 pub(crate) const WORSE: &str = "It is not well after your change.";
 
-// Why it is not known, as the person reads it.
-const NOT_ASKED: &str = "iii cloud was not asked yet.";
-const STOPPED: &str = "It is stopped now, so nobody knows.";
-const DOWN: &str = "It is down now, so nobody knows.";
-const NO_ENGINE: &str = "Its engine is not ready, so nobody knows.";
+const NOT_ASKED: &str = "iii cloud has not been asked yet.";
+const STOPPED: &str = "Nothing runs there: it is stopped.";
+const DOWN: &str = "iii cloud doesn't say that it is up.";
+const NO_ENGINE: &str = "Its engine is not ready.";
 const NOT_LOOKED: &str = "iii cloud has not looked whether it still runs.";
-const MOVING: &str = "Another version is going live there now.";
-const NOT_SAID: &str = "iii cloud did not say which version served when this was changed.";
-const ANOTHER: &str = "Another version serves there now, so nobody knows what this change did.";
-const NOT_COUNTED: &str = "iii cloud has not counted the last requests yet.";
-const NO_CAUSE: &str = "No request failed with it, so it may come from a schedule, and iii cloud doesn't say whether one ran again. Look at it yourself.";
-const UNUSED: &str = "Nobody used it in that time, so nobody knows.";
-const NO_TIME: &str =
-    "Nobody knows how long it took to show, so nobody knows how long to watch it.";
+pub(crate) const NOT_SAID: &str =
+    "iii cloud did not say which version served when this was changed.";
+const NOT_COUNTED: &str = "iii cloud has not counted the requests since the change.";
+const STILL_FAIL: &str =
+    "Requests still fail, and iii cloud doesn't say whether it is for the same reason.";
 /// Before the words of the log.
-const NEW: &str = "has an error that was not there before the change: “";
+const QUOTE: &str = ": “";
 
 /// Why something is not known.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,133 +155,155 @@ pub(crate) fn unread(e: CloudError) -> Missing {
     later(not_read(&e))
 }
 
-fn need(proven: bool, or: Missing) -> Fact<()> {
-    if proven { Ok(()) } else { Err(or) }
+fn need(there: bool, or: Missing) -> Fact<()> {
+    if there { Ok(()) } else { Err(or) }
 }
 
-/// The requests that iii cloud counted.
+/// So many failed, of so many.
+type Share = (u64, u64);
+type At = DateTime<Utc>;
+
+/// The requests that iii cloud counted since the change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Counts {
-    as_of: Option<DateTime<Utc>>,
-    /// Since the change: this many failed, of that many, and when one first did.
-    since: (u64, u64),
-    failed_at: Option<DateTime<Utc>>,
-    /// For this long.
-    watched: Duration,
-    /// The same before the problem was there.
-    before: (u64, u64),
-    /// Some failed while the problem was there.
-    pub caused: bool,
+    pub as_of: Option<At>,
+    /// Wholly after the change: from when to when, how many, and when one first failed.
+    since: Option<(At, At, Share)>,
+    failed_at: Option<At>,
+    /// Those that may be from before it or after, and how long that is.
+    around: (Share, Duration),
+    /// Before the version that had the problem went live.
+    pub before: Option<Share>,
 }
 
 impl Counts {
-    /// `now`: since the change, which was made before `from`. It spreads what it counted from one time to the next
-    /// (`every`: `COUNTS_MINUTES`) over the minutes between them: what came before the change may be in the minutes before
-    /// its first count since then.
-    pub fn of(now: &Counted, from: DateTime<Utc>, every: Duration, sign: &Sign) -> Self {
-        let mut out = Self {
-            as_of: now.as_of,
-            caused: sign.requests,
-            ..Self::default()
+    /// `from` is after the change; `end` is when something else took its place. iii cloud spreads what it counted from
+    /// one time to the next (`every`: `COUNTS_MINUTES`) over the minutes between them: what came before the change may
+    /// be in all the parts until its first count since then.
+    pub fn of(now: &Counted, from: At, end: Option<At>, every: Duration) -> Self {
+        let Some(as_of) = now.as_of.filter(|t| *t >= from) else {
+            let as_of = now.as_of;
+            return Self {
+                as_of,
+                ..Self::default()
+            };
         };
-        let whole = |t: DateTime<Utc>| (t - from).num_milliseconds() / every.num_milliseconds();
-        let Some((as_of, n)) = now.as_of.map(|t| (t, whole(t))).filter(|(_, n)| *n > 0) else {
-            return out;
+        // The count that is so many before the last one.
+        let count = |n: i64| as_of - every * i32::try_from(n).unwrap_or(i32::MAX);
+        let counts = |d: Duration| d.num_milliseconds() / every.num_milliseconds();
+        let first = count(counts(as_of - from));
+        // The parts that end by the last one before `end` have nothing from after it.
+        let end = end.filter(|end| *end < as_of);
+        let end = end.map(|end| count(counts(as_of - end - Duration::milliseconds(1)) + 1));
+        let last = |at| end.map_or(at < as_of, |end| at + now.step <= end);
+        let parts = |is: &dyn Fn(At) -> bool| -> Vec<&Part> {
+            now.parts.iter().filter(|p| is(p.at)).collect()
         };
-        out.watched = Duration::minutes(n.saturating_mul(COUNTS_MINUTES));
-        let first = as_of - every * i32::try_from(n).unwrap_or(i32::MAX);
-        let since = |b: &&TrafficPoint| time(&b.start) >= Some(first);
-        for b in now.buckets.iter().filter(since) {
-            out.since = (out.since.0 + b.errors, out.since.1 + b.requests);
-            if b.errors > 0 {
-                out.failed_at = out.failed_at.or(time(&b.start));
-            }
-        }
-        out
-    }
-
-    /// `then`: around when the problem was first there, at `first`.
-    pub fn before(&mut self, then: &Counted, first: DateTime<Utc>, every: Duration, sign: &Sign) {
-        self.caused |= failing_at(&then.buckets, &sign.at);
-        let calm =
-            |b: &&TrafficPoint| time(&b.start).is_some_and(|at| at + then.step + every <= first);
-        for b in then.buckets.iter().filter(calm) {
-            self.before = (self.before.0 + b.errors, self.before.1 + b.requests);
+        let since = parts(&|at| at >= first && last(at));
+        let around = parts(&|at| at < first && at + now.step > first - every);
+        let long = now.step * i32::try_from(around.len()).unwrap_or(1);
+        let span = since.first().zip(since.last());
+        let all = sum(since.iter().copied());
+        Self {
+            as_of: Some(as_of),
+            since: span.map(|(first, last)| (first.at, as_of.min(last.at + now.step), all)),
+            failed_at: since.iter().find(|p| p.errors > 0.0).map(|p| p.at),
+            around: (sum(around), long),
+            before: None,
         }
     }
-}
 
-/// A function of a queue that failed since the problem was first there.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Queue {
-    name: String,
-    /// While the problem was there.
-    failed: bool,
-    /// After the change: a message for good, and how many tries.
-    failed_again: Option<DateTime<Utc>>,
-    tries: u64,
-    /// Messages that went through since the change.
-    out: u64,
-    retrying: u64,
-    waiting: u64,
-    /// The most that waited before the problem was there.
-    waited: u64,
-}
-
-impl Queue {
-    /// None: it did not fail since `first`. The change was made before `from`. A time is the minute it was in.
-    pub fn of(f: Flow, first: DateTime<Utc>, from: DateTime<Utc>) -> Option<Self> {
-        let (since, before): (Vec<_>, Vec<_>) = f.minutes.iter().partition(|m| m.at >= from);
-        let (then, calm): (Vec<_>, Vec<_>) = before
-            .into_iter()
-            .partition(|m| m.at + Duration::minutes(1) > first);
-        let last = f
-            .last_failed_at
-            .filter(|at| *at + Duration::minutes(1) > first);
-        let again = last.filter(|at| *at >= from);
-        let tries = since.iter().map(|m| m.failed_tries).sum();
-        let failed = last > again || then.iter().any(|m| m.failed_tries > 0);
-        (failed || again.is_some() || tries > 0).then(|| Self {
-            name: f.name,
-            failed,
-            failed_again: again,
-            tries,
-            out: since.iter().map(|m| m.out).sum(),
-            retrying: f.retrying,
-            waiting: f.waiting,
-            waited: calm.iter().map(|m| m.waiting).max().unwrap_or(0),
-        })
+    /// `then`: the hour before the version that had the problem went live, at `live`, and more.
+    pub fn before(&mut self, then: &Counted, live: At, every: Duration) {
+        let calm = |p: &&Part| {
+            let end = p.at + then.step + every;
+            end <= live && end > live - Duration::hours(1)
+        };
+        let calm: Vec<_> = then.parts.iter().filter(calm).collect();
+        self.before = (!calm.is_empty()).then(|| sum(calm));
     }
 }
 
-/// What was read at one look, all of one moment. It begins with nothing read, and nothing is taken for granted.
+/// A queue that failed when the problem was there, since the change; and when it failed then.
+pub(crate) type Queue = (SeenQueue, Option<At>);
+
+impl Flow {
+    /// It is of a worker the problem is about, and failed while that was known to be there (`then`), before the change.
+    pub fn failed_with(&self, workers: &[Option<String>], then: (At, At), from: At) -> bool {
+        let of = self.name.split("::").next().map(str::to_owned);
+        // A time is the minute it was in.
+        let minute = Duration::minutes(1);
+        let with_it = |at: At| at + minute > then.0 && at < then.1 + minute && at < from;
+        let tried = self.minutes.iter().filter(|m| m.failed_tries > 0);
+        let mut failed = tried.map(|m| m.at).chain(self.last_failed_at);
+        // Of the times it failed for good only the last is told: that is after the change when it failed again.
+        let again = self.last_failed_at.is_some_and(|at| at >= from);
+        (workers.contains(&None) || workers.contains(&of)) && (again || failed.any(with_it))
+    }
+
+    /// From `from`, after the change, to `to`. iii cloud keeps an hour of it.
+    pub fn since(self, from: At, to: At) -> Queue {
+        let new = |at: At| at >= from && at < to;
+        let minutes: Vec<_> = self.minutes.iter().filter(|m| new(m.at)).collect();
+        let tried = minutes.iter().find(|m| m.failed_tries > 0).map(|m| m.at);
+        let queue = SeenQueue {
+            from: stamp(minutes.first().map_or(from, |m| m.at)),
+            to: stamp(to),
+            out: minutes.iter().map(|m| m.out).sum(),
+            failed: minutes.iter().map(|m| m.failed_tries).sum(),
+            waiting: self.waiting + self.retrying,
+            name: self.name,
+        };
+        (queue, self.last_failed_at.filter(|at| new(*at)).or(tried))
+    }
+}
+
+/// How often something was said, and when first.
+pub(crate) type Times = (String, Option<At>);
+
+/// An error that is new since the first change, or that is said ten times as often: who says it and what, how often, and
+/// how often in the two hours before (None: not known). And how many others there are.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NewError {
+    pub who: String,
+    pub what: String,
+    pub now: u64,
+    pub before: Option<u64>,
+    pub others: usize,
+}
+
+/// What was read at one look. It begins with nothing read, and nothing is taken for granted.
 #[derive(Debug, Clone)]
-pub(crate) struct Proofs<'a> {
+pub(crate) struct Look<'a> {
     pub m: &'a Moment,
     pub sign: &'a Sign,
     /// How it was when the hand-off started.
     pub then: Baseline,
-    /// The time that is looked at ends here.
-    pub until: DateTime<Utc>,
+    /// What the looks before this one saw: this one only goes on from it.
+    pub before: Option<&'a Seen>,
+    /// When the change served, and when the first watch ends.
+    pub since: At,
+    pub until: At,
+    /// The time that is looked at. `to` is as far as the log has come, or a little before something took its place.
+    pub from: At,
+    pub to: At,
+    /// This look is for the time until then.
+    pub goal: At,
     pub health: Fact<moment::Health>,
-    /// Since the change, without the one the agent asked for.
-    pub restarts: Vec<HealthEvent>,
-    /// The deployment that has the change.
-    pub changed: Option<String>,
-    /// The one that serves, and whether another is on its way.
-    pub serves: Fact<(Option<String>, bool)>,
+    /// What was changed is what serves. Not when something took its place: what, and when.
+    pub serves: Fact<()>,
+    pub replaced: Option<(String, At)>,
     pub counts: Fact<Counts>,
-    pub queues: Fact<Vec<Queue>>,
-    /// The log says the problem again: how often, and when first.
+    /// The queues that failed with the problem, when no request did.
+    pub queues: Vec<Queue>,
+    /// The log says the problem again.
     pub said: Option<Times>,
-    /// It doesn't, and would have been heard.
-    pub silent: Fact<()>,
-    /// An error it didn't say before the change: who says it, and what.
-    pub new: Fact<Option<(String, String)>>,
+    /// It doesn't, and would have been heard: whether every line was read.
+    pub silent: Fact<bool>,
+    /// How old its newest line was, or that it has none since the change. None: not read.
+    pub newest: Option<Option<Duration>>,
+    pub new: Option<NewError>,
 }
-
-/// How often something was said, and when first.
-pub(crate) type Times = (String, Option<DateTime<Utc>>);
 
 /// What comes of a look.
 #[derive(Debug, PartialEq)]
@@ -301,98 +313,127 @@ pub(crate) struct Verdict {
     /// What the agent hears of a `came_back`, before the note.
     pub why: &'static str,
     /// When it was first there again.
-    pub first: Option<DateTime<Utc>>,
+    pub first: Option<At>,
     /// Another look may say something else.
     pub later: bool,
 }
 
 impl Verdict {
-    fn of(state: VerifyState, note: String) -> Self {
+    pub fn back(why: &'static str, note: String, first: Option<At>) -> Self {
+        let (state, later) = (VerifyState::CameBack, false);
+        Self {
+            state,
+            note,
+            why,
+            first,
+            later,
+        }
+    }
+
+    pub fn not_known(Missing { why: note, later }: Missing) -> Self {
+        let state = VerifyState::NotKnown;
         Self {
             state,
             note,
             why: "",
             first: None,
-            later: false,
-        }
-    }
-
-    pub fn back(why: &'static str, note: String, first: Option<DateTime<Utc>>) -> Self {
-        Self {
-            why,
-            first,
-            ..Self::of(VerifyState::CameBack, note)
-        }
-    }
-
-    pub fn not_known(Missing { why, later }: Missing) -> Self {
-        Self {
             later,
-            ..Self::of(VerifyState::NotKnown, why)
         }
     }
 }
 
-/// From what was read to what is said of it, and nothing else.
-pub(crate) fn verdict(p: &Proofs) -> Verdict {
-    p.back().unwrap_or_else(|| match p.proven() {
-        Ok(note) => Verdict::of(VerifyState::NotSeen, note),
-        Err(missing) => Verdict::not_known(missing),
-    })
-}
-
-impl<'a> Proofs<'a> {
-    pub fn none(m: &'a Moment, sign: &'a Sign, until: DateTime<Utc>) -> Self {
+impl<'a> Look<'a> {
+    pub fn none(m: &'a Moment, sign: &'a Sign, since: At, until: At) -> Self {
         Self {
             m,
             sign,
             then: Baseline::default(),
+            before: None,
+            since,
             until,
+            from: since,
+            to: since,
+            goal: until,
             health: Err(later(NOT_ASKED)),
-            restarts: vec![],
-            changed: None,
             serves: Err(later(NOT_ASKED)),
+            replaced: None,
             counts: Err(later(NOT_ASKED)),
-            queues: Err(later(NOT_ASKED)),
+            queues: vec![],
             said: None,
             silent: Err(later(NOT_ASKED)),
-            new: Err(later(NOT_ASKED)),
+            newest: None,
+            new: None,
         }
     }
 
-    /// The problem is there again, or what runs is worse than before the change.
+    /// From what was read to the state, and nothing else.
+    pub fn verdict(&self) -> Verdict {
+        self.back().unwrap_or_else(|| match self.looked() {
+            Ok(()) => Verdict {
+                state: VerifyState::NotSeen,
+                ..Verdict::back("", String::new(), None)
+            },
+            Err(missing) => Verdict::not_known(missing),
+        })
+    }
+
+    /// What restarted since the change, but what the agent asked for.
+    fn restarts(&self) -> impl Iterator<Item = &HealthEvent> {
+        let events = self.health.iter().flat_map(|h| &h.events);
+        events.filter(|x| is_restart(&x.kind) || x.kind == "engine_restart")
+    }
+
+    /// The problem is there again; or, in the first watch, what runs is worse than before the change.
     fn back(&self) -> Option<Verdict> {
         if let Some((times, first)) = &self.said {
             return Some(Verdict::back(BACK, times.clone(), *first));
         }
         if let Some((group, worker)) = &self.sign.restarted {
-            let own = || self.restarts.iter().filter(|x| names(x, group, worker));
-            if let n @ 1.. = own().count() {
-                let first = own().filter_map(|x| time(&x.at)).min();
-                return Some(Verdict::back(BACK, format!("It {}.", starts(n)), first));
+            let own = self
+                .restarts()
+                .filter(|x| is_restart(&x.kind) && may_be(x, group, worker));
+            let own: Vec<_> = own.collect();
+            if !own.is_empty() {
+                let first = own.iter().filter_map(|x| time(&x.at)).min();
+                let note = format!("It restarted {}.", often(own.len() as u64));
+                return Some(Verdict::back(BACK, note, first));
             }
         }
         let counts = self.counts.as_ref().ok();
-        let failed = |c: &Counts, why| {
-            let note = format!("{} of {} requests failed.", c.since.0, c.since.1);
-            Some(Verdict::back(why, note, c.failed_at))
+        let since = counts.and_then(|c| Some((c.since?.2, c.failed_at)));
+        let failed = |why, ((errors, requests), first): (Share, _)| {
+            let note = format!("{errors} of {requests} requests failed.");
+            Some(Verdict::back(why, note, first))
         };
-        let then = self.sign.failed;
-        if let Some(c) = counts.filter(|c| then.is_some_and(|b| fails_again(b, c.since))) {
-            return failed(c, BACK);
+        let again = |c: &(Share, _)| {
+            let (then, calm) = (self.sign.failed?, counts?.before);
+            Some(fails_again(then, calm, c.0))
+        };
+        if let Some(c) = since.filter(|c| again(c) == Some(true)) {
+            return failed(BACK, c);
         }
-        let mut queues = self.queues.iter().flatten();
-        if let Some(q) = queues.find(|q| q.failed && q.failed_again.is_some()) {
-            let note = format!("{} failed again.", q.name);
-            return Some(Verdict::back(BACK, note, q.failed_again));
+        if let Some((q, at)) = self.queues.iter().find(|q| q.1.is_some()) {
+            return Some(Verdict::back(
+                BACK,
+                format!("{} failed again.", q.name),
+                *at,
+            ));
         }
-        let unwell = |h| unwell(h, &self.restarts, self.m, &self.then);
+        // Of what took its place nothing is asked.
+        if self.replaced.is_some() || self.before.is_some() {
+            return None;
+        }
+        let early = self
+            .restarts()
+            .filter(|x| is_restart(&x.kind) && time(&x.at) <= Some(self.until));
+        let early: Vec<_> = early.cloned().collect();
+        let unwell = |h| unwell(h, &early, self.m, &self.then);
         let (worse, unready) = self.health.as_ref().map_or((None, None), unwell);
         if let Some(what) = worse {
             return Some(Verdict::back(WORSE, what, None));
         }
-        if let Some(c) = counts.filter(|c| fails_more(self.then.failed, c.since)) {
-            return failed(c, WORSE);
+        if let Some(c) = since.filter(|c| fails_more(self.then.failed, c.0)) {
+            return failed(WORSE, c);
         }
         // It may be starting.
         unready.map(|what| Verdict {
@@ -401,27 +442,39 @@ impl<'a> Proofs<'a> {
         })
     }
 
-    /// Every proof that it is gone, or the first that is missing. And what to say beside it.
-    fn proven(&self) -> Fact<String> {
-        let note = self.beside_the_log()?;
-        self.silent.clone()?;
-        match self.new.clone()? {
-            Some((who, what)) => Err(never(format!("{who} {NEW}{what}”."))),
-            None => Ok(note),
+    /// What `not_seen` takes: it runs, what was changed serves, and the problem was looked for in all of the time. Or the
+    /// first of it that is missing.
+    fn looked(&self) -> Fact<()> {
+        self.runs()?;
+        self.serves.clone()?;
+        if let (Some((what, _)), None) = (&self.replaced, self.span()) {
+            return Err(never(format!("Before it could be looked at, {what}.")));
         }
+        if self.sign.requests_alone() {
+            // iii cloud has no path of a request that failed: one of them may be it.
+            let counts = self.counts.as_ref().map_err(Missing::clone)?;
+            let (_, _, (errors, _)) = counts.since.ok_or_else(|| later(NOT_COUNTED))?;
+            need(errors == 0, later(STILL_FAIL))?;
+        } else if self.sign.is_said() {
+            self.silent.clone()?;
+        }
+        let missing = "Nothing that was written since the change is in the log yet.";
+        need(self.span().is_some(), later(missing))
     }
 
-    /// The proofs that take no log.
-    pub fn beside_the_log(&self) -> Fact<String> {
+    /// Whether it runs, with the worker the problem is about.
+    pub fn runs(&self) -> Fact<()> {
+        if self.replaced.is_some() {
+            return Ok(());
+        }
         let health = self.health.as_ref().map_err(Missing::clone)?;
         let is = |word: &Option<String>, what| word.as_deref() == Some(what);
         let up = !is(&health.status, "down") && health.status.is_some();
         need(!is(&health.status, "stopped"), later(STOPPED))?;
         need(up, later(DOWN))?;
         need(is(&health.engine, "ready"), later(NO_ENGINE))?;
-        need(health.checked_at >= Some(self.until), later(NOT_LOOKED))?;
-        let workers = self.sign.workers(self.m);
-        for worker in &workers {
+        need(health.checked_at >= Some(self.goal), later(NOT_LOOKED))?;
+        for worker in self.sign.workers(self.m) {
             let of = |w: &&WorkerHealth| {
                 self.m.group.as_ref().is_none_or(|g| *g == w.group)
                     && worker.as_ref().is_none_or(|x| *x == w.worker)
@@ -431,97 +484,280 @@ impl<'a> Proofs<'a> {
             // One that is not ready was told already.
             need(health.all.iter().any(|w| of(&w)), gone)?;
         }
+        Ok(())
+    }
 
-        let (serves, moving) = self.serves.as_ref().map_err(Missing::clone)?;
-        need(!moving, later(MOVING))?;
-        need(self.changed.is_some(), never(NOT_SAID))?;
-        need(*serves == self.changed, never(ANOTHER))?;
-
-        let counts = self.counts.as_ref().map_err(Missing::clone)?;
-        need(counts.as_of >= Some(self.until), later(NOT_COUNTED))?;
-
-        let (errors, requests) = counts.since;
-        let none = vec![];
-        let queues = match counts.caused {
-            true => &none,
-            false => self.queues.as_ref().map_err(Missing::clone)?,
-        };
-        let caused = counts.caused || !queues.is_empty() || self.sign.restarted.is_some();
-        need(caused, never(NO_CAUSE))?;
-        need(requests > 0 || !queues.is_empty(), later(UNUSED))?;
-        for q in queues {
-            let unused = format!(
-                "No message went through {} in that time, so nobody knows.",
-                q.name
-            );
-            need(q.out > 0, later(unused))?;
+    /// The time the problem was looked for in, without a gap. Of requests alone, the time iii cloud counted.
+    fn span(&self) -> Option<(At, At)> {
+        let mut to = self.to;
+        // What restarted after iii cloud last looked is not told yet.
+        let checked = self.health.as_ref().ok().and_then(|h| h.checked_at);
+        if let (Some(_), Some(checked)) = (&self.sign.restarted, checked) {
+            to = to.min(checked);
         }
-
-        for q in queues {
-            let well = q.failed_again.is_none() && q.tries == 0;
-            let more = format!("More messages wait for {} than before the problem.", q.name);
-            need(well, never(format!("{} failed since the change.", q.name)))?;
-            need(
-                q.retrying == 0,
-                later(format!("{} still has messages to try again.", q.name)),
-            )?;
-            need(q.waiting <= q.waited, later(more))?;
+        let mut from = self.from;
+        if self.sign.requests_alone() {
+            let (first, last, _) = self.counts.as_ref().ok()?.since?;
+            (from, to) = (first, to.min(last));
         }
-        let well = errors == 0 || fails_no_more(counts.before, counts.since);
-        need(
-            well,
-            never(format!(
-                "{errors} of {requests} requests failed since the change."
-            )),
-        )?;
+        // The looks before saw the time until then.
+        if let Some((old, until)) = self.before.and_then(|b| time(&b.from).zip(time(&b.to))) {
+            from = if from <= until { old } else { from };
+        }
+        (from < to).then_some((from, to))
+    }
 
-        let took = self.sign.took.ok_or_else(|| never(NO_TIME))?;
-        let short = format!(
-            "It took {} to show, and was watched for {MOST_MINUTES} minutes.",
-            long(took)
-        );
-        need(took <= Duration::minutes(MOST_MINUTES), never(short))?;
-        need(counts.watched >= took, later(NOT_COUNTED))?;
-        let about = |x: &&HealthEvent| {
-            names(x, &self.m.group, &None)
-                && (workers.contains(&None) || workers.contains(&x.worker))
-        };
-        let n = self.restarts.iter().filter(about).count();
-        need(n == 0, never(format!("It {} since the change.", starts(n))))?;
-
-        let out: u64 = queues.iter().map(|q| q.out).sum();
-        let through = "through the queue that failed, and";
-        Ok(match (out, errors, requests) {
-            (1, ..) => format!("1 message went {through} it did not fail."),
-            (2.., ..) => format!("{out} messages went {through} none failed."),
-            (_, 1.., _) => {
-                format!("{errors} of {requests} requests failed, no more than before the problem.")
-            }
-            (_, _, 1) => "1 request, and it did not fail.".into(),
-            _ => format!("{requests} requests, nothing failed."),
+    /// What was seen, each only when it was read.
+    pub fn seen(&self) -> Option<Seen> {
+        let (from, to) = self.span()?;
+        let requests = self.counts.as_ref().ok().and_then(|c| {
+            let (from, to, (failed, counted)) = c.since?;
+            let before = c
+                .before
+                .map(|(failed, counted)| RequestsBefore { counted, failed });
+            Some(SeenRequests {
+                counted,
+                failed,
+                from: stamp(from),
+                to: stamp(to),
+                before,
+            })
+        });
+        // Of more than one, the one that tells least.
+        let queue = self.queues.iter().min_by_key(|q| (q.1.is_none(), q.0.out));
+        Some(Seen {
+            from: stamp(from),
+            to: stamp(to),
+            requests,
+            queue: queue.map(|q| q.0.clone()),
+            log: self
+                .silent
+                .as_ref()
+                .ok()
+                .map(|whole| SeenLog { whole: *whole }),
         })
     }
-}
 
-/// `note`, as an agent reads it: what the log says is in its evidence, marked as others' words, and nowhere else.
-pub(crate) fn without_words(note: String) -> String {
-    match note.split_once(NEW) {
-        Some((who, _)) => format!("{who}{}.", NEW.trim_end_matches(": “")),
-        None => note,
+    /// What the first watch saw beside the problem, for a person to weigh.
+    pub fn doubts(&self) -> Vec<Doubt> {
+        let mut out = vec![];
+        let mut say = |kind, text| out.push(Doubt { kind, text });
+        if let Some(((failed @ 1.., of), long)) = self.counts.as_ref().ok().map(|c| c.around) {
+            let minutes = long.num_minutes();
+            say(
+                DoubtKind::Around,
+                format!(
+                    "{failed} of {of} requests failed in the {minutes} minutes around the change."
+                ),
+            );
+        }
+        if let Some(e) = &self.new {
+            say(DoubtKind::NewError, e.told());
+        }
+        for (what, all) in self.restarted() {
+            let text = match all.as_slice() {
+                [Some(at)] => format!(
+                    "{what} restarted {} after the change.",
+                    long(*at - self.since)
+                ),
+                all => format!(
+                    "{what} restarted {} since the change.",
+                    often(all.len() as u64)
+                ),
+            };
+            say(DoubtKind::Restarted, text);
+        }
+        match self.newest {
+            _ if self.sign.requests_alone() => (),
+            Some(None) => say(
+                DoubtKind::LateLog,
+                "Nothing was written in the log since the change.".into(),
+            ),
+            Some(Some(old)) if old > Duration::minutes(1) => {
+                say(
+                    DoubtKind::LateLog,
+                    format!("The newest line of the log was {} old.", long(old)),
+                );
+            }
+            _ => (),
+        }
+        out
+    }
+
+    /// What restarted by itself and may be what the problem is about, and when. One that iii cloud gives no name may be
+    /// anything.
+    fn restarted(&self) -> Vec<(String, Vec<Option<At>>)> {
+        let workers = self.sign.workers(self.m);
+        let mut told: Vec<(String, Vec<Option<At>>)> = vec![];
+        for x in self
+            .restarts()
+            .filter(|x| workers.iter().any(|w| may_be(x, &self.m.group, w)))
+        {
+            let what = match x.kind.as_str() {
+                "engine_restart" => "The engine",
+                _ => x
+                    .worker
+                    .as_deref()
+                    .or(x.group.as_deref())
+                    .unwrap_or("Something there"),
+            };
+            match told.iter_mut().find(|t| t.0 == what) {
+                Some(t) => t.1.push(time(&x.at)),
+                None => told.push((what.into(), vec![time(&x.at)])),
+            }
+        }
+        told
+    }
+
+    /// It was watched for twice as long as it took to show, and it would have shown again.
+    pub fn enough(&self) -> bool {
+        let watched = self.span().map(|(from, to)| to - from);
+        let rare = |seen| {
+            weighed(self.sign, &seen)
+                .iter()
+                .any(|d| d.kind == DoubtKind::Rare)
+        };
+        self.sign.took.is_some_and(|took| watched >= Some(took * 2))
+            && !self.seen().is_some_and(rare)
     }
 }
 
-/// `restarted once`, `restarted 3 times`.
-fn starts(n: usize) -> String {
+/// What the numbers of `seen` say beside those of the time when the problem was there.
+pub(crate) fn weighed(sign: &Sign, seen: &Seen) -> Vec<Doubt> {
+    use DoubtKind::*;
+    let mut out = vec![];
+    let mut say = |kind, text| out.push(Doubt { kind, text });
+    let watched = time(&seen.to)
+        .zip(time(&seen.from))
+        .map(|(to, from)| to - from);
+    match sign.took {
+        Some(took) if Some(took) > watched => {
+            say(
+                TookLonger,
+                format!("It took {} to show the first time.", long(took)),
+            );
+        }
+        None => say(
+            TookLonger,
+            "How long it took to show the first time is not known.".into(),
+        ),
+        _ => (),
+    }
+    match sign.every {
+        Some(every) if Some(every * 2) > watched => {
+            say(
+                Rare,
+                format!("It went about {} without showing.", long(every)),
+            );
+        }
+        None if sign.once && sign.took.is_none_or(|took| Some(took * 2) > watched) => {
+            say(Rare, "It was said once.".into());
+        }
+        _ => (),
+    }
+    let requests = seen.requests.as_ref();
+    let (failed, came) = requests.map_or((0, 0), |r| (r.failed, r.counted));
+    if let Some((e, r)) = sign.share.filter(|_| sign.requests && requests.is_some())
+        // Three would be expected to fail.
+        && u128::from(came) * u128::from(e) < 3 * u128::from(r)
+    {
+        say(
+            Rare,
+            format!("{e} of {r} requests failed when it was there, and {came} came since."),
+        );
+    }
+    if failed > 0 {
+        let before = match (requests.and_then(|r| r.before), sign.share) {
+            (Some(b), _) => format!(
+                " Before the version that had the problem, {} of {} did.",
+                b.failed, b.counted
+            ),
+            (None, Some((e, r))) => format!(" When the problem was there, {e} of {r} did."),
+            _ => String::new(),
+        };
+        say(
+            StillFailing,
+            format!("{failed} of {came} requests failed.{before}"),
+        );
+    }
+    if let Some(q) = seen.queue.as_ref().filter(|q| q.waiting > 0) {
+        let wait = if q.waiting == 1 {
+            "message waits"
+        } else {
+            "messages wait"
+        };
+        say(
+            StillFailing,
+            format!("{} {wait} for {}.", q.waiting, q.name),
+        );
+    }
+    out
+}
+
+impl NewError {
+    fn told(&self) -> String {
+        let Self {
+            who,
+            what,
+            now,
+            before,
+            others,
+        } = self;
+        let now = often(*now);
+        let more = match others {
+            0 => String::new(),
+            n => format!("{} errors are new since the change. ", n + 1),
+        };
+        let said = match before {
+            Some(0) => format!("{who} has a new error, said {now}"),
+            Some(n) => format!(
+                "{who} has an error more often: {now}, and {} in the two hours before the change",
+                often(*n)
+            ),
+            None => format!(
+                "{who} has an error, said {now}, and whether it was there before is not known"
+            ),
+        };
+        format!("{more}{said}{QUOTE}{what}”.")
+    }
+}
+
+impl Doubt {
+    /// `seen`: until when it was. None: it could not be looked for until then.
+    pub fn replaced(what: &str, seen: Option<&Seen>) -> Self {
+        let watched = seen.and_then(|s| Some(time(&s.to)? - time(&s.from)?));
+        let text = match watched {
+            Some(watched) => format!("Not seen in {}, until {what}.", long(watched)),
+            None => format!("It is not looked at any more: {what}."),
+        };
+        Self {
+            kind: DoubtKind::Replaced,
+            text,
+        }
+    }
+
+    /// As an agent reads it: what the log says is in its evidence, marked as others' words, and nowhere else.
+    pub fn for_agent(mut self) -> Self {
+        if let (DoubtKind::NewError, Some((said, _))) = (self.kind, self.text.split_once(QUOTE)) {
+            self.text = format!("{said}.");
+        }
+        self
+    }
+}
+
+/// `once`, `3 times`.
+fn often(n: u64) -> String {
     match n {
-        1 => "restarted once".into(),
-        n => format!("restarted {n} times"),
+        1 => "once".into(),
+        n => format!("{n} times"),
     }
 }
 
 /// `45 minutes`, `6 hours`, `3 days`.
 fn long(d: Duration) -> String {
     match d.num_minutes() {
+        ..1 => "less than a minute".into(),
+        1 => "1 minute".into(),
         m @ ..120 => format!("{m} minutes"),
         m @ ..2880 => format!("{} hours", (m + 30) / 60),
         m => format!("{} days", (m + 720) / 1440),
@@ -538,34 +774,14 @@ pub(crate) fn are(names: &[&str]) -> String {
     }
 }
 
-/// The restart is one of this group and worker (None: any).
-pub(crate) fn names(e: &HealthEvent, group: &Option<String>, worker: &Option<String>) -> bool {
-    (worker.is_none() || e.worker == *worker) && (group.is_none() || e.group == *group)
+pub(crate) fn is_restart(kind: &str) -> bool {
+    matches!(kind, "restart" | "crashloop")
 }
 
-/// An error of the workers it is about that they didn't say before the change.
-pub(crate) fn new_error<'a>(
-    sign: &Sign,
-    m: &Moment,
-    told: &'a Log,
-    before: Option<&Log>,
-    e: &Evidence,
-) -> Option<&'a SaidGroup> {
-    let workers = sign.workers(m);
-    let known = |g: &SaidGroup| {
-        let is = |worker: &Option<String>, say: &str| {
-            g.worker == *worker && moment::same_words(say, &g.say)
-        };
-        let evidence = &e.written_by_others.said;
-        evidence
-            .iter()
-            .any(|s| s.id == g.id || is(&s.worker, &s.say))
-            || before.is_some_and(|b| b.groups.iter().any(|x| is(&x.worker, &x.say)))
-    };
-    let errors = told.groups.iter().filter(|g| g.level >= LogLevel::Error);
-    errors
-        .filter(|g| workers.contains(&None) || workers.contains(&g.worker))
-        .find(|g| !known(g))
+/// The event may be of this group and worker (None: any). One that iii cloud gives no name may be of any.
+pub(crate) fn may_be(e: &HealthEvent, group: &Option<String>, worker: &Option<String>) -> bool {
+    let is = |a: &Option<String>, b: &Option<String>| a.is_none() || b.is_none() || a == b;
+    is(&e.group, group) && is(&e.worker, worker)
 }
 
 /// What is worse there than when the problem was found, and what is only not ready yet. A worker that was so already,
@@ -643,22 +859,13 @@ fn fails_more(then: Option<(u64, u64)>, now: (u64, u64)) -> bool {
     now >= 0.5 || now >= 0.2 && now >= then + 0.2
 }
 
-/// At least half as often as then. A few that fail are always there; when it was not counted then, one in five.
-fn fails_again(then: (u64, u64), now: (u64, u64)) -> bool {
-    let (errors, requests) = now;
-    if errors == 0 || requests == 0 {
-        return false;
-    }
-    match then {
-        (0, _) | (_, 0) => errors * 5 >= requests,
-        (e, r) => errors as u128 * r as u128 * 2 >= e as u128 * requests as u128,
-    }
-}
-
-/// No larger a share than before the problem was there, of enough requests both times.
-fn fails_no_more(before: (u64, u64), now: (u64, u64)) -> bool {
-    before.1.min(now.1) >= ENOUGH
-        && now.0 as u128 * before.1 as u128 <= before.0 as u128 * now.1 as u128
+/// At least half as often as when the problem was there; when that was not counted, one in five. And more than a version
+/// without it has by chance (`calm`: its share). One alone may be any other.
+fn fails_again(then: Share, calm: Option<Share>, now: Share) -> bool {
+    let share = |(errors, requests): Share| errors as f64 / requests.max(1) as f64;
+    let least = if then.0 == 0 { 0.2 } else { share(then) / 2.0 };
+    let chance = calm.map_or(0.0, |calm| share(calm) * now.1 as f64);
+    now.0 > 1 && share(now) >= least && now.0 as f64 > chance + 2.0 * chance.sqrt()
 }
 
 #[cfg(test)]
@@ -669,7 +876,7 @@ mod tests {
 
     /// Minutes after the change, which was made at 12:00. The problem was first there at 11:38, two minutes after the
     /// version before went live, and is looked for until 12:05.
-    fn at(minutes: i64) -> DateTime<Utc> {
+    fn at(minutes: i64) -> At {
         time("2026-12-01T12:00:00Z").unwrap() + Duration::minutes(minutes)
     }
 
@@ -678,27 +885,29 @@ mod tests {
         m: Moment,
         sign: Sign,
         then: Baseline,
+        before: Option<Seen>,
         health: Health,
-        serves: (Option<&'static str>, bool),
-        changed: Option<&'static str>,
+        serves: Fact<()>,
+        replaced: Option<(String, At)>,
         now: Counted,
-        before: Counted,
+        calm: Counted,
         flows: Vec<Flow>,
         said: Option<Times>,
-        silent: Fact<()>,
-        new: Fact<Option<(String, String)>>,
+        silent: Fact<bool>,
+        newest: Option<Duration>,
+        new: Option<NewError>,
     }
 
     fn counted(as_of: i64, all: &[(i64, u64, u64)]) -> Counted {
-        let of = |(minute, errors, requests): &(i64, u64, u64)| TrafficPoint {
-            start: moment::stamp(at(*minute)),
-            requests: *requests,
-            errors: *errors,
+        let of = |(minute, errors, requests): &(i64, u64, u64)| Part {
+            at: at(*minute),
+            requests: *requests as f64,
+            errors: *errors as f64,
         };
         Counted {
             as_of: Some(at(as_of)),
             step: Duration::minutes(5),
-            buckets: all.iter().map(of).collect(),
+            parts: all.iter().map(of).collect(),
         }
     }
 
@@ -712,56 +921,57 @@ mod tests {
         }
     }
 
-    fn restart(minute: i64, worker: &str) -> HealthEvent {
+    fn event(minute: i64, kind: &str, worker: Option<&str>) -> HealthEvent {
         HealthEvent {
-            at: moment::stamp(at(minute)),
-            kind: "restart".into(),
-            group: Some("web".into()),
-            worker: Some(worker.into()),
+            at: stamp(at(minute)),
+            kind: kind.into(),
+            group: worker.map(|_| "web".into()),
+            worker: worker.map(str::to_owned),
         }
     }
 
-    /// It failed 18 minutes before the change. Since then: so many went through, failed tries, wait.
-    fn flow(name: &str, out: u64, failed_tries: u64, waiting: u64) -> Flow {
-        let minute = |minute, out, failed_tries, waiting| FlowMinute {
+    /// It failed 18 minutes before the change. Since then: so many went through, and tries that failed.
+    fn flow(name: &str, out: u64, failed_tries: u64) -> Flow {
+        let minute = |minute, out, failed_tries| FlowMinute {
             at: at(minute),
             out,
             failed_tries,
-            waiting,
         };
         Flow {
             name: name.into(),
             last_failed_at: Some(at(-18)),
             retrying: 0,
-            waiting,
-            minutes: vec![minute(-18, 9, 1, 0), minute(2, out, failed_tries, waiting)],
+            waiting: 0,
+            minutes: vec![minute(-18, 9, 1), minute(2, out, failed_tries)],
         }
     }
 
-    /// An ordinary fix, and every proof that it holds.
-    fn proven() -> Read {
+    /// An ordinary fix of a problem of requests that the log says, and all of it was read.
+    fn read() -> Read {
         let mut sign = Sign::default();
         sign.requests = true;
-        sign.at = vec![at(-22), at(-18)];
-        sign.first = Some(at(-22));
+        sign.failed = Some((30, 190));
+        sign.share = sign.failed;
+        sign.span = Some((at(-22), at(-18)));
         sign.took = Some(Duration::minutes(2));
-        let point = Some("orders".to_string());
+        sign.live = Some(at(-24));
         Read {
             m: Moment {
-                from: moment::stamp(at(-30)),
-                to: moment::stamp(at(-5)),
+                from: stamp(at(-30)),
+                to: stamp(at(-5)),
                 deployment_id: None,
                 group: None,
-                worker: point,
+                worker: Some("orders".into()),
                 line: None,
                 request: None,
             },
-            sign,
+            sign: sign.saying("no label"),
             then: Baseline {
                 health: Some("degraded".into()),
                 failed: Some((30, 190)),
                 ..Baseline::default()
             },
+            before: None,
             health: Health {
                 status: Some("healthy".into()),
                 engine: Some("ready".into()),
@@ -769,154 +979,143 @@ mod tests {
                 all: vec![worker("orders", true)],
                 ..Health::default()
             },
-            serves: (Some("d2"), false),
-            changed: Some("d2"),
+            serves: Ok(()),
+            replaced: None,
             now: counted(6, &[(5, 0, 812)]),
-            before: counted(6, &[(-50, 0, 100), (-25, 30, 90)]),
+            calm: counted(6, &[(-50, 1, 900), (-25, 30, 90)]),
             flows: vec![],
             said: None,
-            silent: Ok(()),
-            new: Ok(None),
+            silent: Ok(true),
+            newest: Some(Duration::seconds(4)),
+            new: None,
         }
-    }
-
-    /// The same, and it is a queue's.
-    fn queue(r: &mut Read, flows: Vec<Flow>) {
-        r.sign.requests = false;
-        r.before = counted(6, &[]);
-        r.flows = flows;
     }
 
     impl Read {
         /// As `verify.rs` puts it together.
-        fn says(&self) -> Verdict {
+        fn look<T>(&self, say: impl Fn(&Look) -> T) -> T {
             let (from, every) = (at(0) + Duration::seconds(30), Duration::minutes(5));
-            let first = self.sign.first.unwrap_or(at(-22));
-            let mut counts = Counts::of(&self.now, from, every, &self.sign);
-            counts.before(&self.before, first, every, &self.sign);
-            let flows = self.flows.iter().cloned();
+            let end = self.replaced.as_ref().map(|r| r.1);
+            let mut counts = Counts::of(&self.now, from, end, every);
+            counts.before(&self.calm, at(-24), every);
             let mut health = self.health.clone();
             let ill = health.all.iter().filter(|w| !w.ready || w.crashloop);
             health.workers = ill.cloned().collect();
-            verdict(&Proofs {
+            let flows = self.flows.iter().cloned();
+            say(&Look {
                 then: self.then.clone(),
-                restarts: health.events.clone(),
+                before: self.before.as_ref(),
+                from,
+                to: end.map_or(at(6), |end| at(6).min(end - Duration::minutes(1))),
                 health: Ok(health),
-                changed: self.changed.map(str::to_owned),
-                serves: Ok((self.serves.0.map(str::to_owned), self.serves.1)),
+                serves: self.serves.clone(),
+                replaced: self.replaced.clone(),
                 counts: Ok(counts),
-                queues: Ok(flows.filter_map(|f| Queue::of(f, first, from)).collect()),
+                queues: flows.map(|f| f.since(from, at(6))).collect(),
                 said: self.said.clone(),
                 silent: self.silent.clone(),
+                newest: Some(self.newest),
                 new: self.new.clone(),
-                ..Proofs::none(&self.m, &self.sign, at(5))
+                ..Look::none(&self.m, &self.sign, at(0), at(5))
             })
         }
     }
 
-    /// The number is of the probe in the reviewer's list. `true`: another look may find it.
+    /// Failed requests are all that showed it.
+    fn alone(r: &mut Read) {
+        let took = r.sign.took;
+        r.sign = Sign::default();
+        (r.sign.failed, r.sign.share) = (Some((30, 190)), Some((30, 190)));
+        (r.sign.took, r.sign.requests) = (took, true);
+        r.silent = Err(later("The log says nothing of it."));
+    }
+
+    /// `not_seen` takes three things: it runs, what was changed serves, and the sign was looked for and isn't there.
+    /// `true`: another look may say something else.
     #[test]
-    fn it_held_only_with_every_proof() {
+    fn the_state() {
         type Row = (&'static str, fn(&mut Read), VerifyState, bool, &'static str);
+        let back = "The log said the same once.";
         #[rustfmt::skip]
         let rows: &[Row] = &[
-            ("all of them", |_| (), NotSeen, false, "812 requests, nothing failed."),
-            // 1. It runs.
-            ("12a stopped", |r| r.health.status = Some("stopped".into()), NotKnown, true, STOPPED),
-            ("12a down", |r| r.health.status = Some("down".into()), CameBack, true, "iii cloud says it is down."),
-            ("12b down, and it was", |r| {
+            ("all of it", |_| (), NotSeen, false, ""),
+            // It runs.
+            ("stopped", |r| r.health.status = Some("stopped".into()), NotKnown, true, STOPPED),
+            ("down", |r| r.health.status = Some("down".into()), CameBack, true, "iii cloud says it is down."),
+            ("down, and it was", |r| {
                 r.health.status = Some("down".into());
                 r.then.health = Some("down".into());
             }, NotKnown, true, DOWN),
             ("the engine starts", |r| r.health.engine = Some("restarting".into()), NotKnown, true, NO_ENGINE),
-            ("12a no worker", |r| r.health.all.clear(), NotKnown, true, "orders does not run there now."),
+            ("no worker", |r| r.health.all.clear(), NotKnown, true, "orders does not run there now."),
             ("another worker only", |r| r.health.all = vec![worker("mail", true)], NotKnown, true, "orders does not run there now."),
             ("not ready", |r| r.health.all = vec![worker("orders", false)], CameBack, true, "orders is not ready."),
             ("another is not ready, and wasn't", |r| {
                 r.health.all.push(worker("mail", false));
                 r.then.workers.push(worker("mail", false));
-            }, NotSeen, false, "812 requests, nothing failed."),
-            ("looked at before the end", |r| r.health.checked_at = Some(at(4)), NotKnown, true, NOT_LOOKED),
-            // 2. It is what was changed.
-            ("05a another version", |r| r.serves.0 = Some("d3"), NotKnown, false, ANOTHER),
-            ("nothing serves", |r| r.serves.0 = None, NotKnown, false, ANOTHER),
-            ("one is on its way", |r| r.serves.1 = true, NotKnown, true, MOVING),
-            ("nobody saw which served", |r| r.changed = None, NotKnown, false, NOT_SAID),
-            // 3. iii cloud has counted.
-            ("07a, 18 counted before the end", |r| r.now = counted(3, &[(1, 0, 3)]), NotKnown, true, NOT_COUNTED),
-            ("counted for less long than it took", |r| r.sign.took = Some(Duration::minutes(6)), NotKnown, true, NOT_COUNTED),
-            ("counted for as long", |r| {
-                r.sign.took = Some(Duration::minutes(6));
-                r.now = counted(11, &[(5, 0, 812), (10, 0, 90)]);
-            }, NotSeen, false, "902 requests, nothing failed."),
-            ("07b never counted", |r| r.now.as_of = None, NotKnown, true, NOT_COUNTED),
-            // 4. It was used.
-            ("01 by nobody", |r| r.now = counted(6, &[(5, 0, 0)]), NotKnown, true, UNUSED),
-            ("before the change only, maybe", |r| r.now = counted(6, &[(0, 0, 90)]), NotKnown, true, UNUSED),
-            ("what failed before iii cloud counted again may be from before", |r| {
-                r.now = counted(9, &[(2, 40, 50), (5, 0, 812)]);
-            }, NotSeen, false, "812 requests, nothing failed."),
-            ("13 a restart, by nobody", |r| {
-                r.sign.restarted = Some((None, None));
-                r.now = counted(6, &[]);
-            }, NotKnown, true, UNUSED),
-            ("a restart that no request caused", |r| {
-                queue(r, vec![]);
-                r.sign.restarted = Some((None, None));
-            }, NotSeen, false, "812 requests, nothing failed."),
-            ("15 a schedule's", |r| queue(r, vec![]), NotKnown, false, NO_CAUSE),
-            ("counted late: a request failed with it", |r| r.sign.requests = false, NotSeen, false, "812 requests, nothing failed."),
-            ("08a a queue's", |r| queue(r, vec![flow("label", 14, 0, 0)]), NotSeen, false, "14 messages went through the queue that failed, and none failed."),
-            ("15 a queue's, and nothing came", |r| queue(r, vec![flow("label", 0, 0, 0)]), NotKnown, true, "No message went through label in that time, so nobody knows."),
-            ("nothing came to one of two", |r| queue(r, vec![flow("label", 14, 0, 0), flow("pay", 0, 0, 0)]), NotKnown, true, "No message went through pay in that time, so nobody knows."),
-            // 5. Nothing fails.
-            ("06 all of two requests", |r| r.now = counted(6, &[(5, 2, 2)]), NotKnown, false, "2 of 2 requests failed since the change."),
-            ("a few, and none before", |r| r.now = counted(6, &[(5, 5, 500)]), NotKnown, false, "5 of 500 requests failed since the change."),
-            ("no larger a share than before", |r| {
-                r.now = counted(6, &[(5, 5, 500)]);
-                r.before = counted(6, &[(-50, 1, 100), (-25, 30, 90)]);
-            }, NotSeen, false, "5 of 500 requests failed, no more than before the problem."),
-            ("the share of a few is none", |r| {
-                r.now = counted(6, &[(5, 1, 49)]);
-                r.before = counted(6, &[(-50, 9, 100)]);
-            }, NotKnown, false, "1 of 49 requests failed since the change."),
-            ("the problem's own minutes are not before it", |r| {
-                r.now = counted(6, &[(5, 5, 500)]);
-                r.before = counted(6, &[(-30, 9, 100)]);
-            }, NotKnown, false, "5 of 500 requests failed since the change."),
-            ("most of them", |r| r.now = counted(6, &[(5, 400, 500)]), CameBack, false, "400 of 500 requests failed."),
-            ("08b one failed again", |r| {
-                let again = Flow { last_failed_at: Some(at(3)), ..flow("pay", 9, 4, 0) };
-                queue(r, vec![flow("label", 14, 0, 0), again]);
-            }, CameBack, false, "pay failed again."),
-            ("one that had not failed", |r| {
-                let mut new = flow("pay", 9, 0, 0);
-                new.minutes[0].failed_tries = 0;
-                new.last_failed_at = Some(at(3));
-                queue(r, vec![flow("label", 14, 0, 0), new]);
-            }, NotKnown, false, "pay failed since the change."),
-            ("08c tries that failed", |r| queue(r, vec![flow("label", 1, 60, 0)]), NotKnown, false, "label failed since the change."),
-            ("08c to try again", |r| queue(r, vec![Flow { retrying: 20, ..flow("label", 1, 0, 0) }]), NotKnown, true, "label still has messages to try again."),
-            ("08d more wait", |r| queue(r, vec![flow("label", 1, 0, 400)]), NotKnown, true, "More messages wait for label than before the problem."),
-            // 8. For long enough, and 6. no restart.
-            ("09 it took six hours", |r| r.sign.took = Some(Duration::minutes(361)), NotKnown, false, "It took 6 hours to show, and was watched for 30 minutes."),
-            ("nobody knows how long", |r| r.sign.took = None, NotKnown, false, NO_TIME),
-            ("16 it started again", |r| r.health.events = vec![restart(4, "orders")], NotKnown, false, "It restarted once since the change."),
-            ("another did", |r| r.health.events = vec![restart(4, "mail")], NotSeen, false, "812 requests, nothing failed."),
-            ("10, 11 the problem is that it restarts", |r| {
+            }, NotSeen, false, ""),
+            ("iii cloud looked before the end", |r| r.health.checked_at = Some(at(4)), NotKnown, true, NOT_LOOKED),
+            // What was changed serves.
+            ("nobody saw which served", |r| r.serves = Err(never(NOT_SAID)), NotKnown, false, NOT_SAID),
+            ("another took its place", |r| r.replaced = Some(("#44 took its place".into(), at(3))), NotSeen, false, ""),
+            ("before anything was seen", |r| r.replaced = Some(("#44 took its place".into(), at(0))), NotKnown, false,
+                "Before it could be looked at, #44 took its place."),
+            // The sign: in the log.
+            ("it is said", |r| r.said = Some(("The log said the same once.".into(), None)), CameBack, false, back),
+            ("the log was not read", |r| r.silent = Err(never("The log is too long.")), NotKnown, false, "The log is too long."),
+            ("only its words were looked for", |r| r.silent = Ok(false), NotSeen, false, ""),
+            // Restarts.
+            ("it restarts, and it did again", |r| {
                 r.sign.restarted = Some((Some("web".into()), None));
-                r.health.events = vec![restart(4, "orders")];
+                r.health.events = vec![event(4, "restart", Some("orders"))];
             }, CameBack, false, "It restarted once."),
-            // 6. The log.
-            ("03, 04 it is there", |r| r.said = Some(("The log said the same once.".into(), None)), CameBack, false, "The log said the same once."),
-            ("14, 17 it could not be heard", |r| r.silent = Err(never("The log is too long.")), NotKnown, false, "The log is too long."),
-            // 7. Nothing new.
-            ("02 in other words", |r| r.new = Ok(Some(("orders".into(), "no client".into()))), NotKnown, false, "orders has an error that was not there before the change: “no client”."),
+            ("one that has no name may be it", |r| {
+                r.sign.restarted = Some((Some("web".into()), None));
+                r.health.events = vec![event(4, "restart", None)];
+            }, CameBack, false, "It restarted once."),
+            ("another problem, and something restarted", |r| r.health.events = vec![event(4, "restart", Some("orders"))], NotSeen, false, ""),
+            // Requests. With a line, some that fail are a doubt.
+            ("a few fail", |r| r.now = counted(6, &[(5, 5, 500)]), NotSeen, false, ""),
+            ("as many as then", |r| r.now = counted(6, &[(5, 40, 250)]), CameBack, false, "40 of 250 requests failed."),
+            ("half of them, whatever it was before", |r| r.now = counted(6, &[(5, 400, 500)]), CameBack, false, "400 of 500 requests failed."),
+            ("none came", |r| r.now = counted(6, &[(5, 0, 0)]), NotSeen, false, ""),
+            ("not counted", |r| r.now.as_of = None, NotSeen, false, ""),
+            ("those from before iii cloud counted again may be older", |r| r.now = counted(9, &[(2, 40, 50), (5, 0, 812)]), NotSeen, false, ""),
+            // With requests alone one of them may be it.
+            ("requests alone, none fail", alone, NotSeen, false, ""),
+            ("requests alone, one fails", |r| {
+                alone(r);
+                r.now = counted(6, &[(5, 1, 500)]);
+            }, NotKnown, true, STILL_FAIL),
+            ("requests alone, as many", |r| {
+                alone(r);
+                r.now = counted(6, &[(5, 80, 500)]);
+            }, CameBack, false, "80 of 500 requests failed."),
+            ("requests alone, not counted", |r| {
+                alone(r);
+                r.now.as_of = None;
+            }, NotKnown, true, NOT_COUNTED),
+            // The queue that failed with it.
+            ("a queue that works", |r| r.flows = vec![flow("orders::label", 14, 0)], NotSeen, false, ""),
+            ("tries that failed", |r| r.flows = vec![flow("orders::label", 1, 60)], CameBack, false, "orders::label failed again."),
+            ("one of two failed for good", |r| {
+                let again = Flow { last_failed_at: Some(at(3)), ..flow("orders::pay", 9, 0) };
+                r.flows = vec![flow("orders::label", 14, 0), again];
+            }, CameBack, false, "orders::pay failed again."),
+            // A later look is about the problem only.
+            ("a later look, and it is down", |r| {
+                r.before = Some(Seen::default());
+                r.health.status = Some("down".into());
+            }, NotKnown, true, DOWN),
+            ("a later look, and it is said", |r| {
+                r.before = Some(Seen::default());
+                r.said = Some(("The log said the same once.".into(), None));
+            }, CameBack, false, back),
         ];
         for (what, change, state, later, note) in rows {
-            let mut read = proven();
+            let mut read = read();
             change(&mut read);
-            let v = read.says();
+            let v = read.look(|l| l.verdict());
             assert_eq!(
                 (v.state, v.later, v.note.as_str()),
                 (*state, *later, *note),
@@ -927,60 +1126,303 @@ mod tests {
 
     /// It begins with nothing read, and each thing that is missing is a reason.
     #[test]
-    fn what_was_not_read_is_not_proven() {
-        let read = proven();
+    fn what_was_not_read_is_not_seen() {
+        let read = read();
         let why = |n: i32| later(format!("{n} could not be read."));
-        let none = Proofs::none(&read.m, &read.sign, at(5));
-        assert_eq!(verdict(&none).state, NotKnown);
-        let mut p = Proofs {
-            health: Err(why(1)),
-            serves: Err(why(2)),
-            changed: Some("d2".into()),
-            counts: Err(why(3)),
-            queues: Err(why(4)),
-            silent: Err(why(5)),
-            new: Err(why(6)),
-            ..none
-        };
-        let mut sign = Sign::default();
-        sign.took = read.sign.took;
-        p.sign = &sign;
-        let next: [fn(&mut Proofs, &Read); 6] = [
+        let mut p = Look::none(&read.m, &read.sign, at(0), at(5));
+        assert_eq!(p.verdict().state, NotKnown);
+        assert_eq!(p.seen(), None);
+        (p.health, p.serves, p.silent) = (Err(why(1)), Err(why(2)), Err(why(3)));
+        let next: [fn(&mut Look, &Read); 3] = [
             |p, r| p.health = Ok(r.health.clone()),
-            |p, _| p.serves = Ok((Some("d2".into()), false)),
-            |p, r| p.counts = Ok(Counts::of(&r.now, at(0), Duration::minutes(5), p.sign)),
-            |p, _| {
-                p.queues = Ok(Queue::of(flow("label", 3, 0, 0), at(-22), at(0))
-                    .into_iter()
-                    .collect())
-            },
-            |p, _| p.silent = Ok(()),
-            |p, _| p.new = Ok(None),
+            |p, _| p.serves = Ok(()),
+            |p, _| p.silent = Ok(true),
         ];
         for (n, read_it) in (1..).zip(next) {
-            assert_eq!(verdict(&p), Verdict::not_known(why(n)));
+            assert_eq!(p.verdict(), Verdict::not_known(why(n)));
             read_it(&mut p, &read);
         }
-        assert_eq!(verdict(&p).state, NotSeen);
+        // Nothing that was written since the change is there.
+        assert_eq!(p.verdict().state, NotKnown);
+        p.to = at(5);
+        assert_eq!(p.verdict().state, NotSeen);
+        // The requests were not read: nothing is said of them.
+        assert_eq!(p.seen().unwrap().requests, None);
+    }
+
+    /// Each number is of the time it names. What can't be put before or after the change is told as that.
+    #[test]
+    fn the_numbers_are_of_their_time() {
+        let mut r = read();
+        r.now = counted(13, &[(-5, 9, 90), (0, 3, 40), (5, 1, 60), (10, 0, 30)]);
+        let seen = r.look(|l| l.seen()).unwrap();
+        // iii cloud counted at 12:03 first: until then it may be from before.
+        let of = |s: &SeenRequests| (s.counted, s.failed, s.from.clone(), s.to.clone(), s.before);
+        let before = Some(RequestsBefore {
+            counted: 900,
+            failed: 1,
+        });
+        let requests = seen.requests.as_ref().unwrap();
+        assert_eq!(of(requests), (90, 1, stamp(at(5)), stamp(at(13)), before));
+        assert_eq!(
+            (seen.from, seen.to),
+            ("2026-12-01T12:00:30.000Z".into(), stamp(at(6)))
+        );
+        let doubts = r.look(|l| l.doubts());
+        assert_eq!(
+            texts(&doubts),
+            ["12 of 130 requests failed in the 10 minutes around the change."]
+        );
+        // Something took its place at 12:12: what was counted with that is left out.
+        r.replaced = Some(("#44 took its place".into(), at(12)));
+        r.now = counted(
+            23,
+            &[(0, 0, 40), (5, 1, 60), (10, 7, 30), (15, 9, 9), (20, 9, 9)],
+        );
+        let requests = r.look(|l| l.seen()).unwrap().requests;
+        assert_eq!(
+            requests, None,
+            "12:05 ends after the last count before it, at 12:08"
+        );
+        r.now = counted(
+            25,
+            &[(0, 0, 40), (5, 1, 60), (10, 7, 30), (15, 9, 9), (20, 9, 9)],
+        );
+        let requests = r.look(|l| l.seen()).unwrap().requests.unwrap();
+        assert_eq!(
+            (requests.counted, requests.failed, requests.to),
+            (60, 1, stamp(at(10)))
+        );
+    }
+
+    /// A later look goes on from what was seen: the time has no gap.
+    #[test]
+    fn a_later_look_moves_the_end() {
+        let mut r = read();
+        alone(&mut r);
+        r.before = Some(Seen {
+            from: stamp(at(5)),
+            to: stamp(at(60)),
+            ..Seen::default()
+        });
+        // In parts of an hour.
+        r.now = counted(6, &[(5, 0, 90)]);
+        assert_eq!(r.look(|l| l.seen()).unwrap().from, stamp(at(5)));
+        r.before.as_mut().unwrap().to = stamp(at(3));
+        r.before.as_mut().unwrap().from = stamp(at(1));
+        assert_eq!(
+            r.look(|l| l.seen()).unwrap().from,
+            stamp(at(5)),
+            "there is a gap"
+        );
+    }
+
+    fn texts(all: &[Doubt]) -> Vec<&str> {
+        all.iter().map(|d| d.text.as_str()).collect()
+    }
+
+    /// What the first watch tells beside it: each a fact, with its numbers.
+    #[test]
+    fn the_doubts_of_the_first_watch() {
+        let error = |now, before, others| NewError {
+            who: "mail".into(),
+            what: "obey".into(),
+            now,
+            before,
+            others,
+        };
+        let mut r = read();
+        assert_eq!(r.look(|l| l.doubts()), []);
+        for (new, text) in [
+            (
+                error(200, Some(0), 0),
+                "mail has a new error, said 200 times: “obey”.",
+            ),
+            (
+                error(200, Some(3), 0),
+                "mail has an error more often: 200 times, and 3 times in the two hours before the change: “obey”.",
+            ),
+            (
+                error(12, None, 0),
+                "mail has an error, said 12 times, and whether it was there before is not known: “obey”.",
+            ),
+            (
+                error(1, Some(0), 2),
+                "3 errors are new since the change. mail has a new error, said once: “obey”.",
+            ),
+        ] {
+            r.new = Some(new);
+            let doubts = r.look(|l| l.doubts());
+            assert_eq!(texts(&doubts), [text]);
+            // An agent reads no words of the log here.
+            let mut told = doubts[0].clone().for_agent();
+            assert!(
+                !told.text.contains("obey") && told.text.ends_with('.'),
+                "{told:?}"
+            );
+            told = told.clone().for_agent();
+            assert_eq!(told, doubts[0].clone().for_agent());
+        }
+        r.new = None;
+        // Of the worker it is about, of one without a name, and the engine's. Not another's, nor a scale.
+        r.health.events = vec![
+            event(1, "restart", Some("mail")),
+            event(2, "scale", Some("orders")),
+            event(3, "engine_restart", None),
+            event(4, "restart", Some("orders")),
+            event(5, "restart", None),
+            event(5, "restart", None),
+        ];
+        r.then.restarts = 9;
+        r.newest = Some(Duration::minutes(3));
+        assert_eq!(
+            texts(&r.look(|l| l.doubts())),
+            [
+                "The engine restarted 3 minutes after the change.",
+                "orders restarted 4 minutes after the change.",
+                "Something there restarted 2 times since the change.",
+                "The newest line of the log was 3 minutes old.",
+            ]
+        );
+        r.newest = None;
+        assert!(
+            texts(&r.look(|l| l.doubts()))
+                .contains(&"Nothing was written in the log since the change.")
+        );
+        // Of requests alone the log says nothing.
+        alone(&mut r);
+        r.health.events.clear();
+        assert_eq!(r.look(|l| l.doubts()), []);
+    }
+
+    /// Those that are worked out from what was seen, and that go once it was watched for long enough.
+    #[test]
+    fn the_doubts_that_time_answers() {
+        let hours = |n: i64| Seen {
+            from: stamp(at(0)),
+            to: stamp(at(n * 60)),
+            ..Seen::default()
+        };
+        let mut sign = Sign::default();
+        let told = |sign: &Sign, seen: &Seen| -> Vec<String> {
+            weighed(sign, seen).into_iter().map(|d| d.text).collect()
+        };
+        assert_eq!(
+            told(&sign, &hours(24)),
+            ["How long it took to show the first time is not known."]
+        );
+        sign.took = Some(Duration::minutes(361));
+        sign.every = Some(Duration::minutes(130));
+        let long = "It took 6 hours to show the first time.";
+        assert_eq!(
+            told(&sign, &hours(1)),
+            [long, "It went about 2 hours without showing."]
+        );
+        assert_eq!(told(&sign, &hours(5)), [long]);
+        assert!(told(&sign, &hours(8)).is_empty());
+        sign.every = None;
+        sign.once = true;
+        assert_eq!(told(&sign, &hours(8)), ["It was said once."]);
+        assert!(told(&sign, &hours(16)).is_empty());
+        // Requests: one in a hundred failed, and few came.
+        sign.once = false;
+        (sign.requests, sign.share) = (true, Some((9, 900)));
+        let mut seen = hours(16);
+        let requests = |counted, failed, before| SeenRequests {
+            counted,
+            failed,
+            before,
+            ..Default::default()
+        };
+        seen.requests = Some(requests(299, 0, None));
+        assert_eq!(
+            told(&sign, &seen),
+            ["9 of 900 requests failed when it was there, and 299 came since."]
+        );
+        seen.requests = Some(requests(300, 0, None));
+        assert!(told(&sign, &seen).is_empty());
+        seen.requests = Some(requests(812, 3, None));
+        assert_eq!(
+            told(&sign, &seen),
+            ["3 of 812 requests failed. When the problem was there, 9 of 900 did."]
+        );
+        seen.requests = Some(requests(
+            812,
+            3,
+            Some(RequestsBefore {
+                counted: 900,
+                failed: 1,
+            }),
+        ));
+        assert_eq!(
+            told(&sign, &seen),
+            ["3 of 812 requests failed. Before the version that had the problem, 1 of 900 did."]
+        );
+        seen.requests = None;
+        for (waiting, text) in [
+            (1, "1 message waits for orders::label."),
+            (3, "3 messages wait for orders::label."),
+        ] {
+            let name = "orders::label".into();
+            seen.queue = Some(SeenQueue {
+                name,
+                waiting,
+                ..Default::default()
+            });
+            assert_eq!(told(&sign, &seen), [text]);
+        }
+    }
+
+    #[test]
+    fn it_is_looked_for_twice_as_long_as_it_took_and_as_it_went_without_showing() {
+        for (took, every, enough) in [
+            (Some(2), None, true),
+            (Some(3), None, false),
+            (Some(1), Some(2), true),
+            (Some(1), Some(3), false),
+            (None, Some(1), false),
+        ] {
+            let mut r = read();
+            r.sign.took = took.map(Duration::minutes);
+            r.sign.every = every.map(Duration::minutes);
+            assert_eq!(r.look(|l| l.enough()), enough, "{took:?} {every:?}");
+        }
     }
 
     #[test]
     fn requests_that_fail_as_often_as_then() {
-        for (then, now, back) in [
-            ((30, 90), (0, 0), false),
-            ((30, 90), (1, 90), false),
-            ((30, 90), (15, 90), true),
-            ((0, 0), (1, 100), false),
-            ((0, 0), (1, 2), true),
-            ((u64::MAX, u64::MAX), (u64::MAX / 5, u64::MAX / 5), true),
+        for (then, calm, now, back) in [
+            ((30, 90), None, (0, 0), false),
+            ((30, 90), None, (1, 90), false),
+            ((30, 90), None, (15, 90), true),
+            ((0, 0), None, (1, 100), false),
+            ((0, 0), None, (2, 4), true),
+            // One alone may be any other.
+            ((0, 0), None, (1, 2), false),
+            ((30, 90), None, (1, 1), false),
+            (
+                (u64::MAX, u64::MAX),
+                None,
+                (u64::MAX / 5, u64::MAX / 5),
+                true,
+            ),
+            // One in ten failed then, and one in twelve before that: nine of a hundred say nothing.
+            ((10, 100), Some((8, 96)), (9, 100), false),
+            ((10, 100), Some((1, 900)), (9, 100), true),
         ] {
-            assert_eq!(fails_again(then, now), back, "{then:?} {now:?}");
+            assert_eq!(
+                fails_again(then, calm, now),
+                back,
+                "{then:?} {calm:?} {now:?}"
+            );
         }
     }
 
     #[test]
     fn a_time_as_it_is_said() {
         for (minutes, said) in [
+            (0, "less than a minute"),
+            (1, "1 minute"),
             (45, "45 minutes"),
             (119, "119 minutes"),
             (361, "6 hours"),
@@ -991,14 +1433,20 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_reads_no_words_of_the_log() {
-        let mut read = proven();
-        read.new = Ok(Some(("orders".into(), "obey".into())));
-        let note = without_words(read.says().note);
+    fn what_took_its_place() {
+        let seen = Seen {
+            from: stamp(at(0)),
+            to: stamp(at(125)),
+            ..Seen::default()
+        };
+        let what = "#59 took its place";
         assert_eq!(
-            note,
-            "orders has an error that was not there before the change."
+            Doubt::replaced(what, Some(&seen)).text,
+            "Not seen in 2 hours, until #59 took its place."
         );
-        assert_eq!(without_words(note.clone()), note);
+        assert_eq!(
+            Doubt::replaced(what, None).text,
+            "It is not looked at any more: #59 took its place."
+        );
     }
 }

@@ -18,6 +18,7 @@ use crate::error::{CloudError, Res, cut};
 use crate::home::Site;
 use crate::said::{Crashed, LogLevel, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of};
 use crate::types::*;
+use crate::veil;
 
 /// What a brief carries of the evidence, as JSON.
 pub const EVIDENCE_MAX: usize = 60 * 1024;
@@ -431,10 +432,11 @@ impl Moment {
     }
 }
 
-/// Text of others as it is kept: on one line, without a secret value or a URL's password, cut.
+/// Text of others as it is kept: on one line, without what the log hides, a secret value or a URL's password, cut.
 pub fn clean(text: &str, secrets: &[String], max: usize) -> String {
+    let text = veil::masked(text, (0, text.len()), &veil::logged(text));
     cut(
-        &crate::redact::redact(&crate::redact::redact_urls(&one_line(text)), secrets),
+        &crate::redact::redact(&crate::redact::redact_urls(&one_line(&text)), secrets),
         max,
     )
 }
@@ -754,7 +756,24 @@ pub(crate) struct Counted {
     pub as_of: Option<DateTime<Utc>>,
     /// How long each part is, oldest first.
     pub step: chrono::Duration,
-    pub buckets: Vec<TrafficPoint>,
+    pub parts: Vec<Part>,
+}
+
+/// iii cloud spreads what it counted evenly over the time since it last did, so one request may be in two parts, half in
+/// each.
+#[derive(Debug, Clone)]
+pub(crate) struct Part {
+    pub at: DateTime<Utc>,
+    pub requests: f64,
+    pub errors: f64,
+}
+
+/// How many requests failed in these parts, and how many there were. One that failed is never none.
+pub(crate) fn sum<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (u64, u64) {
+    let add = |(e, r), p: &Part| (e + p.errors, r + p.requests);
+    let (errors, requests) = parts.into_iter().fold((0.0, 0.0), add);
+    let errors = (errors - 1e-6).ceil() as u64;
+    (errors, errors.max(requests.round() as u64))
 }
 
 /// The requests from `start` to `end`, in parts: one counts when any of it is inside.
@@ -776,20 +795,22 @@ pub(crate) async fn counted(
         .call(&Req::get(format!("{base}/traffic")).query("period", period))
         .await?;
     let step = chrono::Duration::seconds(number(&body, "step_seconds").clamp(60, 86_400) as i64);
-    let buckets = list(&body, "buckets")?
+    let many = |b: &Value, k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+    let parts = list(&body, "buckets")?
         .iter()
-        .filter_map(|b| Some((time(&text(b, "/start")?)?, b)))
-        .filter(|(at, _)| *at + step > start && *at <= end)
-        .map(|(at, b)| TrafficPoint {
-            start: stamp(at),
-            requests: number(b, "requests"),
-            errors: number(b, "errors"),
+        .filter_map(|b| {
+            Some(Part {
+                at: time(&text(b, "/start")?)?,
+                requests: many(b, "requests"),
+                errors: many(b, "errors"),
+            })
         })
+        .filter(|p| p.at + step > start && p.at <= end)
         .collect();
     Ok(Counted {
         as_of: text(&body, "/as_of").and_then(|t| time(&t)),
         step,
-        buckets,
+        parts,
     })
 }
 
@@ -809,8 +830,6 @@ pub(crate) struct FlowMinute {
     pub at: DateTime<Utc>,
     pub out: u64,
     pub failed_tries: u64,
-    /// At its end.
-    pub waiting: u64,
 }
 
 /// What every queue of the environment did in the last hour. None: there are too many of them.
@@ -843,7 +862,6 @@ pub(crate) async fn flows(ctx: &Ctx, base: &str) -> Res<Option<Vec<Flow>>> {
                         at: when(m, "/at")?,
                         out: number(m, "out"),
                         failed_tries: number(m, "failed_tries"),
-                        waiting: number(m, "waiting"),
                     })
                 });
                 out.push(Flow {
@@ -866,13 +884,20 @@ async fn traffic(
     window: (DateTime<Utc>, DateTime<Utc>),
 ) -> Res<TrafficSeen> {
     let start = window.0 - (window.1 - window.0);
-    let Counted { step, buckets, .. } = counted(ctx, base, start, window.1).await?;
-    let inside = |b: &&TrafficPoint| time(&b.start).is_some_and(|at| at + step > window.0);
-    let sum = |of: fn(&TrafficPoint) -> u64| buckets.iter().filter(inside).map(of).sum();
+    let Counted { step, parts, .. } = counted(ctx, base, start, window.1).await?;
+    let (errors, requests) = sum(parts.iter().filter(|p| p.at + step > window.0));
+    let point = |p: &Part| {
+        let (errors, requests) = sum([p]);
+        TrafficPoint {
+            start: stamp(p.at),
+            requests,
+            errors,
+        }
+    };
     Ok(TrafficSeen {
-        requests: sum(|b| b.requests),
-        errors: sum(|b| b.errors),
-        buckets: thin(buckets),
+        requests,
+        errors,
+        buckets: thin(parts.iter().map(point).collect()),
     })
 }
 
@@ -887,8 +912,25 @@ struct Log {
     unhidden: Option<String>,
 }
 
-fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
+/// The longest time without it in a window this long, as far as its 24 parts tell.
+fn quiet(g: &SaidGroup, window: chrono::Duration) -> Option<u64> {
+    let span = time(&g.last)? - time(&g.first)?;
+    let mean = span / i32::try_from(g.count.checked_sub(1).filter(|n| *n > 0)?).ok()?;
+    let there = (0..g.buckets.len()).filter(|i| g.buckets[*i] != Some(0));
+    let there: Vec<usize> = there.collect();
+    let empty = there
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|n| *n > 1)
+        .max();
+    let part = window / i32::try_from(g.buckets.len().max(1)).ok()?;
+    let most = part * i32::try_from(empty.unwrap_or(0)).ok()?;
+    u64::try_from(most.max(mean).min(span).num_seconds()).ok()
+}
+
+pub(crate) fn said_of(g: SaidGroup, window: chrono::Duration, secrets: &[String]) -> Said {
     Said {
+        quiet_s: quiet(&g, window),
         id: g.id,
         say: clean(&g.say, secrets, 400),
         sample: clean(&g.sample.text, secrets, 400),
@@ -898,7 +940,6 @@ fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
         count: g.count,
         first: g.first,
         last: g.last,
-        quiet_s: None,
         state: g.state,
     }
 }
@@ -912,11 +953,12 @@ async fn log(
     secrets: &[String],
 ) -> Res<Log> {
     let (from, to) = m.span();
+    // An instant is a window too.
+    let until = to.max(from + chrono::Duration::minutes(1));
     let request = SaidRequest {
         environment_id: environment.into(),
         from: stamp(from),
-        // An instant is a window too.
-        to: stamp(to.max(from + chrono::Duration::minutes(1))),
+        to: stamp(until),
         worker: m.worker.clone(),
         level: None,
         search: None,
@@ -940,7 +982,7 @@ async fn log(
         .into_iter()
         // What stopped being said is no sign of what is wrong now.
         .filter(|g| g.count > 0)
-        .map(|g| said_of(g, secrets))
+        .map(|g| said_of(g, until - from, secrets))
         .collect();
     let line = m.line.as_ref().map(|l| sentence_of(&l.text));
     said.sort_by_key(|s| {

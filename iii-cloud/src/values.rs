@@ -30,7 +30,7 @@ pub(crate) struct Stored {
     pub(crate) kind: String,
     pub(crate) set: bool,
     pub(crate) value: Option<String>,
-    updated_at: Option<String>,
+    pub(crate) updated_at: Option<String>,
     /// The containers iii cloud says read it.
     required_by: Vec<String>,
     /// It is unset, and its default is empty.

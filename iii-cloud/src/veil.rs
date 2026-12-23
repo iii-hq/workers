@@ -745,6 +745,14 @@ fn base64(c: u8) -> bool {
 /// Where `word` comes after dashes: a hyphen each, or what an editor makes of them.
 fn dashed<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
     let after = |at: &usize| {
+        // As JSON may write a dash.
+        let coded = text[..*at].strip_suffix("\\u002d");
+        if coded
+            .or_else(|| text[..*at].strip_suffix("\\u002D"))
+            .is_some()
+        {
+            return true;
+        }
         let before = text[..*at].chars().rev().take(6);
         let mut before = before.filter(|c| !matches!(c, ' ' | '\\'));
         match before.next() {
@@ -844,15 +852,29 @@ fn keys(text: &str) -> Vec<Span> {
             None => found.extend(endless(text, count)),
         }
     }
-    // A whole one in Base64, as a cluster's settings have it.
+    // A whole one in Base64, as a cluster's settings have it, or a service account's: what is before it in there (a line
+    // break, other settings) moves its letters by one or two.
+    let mut coded: Vec<(usize, usize)> = Vec::new();
+    for (begin, lost) in [
+        ("LS0tLS1CRUdJTi", 0),
+        ("0tLS0tQkVHSU4g", 2),
+        ("tLS0tLUJFR0lO", 3),
+    ] {
+        coded.extend(text.match_indices(begin).map(|(at, _)| (at, lost)));
+    }
+    coded.sort_unstable();
+    let other = |c: char| !c.is_ascii() || !base64(c as u8) && !matches!(c, '-' | '_');
     let mut read = 0;
-    for (start, _) in text.match_indices("LS0tLS1CRUdJTi") {
-        if start < read {
+    for (at, lost) in coded {
+        if at < read {
             continue;
         }
+        let line = text[..at]
+            .rfind(other)
+            .map_or(0, |to| text.ceil_char_boundary(to + 1));
+        let start = at.saturating_sub(lost).max(line);
         let rest = &text[start..];
-        let end = rest.find(|c: char| !c.is_ascii() || !base64(c as u8) && !matches!(c, '-' | '_'));
-        let end = end.unwrap_or(rest.len());
+        let end = rest.find(other).unwrap_or(rest.len());
         read = start + end;
         let named = |name| rest[..end.min(100)].contains(name);
         if ["UFJJVkFURSBLRV", "BSSVZBVEUgS0VZ", "QUklWQVRFIEtFW"]
@@ -860,7 +882,7 @@ fn keys(text: &str) -> Vec<Span> {
             .any(named)
         {
             // In lines of 64 or 76.
-            let more = key(&rest[end..]).filter(|_| matches!(end, 64 | 76));
+            let more = key(&rest[end..]).filter(|_| matches!(read - line, 64 | 76));
             found.push((start, read + more.map_or(0, |m| m.1)));
         }
     }

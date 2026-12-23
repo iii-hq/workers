@@ -254,6 +254,64 @@ async fn a_log_that_was_not_all_read_says_so() {
     );
 }
 
+/// A key, a token and a password in what others wrote: a line, what iii cloud says of a crash, the address of a request.
+/// An agent reads none of them. (A commit's words go the same way: `moment::clean`.)
+#[tokio::test]
+async fn an_agent_reads_no_secret_in_what_others_wrote() {
+    use support::keys::{BODY, TAIL, shown};
+    let token = format!("ghp_{}", "Zx81qmLeRcPa57VbNw3KdT6yHs9JfUg2Qk4E");
+    let word = "natal57secreto";
+    let key = format!("-----BEGIN PRIVATE KEY-----\\n{BODY}\\n{TAIL}\\n-----END PRIVATE KEY-----");
+    for of_a_request in [false, true] {
+        let s = setup().await;
+        let line = format!("can't sign: {key} token {token} password='{word}'");
+        {
+            let mut c = s.cloud.lock().unwrap();
+            c.lines.push(Line {
+                at: at(12),
+                worker: "orders",
+                level: "error",
+                message: line.clone(),
+            });
+            let crash = json!({"at": text_of(at(9)), "type": "crashloop", "group": "web", "worker": "orders",
+                "detail": format!("Exited 6 times: {}", line.replace("\\n", " "))});
+            c.health["events"].as_array_mut().unwrap().push(crash);
+        }
+        let mut request = fix();
+        request.moment = Some(match of_a_request {
+            false => iii_cloud::moment::Moment {
+                line: Some(iii_cloud::moment::MomentLine {
+                    at: text_of(at(12)),
+                    text: line,
+                }),
+                ..moment()
+            },
+            true => iii_cloud::moment::Moment {
+                line: None,
+                request: Some(iii_cloud::moment::MomentRequest {
+                    method: "POST".into(),
+                    path: format!("/label?password={word}&token={token}"),
+                    status: 500,
+                    trace_id: None,
+                }),
+                ..moment()
+            },
+        });
+        let made = s.start(request).await;
+        let chat = s.handoff(&made.id).live.chat.unwrap();
+        let brief = as_agent(&chat, s.brief(&made.id)).await;
+        for told in [brief.to_string(), json!(s.sent()).to_string()] {
+            assert_eq!(shown(&told), None, "{told}");
+            assert!(!told.contains(&token) && !told.contains(word), "{told}");
+        }
+        // What is around them is there.
+        let evidence = brief["evidence"].to_string();
+        for around in ["can't sign: ", "Exited 6 times: "] {
+            assert!(evidence.contains(around), "{around}: {evidence}");
+        }
+    }
+}
+
 /// This worker reads two logs at a time: the hand-off waits for its turn, and has the log when it starts.
 #[tokio::test]
 async fn the_log_of_a_moment_waits_for_its_turn() {

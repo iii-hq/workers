@@ -347,20 +347,31 @@ which, so the numbers are all there is.
 | `rare` | It went about 10 minutes without showing. |
 | `still_failing` | 3 of 812 requests failed. Before the version that had the problem, 1 of 900 did. |
 | `around` | 5 of 8 requests failed in the 10 minutes around the change. |
-| `new_error` | mail said 200 times what it did not say before: “orders::label not found”. An agent gets it without the words of the log. |
+| `new_error` | mail has a new error, said 200 times: “orders::label not found”. An agent gets it without the words of the log. |
 | `restarted` | web restarted 4 minutes after the change. |
 | `late_log` | The newest line of the log was 3 minutes old. |
 | `replaced` | Not seen in 2 hours, until #59 took its place. |
 
 It keeps looking: about 1, 2, 4, 8, 16 and 24 hours after the change (`next_look_at`), until it was
-watched for twice as long as the problem took to show, and twice as long as it ever went without
-showing, or for a day. A later look does three things: whether what was changed still serves
+watched for twice as long as the problem took to show and nothing says that it may only not have
+shown yet (`rare`), or for a day. A later look does three things: whether what was changed still serves
 (when not, it stops there: `replaced`), whether the problem is there, and the counts. It moves
 `seen.to` on, or finds it again; one that can't be done leaves all as it was.
 
 A problem that came with no failed request may be a schedule's. iii cloud doesn't say when a
 schedule ran, so `seen` can't say whether it did since the change: the looks over the day are what
 tells.
+
+What it can miss, because iii cloud doesn't say it:
+
+- Which request failed. It has the counts of 5xx answers, every 5 minutes, and no path.
+- A line that comes more than two hours after the time it says: each look reads the last two hours
+  before the one before it again.
+- A line of a machine whose clock is wrong. How often the problem was said before the change is
+  counted, so a clock that is up to two hours behind shows. It doesn't when that can't be counted (the
+  worker was off when the change went live, or the search failed), nor when a clock that is ahead writes
+  a time after another version took its place.
+- A new error that iii cloud keeps as an ordinary line: `new_error` has only what it marks as an error.
 
 A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
 `draft: false`, on the model of your newest chat. Without it the caller opens the chat,

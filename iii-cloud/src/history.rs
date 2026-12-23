@@ -14,7 +14,7 @@ use crate::moment::{Moment, clean};
 use crate::power::{ActOutcome, Acted, Caller, DEPLOYS_MAX, Given, Reach};
 use crate::store::State;
 use crate::types::*;
-use crate::verify::{Verify, VerifyState};
+use crate::verify::{Doubt, Verify, VerifyState};
 
 /// How many finished ones are kept.
 const PAST_MAX: usize = 60;
@@ -294,7 +294,7 @@ pub fn row(h: &Handoff) -> HandoffRow {
         }),
         changed: h.live.changed.clone(),
         measure: h.live.measure.clone(),
-        verify: h.live.verify.clone(),
+        verify: h.live.verified(),
         result: result(h),
     }
 }
@@ -391,10 +391,16 @@ fn take_out(v: &mut serde_json::Value, ids: &[String]) {
                     *t = t.replace(id.as_str(), "").replace(short, "another");
                 }
             }
-            *t = crate::seen::without_words(std::mem::take(t));
         }
         serde_json::Value::Array(all) => all.iter_mut().for_each(|v| take_out(v, ids)),
-        serde_json::Value::Object(all) => all.values_mut().for_each(|v| take_out(v, ids)),
+        serde_json::Value::Object(all) => {
+            all.values_mut().for_each(|v| take_out(v, ids));
+            if all.get("kind").is_some_and(|k| k == "new_error")
+                && let Ok(d) = serde_json::from_value::<Doubt>(v.clone())
+            {
+                *v = serde_json::json!(d.for_agent());
+            }
+        }
         _ => {}
     }
 }
@@ -455,13 +461,18 @@ pub fn put_away(s: &mut State, environment_id: &str) {
             },
             question: None,
             measure: None,
-            verify: h.live.verify.clone().map(|v| match v.state {
+            // Nobody looks for its problem any more. What was seen until now stays.
+            verify: h.live.verified().map(|v| match v.state {
                 VerifyState::Verifying => Verify {
                     state: VerifyState::NotKnown,
                     note: Some("Another start took its place before the time was over.".into()),
+                    seen: None,
                     ..v
                 },
-                _ => v,
+                _ => Verify {
+                    next_look_at: None,
+                    ..v
+                },
             }),
             result: result(h).or(Some(HandoffResult::Stopped)),
             ..row(h)
