@@ -20,7 +20,10 @@ pub mod voices;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::call::driver::Calls;
 use crate::config::WorkerConfig;
@@ -64,22 +67,19 @@ impl AppState {
             Side::Reading if cfg.tts.backend.is_elsewhere() => "text",
             _ => return Ok(()),
         };
-        let refused = self.steps.refuse(id).await;
-        refused.map_err(|error| {
-            let why = match error {
-                Error::Handler(why) => why,
-                other => other.to_string(),
-            };
-            // Else the engine couldn't say who calls. It is seldom a step, and
-            // whoever pressed a button only has to press it again.
-            if why.contains("as a step") {
-                format!(
-                    "The {what} would go to a service or another server, which may charge: {why}"
-                )
-            } else {
-                format!("The engine didn't say who calls {id}. Try again")
+        match self.steps.is_step().await {
+            Some(false) => Ok(()),
+            Some(true) => Err(format!(
+                "The {what} would go to a service or another server, which may charge: {id} is \
+                 not supported as a step then. Call it directly"
+            )),
+            // Seldom a step, and whoever pressed a button only has to press it
+            // again.
+            None => {
+                tracing::warn!(function_id = id, "refused: the engine didn't say who calls");
+                Err(format!("The engine didn't say who calls {id}. Try again"))
             }
-        })
+        }
     }
 }
 
@@ -200,6 +200,46 @@ macro_rules! register {
             .metadata($metadata),
         );
     }};
+}
+
+const LEFT_ID: &str = "voice::on-worker-change";
+
+/// An engine change as its observer gets it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct WorkerChange {
+    #[serde(default)]
+    output: Value,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct WorkerChangeAck {
+    ok: bool,
+}
+
+/// The connection that left, when that is the change.
+fn who_left(change: &WorkerChange) -> Option<&str> {
+    let left = change.output["event"] == "worker_disconnected";
+    change.output["worker_id"].as_str().filter(|_| left)
+}
+
+/// Tells [`Steps`] who leaves: a step whose fp came and went would otherwise be
+/// taken for a call of nobody.
+pub fn follow_who_leaves(iii: &IIIClient, steps: Steps) {
+    iii.register_function(
+        LEFT_ID,
+        RegisterFunction::new(move |change: WorkerChange| {
+            if let Some(connection) = who_left(&change) {
+                steps.left(connection);
+            }
+            Ok::<_, Error>(WorkerChangeAck { ok: true })
+        })
+        .description("Internal: which connection left the engine, to tell a step's call.")
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+    iii.observe(
+        Source::function("engine::on-workers-changed").capture([Capture::Output]),
+        LEFT_ID,
+    );
 }
 
 /// Who hears the person, what may spend from their account, and what brings or
@@ -449,6 +489,20 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_connection_that_left_is_told_to_the_steps() {
+        let change = |output| WorkerChange { output };
+        let left = change(json!({ "event": "worker_disconnected", "worker_id": "c-1" }));
+        assert_eq!(who_left(&left), Some("c-1"));
+        for output in [
+            json!({ "event": "worker_connected", "worker_id": "c-1" }),
+            json!({ "event": "worker_disconnected" }),
+            Value::Null,
+        ] {
+            assert_eq!(who_left(&change(output)), None);
+        }
+    }
 
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
