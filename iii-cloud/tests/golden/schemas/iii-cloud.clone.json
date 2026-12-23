@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: git clone a GitHub repository (owner/name) into a new folder under the home folder, the command Add a project shows for a project not on this machine yet.",
+  "description": "The page's own: git clone a GitHub repository (owner/name) into a new folder under the home folder, the command Add a project shows for a project not on this machine yet. Agents never call it.",
   "function_id": "iii-cloud::clone",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

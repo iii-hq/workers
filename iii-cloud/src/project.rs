@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::bounded::Bounds;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
@@ -180,8 +181,19 @@ pub async fn clone(_ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
     clone_under(Path::new(&home), request).await
 }
 
+/// A big repository on a slow line; the caller waits for it.
+const CLONE: Bounds = Bounds {
+    limit: std::time::Duration::from_secs(10 * 60),
+    max_out: 64 << 10,
+};
+
 /// `clone`, with `home` as the home folder.
 pub async fn clone_under(home: &Path, request: CloneRequest) -> Res<Cloned> {
+    clone_within(home, request, CLONE).await
+}
+
+/// `clone_under`, given up past `limit`.
+pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> Res<Cloned> {
     let repository = parse_remote(&format!("https://github.com/{}", request.repository.trim()))
         .ok_or_else(|| CloudError::invalid("repository must be owner/name"))?;
     let home = home
@@ -201,24 +213,29 @@ pub async fn clone_under(home: &Path, request: CloneRequest) -> Res<Cloned> {
             CloudError::invalid("path must be a new folder inside a folder under your home folder")
         })?
         .join(name);
+    // git writes through a link, to wherever it points.
+    if dest.is_symlink() {
+        return Err(CloudError::invalid(
+            "path is a link to another folder. Pick the name of a new folder.",
+        ));
+    }
     let url = format!("https://github.com/{repository}");
     let dest_arg = dest.to_string_lossy().into_owned();
-    let out = tool::run(
-        "git",
-        &["clone", "--", &url, &dest_arg],
-        None,
-        None,
-        "TOOL_MISSING",
-    )
-    .await?;
+    // Given up past the limit, git takes the half-made folder back.
+    let out = crate::bounded::git_remote(None, &["clone", "--", &url, &dest_arg], limit)
+        .await
+        .map_err(|e| {
+            if e.code == "TOOL_TIMEOUT" {
+                CloudError::new(
+                    "CLONE_FAILED",
+                    format!("Cloning {repository} took too long and was stopped. Run the command in a terminal."),
+                )
+            } else {
+                e
+            }
+        })?;
     if !out.ok() {
-        let why = out
-            .stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| l.starts_with("fatal:"))
-            .unwrap_or(out.stderr.trim())
-            .to_string();
+        let why = out.why().to_string();
         tracing::warn!(error = %why, "git clone failed");
         let message = if why.contains("already exists") {
             format!("There is already a folder at {dest_arg}. Use it, or pick another path.")
