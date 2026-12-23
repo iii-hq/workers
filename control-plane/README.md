@@ -235,8 +235,10 @@ places:
   when a complete snapshot of it no longer lists them (a clear nobody heard), and then open again if it does.
   `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
   whoever answered; the provider validates it and executes it. An answer given somewhere else (the Chat, a
-  terminal, a channel of the provider's own) is told by the provider, `attention_approved` or
-  `attention_denied`. An answer that comes after another reads which one stands ("It was already approved, and it
+  terminal, a channel of the provider's own) is told by the provider: `attention_approved`,
+  `attention_denied`, `attention_answered` or `attention_dismissed`. Whichever comes first, that, the provider's
+  clear or the answer to the call, the item is closed in the name of who answered and with where they did
+  (`resolved_by`); one that nobody signs closed on its own. An answer that comes after another reads which one stands ("It was already approved, and it
   ran."), as far as the provider, or who closed the item here, says it: in the Console and in the channels
   (`standing`). Either way the activity's history gets one `approve` or `deny` for the item, with who did
   it and nothing of what was asked. What no worker can tell is not there: an answer typed straight into a tmux

@@ -100,12 +100,13 @@ export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activit
   const dismissed = item.state === 'dismissed'
   if (message && dismissed) return 'Dismissed'
   const verb = (askingOf(item) ? ['Accepted', 'Refused'] : (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed']))[dismissed ? 1 : 0]
-  const channel = (by.origin === 'channel' ? by.actor?.id : null) ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
-  const word = isMessageChannel(channel) ? channelWord(channel) : null
-  if (by.origin === 'channel') return `${verb} in ${word ?? 'the channel'}`
+  if (by.origin === 'channel') {
+    const channel = by.actor?.id ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
+    return `${verb} in ${isMessageChannel(channel) ? channelWord(channel) : 'the channel'}`
+  }
   const who = message && type === 'agent' ? 'the agent, as you' : (RESULT_WHO[type] ?? 'someone')
-  const place = message ? word : by.origin === 'cloud' && type !== 'cloud' ? 'iii cloud' : null
-  return place ? `${verb} by ${who} · ${place}` : `${verb} by ${who}`
+  // Where the person was when they answered, never the channel of the conversation.
+  return by.origin === 'cloud' && type !== 'cloud' ? `${verb} by ${who} · iii cloud` : `${verb} by ${who}`
 }
 
 // --- the row ----------------------------------------------------------------------------------

@@ -413,6 +413,19 @@ impl ProviderRuntime {
             .await
     }
 
+    /// Says that a person answered a question, or `dismissed` it: never for one
+    /// whose time ran out, nor for one the asker took back. Send it before the
+    /// clear. Same rules as [`Self::emit_upsert`].
+    pub async fn emit_question_answered(&self, attention_id: &str, dismissed: bool) -> u64 {
+        let op = if dismissed {
+            EventOp::AttentionDismissed
+        } else {
+            EventOp::AttentionAnswered
+        };
+        self.emit(op, None, None, Some(attention_id.to_owned()))
+            .await
+    }
+
     async fn emit(
         &self,
         op: EventOp,

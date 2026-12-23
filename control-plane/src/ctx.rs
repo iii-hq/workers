@@ -138,8 +138,8 @@ impl Ctx {
         if applied.gap {
             self.check_gap_later(namespace, provider);
         }
-        if let Some((item, approved)) = &applied.answered {
-            crate::attention::answered_there(self, item, *approved);
+        if let Some((item, said)) = &applied.answered {
+            crate::attention::answered_there(self, item, *said).await;
         }
         self.send(applied.emits).await;
         self.followed(&applied.touched).await;

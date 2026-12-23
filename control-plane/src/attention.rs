@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use iii_activity::channel;
 use iii_activity::{
     Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
-    Authority, CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
+    Authority, CommandStatus, EventOp, Origin, RespondRequest, RespondResponse, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -812,18 +812,48 @@ pub(crate) fn close_in(
     if let (Some(activity), Some(mark)) = (&activity, &mark) {
         unmark(conn, activity, mark, rev)?;
     }
+    cleared(conn, id, rev).map(Some)
+}
+
+/// The event of an item that closed at `rev`.
+fn cleared(conn: &Connection, id: &str, rev: i64) -> rusqlite::Result<AttentionEvent> {
     let (kind, severity): (String, String) = conn.query_row(
         "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    Ok(Some(AttentionEvent {
+    Ok(AttentionEvent {
         item_id: id.to_owned(),
         op: "clear".into(),
         cp_rev: rev,
         kind,
         severity,
-    }))
+    })
+}
+
+/// Closes an item in the name of the person who answered it. Its worker's own clear, or the end of its
+/// activity, may have closed it a moment before: neither says who, and the item gets the name then (D-141).
+/// What a person closed stays theirs.
+fn close_by_person(
+    conn: &Connection,
+    id: &str,
+    by: &Authority,
+    state: &str,
+) -> rusqlite::Result<Option<AttentionEvent>> {
+    if let Some(event) = close_in(conn, id, by, state)? {
+        return Ok(Some(event));
+    }
+    let rev = rows::next_rev(conn)?;
+    let signed = conn.execute(
+        "UPDATE attention SET state = ?2, resolved_by = ?3, cp_rev = ?4
+         WHERE id = ?1 AND state != 'open'
+           AND (resolved_by IS NULL OR json_extract(resolved_by, '$.type') = 'system')",
+        params![id, state, json!(by).to_string(), rev],
+    )?;
+    match signed {
+        0 => Ok(None),
+        _ => cleared(conn, id, rev).map(Some),
+    }
 }
 
 pub(crate) fn is_open(ctx: &Ctx, id: &str) -> bool {
@@ -963,8 +993,13 @@ pub async fn respond_as(
     });
     if took {
         // Any other answer is an approval only when its worker says so ("Allow once" on an agent's card).
-        if let word @ ("approve" | "deny") = request.action_id.as_str() {
-            keep_answer(ctx, item, Some(&by), word == "approve");
+        let said = match request.action_id.as_str() {
+            "approve" => Some(Said::Approved),
+            "deny" => Some(Said::Denied),
+            _ => None,
+        };
+        if let Some(said) = said {
+            tell(ctx, keep_answer(ctx, item, Some(&by), said)).await;
         }
         here.by = Some(by);
     }
@@ -972,27 +1007,80 @@ pub async fn respond_as(
     out
 }
 
+/// What a person said of an item, as its worker tells it: never what a question was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    Approved,
+    Denied,
+    Answered,
+    Dismissed,
+}
+
+impl Said {
+    /// What an event of the worker says a person did; `None` for any other event.
+    pub fn of(op: EventOp) -> Option<Self> {
+        match op {
+            EventOp::AttentionApproved => Some(Self::Approved),
+            EventOp::AttentionDenied => Some(Self::Denied),
+            EventOp::AttentionAnswered => Some(Self::Answered),
+            EventOp::AttentionDismissed => Some(Self::Dismissed),
+            _ => None,
+        }
+    }
+
+    /// Whether it approved, when it is a decision on an approval.
+    fn approved(self) -> Option<bool> {
+        match self {
+            Self::Approved => Some(true),
+            Self::Denied => Some(false),
+            Self::Answered | Self::Dismissed => None,
+        }
+    }
+
+    /// How an item of `kind` closes with it. An agent's card is a question with options: denied, it was answered.
+    fn state(self, kind: &str) -> &'static str {
+        match self {
+            Self::Dismissed => "dismissed",
+            Self::Denied if kind == "approval" => "dismissed",
+            _ => "resolved",
+        }
+    }
+}
+
 /// Items an answer from here is on its way to, how many of them, and what their worker said meanwhile.
 #[derive(Default)]
-pub struct Answering(Mutex<HashMap<String, (usize, Option<bool>)>>);
+pub struct Answering(Mutex<HashMap<String, (usize, Option<Said>)>>);
 
 impl Answering {
-    fn items(&self) -> MutexGuard<'_, HashMap<String, (usize, Option<bool>)>> {
+    fn items(&self) -> MutexGuard<'_, HashMap<String, (usize, Option<Said>)>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// An answer from here is on its way to the item: if it closed with nobody's name, who answered is still to come.
+    pub fn has(&self, item: &str) -> bool {
+        self.items().contains_key(item)
+    }
+}
+
+/// Whether an item, as it is read, closed with nobody's name while an answer from here is on its way: who
+/// answered comes in a moment, and until then it would read as closed on its own.
+pub fn being_answered(ctx: &Ctx, item: &Value) -> bool {
+    item["state"] != "open"
+        && (item["resolved_by"].is_null() || item["resolved_by"]["type"] == "system")
+        && item["id"].as_str().is_some_and(|id| ctx.answering.has(id))
 }
 
 /// An answer being given from here. Its worker tells of it before the call comes back: what it tells waits
 /// for the end, when who answered is known.
 struct AnsweringHere<'a> {
-    ctx: &'a Ctx,
+    ctx: &'a Arc<Ctx>,
     item: &'a str,
     /// Who answered, once the answer took.
     by: Option<Authority>,
 }
 
 impl<'a> AnsweringHere<'a> {
-    fn begin(ctx: &'a Ctx, item: &'a str) -> Self {
+    fn begin(ctx: &'a Arc<Ctx>, item: &'a str) -> Self {
         ctx.answering.items().entry(item.to_owned()).or_default().0 += 1;
         Self {
             ctx,
@@ -1019,44 +1107,71 @@ impl Drop for AnsweringHere<'_> {
             }
             told
         };
-        if let Some(approved) = told {
-            keep_answer(self.ctx, self.item, self.by.as_ref(), approved);
+        let closed = told.and_then(|said| keep_answer(self.ctx, self.item, self.by.as_ref(), said));
+        // What closed meanwhile waited for this to say who.
+        if closed.is_some() {
+            let ctx = self.ctx.clone();
+            tokio::spawn(async move { tell(&ctx, closed).await });
+        } else if !is_open(self.ctx, self.item) {
+            self.ctx.channels.item_changed(self.item);
         }
     }
 }
 
-/// A worker says that a person approved or denied one of its items, wherever they did it: in the Chat, in a
-/// terminal, in a channel of its own, or from here.
-pub fn answered_there(ctx: &Ctx, item: &str, approved: bool) {
+/// A worker says that a person answered one of its items, wherever they did it: in the Chat, in a terminal, in
+/// a channel of its own, or from here.
+pub async fn answered_there(ctx: &Ctx, item: &str, said: Said) {
     if let Some(entry) = ctx.answering.items().get_mut(item) {
-        entry.1 = Some(approved);
+        // An agent's card tells both: that it was answered, and then what that decided.
+        if said.approved().is_some() || entry.1.is_none() {
+            entry.1 = Some(said);
+        }
         return;
     }
-    keep_answer(ctx, item, None, approved);
+    tell(ctx, keep_answer(ctx, item, None, said)).await;
 }
 
-/// What a person approved or denied goes in the activity's history, once for each item whatever the number of
-/// ways it is heard of: the word, who and how it ended, nothing of what was asked (D-105). With no `by`, it is
-/// who closed the item from here, else the person at this machine.
-fn keep_answer(ctx: &Ctx, item: &str, by: Option<&Authority>, approved: bool) {
-    let action = if approved { "approve" } else { "deny" };
-    let key = format!("attention:{item}");
+/// An item a person answered closes in their name, and what they approved or denied goes in the activity's
+/// history, once for each item whatever the number of ways it is heard of: the word, who and how it ended,
+/// nothing of what was asked (D-105, D-141). With no `by`, it is who closed the item from here, else the person
+/// at this machine. Returns what to tell of the item, when it changed.
+fn keep_answer(
+    ctx: &Ctx,
+    item: &str,
+    by: Option<&Authority>,
+    said: Said,
+) -> Option<AttentionEvent> {
     let kept = ctx.store.with_tx(|conn| {
+        let found: Option<(Option<String>, Option<String>, String)> = conn
+            .query_row(
+                "SELECT activity_id, resolved_by, COALESCE(kind, '') FROM attention WHERE id = ?1",
+                [item],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((activity, closed_by, kind)) = found else {
+            return Ok(None);
+        };
+        let closed_by = closed_by
+            .and_then(|by| serde_json::from_str::<Authority>(&by).ok())
+            .filter(|by| by.actor.kind != "system");
+        let by = by
+            .cloned()
+            .or(closed_by)
+            .unwrap_or_else(Authority::local_user);
+        let event = close_by_person(conn, item, &by, said.state(&kind))?;
+        let Some(approved) = said.approved() else {
+            return Ok(event);
+        };
+        let key = format!("attention:{item}");
         let known: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM commands WHERE idempotency_key = ?1)",
             [&key],
             |r| r.get(0),
         )?;
-        let found: Option<(Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT activity_id, resolved_by FROM attention WHERE id = ?1",
-                [item],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (false, Some((activity, closed_by))) = (known, found) else {
-            return Ok(());
-        };
+        if known {
+            return Ok(event);
+        }
         // A request past the cost limit is about what asked to start, not here yet when it asked.
         let activity = match (activity, item.strip_prefix(ADMISSION_PREFIX)) {
             (None, Some(lease)) => conn
@@ -1069,15 +1184,9 @@ fn keep_answer(ctx: &Ctx, item: &str, by: Option<&Authority>, approved: bool) {
             (activity, _) => activity,
         };
         let Some(activity) = activity else {
-            return Ok(());
+            return Ok(event);
         };
-        let closed_by = closed_by
-            .and_then(|by| serde_json::from_str::<Authority>(&by).ok())
-            .filter(|by| by.actor.kind != "system");
-        let by = by
-            .cloned()
-            .or(closed_by)
-            .unwrap_or_else(Authority::local_user);
+        let action = if approved { "approve" } else { "deny" };
         let target = json!({ "activity_id": activity });
         let command = commands::record_done(conn, &by, action, &target, Some(&key))?;
         rows::history(
@@ -1088,11 +1197,13 @@ fn keep_answer(ctx: &Ctx, item: &str, by: Option<&Authority>, approved: bool) {
             None,
             Some(action),
             Some(&command),
-        )
+        )?;
+        Ok(event)
     });
-    if let Err(error) = kept {
-        tracing::error!(%error, "an answer to an approval is not in the history");
-    }
+    kept.unwrap_or_else(|error| {
+        tracing::error!(%error, "an answer to an item was not kept");
+        None
+    })
 }
 
 /// Does what the answer says, where the item came from.
@@ -1325,14 +1436,17 @@ async fn forward(
         .map_err(not_taken)?;
     let response: RespondResponse = serde_json::from_value(answer).map_err(db)?;
     // The worker did it: the item closes now, signed by who answered, so the
-    // Console, iii cloud and the channels say who and where. The worker's own
-    // clear comes later and finds it closed.
+    // Console, iii cloud and the channels say who and where, whether the
+    // worker's own clear came before this or is still to come.
     if response.status == CommandStatus::Completed {
         let state = match request.action_id.as_str() {
             "deny" | "dismiss" => "dismissed",
             _ => "resolved",
         };
-        close_and_tell(ctx, &request.item_id, by, state).await;
+        let closed = ctx
+            .store
+            .with_tx(|conn| close_by_person(conn, &request.item_id, by, state));
+        tell(ctx, closed.unwrap_or_default()).await;
     }
     Ok(serde_json::to_value(response).unwrap_or_default())
 }

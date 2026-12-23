@@ -36,12 +36,15 @@ The control plane finds providers with `engine::functions::list` (metadata key `
   (`activity_id`), free-text `kind` and `capabilities`, `observed_state`, `process {pid, start_time, pgid?}`,
   `revision`, ms timestamps. Names and attributes hold only safe parts: never argv, env, URL, prompt, path.
 * Event (`ProviderEvent`): `{instance_id, instance_started_at, seq, at, op, activity?, attention?, attention_id?,
-  activity_id?}`; `op` is `upsert | attention_set | attention_clear | attention_approved | attention_denied`, or
+  activity_id?}`; `op` is `upsert | attention_set | attention_clear | attention_approved | attention_denied |
+  attention_answered | attention_dismissed`, or
   `file_changed_by_the_fix | sent_by_the_fix`: what a fix did in `activity_id` under its press, with no approval. That is
   one entry of the activity's history and changes nothing else; it never says which file. `seq` is +1 per event from 1 per instance and
   `activity.revision == seq`. Emit **after** committing your own state, and only if someone observes.
   `attention_approved` and `attention_denied` carry the `attention_id` alone: a person answered it, wherever they
   did. Send it when you know what they said, never for an item that a rule let through or that just ended.
+  `attention_answered` and `attention_dismissed` say the same of a question, never what the answer was. Without one of
+  the four, before the clear or after it, the item is shown as closed on its own.
 * Snapshot: request `{since_ms?, cursor?, limit?}`, response `{instance_id, instance_started_at, as_of_seq,
   activities, attention, cursor}`; `as_of_seq` is read before the page is built. `since_ms` only adds the
   activities that ended after it: every active one and every open attention item are always there, and the control

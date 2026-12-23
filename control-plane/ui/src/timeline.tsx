@@ -5,7 +5,7 @@ import { ArrowUp, X } from '@iii-workers/icons'
 import { barsAt, density, type Marker, type Timeline, ticks, xOf } from './charts'
 import { OriginIcon } from './drawings'
 import { TILE_GLYPH } from './glyphs'
-import { originWord } from './board-data'
+import { byWord } from './board-data'
 import { outcomeOf, stateWord } from './model'
 import type { ActivitySummary } from './types'
 import { useWidth } from './media'
@@ -18,7 +18,7 @@ const NARROW = 520
 const pct = (x: number) => `${(x * 100).toFixed(3)}%`
 
 function markerLabel(m: Marker): string {
-  if (m.command) return `${m.word} by ${originWord(m.command.origin)}, ${hhmm(m.at)}`
+  if (m.command) return `${m.word} ${byWord(m.command)}, ${hhmm(m.at)}`
   return `${m.word}, ${m.until ? `from ${hhmm(m.at)} to ${hhmm(m.until)}` : hhmm(m.at)}`
 }
 
@@ -138,7 +138,7 @@ export function MarkerCard({ marker, activity, onClose, onOpen }: { marker: Mark
         {c ? <OriginIcon origin={c.origin} size={16} /> : null}
         <b>{marker.word}</b>
         <span className="cp-ui-meta cp-ui-trunc">
-          {[activity?.label, c ? `by ${originWord(c.origin)}` : null].filter(Boolean).join(' · ')}
+          {[activity?.label, c ? byWord(c) : null].filter(Boolean).join(' · ')}
         </span>
         <Button className="cp-ui-sp" size="sm" variant="ghost" aria-label="Close" onClick={onClose}>
           <X size={16} />
