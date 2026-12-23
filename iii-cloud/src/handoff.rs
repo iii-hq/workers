@@ -290,7 +290,7 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
     });
     // The person's checkout: the repository's main worktree, else the selection's folder.
     let checkout = match h.workspace_path.is_empty() {
-        false => crate::project::main_checkout(Path::new(&h.workspace_path)).await?,
+        false => crate::project::main_checkout(&crate::kept::folder(&h)).await?,
         true => PathBuf::from(project_path.ok_or_else(CloudError::no_project)?),
     };
     let checkout_s = checkout.to_string_lossy().into_owned();
@@ -321,8 +321,9 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
             })?,
     };
     let from = Some(UseFrom::Checkout);
-    let wt =
-        crate::project::handoff_worktree(ctx, &checkout, &env, from, selected_source, None).await?;
+    let after = crate::project::After::default();
+    let wt = crate::project::handoff_worktree(ctx, &checkout, &env, from, selected_source, after)
+        .await?;
     let agent = ctx.store.update(|s| {
         let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
         x.workspace_path = wt.path.clone();
@@ -553,6 +554,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     }
     // A fix that is ready is over, and waits for the person's press: this request is not a word to it.
     let ready = crate::kept::begins_over(ctx, &sel.env.id).await;
+    let gone = match &ready {
+        Some(h) => crate::kept::is_over(ctx, h).await,
+        None => false,
+    };
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
     if request.kind == HandoffKind::Ready
@@ -748,14 +753,17 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             true => (None, None),
             false => (Some(UseFrom::Checkout), source),
         };
-        let over = over.map(|h| h.branch.as_str());
+        let after = crate::project::After {
+            ready: over.filter(|_| !gone).map(|h| h.branch.as_str()),
+            anew: false,
+        };
         let top = Path::new(&checkout);
-        let wt = crate::project::handoff_worktree(ctx, top, &sel.env, from, source, over).await?;
+        let wt = crate::project::handoff_worktree(ctx, top, &sel.env, from, source, after).await?;
         (workspace_path, branch, worktree_note) = (wt.path, wt.branch, wt.conflict);
     }
     // On the same branch, the environment has its work already.
-    let ready =
-        ready.filter(|h| !works || h.workspace_path != workspace_path || h.branch != branch);
+    let ready = ready
+        .filter(|h| !gone && (!works || h.workspace_path != workspace_path || h.branch != branch));
     let id = new_id();
     let empty = fresh(id.clone(), &sel, request.kind);
     let marker = empty.marker.clone();

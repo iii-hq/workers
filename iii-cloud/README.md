@@ -231,6 +231,12 @@ or where. Only this machine's own branches are resumed. A `ready-<environment>` 
 its worktree or its local branch is here, and takes the new name unless GitHub has unfinished work of it, which its pull
 request follows. One that is only on GitHub may be a colleague's, and is left alone.
 
+A new fix never works on the branch of one that is over (live, stopped, failed, or with its pull request closed) while
+GitHub has something there that the environment's branch does not: it begins from what the environment deploys, on the next
+free number (`…-2`, `…-3`). What was sent stays where it is, whoever made it, so nothing is replaced by force, nobody is asked
+whose commits those are, and a repository that forbids rewriting a branch is no different. Its first push makes its own pull
+request. What the earlier agent left without a commit stays in the worktree. A pull request that is still open is not closed.
+
 ## The agent reads its own request
 
 Where the approval gate asks for an OK on every call, the agent of a hand-off reads what it was asked to do

@@ -13,14 +13,14 @@ use crate::check::Selected;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::fix::{check_of, is_ready, nothing_changed};
-use crate::project::{is_ancestor, merging, selection_follows, was_merged};
+use crate::project::{is_ancestor, merging, selection_follows, was_closed, was_merged};
 use crate::queue::now_ms;
 use crate::store::State;
 use crate::tool::git;
 use crate::types::*;
 
 /// Where git answers for a hand-off: its worktree, else the person's folder, which has every branch.
-fn folder(h: &Handoff) -> PathBuf {
+pub(crate) fn folder(h: &Handoff) -> PathBuf {
     let own = PathBuf::from(&h.workspace_path);
     match &h.fix {
         Some(fix) if !own.exists() => PathBuf::from(&fix.project.path),
@@ -54,6 +54,39 @@ pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
     Some(h)
 }
 
+/// The branch and the commit of the newest ready fix that waits for the person while another works.
+pub(crate) async fn newest(ctx: &Ctx, env: &str) -> Option<(String, String)> {
+    let all: Vec<Handoff> = ctx.store.read(|s| {
+        let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
+        let waits = of.filter(|h| h.fix.as_ref().is_some_and(|fix| fix.up.is_none()));
+        waits.rev().cloned().collect()
+    });
+    for h in all {
+        let commit = ctx.store.read(|s| check(s, &h).map(|c| c.commit.clone()));
+        if let Some(commit) = commit
+            && !is_over(ctx, &h).await
+        {
+            return Some((h.branch, commit));
+        }
+    }
+    None
+}
+
+/// The person is done with this ready fix without "Deploy the fix": on GitHub, its commit went to the
+/// environment's branch, or its pull request was merged or closed.
+pub(crate) async fn is_over(ctx: &Ctx, h: &Handoff) -> bool {
+    let commit = ctx.store.read(|s| check(s, h).map(|c| c.commit.clone()));
+    let (Some(commit), Some(env)) = (commit, &h.env) else {
+        return false;
+    };
+    let dir = folder(h);
+    let _ = git(&dir, &["fetch", "--quiet", "origin", &env.branch]).await;
+    let there = format!("refs/remotes/origin/{}", env.branch);
+    let gh_bin = ctx.config().await.gh_bin.clone();
+    is_ancestor(&dir, &commit, &there).await.unwrap_or(false)
+        || was_closed(&gh_bin, &dir, &h.branch, &commit).await
+}
+
 /// The commit of the newest ready fix that a branch goes on from, when it is not up yet.
 pub(crate) async fn under(ctx: &Ctx, env: &str, ws: &Path) -> Option<String> {
     let all: Vec<String> = ctx.store.read(|s| {
@@ -71,14 +104,13 @@ pub(crate) async fn under(ctx: &Ctx, env: &str, ws: &Path) -> Option<String> {
     None
 }
 
-/// The worktree goes back to the branch of the ready fix: the one that would begin over it did not.
-/// `new` was made for that one, and holds nothing of anybody.
-pub(crate) async fn back(ctx: &Ctx, ws: &str, ready: &Handoff, new: &str) {
+/// The worktree goes back to the branch of the fix that was there: the one that would begin after it
+/// did not. `new` was made for that one, and holds nothing of anybody.
+pub(crate) async fn back(ctx: &Ctx, ws: &str, before: &str, new: &str) {
     let dir = Path::new(ws);
-    if git(dir, &["checkout", "-q", &ready.branch]).await.is_ok() {
+    if git(dir, &["checkout", "-q", before]).await.is_ok() {
         let _ = git(dir, &["branch", "-q", "-D", new]).await;
-        ctx.store
-            .update(|s| selection_follows(s, ws, new, &ready.branch));
+        ctx.store.update(|s| selection_follows(s, ws, new, before));
     }
 }
 
@@ -180,7 +212,7 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
                 fix.up.get_or_insert(with);
             }
         }
-        is_over(s, &checked, now_ms());
+        is_up(s, &checked, now_ms());
         let top = s.handoffs.iter_mut().find(|h| h.environment_id == env)?;
         if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
             fix.landed = Some(landed);
@@ -235,7 +267,7 @@ fn made(h: &Handoff, s: &State, check: &Check) -> bool {
 }
 
 /// The commit of this check is on the environment's branch: the hand-off that made it is over.
-fn is_over(s: &mut State, check: &Check, at_ms: i64) {
+fn is_up(s: &mut State, check: &Check, at_ms: i64) {
     let of = s.handoffs.iter().find(|h| made(h, s, check));
     let Some(id) = of.map(|h| h.id.clone()) else {
         return;
@@ -271,7 +303,7 @@ pub(crate) async fn went_up(ctx: &Ctx, id: &str, session: &str, look: bool) -> b
     {
         let at = chrono::DateTime::parse_from_rfc3339(&check.checked_at);
         let at = at.map_or_else(|_| now_ms(), |at| at.timestamp_millis());
-        ctx.store.update(|s| is_over(s, &check, at));
+        ctx.store.update(|s| is_up(s, &check, at));
         h.went_up = read().and_then(|(h, _)| h.went_up);
     }
     let Some(up) = &h.went_up else { return false };

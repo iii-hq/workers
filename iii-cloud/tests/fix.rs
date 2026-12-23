@@ -3005,9 +3005,9 @@ case "$1 $2" in
   h=$(flag --head "$@"); s=$(flag --state "$@"); sep=; printf '['
   for n in $(all); do
     [ "$(cat "$D/$n")" = "$h" ] || continue
-    is=open; [ -e "$D/$n.at" ] && is=merged
-    [ "$is" = "$s" ] || continue
-    printf '%s{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "isCrossRepository": false, "headRefOid": "%s"}' "$sep" "$n" "$n" "$(head_of "$n")"
+    is=open; [ -e "$D/$n.at" ] && is=merged; [ -e "$D/$n.closed" ] && is=closed
+    [ "$is" = "$s" ] || [ "$s" = all ] || continue
+    printf '%s{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "isCrossRepository": false, "headRefOid": "%s", "state": "%s"}' "$sep" "$n" "$n" "$(head_of "$n")" "$(echo $is | tr a-z A-Z)"
     sep=,
   done
   echo ']' ;;
@@ -3885,7 +3885,8 @@ async fn a_fix_that_went_live_is_not_the_answer_to_another_press() {
     assert!(again.id != id && again.delivered, "{again:?}");
 }
 
-/// Merged on GitHub, it waits for nobody: the next one starts from there, on the branch there was.
+/// Merged on GitHub, it waits for nobody: the next one starts from there. GitHub still has the branch of
+/// the one before, and it stays as it is.
 #[tokio::test]
 async fn a_ready_fix_merged_on_github_is_not_kept() {
     let w = world(&["boom"]).await;
@@ -3903,7 +3904,237 @@ async fn a_ready_fix_merged_on_github_is_not_kept() {
     let all: Vec<String> = w.fixes().await.into_iter().map(|f| f.handoff_id).collect();
     assert_eq!(all, [next]);
     let main = git(&w.repo.origin, &["rev-parse", "main"]);
-    assert_eq!((w.commit(), w.handoff().branch), (main, branch));
+    let next = format!("{branch}-2");
+    assert_eq!((w.commit(), w.handoff().branch), (main, next));
+}
+
+impl World {
+    fn at_github(&self, of: &str) -> String {
+        git(&self.repo.origin, &["rev-parse", of])
+    }
+
+    async fn stop(&self, id: &str) {
+        let id = id.to_owned();
+        let request = HandoffStopRequest { id, waiting: None };
+        iii_cloud::handoff::stop(&self.h.ctx, request)
+            .await
+            .unwrap();
+    }
+
+    /// Somebody else commits on this branch, from a clone of their own.
+    fn a_colleague_commits_on(&self, branch: &str) {
+        let machine = self.repo.elsewhere();
+        let theirs = machine.checkout.as_path();
+        git(theirs, &["checkout", "-q", branch]);
+        std::fs::write(theirs.join("theirs"), "theirs").unwrap();
+        git(theirs, &["add", "-A"]);
+        let name = [
+            "-c",
+            "user.name=Grace",
+            "-c",
+            "user.email=grace@example.com",
+        ];
+        git(theirs, &[&name[..], &["commit", "-qm", "Mine"]].concat());
+        git(theirs, &["push", "-q", "origin", branch]);
+    }
+}
+
+/// D-131: the branch of a fix that is over stayed on GitHub with commits that no merged pull request
+/// names, and the next one could neither take them in (`OLD_ATTEMPT_COMMITS`) nor replace them
+/// (`PUSH_REFUSED`). GitHub refuses to rewrite a branch here, so nothing is replaced by force either.
+#[tokio::test]
+async fn a_fix_never_meets_what_an_earlier_one_sent() {
+    for case in [
+        "merged, and one more commit",
+        "squashed",
+        "squashed, and one more commit",
+        "closed",
+        "stopped",
+        "stopped, with a colleague's commit",
+        "squashed, with a colleague's commit",
+    ] {
+        let method = if case.starts_with("merged") {
+            "merge"
+        } else {
+            "squash"
+        };
+        let (w, first, done) = ready_before_the_turn_ends(method).await;
+        let never = ["config", "receive.denyNonFastForwards", "true"];
+        git(&w.repo.origin, &never);
+        let branch = w.handoff().branch;
+        if case.contains("merged") || case.contains("squashed") {
+            w.puts_up(&first).await.unwrap();
+        }
+        if case.contains("one more commit") {
+            // What the agent did when it was told to go on after the merge.
+            let ws = w.worktree();
+            git(&ws, &["fetch", "-q", "origin"]);
+            git(&ws, &["merge", "-q", "--no-edit", "origin/main"]);
+            git(&ws, &["commit", "-q", "--allow-empty", "-m", "Again"]);
+            git(&ws, &["push", "-q", "origin", "HEAD"]);
+        }
+        if case.starts_with("stopped") {
+            w.stop(&first).await;
+            w.stops();
+        } else {
+            w.rests().await;
+        }
+        if case == "closed" {
+            std::fs::write(w.h.dir.path().join("pulls/41.closed"), "").unwrap();
+        }
+        if case.contains("colleague") {
+            w.a_colleague_commits_on(&branch);
+        }
+        let left = w.at_github(&branch);
+        let main = w.at_github("main");
+
+        w.ask(errors(&w, "api")).await;
+        let second = w.may_go_on(4).await;
+        assert_eq!(w.handoff().branch, format!("{branch}-2"), "{case}");
+        assert_eq!(w.commit(), main, "{case}: it starts from what is live");
+        w.write("worker-compose.yaml", APP);
+        let sent = w.finishes("two", "Fix the second").await;
+        let fix = w.fix(&second).await;
+        assert_eq!((fix.state, fix.why), (FixState::Ready, None), "{case}");
+        assert_eq!(sent.pull_request.unwrap().number, 42, "{case}");
+        assert_eq!(w.pull_head(42), sent.commit, "{case}");
+        // Its pull request has its own work only, and nobody was asked anything.
+        let of = format!("main..{branch}-2");
+        let commits = git(&w.repo.origin, &["log", "--format=%s", &of]);
+        assert_eq!(commits, "Fix the second", "{case}");
+        w.no_more_than(4).await;
+        assert_eq!(w.at_github(&branch), left, "{case}: it is as they left it");
+
+        w.puts_up(&second).await.unwrap();
+        assert!(w.main_has().contains("two"), "{case}");
+        assert_eq!(done.pull_request.unwrap().number, 41);
+    }
+}
+
+/// The page's own hand-offs do not keep a fix that ended on GitHub either: they begin from what is live
+/// once it was merged, and go on where the work was left when its pull request was closed.
+#[tokio::test]
+async fn the_page_goes_on_after_a_ready_fix_that_ended_on_github() {
+    for merged in [true, false] {
+        let (w, ready) = one_ready_on_the_page().await;
+        let commit = ready.commit.clone().unwrap();
+        let before = w.branch();
+        if merged {
+            let merge = ["pr", "merge", "41", "--match-head-commit", &commit];
+            let gh = Command::new(w.h.dir.path().join("gh")).args(merge).status();
+            assert!(gh.unwrap().success());
+        } else {
+            std::fs::write(w.h.dir.path().join("pulls/41.closed"), "").unwrap();
+        }
+        let request = HandoffRequest {
+            kind: HandoffKind::Ready,
+            check_id: ready.check_id.clone(),
+            text: Some("Get it ready.".into()),
+            ..Default::default()
+        };
+        w.ask(request).await;
+        let left = w.fixes().await;
+        assert!(left.iter().all(|f| f.state != FixState::Ready), "{left:?}");
+        let expected = match merged {
+            true => (format!("{before}-2"), w.at_github("main")),
+            false => (before, commit.clone()),
+        };
+        assert_eq!((w.branch(), w.commit()), expected);
+        assert_eq!(w.pull_head(41), commit);
+    }
+}
+
+/// With a ready one before the one that was stopped, the next begins from what waits for the person.
+#[tokio::test]
+async fn a_fix_after_one_that_was_sent_and_stopped_goes_on_from_the_ready_one() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    let branch = w.handoff().branch;
+    w.write("two", "Fix the second");
+    let two = w.sends_as("Fix the second").await.commit;
+    w.stop(&second).await;
+    w.ask(errors(&w, "api")).await;
+    let third = w.may_go_on(6).await;
+    let own = branch.strip_suffix("-2").unwrap();
+    let ready = w.fix(&first).await.commit.unwrap();
+    assert_eq!(w.handoff().branch, format!("{own}-3"));
+    assert_eq!(w.commit(), ready);
+    let sent = w.finishes("three", "Fix the third").await;
+    assert!(sent.check.unwrap().problems.is_empty());
+    assert_eq!(w.fix(&third).await.carries, [first]);
+    assert_eq!(w.at_github(&branch), two);
+}
+
+/// The hand-off, its brief and its worktree stay on the new branch, also over a restart and with the
+/// folder gone.
+#[tokio::test]
+async fn the_branch_of_the_next_fix_outlives_a_restart_and_its_folder() {
+    let (w, first, _) = ready_before_the_turn_ends("squash").await;
+    w.puts_up(&first).await.unwrap();
+    w.rests().await;
+    w.ask(errors(&w, "api")).await;
+    let second = w.may_go_on(4).await;
+    let branch = w.handoff().branch;
+    let ctx = w.h.again().await;
+    let request = || HandoffBriefRequest {
+        handoff_id: second.clone(),
+    };
+    let brief = iii_cloud::handoff::brief_for(&ctx, request()).await;
+    assert_eq!(brief.unwrap().push.unwrap().branch, branch);
+    w.write("two", "x");
+    git(&w.worktree(), &["add", "two"]);
+    git(&w.worktree(), &["commit", "-qm", "Fix the second"]);
+    let made = w.commit();
+    std::fs::remove_dir_all(w.worktree()).unwrap();
+    let request = HandoffWorktreeRequest {
+        handoff_id: Some(second.clone()),
+    };
+    let there = iii_cloud::handoff::worktree(&ctx, request).await.unwrap();
+    assert_eq!(there.branch, branch);
+    let head = git(Path::new(&there.path), &["rev-parse", "HEAD"]);
+    assert_eq!(head, made, "its work is there");
+}
+
+/// What the stopped agent did not commit stays, and so does the work under it when they go together.
+#[tokio::test]
+async fn files_that_are_not_committed_stay_for_the_next_fix() {
+    for in_the_way in [false, true] {
+        let (w, first, done) = ready_before_the_turn_ends("squash").await;
+        let branch = w.handoff().branch;
+        w.stop(&first).await;
+        w.stops();
+        let file = if in_the_way { "one" } else { "draft" };
+        w.write("one", "Fix the first");
+        git(&w.worktree(), &["add", "one"]);
+        git(&w.worktree(), &["commit", "-qm", "Not sent"]);
+        let unsent = w.commit();
+        w.write(file, "half done");
+        w.ask(errors(&w, "api")).await;
+        w.may_go_on(4).await;
+        assert_eq!(w.handoff().branch, format!("{branch}-2"));
+        let text = std::fs::read_to_string(w.worktree().join(file)).unwrap();
+        assert_eq!(text, "half done");
+        let main = w.at_github("main");
+        let from = if in_the_way { &unsent } else { &main };
+        assert_eq!(&w.commit(), from);
+        assert_eq!(w.at_github(&branch), done.commit);
+        let local = git(&w.repo.checkout, &["rev-parse", &branch]);
+        assert_eq!(local, unsent, "what was not sent is still on its branch");
+    }
+}
+
+/// The chat of the next one does not start: the worktree is where the one before left it.
+#[tokio::test]
+async fn a_fix_that_does_not_start_leaves_the_stopped_one_on_its_branch() {
+    let (w, first, _) = ready_before_the_turn_ends("squash").await;
+    w.stop(&first).await;
+    w.stops();
+    let (branches, commit) = (w.branches(), w.commit());
+    w.h.fake.on("harness::send", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "no answer"))
+    });
+    assert_eq!(w.refused(errors(&w, "api")).await, "CHAT_NOT_STARTED");
+    assert_eq!(w.handoff().id, first);
+    assert_eq!((w.branches(), w.commit()), (branches, commit));
 }
 
 /// Nothing changed after the first one: there is nothing more to put up, and the first is still there.

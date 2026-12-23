@@ -135,6 +135,15 @@ pub(crate) async fn start(
     let mut project = *sel.project.take().ok_or_else(CloudError::no_project)?;
     // One that is ready waits for the person, however long: this one goes on from its commit.
     let ready = crate::kept::begins_over(ctx, &env).await;
+    let over = match &ready {
+        Some(h) => crate::kept::is_over(ctx, h).await,
+        None => false,
+    };
+    let ready = ready.filter(|_| !over);
+    let before = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.environment_id == env)?;
+        Some((h.workspace_path.clone(), h.branch.clone()))
+    });
     let from = (request.kind == HandoffKind::Ready).then_some(UseFrom::Checkout);
     let worktree = crate::project::worktree_for(
         ctx,
@@ -146,7 +155,11 @@ pub(crate) async fn start(
         ),
         from,
         None,
-        ready.as_ref().map(|h| h.branch.as_str()),
+        crate::project::After {
+            ready: ready.as_ref().map(|h| h.branch.as_str()),
+            // Getting an environment ready goes on where it was left.
+            anew: request.kind != HandoffKind::Ready,
+        },
     )
     .await?;
     // On the same branch, the environment has its work already.
@@ -223,8 +236,14 @@ pub(crate) async fn start(
     });
     // Nothing began: the worktree and the ready fix are as they were.
     let undo = async || {
+        let (ws, new) = (&handoff.workspace_path, &handoff.branch);
+        if let Some((path, branch)) = &before
+            && path == ws
+            && branch != new
+        {
+            crate::kept::back(ctx, ws, branch, new).await;
+        }
         if let Some(h) = &ready {
-            crate::kept::back(ctx, &handoff.workspace_path, h, &handoff.branch).await;
             ctx.store
                 .update(|s| s.ready_fixes.retain(|kept| kept.id != h.id));
         }
