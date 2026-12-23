@@ -36,7 +36,9 @@ pub struct WebConfig {
     /// advertises `web::fetch`). Hot-applies — the worker binds or unbinds
     /// the hook on change.
     pub inject_guidance: bool,
-    /// A worker that reads pages: for a plain page-reading request (`format`
+    /// Optional trusted worker that receives page URLs and caller baggage.
+    /// Web checks the initial URL. Verify that the reader guards any connections
+    /// it opens itself, including redirects. For a plain page-reading request (`format`
     /// is `markdown` or `text`, a GET with no body that follows redirects,
     /// without the content options, with no headers beyond content
     /// negotiation, no credentials in the address, and `timeout_ms` of

@@ -139,7 +139,9 @@ Don't combine them: when `format` is set, `response_format` is ignored (treated 
 - **Response header keys are lower-cased.** Index `headers["content-type"]`, never `"Content-Type"`.
 - **Auth headers don't survive a cross-origin redirect** (see below) — for an authed endpoint, hit the final URL directly.
 
-# SSRF guard (server-side, not optional)
+# SSRF guard for requests Web makes itself
+
+If you need Web to make the request itself, include `Cache-Control: no-cache`. The site receives that header. A result marked `page_reader: true` comes from the configured reader, which controls its own connections.
 
 DNS is resolved **once**, every resolved address is checked, then the request is dialed at the **validated IP** (pinned `lookup` + TLS `servername`) — so the IP that passed the check is the IP connected to (no DNS-rebind window).
 

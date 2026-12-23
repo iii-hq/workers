@@ -707,7 +707,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           text(
             'page_reader',
             'Page reader',
-            'Worker that web::fetch asks first for page reads (format markdown or text): a plain worker name, not web; empty for none.',
+            'Leave blank or name a trusted worker other than web. It receives page URLs and caller context. Verify that it checks its own connections and redirects.',
             { optional: true },
           ),
         ],

@@ -398,6 +398,28 @@ async fn the_readers_own_requests_are_fetched_as_they_are() {
 }
 
 #[tokio::test]
+async fn no_cache_keeps_the_request_in_web_and_reaches_the_site() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("the caller requested a direct fetch"));
+    let out = fetch(
+        json!({
+            "url": format!("{}/page", server.uri()),
+            "format": "markdown",
+            "headers": { "Cache-Control": "no-cache" }
+        }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out.get("page_reader").is_none());
+    assert!(reader.calls().is_empty());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers["cache-control"], "no-cache");
+}
+
+#[tokio::test]
 async fn credentials_never_reach_the_reader() {
     let server = site().await;
     let reader = Reader::answering(|| panic!("credentials stay with the site"));

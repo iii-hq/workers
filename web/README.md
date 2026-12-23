@@ -7,11 +7,9 @@ size/timeout caps and server-side SSRF protection. It is the network
 counterpart to the `shell` worker: use `web::fetch` instead of
 `shell::exec` with `curl`/`wget` for any HTTP request.
 
-The worker is a faithful Rust port of the original TypeScript `web::fetch`
-implementation — same request fields and success/error/image envelopes
-(plus the optional `offset` and the fields it brings, and, when an operator
-sets `page_reader`, the reader's answers), so existing callers and the
-harness consumer are unaffected.
+By default, `web` fetches pages itself. Setting [`page_reader`](#page-readers)
+lets another worker answer eligible requests. Web's connection checks apply
+to requests Web makes itself.
 
 While connected (and unless turned off) it also injects a usage section into
 the agent system prompt: `web::inject-guidance` observes the harness hook
@@ -209,9 +207,25 @@ envelope with `response_format: "base64"`.
 
 A plain fetch reads an HTML page. A link to a PDF, an office file, a page
 that renders in script, or a video whose words are in its transcript comes
-back as bytes or as an empty shell. `page_reader` names a worker that reads
-those, so every caller of `web::fetch` gets them as text without knowing the
-worker exists:
+back as bytes or as an empty shell. A configured `page_reader` can return
+the text instead.
+
+**Before enabling a reader**, verify that you trust it with the full URL
+(including its query), the caller's tracing baggage and the contents of the
+answer. It receives the URL and baggage even if it passes on the request.
+Web checks the initial URL before forwarding it. Web cannot verify connections
+that the reader opens itself. Have the reader make its requests through
+`web::fetch` from its handler's invocation. For any connections it opens
+another way, such as through a browser or converter, verify that it enforces
+equivalent address checks, including redirects and subresources. Leave
+`page_reader` unset if you cannot verify this.
+
+For callers that need the site's own response, include `Cache-Control: no-cache`
+on every request. This keeps the fetch in Web and sends the header to the
+site. A result marked `page_reader: true` reports the reader's view of the
+page, including its status and any redirect chain.
+
+To enable a trusted reader, set its worker name in Web's configuration.
 
 ```yaml
 web:
@@ -257,9 +271,9 @@ that error, a caller whose earlier windows were marked reads again from 0
 (adding a header that is never forwarded, such as `cache-control:
 no-cache`, to read from 0 with the plain fetch alone), and one whose
 earlier windows were not marked adds that header and calls again with the
-same offset. A caller that sees the mark come or go (a reader not running
-for a while) reads again from 0, and if it changes again pages from 0 with
-the plain fetch alone, with that header.
+same offset. Restart at 0 if the mark changes or the operator replaces
+the reader. The mark identifies a reader response but cannot distinguish
+two different readers.
 
 The reader answers with one of:
 
@@ -329,21 +343,17 @@ or that caller's caller, is the reader (the worker the engine stamps on the
 call, or a function in its namespace), for a reader whose SDK drops the
 baggage. So a reader's own requests, and those of any work it starts, are
 fetched as they are. With `allow_loopback` on (the default, for development), a
-loopback link is forwarded too, and the reader must read it as `web` would:
-through `web::fetch`, which reaches `web`'s own loopback. A reader that
-opens links another way on another host would read its own; run it beside
-`web`, or set `allow_loopback: false`, as for production. A reader must call `web::fetch` from its handler's
-invocation, and make every request through `web::fetch` or apply the same address checks
-to what it fetches another way (a browser, a converter): `web` checks only
-the link it was given. Its function is for `web` alone: mark it `internal`,
+loopback link is forwarded too. The reader must fetch it through `web::fetch`
+from its handler's invocation so it reaches Web's own loopback. Set
+`allow_loopback: false` in production. Mark the reader function `internal`
 and deny it to agents in its permissions.
 
 ---
 
 ## SSRF guard
 
-DNS is resolved **once**, every resolved address is checked, then the
-request is dialed at the **validated IP** (pinned `lookup` + TLS
+For its own requests, `web` resolves DNS **once**, checks every resolved
+address and connects to the **validated IP** (pinned `lookup` + TLS
 `servername`) — so the IP that passed the check is the IP connected to (no
 DNS-rebind window). On each 3xx the `Location` is re-resolved and
 re-validated before following, and `Authorization` / `Cookie` /
