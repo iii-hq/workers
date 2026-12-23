@@ -66,7 +66,10 @@ export function quickHeard(shares: readonly (number | null)[]): string {
   return `${what}: ${low === high ? `${low}%` : `from ${low}% to ${high}%`}`
 }
 /** `Warnings and errors in the log: 12 warnings, 549 errors`. */
-export const problemsHeard = (warn: readonly number[], error: readonly number[]): string =>
-  `Warnings and errors in the log: ${
+export const problemsHeard = (read: { warn: readonly number[]; error: readonly number[] } | null): string => {
+  if (!read) return 'Warnings and errors in the log: not read'
+  const { warn, error } = read
+  return `Warnings and errors in the log: ${
     and(some([sum(warn) > 0 && many(sum(warn), 'warning'), sum(error) > 0 && many(sum(error), 'error')])) || 'none'
   }`
+}

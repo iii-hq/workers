@@ -80,7 +80,11 @@ export interface WeekTold {
   title: string
   detail: string
 }
-export function weekOf(all: readonly { env: Env; sent: readonly Sent[] }[]): WeekTold {
+export function weekOf(
+  all: readonly { env: Env; sent: readonly Sent[] }[],
+  /** Some of it couldn't be read. */
+  part = false,
+): WeekTold {
   const bars = all
     .flatMap(({ env, sent }) =>
       sent.flatMap((s): Bar[] => {
@@ -102,7 +106,7 @@ export function weekOf(all: readonly { env: Env; sent: readonly Sent[] }[]): Wee
     ? `${failed.length > 1 ? 'each ' : ''}fixed ${when}`
     : `${open < failed.length ? `${open} not` : open > 1 ? 'none' : 'not'} fixed yet`
   const parts = [
-    failed.length ? `${failed.length} failed, ${how}.` : live.length ? 'None failed.' : null,
+    failed.length ? `${failed.length} failed, ${how}.` : live.length && !part ? 'None failed.' : null,
     waits.length || going.length
       ? `${[
           waits.length ? `${waits.length} ${waits.length > 1 ? 'wait' : 'waits'}` : null,
@@ -114,7 +118,11 @@ export function weekOf(all: readonly { env: Env; sent: readonly Sent[] }[]): Wee
   ]
   return {
     bars,
-    title: live.length ? `${live.length} went live` : 'Nothing went live',
+    title: live.length
+      ? `${part ? 'At least ' : ''}${live.length} went live`
+      : part
+        ? 'Nothing that was read went live'
+        : 'Nothing went live',
     detail: parts.filter((x) => x).join(' '),
   }
 }

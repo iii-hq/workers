@@ -28,7 +28,7 @@ import { Switch as Choose } from 'solid-js'
 import { isBusy, type Problem, sendAgain, sendKey } from '../actions'
 import type { Changes, Deployment, Env, FileSide, Line } from '../model/api'
 import { around, cameTo, clock, type Spot, spotIn, stepsOf, turnsOf, wentTo } from '../model/deploys'
-import { beforeIt, isGoing } from '../model/versions'
+import { beforeIt, isGoing, isWhole } from '../model/versions'
 import { failedTitle, reasonOf, stageName, titleOf } from '../model/words'
 import {
   changesAsk,
@@ -280,7 +280,12 @@ function Failed(props: { history: History; d: Deployment; hue: Hue; onSent: OnSe
   const stopped = () => steps().find((s) => s.status === 'failed')
   const newest = () => all()[0]?.id === d().id
   const place = (s: Spot | null) => (s ? `${s.file.split('/').pop()}, line ${s.line}. ` : '')
-  const kept = () => (before() ? `#${before()?.number} kept serving.` : 'Nothing served before it.')
+  const kept = () =>
+    before()
+      ? `#${before()?.number} kept serving.`
+      : isWhole(all())
+        ? 'Nothing served before it.'
+        : 'What served before it isn’t among the versions that were read.'
   const problem = (): Problem => ({
     from: d().startedAt ?? d().createdAt,
     to: d().finishedAt ?? Date.now(),

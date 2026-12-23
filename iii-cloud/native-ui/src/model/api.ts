@@ -24,6 +24,9 @@ export const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
     const one = o && read(o)
     return one ? [one] : []
   })
+/** The same of a list that has to be there: null where it isn't, for what wasn't answered is no empty list. */
+export const rows = <T>(v: unknown, read: (entry: Json) => T | null): T[] | null =>
+  Array.isArray(v) ? each(v, read) : null
 /** An RFC 3339 instant as epoch ms; null when it is none. */
 export const time = (v: unknown): number | null => {
   if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(v)) return null
@@ -220,8 +223,9 @@ export function readDeployment(raw: unknown): Deployment | null {
 }
 
 /** Newest first, each once. */
-export const readDeployments = (raw: unknown): Deployment[] => {
-  const all = each(obj(raw)?.deployments, readDeployment)
+export const readDeployments = (raw: unknown): Deployment[] | null => {
+  const all = rows(obj(raw)?.deployments, readDeployment)
+  if (!all) return null
   const byId = new Map(all.map((d) => [d.id, d]))
   return [...byId.values()].sort((a, b) => b.number - a.number)
 }
@@ -239,14 +243,15 @@ export interface Stats {
 export function readStats(raw: unknown): Stats | null {
   const s = obj(obj(raw)?.summary)
   const counts = obj(s?.counts)
-  if (!s || !counts) return null
+  // Without how many failed, `none failed` is nobody's word.
+  if (!s || num(counts?.ready) === null || num(counts?.failed) === null) return null
   const median = (v: unknown) => {
     const seconds = num(obj(v)?.median_seconds)
     return seconds === null ? null : seconds * 1000
   }
   return {
-    live: count(counts.ready),
-    failed: count(counts.failed),
+    live: count(counts?.ready),
+    failed: count(counts?.failed),
     failedAt: Object.entries(obj(s.failed_at) ?? {}).flatMap(([stage, n]) =>
       count(n) ? [{ stage, count: count(n) }] : [],
     ),
@@ -285,8 +290,8 @@ export function readChanges(raw: unknown): Changes | null {
   const o = obj(raw)
   if (!o || !Array.isArray(o.files)) return null
   return {
-    commits: commitsIn(o.commits),
-    undone: commitsIn(o.undone),
+    commits: each(o.commits, readCommit),
+    undone: each(o.undone, readCommit),
     files: each(o.files, (f) => {
       const path = str(f.path)
       return path
@@ -379,6 +384,8 @@ export interface Env {
   /** Only an owner of the team starts it again. */
   ownerOnly: boolean
   starting: boolean
+  /** iii cloud hasn't counted anybody's requests for a while: whether some of these fail isn't known. */
+  uncounted: boolean
   /** null: iii cloud doesn't know it. */
   health: {
     status: 'healthy' | 'degraded' | 'down' | 'stopped'
@@ -438,10 +445,11 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
       }),
     ),
   )
+  const counted = asOf !== null && there - asOf <= COUNTED
   return {
     team,
     at: asOf,
-    counted: asOf !== null && there - asOf <= COUNTED,
+    counted,
     projects: each(o.projects, (p) => {
       const id = str(p.id)
       const name = str(p.name)
@@ -472,6 +480,7 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
             startFailure: failure ? { retrying: failure.retrying === true } : null,
             ownerOnly: obj(e.stopped_for) !== null,
             starting: e.starting === true,
+            uncounted: !counted,
             health:
               health && status
                 ? {
@@ -531,23 +540,24 @@ export interface Vitals {
 export function readVitals(raw: unknown): Vitals | null {
   const o = obj(raw)
   const status = among(o?.status, ['healthy', 'degraded', 'down', 'stopped'] as const)
-  if (!o || !status) return null
+  const workers = rows(o?.workers, (w) => {
+    const worker = str(w.worker)
+    return worker
+      ? {
+          group: str(w.group) ?? '',
+          worker,
+          ready: w.ready === true,
+          restarts: count(w.restarts),
+          looping: w.crashloop === true,
+        }
+      : null
+  })
+  if (!o || !status || !workers) return null
   return {
     at: time(o.checked_at),
     status,
     engine: str(o.engine) ?? '',
-    workers: each(o.workers, (w) => {
-      const worker = str(w.worker)
-      return worker
-        ? {
-            group: str(w.group) ?? '',
-            worker,
-            ready: w.ready === true,
-            restarts: count(w.restarts),
-            looping: w.crashloop === true,
-          }
-        : null
-    }),
+    workers,
     events: each(o.events, (e) => {
       const at = time(e.at)
       const type = among(e.type, ['restart', 'crashloop', 'scale', 'engine_restart'] as const)
@@ -571,8 +581,8 @@ export interface Group {
   replicas: number
 }
 
-export const readGroups = (raw: unknown): Group[] =>
-  each(obj(raw)?.groups, (g) => {
+export const readGroups = (raw: unknown): Group[] | null =>
+  rows(obj(raw)?.groups, (g) => {
     const name = str(g.name)
     const size = str(g.effective_size) ?? str(g.size)
     const workers = Array.isArray(g.current_workers) ? g.current_workers : g.workers
@@ -595,7 +605,7 @@ export interface Usage {
 export function readUsage(raw: unknown): Usage | null {
   const o = obj(raw)
   const every = num(o?.step_seconds)
-  if (!o || !every) return null
+  if (!o || !every || !Array.isArray(o.groups)) return null
   return {
     every: every * 1000,
     groups: each(o.groups, (g) => {
@@ -631,14 +641,12 @@ export interface Commit {
   at: number | null
 }
 /** The newest commits of an environment's branch, newest first: at most 30. */
-export const readCommits = (raw: unknown): Commit[] => commitsIn(obj(raw)?.commits)
+export const readCommits = (raw: unknown): Commit[] | null => rows(obj(raw)?.commits, readCommit)
 /** iii cloud says when one was made in its own word, and the worker in another. */
-function commitsIn(raw: unknown): Commit[] {
-  return each(raw, (c) => {
-    const sha = str(c.sha)
-    const at = time(c.at ?? c.committed_at)
-    return sha ? { sha, message: headline(c.message), author: str(c.author) ?? '', at } : null
-  })
+function readCommit(c: Json): Commit | null {
+  const sha = str(c.sha)
+  const at = time(c.at ?? c.committed_at)
+  return sha ? { sha, message: headline(c.message), author: str(c.author) ?? '', at } : null
 }
 
 /** Somebody's change, in iii cloud's own words. */
@@ -653,8 +661,8 @@ export interface Act {
   type: string
   summary: string
 }
-export const readActivity = (raw: unknown): Act[] =>
-  each(obj(raw)?.entries ?? obj(raw)?.activity, (a) => {
+export const readActivity = (raw: unknown): Act[] | null =>
+  rows(obj(raw)?.entries ?? obj(raw)?.activity, (a) => {
     const [id, at] = [str(a.id), time(a.at)]
     const actor = obj(a.actor)
     return id && at !== null
@@ -688,4 +696,4 @@ export function readPreview(raw: unknown): Preview | null {
 }
 
 /** An agent's work, across environments (`iii-cloud::handoffs`). */
-export const readHandoffs = (raw: unknown): Hand[] => each(obj(raw)?.handoffs, readHand)
+export const readHandoffs = (raw: unknown): Hand[] | null => rows(obj(raw)?.handoffs, readHand)

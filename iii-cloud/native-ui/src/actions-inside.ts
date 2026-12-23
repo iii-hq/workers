@@ -5,7 +5,7 @@
  */
 
 import { createSignal, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { openUrl, refusalOf, traceOf } from './actions'
+import { openUrl, refusalOf, traceOf, valueNow } from './actions'
 import { type Came, type Change, change, ended, isDone, type Write } from './change'
 import { type Deployment, type Env, list, obj, readDeployment, readDeployments, str, time } from './model/api'
 import { type Config, draftMark, fieldsOf, readConfig } from './model/config'
@@ -41,8 +41,7 @@ export const setKey = (env: Pick<Env, 'id'>, name: string): string => `set ${env
 
 /** Whether it is no longer as it was on the screen: set at the same moment, or still by nobody. */
 async function moved(env: Env, name: string, seen: Seen): Promise<boolean> {
-  const all = list(obj(await cloud(`${envPath(env)}/variables`))?.variables).map(obj)
-  const v = all.find((x) => str(x?.name) === name)
+  const v = await valueNow(env, name)
   const set = v?.status === 'set'
   return set !== seen.set || (set && time(v?.updated_at) !== seen.at)
 }
@@ -429,7 +428,7 @@ export const saveSetting = async (
 }
 /** The code that serves once more, with what was set since: the version it makes, as `sendAgain` says it. */
 export const deployAgain = async (env: Env, serves: Deployment): Promise<{ id: string | null } | null> => {
-  const newest = async () => readDeployments(await cloud(`${envPath(env)}/deployments`))
+  const newest = async () => sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
   const came = await changes(env, {
     key: settingsKey(env),
     about: `sending #${serves.number}’s commit again`,

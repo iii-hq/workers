@@ -21,8 +21,6 @@ import {
 } from '@iii-dev/native-ui'
 import type { Env, Vitals } from '../model/api'
 import {
-  ALL_WELL,
-  buildingTitle,
   fallsText,
   firstOf,
   fullIn,
@@ -30,16 +28,18 @@ import {
   type Machine,
   type Machines,
   readMachines,
+  roomTrouble,
   sizeText,
+  spaceTitle,
   type Talk,
   type Used,
   usedOf,
 } from '../model/machines'
-import { readStores, type Store, storeName } from '../model/stores'
+import { holds, readStores, type Store, storeName, underIt } from '../model/stores'
 import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
-import { bytes, grouped, MINUTE, many, percent, SECOND, short } from '../model/words'
-import { type Ask, againEnv, cloudAsk, envPath, type Kept, now, useRead, type World } from '../store'
+import { MINUTE, percent, SECOND, short } from '../model/words'
+import { type Ask, again, cloudAsk, envPath, type Kept, useRead, vitalsAsk, type World } from '../store'
 import { MomentLine } from './clock'
 import { DayAxis, DayMarks, Memory, type Place, RequestsChart } from './moment'
 import { Heading, How, Small, StateMark } from './parts'
@@ -75,7 +75,8 @@ export function useHouse(place: Place): House {
   const of = (m: Machine) => used().get(m.name) ?? null
   useSoon(
     () => groups().some((g) => g.waits || (g.change && g.change.state !== 'failed')) || busyEngine(machines().value),
-    () => againEnv(place.env().id),
+    // Only what tells it: the rest of the environment doesn't change by it.
+    () => again((k) => k === machinesAsk(place.env()).key || k === vitalsAsk(place.env()).key),
   )
   return {
     place,
@@ -112,16 +113,21 @@ export const Bare = (props: {
 export function HouseTitle(props: { house: House; big: number }) {
   const h = () => props.house
   const p = () => h().place
-  const title = () => {
-    if (h().machines().value?.running === false) return 'Nobody is in'
+  const stopped = () => h().machines().value?.running === false
+  const trouble = createMemo(() => {
     const m = h().first()
-    return buildingTitle(m, m && h().used(m), h().looping(), now())
+    return m && !stopped() ? roomTrouble(m, h().used(m), h().looping(), !!p().usage().error) : null
+  })
+  const title = () => {
+    if (stopped()) return 'Nobody is in'
+    const { value, error } = p().usage()
+    return trouble() ?? spaceTitle(h().groups(), h().used, value === null && !error)
   }
   const why = () => {
     const m = h().first()
     const u = m && h().used(m)
     const live = u?.falls.length ? servedAt(p().deployments().value ?? [], u.falls[0]) : null
-    if (!m || title() === ALL_WELL || h().machines().value?.running === false) return null
+    if (!m || !trouble()) return null
     return [m.own ? null : `Group ${m.title}`, fallsText(u, p().vitals().value, m, live)].filter((x) => x).join('. ')
   }
   return (
@@ -206,7 +212,7 @@ export function Rooms(props: {
           const u = createMemo(() => h().used(m))
           const full = () => (isEmpty(h()) ? null : fullness(u(), at()))
           const left = () => {
-            const ms = at() === null && u() && !isEmpty(h()) ? fullIn(u() as Used, now()) : null
+            const ms = at() === null && u() && !p().usage().error && !isEmpty(h()) ? fullIn(u() as Used) : null
             return ms === null ? null : ms < MINUTE ? 'full any moment' : `full in ${short(ms)}`
           }
           const bad = () => (!isEmpty(h()) && !!u()?.falls.length) || (full() ?? 0) >= 0.9
@@ -314,34 +320,4 @@ export function Cellar(props: { house: House; onStore: (s: Store) => void }) {
       </Column>
     </Show>
   )
-}
-/** What it holds, as one figure. */
-export const holds = (s: Store): string =>
-  s.external
-    ? 'elsewhere'
-    : s.kind === 'queue' && s.read?.waiting !== null && s.read
-      ? s.read.waiting
-        ? grouped(s.read.waiting)
-        : 'Empty'
-      : s.read
-        ? bytes(s.read.bytes)
-        : s.memory
-          ? bytes(s.memory)
-          : 'not read yet'
-export const underIt = (s: Store): string => {
-  if (s.external) return 'on a machine of its own'
-  if (s.readOnly) return 'takes nothing more'
-  if (s.kind === 'queue') return s.read ? (s.read.waiting ? 'wait in it' : 'nothing waits') : ''
-  if (s.kind === 'state') return 'of memory'
-  if (s.kind === 'storage') return s.read?.files === null || !s.read ? '' : many(s.read.files, 'file')
-  return s.read?.sessions === null || !s.read ? '' : `${grouped(s.read.sessions)} open`
-}
-/** Both in one line: "17 MiB in 38 files". */
-export const heldText = (s: Store): string => {
-  const [much, under] = [holds(s), underIt(s)]
-  if (!under) return much
-  if (s.readOnly) return `${much}, and it ${under}`
-  if (s.kind === 'queue') return s.read?.waiting ? `${much} ${under}` : 'Nothing waits in it'
-  if (s.kind === 'storage') return `${much} in ${under}`
-  return s.kind === 'state' ? `${much} ${under}` : `${much}, ${under}`
 }

@@ -8,7 +8,7 @@ import { iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Env, obj, readDeployments, str } from './model/api'
 import { askSince, joined, keptOf, newestOf, readKept, type Sent, sentOf, WEEK } from './model/week'
 import { MINUTE } from './model/words'
-import { type Ask, cloud, envPath } from './store'
+import { type Ask, cloud, envPath, sure } from './store'
 
 const KEPT = 'week'
 /** Twenty deployments each: more in a week than anybody reads one by one. */
@@ -30,7 +30,7 @@ export const sentAsk = (e: Env, now: () => Env): Ask<readonly Sent[]> => ({
     let query: JsonObject = { since: new Date(since).toISOString() }
     for (let page = 0; page < PAGES; page++) {
       const answer = obj(await cloud(`${envPath(e)}/deployments`, query))
-      fresh.push(...readDeployments(answer).map(sentOf))
+      fresh.push(...sure(readDeployments, answer).map(sentOf))
       const cursor = str(answer?.next_cursor)
       if (!cursor) break
       query = { ...query, cursor }

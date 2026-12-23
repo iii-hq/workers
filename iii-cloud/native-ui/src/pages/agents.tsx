@@ -30,7 +30,7 @@ import {
 } from '../model/agents'
 import { isCounted, lastHours, startOf } from '../model/day'
 import { grouped, lasting, many, TOO_OLD, why } from '../model/words'
-import { allHandoffsAsk, FN, now, useRead, useWorld, type World } from '../store'
+import { allHandoffsAsk, FN, now, unseenIn, useRead, useWorld, type World } from '../store'
 import { Ask, Goes, lookOf, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { Gate } from '../ui/gate'
@@ -152,7 +152,14 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
           {h().title}
         </Text>
         <Row gap={8} align="center" wrap>
-          <Show when={env()} fallback={<Small>Its environment isn’t here any more</Small>}>
+          <Show
+            when={env()}
+            fallback={
+              <Small>
+                {unseenIn(props.world).length ? 'Its environment can’t be read' : 'Its environment isn’t here any more'}
+              </Small>
+            }
+          >
             {(e) => (
               <>
                 {/* The dot stays by its name, however long that is. */}

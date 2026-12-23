@@ -5,7 +5,19 @@
  */
 
 import type { SentencePart } from '@iii-dev/native-ui'
-import { type Deployment, each, type Json, memoryOfSize, num, obj, type Project, str, strs, type Vitals } from './api'
+import {
+  type Deployment,
+  each,
+  type Json,
+  memoryOfSize,
+  num,
+  obj,
+  type Project,
+  rows,
+  str,
+  strs,
+  type Vitals,
+} from './api'
 import type { Rect } from './png'
 import { KIND } from './stores'
 import { and, bytes, doing, many, plain } from './words'
@@ -44,8 +56,8 @@ function whyNot(m: Json, path: string): string | null {
   if (m.choosable === true) return null
   return str(m.issue) === 'PLURAL_FILENAME' ? PLURAL : 'iii cloud can’t take it'
 }
-export const readRepos = (raw: unknown, teamId: string): Repo[] =>
-  each(obj(raw)?.repositories, (r) => {
+export const readRepos = (raw: unknown, teamId: string): Repo[] | null =>
+  rows(obj(raw)?.repositories, (r) => {
     const [id, name] = [num(r.id), str(r.full_name)]
     const code = obj(r.code)
     return id !== null && name

@@ -39,6 +39,7 @@ import {
   cloud,
   deploymentsAsk,
   now,
+  sure,
   trafficAsk,
   useRead,
   useReads,
@@ -47,14 +48,14 @@ import {
   weekAsk,
 } from '../store'
 import { Axis, DayBars, Marks } from '../ui/clock'
-import { Gate } from '../ui/gate'
+import { Gate, Gone } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
 import { Dated, Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
 import { EventRow } from '../ui/thread'
 
 const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
   const raw = await cloud(`/teams/${p.teamId}/projects/${p.id}/activity`, cursor ? { cursor } : {})
-  return { acts: readActivity(raw), next: str(obj(raw)?.next_cursor) }
+  return { acts: sure(readActivity, raw), next: str(obj(raw)?.next_cursor) }
 }
 const newestAsk = (p: Project): Ask<Read> => ({ key: `record ${p.id}`, every: MINUTE, run: () => pageOf(p, null) })
 
@@ -116,18 +117,7 @@ export function ActivityPage(props: { params: JsonObject }) {
             <Divider vertical />
           </Show>
           <Column weight={1}>
-            <Show
-              when={project()?.id}
-              keyed
-              fallback={
-                <EmptyState
-                  testTag="gone"
-                  icon="box"
-                  title="It isn’t here any more"
-                  description="This project was deleted, or you can’t open it."
-                />
-              }
-            >
+            <Show when={project()?.id} keyed fallback={<Gone world={world} what="project" />}>
               {(_id: string) => (
                 <Show when={project()}>
                   {(p: Accessor<Project>) => <Thread world={world} project={p} hue={() => hue()(p().id)} />}

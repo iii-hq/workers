@@ -56,8 +56,11 @@ describe('a chart', () => {
     ).toBe('How long each version served: #56 the longest, 20 hours')
   })
   it('of the log and of how fast says its numbers', () => {
-    expect(problemsHeard([0, 12], [549, 0])).toBe('Warnings and errors in the log: 12 warnings and 549 errors')
-    expect(problemsHeard([], [])).toBe('Warnings and errors in the log: none')
+    expect(problemsHeard({ warn: [0, 12], error: [549, 0] })).toBe(
+      'Warnings and errors in the log: 12 warnings and 549 errors',
+    )
+    expect(problemsHeard({ warn: [0], error: [0] })).toBe('Warnings and errors in the log: none')
+    expect(problemsHeard(null)).toBe('Warnings and errors in the log: not read')
     expect(quickHeard([40, null, 92])).toBe('The share of requests answered within 0.3 seconds: from 40% to 92%')
     expect(quickHeard([55, 55])).toMatch(/: 55%$/)
   })

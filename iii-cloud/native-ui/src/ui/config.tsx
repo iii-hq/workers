@@ -28,7 +28,7 @@ import {
   ValueView,
 } from '@iii-dev/native-ui'
 import { isBusy } from '../actions'
-import { againConfig, applyConfig, configKey, mayChange, setDraft } from '../actions-inside'
+import { applyConfig, configKey, mayChange, setDraft } from '../actions-inside'
 import { type Act, type Env, readActivity } from '../model/api'
 import {
   type Change,
@@ -49,41 +49,38 @@ import {
   same,
 } from '../model/config'
 import { clean } from '../model/logs'
-import { and, DAY, MINUTE, many, notFromHere, Refusal, why } from '../model/words'
-import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
+import { and, DAY, MINUTE, many, notFromHere, why } from '../model/words'
+import { type Ask, again, cloud, envPath, FN, sure, useRead, useReads, type World } from '../store'
 import { along } from './along'
 import { HoldOr } from './give'
 import { Each, Heading, low, room } from './parts'
 import { Release, type ReleaseState } from './release'
 import { useSoon } from './soon'
 
-const sure = <T,>(value: T | null): T => {
-  if (value === null) throw new Refusal('unreadable', 'iii cloud answered something this app doesn’t know')
-  return value
-}
 const configAsk = (e: Env): Ask<Config> => ({
   key: `config ${e.id}`,
   every: MINUTE,
-  run: async () => sure(readConfig(await cloud(`${envPath(e)}/config`))),
+  run: async () => sure(readConfig, await cloud(`${envPath(e)}/config`)),
 })
 const versionsAsk = (e: Env): Ask<ConfigVersion[]> => ({
   key: `config-versions ${e.id}`,
   every: MINUTE,
-  run: async () => sure(readVersions(await cloud(`${envPath(e)}/config/versions`))),
+  run: async () => sure(readVersions, await cloud(`${envPath(e)}/config/versions`)),
 })
 /** What a version changed; against another one, what going to it from there would. A version never changes again. */
 export const changesAsk = (e: Env, n: number, against?: number): Ask<Change[]> => ({
   key: `changes config ${e.id} ${n} ${against ?? ''}`,
   every: DAY,
   run: async () =>
-    sure(readChanges(await cloud(`${envPath(e)}/config/versions/${n}/diff`, against ? { against } : undefined))),
+    sure(readChanges, await cloud(`${envPath(e)}/config/versions/${n}/diff`, against ? { against } : undefined)),
 })
 /** Who applied them: a version has only the number of the person. */
 const appliedAsk = (e: Env): Ask<readonly Act[]> => ({
   key: `config-acts ${e.id}`,
   every: 5 * MINUTE,
   run: async () =>
-    readActivity(
+    sure(
+      readActivity,
       await cloud(`/teams/${e.teamId}/projects/${e.projectId}/activity`, { type: 'config', environment: e.id }),
     ),
 })
@@ -115,7 +112,8 @@ export function ConfigView(props: {
   const config = () => kept().value
   const versions = () => history().value ?? []
   const pending = createMemo(() => versions().find((v) => v.status === 'pending') ?? null)
-  useSoon(pending, () => againConfig(env().id))
+  // Who applied it doesn't tell when it is there.
+  useSoon(pending, () => again((k) => k === configAsk(env()).key || k === versionsAsk(env()).key))
   const recent = createMemo(() => versions().slice(-SHOWN))
   const next = () => Math.max(config()?.version ?? 0, versions()[versions().length - 1]?.number ?? 0) + 1
   const activity = useRead<readonly Act[]>(() => appliedAsk(env()))
@@ -217,7 +215,11 @@ export function ConfigView(props: {
                 ? `Version ${next()}, not applied yet`
                 : may()
                   ? `Version ${next()} starts with your first change`
-                  : 'Nobody changed anything here yet'}
+                  : history().value
+                    ? 'Nobody changed anything here yet'
+                    : history().error
+                      ? `Its versions can’t be read: ${why(history().error)}`
+                      : 'Reading its versions…'}
             </Text>
           }
         >

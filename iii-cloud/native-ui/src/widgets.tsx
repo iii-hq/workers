@@ -34,14 +34,15 @@ import {
 } from '@iii-dev/native-ui'
 import { type Bars, type Deployment, type Env, str, type Usage, type Vitals } from './model/api'
 import { isCounted } from './model/day'
-import { drawnText } from './model/logs'
+import { drawnText, nothingWrong } from './model/logs'
 import { saidAsk, type Told } from './model/logs-read'
 import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model/machines'
+import { endOf } from './model/moment'
 import { type Head, type Need, needsOfAll } from './model/needs'
 import type { Rect } from './model/png'
 import { iOf } from './model/release'
 import { hourOf, quickOf, speedOf } from './model/speed'
-import type { Store } from './model/stores'
+import { readLate, type Store } from './model/stores'
 import { isGoing, wayBack } from './model/versions'
 import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from './model/week'
 import {
@@ -60,7 +61,7 @@ import {
   seenNow,
   vesselOf,
 } from './model/widgets'
-import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, titleOf } from './model/words'
+import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, TOO_OLD, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
 import {
   Calmly,
@@ -70,6 +71,7 @@ import {
   type Kept,
   now,
   trafficAsk,
+  unseenIn,
   usageAsk,
   useClock,
   useRead,
@@ -153,7 +155,12 @@ function Frame(props: {
     if (look.value.sign !== 'in' || look.value.key) return 'Sign in to see it here'
     if (!w().ready()) return ''
     if (!w().projects().length) return w().silent().length ? 'Couldn’t read your projects' : 'No project yet'
-    if (props.none && !env()) return props.home.chosen() ? 'It isn’t here any more' : props.none
+    if (props.none && !env()) {
+      // What can't be seen may be there.
+      const unseen = unseenIn(w())
+      if (unseen.length) return `${and(unseen, 2)} can’t be read`
+      return props.home.chosen() ? 'It isn’t here any more' : props.none
+    }
     if (props.from && !props.from.value) return props.from.error ? 'Couldn’t read it now' : ''
     return props.empty ?? null
   })
@@ -565,15 +572,16 @@ function MemoryView() {
   const usage = useRead<Usage>(() => ask(usageAsk))
   const vitals = useRead<Vitals>(() => ask(vitalsAsk))
   const full = createMemo(() => {
-    const [groups, { value: u, at, error }] = [machines().value?.groups ?? [], usage()]
+    const [groups, { value: u, error }] = [machines().value?.groups ?? [], usage()]
+    const at = u && endOf(u)
     if (!u || at === null) return null
-    // As it was when it was read: what can't be read any more isn't empty, it is old.
+    // As it was when it was read, by iii cloud's clock: what can't be read any more isn't empty, it is old.
     const used = (m: (typeof groups)[number]) => usedOf(u, vitals().value, m, at - HOURS * HOUR, at)
     const looping = (vitals().value?.workers ?? []).filter((w) => w.looping).map((w) => w.worker)
     const m = firstOf(groups, used, looping)
     const of = m && used(m)
     const share = of && fullness(of, null)
-    return m && of && share !== null ? { m, of, share, left: error ? null : fullIn(of, now()) } : null
+    return m && of && share !== null ? { m, of, share, left: error ? null : fullIn(of) } : null
   })
   const from = () => (machines().value ? usage() : machines())
   /** How high it is full, with the line that says so. */
@@ -654,12 +662,16 @@ function MemoryView() {
 function QueueView() {
   const h = useHome(online)
   const read = useRead<readonly Store[]>(() => (h.env() ? storesAsk(h.env() as Env) : null))
+  const all = createMemo(() => (read().value ?? []).filter((s) => s.kind === 'queue'))
+  const isRead = (s: Store) => typeof s.read?.waiting === 'number'
   const queue = createMemo(
     () =>
-      (read().value ?? [])
-        .filter((s) => s.kind === 'queue' && s.read?.waiting !== null && s.read)
+      all()
+        .filter(isRead)
         .sort((a, b) => (b.read?.waiting ?? 0) - (a.read?.waiting ?? 0))[0] ?? null,
   )
+  /** One of its queues that nobody read: nothing is said of it but that. */
+  const other = () => all().find((s) => !isRead(s) && !s.external)
   const n = () => queue()?.read?.waiting ?? 0
   /** iii cloud says only how many wait now: how it grew is what this device saw. */
   const [seen, setSeen] = createSignal<readonly Seen[]>([])
@@ -678,7 +690,15 @@ function QueueView() {
       .catch(() => undefined)
   })
   const grown = createMemo(() => grownOf(seen(), now()))
-  const taken = () => queue()?.read?.taken ?? null
+  /** Who takes them, or since when nobody knows. */
+  const foot = (): { text: string; tone?: Tone } | null => {
+    const q = queue()
+    if (!q?.read) return null
+    if (readLate(q, now())) return { text: `read ${lasting(now() - q.read.at)} ago` }
+    if (q.read.taken) return { text: `${grouped(q.read.taken)} worked on` }
+    if (n()) return q.read.taken === 0 ? { text: 'Nobody takes them', tone: 'danger' } : null
+    return { text: other() ? `${other()?.alias} wasn’t read yet` : 'Nothing is behind' }
+  }
   /** How tall its bars are; null: they aren't drawn. */
   const bars = () => (grown() ? queueBars(grouped(n()), h.box()) : null)
   const Words = () => (
@@ -690,7 +710,15 @@ function QueueView() {
       home={h}
       none="Nothing is running"
       from={read()}
-      empty={queue() ? null : 'It has no queue'}
+      empty={
+        queue()
+          ? null
+          : other()
+            ? 'It wasn’t read yet'
+            : all().length
+              ? 'Its queue is on a machine of its own'
+              : 'It has no queue'
+      }
       open="data"
       params={{ id: h.env()?.id ?? '' }}
     >
@@ -726,9 +754,13 @@ function QueueView() {
           </Column>
         )}
       </Show>
-      <Line tone={n() && !taken() ? 'danger' : 'muted'} testTag="taken">
-        {taken() ? `${grouped(taken() as number)} worked on` : n() ? 'Nobody takes them' : 'Nothing is behind'}
-      </Line>
+      <Show when={foot()}>
+        {(f) => (
+          <Line tone={f().tone} testTag="taken">
+            {f().text}
+          </Line>
+        )}
+      </Show>
     </Frame>
   )
 }
@@ -737,8 +769,9 @@ function QueueView() {
 
 function RepeatsView() {
   const h = useHome(online)
+  const able = () => h.world.can(FN.said)
   const read = useRead<Told>(() =>
-    h.env() && h.world.can(FN.said) ? saidAsk(h.env() as Env, { hours: HOURS }, { problems: true }) : null,
+    h.env() && able() ? saidAsk(h.env() as Env, { hours: HOURS }, { problems: true }) : null,
   )
   const all = () => (read().value?.sentences ?? []).filter((s) => s.state !== 'gone')
   const shown = () =>
@@ -759,8 +792,8 @@ function RepeatsView() {
       tag="repeats"
       home={h}
       none="Nothing is running"
-      from={read()}
-      empty={all().length ? null : `Nothing went wrong in ${HOURS} hours`}
+      from={able() ? read() : undefined}
+      empty={all().length ? null : able() ? nothingWrong(read().value, HOURS) : TOO_OLD}
       aside="what the log repeats"
       open="logs"
       params={{ id: h.env()?.id ?? '' }}
@@ -834,6 +867,13 @@ function WeekView() {
     moved().map((e) => sentAsk(e, () => h.world.envs().find((x) => x.id === e.id) ?? e)),
   )
   const read = (e: Env) => reads().get(`sent ${e.id}`)
+  /** Whose week can't be told: a team that wasn't read, and an environment that refuses. */
+  const silent = createMemo(() => [
+    ...unseenIn(h.world),
+    ...moved()
+      .filter((e) => read(e)?.error && !read(e)?.value)
+      .map((e) => called(e)),
+  ])
   /** Told once every one of them answered, or refused. */
   const all = createMemo((): Kept<WeekTold> => {
     const kept = moved().map(read)
@@ -851,12 +891,12 @@ function WeekView() {
                 from(),
               ),
             })),
+            silent().length > 0,
           ),
       at: Number.isFinite(at) ? at : null,
       error: failed?.error ?? null,
     }
   })
-  const silent = () => moved().filter((e) => read(e)?.error && !read(e)?.value)
   const told = () => all().value?.bars ?? []
   const place = createMemo(() =>
     laid(
@@ -878,7 +918,7 @@ function WeekView() {
       </Text>
       <Line lines={2} testTag="week-text">
         {silent().length
-          ? `Couldn’t read ${and(silent().map((e) => called(e)))}`
+          ? `Couldn’t read ${and(silent(), 3)}`
           : `${all().value?.detail ?? ''}${place().cut ? ` Of a day, the newest ${place().cut} are drawn.` : ''}`}
       </Line>
       <Fill />

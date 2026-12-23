@@ -168,12 +168,17 @@ interface NearRow {
 }
 /** Everybody else while it lasted, and a little before and after. */
 const [EARLY, LATE] = [2 * SECOND, 2 * SECOND]
-const nearAsk = (e: Pick<Env, 'teamId' | 'id'>, trace: string, r: Request): Ask<readonly LogLine[]> => ({
+const nearAsk = (
+  e: Pick<Env, 'teamId' | 'id'>,
+  trace: string,
+  r: Request,
+): Ask<{ lines: readonly LogLine[]; cut: boolean }> => ({
   key: `near ${e.id} ${trace}`,
   every: HOUR,
   run: async () => {
     const from = r.steps[0].line.at
-    return (await newest(e, { since: iso(from - EARLY), until: iso(from + r.total + LATE) }, 400)).lines
+    const got = await newest(e, { since: iso(from - EARLY), until: iso(from + r.total + LATE) }, 400)
+    return { lines: got.lines, cut: got.cursor !== null }
   },
 })
 /** The log around it, with its own lines in the ink: whether another one held it. */
@@ -183,14 +188,14 @@ export function Near(props: {
   request: Request
   hueOf: (who: string) => Hue
 }) {
-  const got = useRead<readonly LogLine[]>(() => nearAsk(props.env, props.trace, props.request))
-  const others = createMemo(() => (got().value ?? []).filter((l) => l.trace !== props.trace).length)
+  const got = useRead<{ lines: readonly LogLine[]; cut: boolean }>(() => nearAsk(props.env, props.trace, props.request))
+  const others = createMemo(() => (got().value?.lines ?? []).filter((l) => l.trace !== props.trace).length)
   const rows = createList<NearRow>({ key: 'key' })
   createEffect(() => {
     const from = props.request.steps[0].line.at
     // Alone, it stands beside this already.
     rows.set(
-      (others() ? (got().value ?? []) : []).map((l) => {
+      (others() ? (got().value?.lines ?? []) : []).map((l) => {
         const mine = l.trace === props.trace
         return {
           key: l.key,
@@ -214,8 +219,10 @@ export function Near(props: {
             : !got().value
               ? 'Reading…'
               : others()
-                ? `${many(others(), 'line')} of others, from 2 seconds before to 2 seconds after`
-                : 'Nobody else wrote a line while it lasted.'}
+                ? `${got().value?.cut ? 'At least ' : ''}${many(others(), 'line')} of others, from 2 seconds before to 2 seconds after`
+                : got().value?.cut
+                  ? 'It is only its own lines that could be read: there are too many.'
+                  : 'Nobody else wrote a line while it lasted.'}
         </Text>
       </Column>
       <List

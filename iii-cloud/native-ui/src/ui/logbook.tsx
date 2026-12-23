@@ -224,7 +224,9 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
                     {leaf().error && !leaf().value
                       ? `Couldn’t read it: ${why(leaf().error)}`
                       : leaf().value?.lines.length
-                        ? 'Everything it says here, the other says too.'
+                        ? leaf().value?.cut
+                          ? 'What was read of it here, the other says too. There are more lines.'
+                          : 'Everything it says here, the other says too.'
                         : 'It said nothing at this age.'}
                   </Text>
                 </Show>

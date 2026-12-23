@@ -71,8 +71,10 @@ export function readPage(raw: unknown): { lines: LogLine[]; cursor: string | nul
 /** All that a line says, with what comes under it. */
 export const wholeLine = (l: Pick<LogLine, 'text' | 'body'>): string => (l.body ? `${l.text}\n${l.body}` : l.text)
 /** The same as one text each, the newest first, for who shows only a few of them. */
-export const readLines = (raw: unknown): Line[] =>
-  (readPage(raw)?.lines ?? []).map((l) => ({ at: l.at, level: l.level, worker: l.who, text: wholeLine(l) })).reverse()
+export const readLines = (raw: unknown): Line[] | null =>
+  readPage(raw)
+    ?.lines.map((l) => ({ at: l.at, level: l.level, worker: l.who, text: wholeLine(l) }))
+    .reverse() ?? null
 
 /** Both in their order, each line once: two that are the very same in one page are two. */
 export function join(a: readonly LogLine[], b: readonly LogLine[]): LogLine[] {

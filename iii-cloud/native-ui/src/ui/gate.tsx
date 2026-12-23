@@ -1,10 +1,10 @@
 /** What stands before the projects: signing in, a key that opens one environment only, nothing made yet, no answer. */
 
-import { type Accessor, Button, EmptyState, iii, type JSX, Match, Show, Spinner } from '@iii-dev/native-ui'
+import { type Accessor, Button, createMemo, EmptyState, iii, type JSX, Match, Show, Spinner } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { isBusy, signIn } from '../actions'
-import { why } from '../model/words'
-import { again, type World } from '../store'
+import { and, why } from '../model/words'
+import { again, unseenIn, type World } from '../store'
 import { mayBegin, openNew } from './begin'
 import { SignIn } from './signin'
 
@@ -87,5 +87,22 @@ export function Gate(props: {
       </Match>
       <Match when={props.world.ready()}>{props.children}</Match>
     </Choose>
+  )
+}
+
+/** What was looked for and isn't there: it was deleted, or it is of a team that can't be read now. */
+export function Gone(props: { world: World; what: 'environment' | 'project' }) {
+  const unseen = createMemo(() => unseenIn(props.world))
+  return (
+    <EmptyState
+      testTag="gone"
+      icon="box"
+      title={unseen().length ? 'It can’t be read' : 'It isn’t here any more'}
+      description={
+        unseen().length
+          ? `iii cloud doesn’t answer for ${and(unseen(), 3)}, where it may be.`
+          : `This ${props.what} was deleted, or you can’t open it.`
+      }
+    />
   )
 }

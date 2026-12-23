@@ -18,7 +18,6 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
-import type { LogLine } from '../model/logs-lines'
 import { talksOf } from '../model/machines'
 import { why } from '../model/words'
 import { useRead, useWorld, type World } from '../store'
@@ -27,7 +26,7 @@ import { Bare, Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
 import { Choice, Deed, Deeds, EnvTag, low, room, Small, share } from '../ui/parts'
-import { RoomView, talkAsk, WorkerView } from '../ui/room'
+import { RoomView, type Talked, talkAsk, WorkerView } from '../ui/room'
 
 const HOURS = 6
 const PANEL = 340
@@ -101,8 +100,8 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
   const [group, setGroup] = createSignal<string | null>(null)
   const [worker, setWorker] = createSignal<string | null>(null)
   const phone = () => room() === 'phone'
-  const lines = useRead<readonly LogLine[]>(() => (worker() ? talkAsk(house) : null))
-  const talks = createMemo(() => (worker() ? talksOf(lines().value ?? [], worker() as string) : []))
+  const lines = useRead<Talked>(() => (worker() ? talkAsk(house) : null))
+  const talks = createMemo(() => (worker() ? talksOf(lines().value?.lines ?? [], worker() as string) : []))
   // A worker that left with a deploy isn't open any more.
   createEffect(() => {
     if (worker() && house.machines().value && !house.groups().some((g) => g.workers.includes(worker() as string)))

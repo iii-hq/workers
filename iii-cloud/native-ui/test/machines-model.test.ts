@@ -5,7 +5,6 @@ import type { Vitals } from '../src/model/api'
 import type { LogLine } from '../src/model/logs-lines'
 import {
   allOfMemory,
-  buildingTitle,
   cpuText,
   fallsText,
   firstOf,
@@ -19,8 +18,10 @@ import {
   readMachines,
   resizeText,
   restartText,
+  roomTrouble,
   sameMachines,
   sizeText,
+  spaceTitle,
   talksOf,
   type Used,
   wouldHave,
@@ -88,11 +89,13 @@ describe('how it grows', () => {
     expect(growthOf(used([500, null, 520]))).toBe(null)
   })
   it('says in how long it is full', () => {
-    // The last fall was at 64 minutes: eleven minutes later it is there again.
-    expect(Math.round((fullIn(saw, T + 67 * MIN) as number) / MIN)).toBe(8)
-    expect(fullIn(saw, T + 90 * MIN)).toBe(0)
-    expect(Math.round((fullIn(slope, T + 60 * MIN) as number) / MIN)).toBe(126)
-    expect(fullIn(flat, T)).toBe(null)
+    // The last fall was at 64 minutes, and the last reading ends at 65: eleven minutes after it fell it is there again.
+    expect(Math.round((fullIn(saw) as number) / MIN)).toBe(10)
+    expect(fullIn({ ...saw, readings: [...saw.readings, ...saw.readings.slice(-5)] })).toBe(0)
+    expect(Math.round((fullIn(slope) as number) / MIN)).toBe(126)
+    // What wasn’t read after it took no time off.
+    expect(fullIn({ ...saw, readings: [...saw.readings, null, null] })).toBe(fullIn(saw))
+    expect(fullIn(flat)).toBe(null)
   })
 })
 
@@ -127,16 +130,38 @@ describe('what the page says first', () => {
   it('is the room that fills', () => {
     const of = (m: Machine) => (m.name === 'live' ? saw : m.name === 'app' ? flat : null)
     expect(firstOf(machines().groups, of, ['tracker'])?.name).toBe('live')
-    expect(buildingTitle(live, saw, ['tracker'], T)).toBe('tracker’s machine keeps filling up')
-    expect(buildingTitle(live, flat, ['tracker'], T)).toBe('tracker keeps restarting')
-    expect(buildingTitle(live, slope, [], T + HOUR)).toBe('tracker’s machine is full in 2 h 6 min')
-    expect(buildingTitle(app, flat, [], T)).toBe('Every room has space')
-    expect(buildingTitle(app, used([950, 960]), [], T)).toBe('The machine of api and notify is nearly full')
-    expect(buildingTitle({ ...app, change: { state: 'failed', to: '4x' } }, flat, [], T)).toBe(
+    expect(roomTrouble(live, saw, ['tracker'])).toBe('tracker’s machine keeps filling up')
+    expect(roomTrouble(live, flat, ['tracker'])).toBe('tracker keeps restarting')
+    expect(roomTrouble(live, slope, [])).toBe('tracker’s machine is full in 2 h 6 min')
+    expect(roomTrouble(app, flat, [])).toBe(null)
+    expect(roomTrouble(app, used([950, 960]), [])).toBe('The machine of api and notify is nearly full')
+    expect(roomTrouble({ ...app, change: { state: 'failed', to: '4x' } }, flat, [])).toBe(
       'The machine of api and notify didn’t take 8 GiB',
     )
-    expect(buildingTitle({ ...app, waits: true }, flat, [], T)).toBe('api and notify wait for a machine')
-    expect(buildingTitle(null, null, [], T)).toBe('No worker in here')
+    expect(roomTrouble({ ...app, waits: true }, flat, [])).toBe('api and notify wait for a machine')
+  })
+  it('doesn’t count the time to a full machine from readings that are old', () => {
+    expect(roomTrouble(live, slope, [], true)).toBe(null)
+    const nearly = used([300, 340, 380, 420, 460, 500, 560, 640, 720, 800, 880, 1020])
+    expect(roomTrouble(live, nearly, [])).toBe('tracker’s machine is full any moment')
+    expect(roomTrouble(live, nearly, [], true)).toBe('tracker’s machine is nearly full')
+  })
+  it('says that every room has space only when every one was read', () => {
+    const say = (unread: readonly string[], reading = false, groups = machines().groups) =>
+      spaceTitle(groups, (m) => (unread.includes(m.name) ? null : flat), reading)
+    const all = machines().groups.map((g) => g.name)
+    expect(say([])).toBe('Every room has space')
+    expect(say(all)).toBe('How full it is can’t be read')
+    expect(say(all, true)).toBe('Reading how full it is…')
+    expect(say(['live'])).toBe('How full tracker’s machine is can’t be read')
+    expect(say(['app'])).toBe('How full the machine of api and notify is can’t be read')
+    expect(say(['app', 'live'])).toBe('How full 2 of 4 machines are can’t be read')
+    // A machine that stopped telling it isn’t known either.
+    expect(spaceTitle([live], () => used([500, 510, null, null]), false)).toBe('How full it is can’t be read')
+    // One that is only there from the next deploy on has nothing to read.
+    expect(say(['live'], false, [app, { ...live, later: true }])).toBe('Every room has space')
+    expect(say([], false, [{ ...live, later: true }])).toBe('They start with the next deploy')
+    expect(say([], false, [])).toBe('No worker in here')
   })
   it('is how one group did', () => {
     expect(groupTitle(live, saw)).toBe('5 restarts in 44 minutes')
@@ -207,7 +232,6 @@ describe('what is kept', () => {
     expect(readStores({}, 'cour-prod')).toBe(null)
   })
 })
-const HOUR = 60 * MIN
 
 describe('a name that is too long for a chip', () => {
   it('is cut in the middle, and never where it fits', () => {

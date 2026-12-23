@@ -108,6 +108,11 @@ describe('what the week says', () => {
 
   it('says fixed only for what was: another environment’s version fixes nothing', () => {
     const say = (...of: Parameters<typeof weekOf>[0][number][]) => weekOf(of).detail
+    // Of what couldn’t be read it says neither that none failed nor that nothing went live.
+    const some = (sent: Sent[]) => weekOf([{ env: env('x'), sent }], true)
+    expect(some([sent(1, HOUR)])).toMatchObject({ title: 'At least 1 went live', detail: '' })
+    expect(some([]).title).toBe('Nothing that was read went live')
+    expect(some([sent(1, HOUR, { status: 'failed' })]).detail).toBe('1 failed, not fixed yet.')
     expect(say({ env: a, sent: [failed(1, HOUR)] }, { env: b, sent: [sent(9, 0)] })).toBe('1 failed, not fixed yet.')
     expect(say({ env: a, sent: [failed(2, HOUR), failed(1, 2 * HOUR)] })).toBe('2 failed, none fixed yet.')
     expect(say({ env: a, sent: [failed(4, HOUR), sent(3, 2 * HOUR), failed(2, 3 * HOUR)] })).toBe(

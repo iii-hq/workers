@@ -51,7 +51,7 @@ import {
 } from '../model/plates'
 import type { Values } from '../model/values'
 import { MINUTE, many, why } from '../model/words'
-import { type Ask, cloud, envPath, toast, useReads, useWorld, valuesAsk, type World } from '../store'
+import { type Ask, cloud, envPath, sure, toast, useReads, useWorld, valuesAsk, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { About, GiveIt, Story, sendIt, sourceOf, useDraft, type Worth, WorthHead, worthText } from '../ui/give'
 import { SIDE } from '../ui/loglines'
@@ -71,7 +71,7 @@ const settersAsk = (e: Env): Ask<readonly Act[]> => ({
   run: async () => {
     const path = `/teams/${e.teamId}/projects/${e.projectId}/activity`
     const [set, started] = await Promise.all([cloud(path, { type: 'secret' }), cloud(path, { type: 'group.restart' })])
-    return [...readActivity(set), ...readActivity(started)].sort((a, b) => b.at - a.at)
+    return [...sure(readActivity, set), ...sure(readActivity, started)].sort((a, b) => b.at - a.at)
   },
 })
 
@@ -245,6 +245,21 @@ function Beside(props: {
     })
   })
   const rows = createMemo(() => sections().flatMap((s) => s.rows))
+  /** Whose values can't be read: said by name, for nothing is known to be there or missing. */
+  const unread = createMemo(() =>
+    list().filter((e) => {
+      const kept = values().get(`values ${e.id}`)
+      return !!kept?.error && !kept.value
+    }),
+  )
+  const reading = () => plan().some((s) => !isRead(sides().filter((x) => s.envs.some((e) => e?.id === x.env.id))))
+  const isHere = (id: string) => !unread().some((e) => e.id === id)
+  /** How much of it is told here. */
+  const told = () => {
+    const shown = [...envs().keys()].filter(isHere)
+    const of = across() ? shown.length : plan().filter((s) => s.envs.some((e) => e && isHere(e.id))).length
+    return `${many(rows().length, 'name')} in ${many(one() ? total() : shown.length, 'environment')}${one() ? '' : ` of ${many(of, 'project')}`}${reading() ? ', still reading' : ''}`
+  }
   createEffect(() => props.example(one() && rows().length ? exampleOf(rows()) : null))
   const heads = createMemo(() =>
     (plan()[0]?.envs ?? []).flatMap((e, i) => e ?? plan().find((s) => s.envs[i])?.envs[i] ?? []),
@@ -390,10 +405,10 @@ function Beside(props: {
       <Row gap={16} align="center">
         <Column gap={4} weight={1}>
           <Text role="title" size={phone() ? 28 : 26} maxLines={3} testTag="wall-title">
-            {one() ? wallTitle(rows(), env()) : wallsTitle(sections())}
+            {one() ? wallTitle(rows(), env()) : wallsTitle(sections(), unread(), reading())}
           </Text>
           <Text tone="secondary" testTag="wall-count">
-            {`${many(rows().length, 'name')} in ${many(total(), 'environment')}${one() ? '' : ` of ${many(across() ? heads().length : plan().length, 'project')}`}${sections().length < plan().length ? ', still reading' : ''}`}
+            {told()}
           </Text>
         </Column>
         <Show when={!phone() && projects().length > 1}>
@@ -506,8 +521,12 @@ function Beside(props: {
           <EmptyState
             testTag="no-values"
             icon="key-round"
-            title="It asks for no values"
-            description="Nothing in its code reads one. A name shows here once the code does."
+            title={one() || !unread().length ? 'It asks for no values' : wallsTitle([], unread(), false)}
+            description={
+              one() || !unread().length
+                ? 'Nothing in its code reads one. A name shows here once the code does.'
+                : 'Nothing in the code of the others reads one.'
+            }
           />
         </Show>
       }

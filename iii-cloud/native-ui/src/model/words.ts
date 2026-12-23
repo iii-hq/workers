@@ -47,6 +47,7 @@ export const percent = (part: number, whole: number): string => {
   return `${p > 0 && p < 10 ? Math.max(0.1, Math.round(p * 10) / 10) : Math.round(p)}%`
 }
 
+export const capital = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 /** `512 MiB`, `1 GiB`, `1.5 GiB`. */
 export function bytes(n: number): string {
   const mib = n / 1024 / 1024

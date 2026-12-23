@@ -55,7 +55,8 @@ const OWN: Record<string, string> = { iii: 'iii’s own', 'iii-cron': 'the sched
 
 export function readMachines(raw: unknown): Machines | null {
   const o = obj(raw)
-  if (!o || !Array.isArray(o.groups)) return null
+  const groups = readGroups(raw)
+  if (!o || !groups || !Array.isArray(o.groups)) return null
   const more = new Map(o.groups.map((g) => [str(obj(g)?.name), obj(g) ?? {}]))
   const engine = obj(o.engine)
   return {
@@ -67,7 +68,7 @@ export function readMachines(raw: unknown): Machines | null {
       version: str(engine?.version),
       restartedAt: time(engine?.restarted_at),
     },
-    groups: readGroups(raw).map((g) => {
+    groups: groups.map((g) => {
       const m = more.get(g.name) ?? {}
       const change = obj(m.operation)
       const state = among(change?.state, ['queued', 'applying', 'failed'] as const)
@@ -134,6 +135,7 @@ export const usedOf = (usage: Usage, vitals: Vitals | null, m: Group, from: numb
         limit: m.limit,
       }
     : null
+const lastRead = (u: Used): number => u.readings.reduce<number>((last, r, i) => (r === null ? last : i), -1)
 const seen = (u: Used): number[] => u.readings.filter((r): r is number => r !== null)
 /** Where it begins again after a fall: the lowest it was read at since the first one. */
 const floorOf = (u: Used): number => {
@@ -169,13 +171,17 @@ export function growthOf(u: Used): number | null {
   if (!(slope > 0) || (xy * xy) / (xx * yy) < 0.8 || slope * last.length < u.limit * 0.03) return null
   return slope / (u.every / MINUTE)
 }
-/** In how long it is full if it goes on like this; null: it doesn't grow, or not within a day. */
-export function fullIn(u: Used, now: number): number | null {
+/**
+ * In how long it is full if it goes on like this; null: it doesn't grow, or not within a day. Counted from its last
+ * reading, by iii cloud's clock: this device's may be hours ahead.
+ */
+export function fullIn(u: Used): number | null {
   const growth = growthOf(u)
   const latest = seen(u).pop()
   if (!growth || latest === undefined) return null
   const fell = u.falls[u.falls.length - 1]
-  const left = fell === undefined ? u.limit - latest : u.limit - floorOf(u) - (growth * (now - fell)) / MINUTE
+  const since = fell === undefined ? 0 : Math.max(0, u.from + (lastRead(u) + 1) * u.every - fell)
+  const left = fell === undefined ? u.limit - latest : u.limit - floorOf(u) - (growth * since) / MINUTE
   const ms = Math.max(0, (left / growth) * MINUTE)
   return ms < 24 * HOUR ? ms : null
 }
@@ -260,19 +266,41 @@ export const whoIn = (m: Machine): string =>
       : `${shortName(m.workers[0])} and ${m.workers.length - 1} more`
 const machineOf = (m: Machine): string =>
   m.workers.length === 1 && !m.own ? `${whoIn(m)}’s machine` : `The machine of ${whoIn(m)}`
-export const ALL_WELL = 'Every room has space'
-/** The biggest line of the page. */
-export function buildingTitle(m: Machine | null, u: Used | null, looping: readonly string[], now: number): string {
-  if (!m) return 'No worker in here'
+/** What is wrong with the one to look at first; null: nothing that was read. */
+export function roomTrouble(
+  m: Machine,
+  u: Used | null,
+  looping: readonly string[],
+  /** The readings are old: when it is full may be over by now. */
+  old = false,
+): string | null {
   if (u?.falls.length && growthOf(u)) return `${machineOf(m)} keeps filling up`
   const restarts = m.workers.filter((w) => looping.includes(w))
   if (restarts.length) return `${and(restarts)} ${restarts.length > 1 ? 'keep' : 'keeps'} restarting`
   if (m.waits) return `${whoIn(m)} ${m.workers.length > 1 ? 'wait' : 'waits'} for a machine`
   if (m.change?.state === 'failed') return `${machineOf(m)} didn’t take ${sizeText(m.change.to)}`
-  const full = u && fullIn(u, now)
-  if (full !== null && full !== undefined && full < 6 * HOUR) return `${machineOf(m)} is full in ${lasting(full)}`
+  const full = u && !old ? fullIn(u) : null
+  if (full !== null && full < 6 * HOUR)
+    return full < MINUTE ? `${machineOf(m)} is full any moment` : `${machineOf(m)} is full in ${lasting(full)}`
   if ((fullness(u, null) ?? 0) >= 0.9) return `${machineOf(m)} is nearly full`
-  return ALL_WELL
+  return null
+}
+/** Nothing is wrong with any that was read: whether every one was. */
+export function spaceTitle(
+  groups: readonly Machine[],
+  used: (m: Machine) => Used | null,
+  /** They were asked for, and no answer came yet. */
+  reading: boolean,
+): string {
+  const run = groups.filter((m) => !m.later)
+  if (!run.length) return groups.length ? 'They start with the next deploy' : 'No worker in here'
+  const not = run.filter((m) => fullness(used(m), null) === null)
+  if (!not.length) return 'Every room has space'
+  if (reading) return 'Reading how full it is…'
+  if (not.length === run.length) return 'How full it is can’t be read'
+  return not.length === 1
+    ? `How full ${machineOf(not[0]).replace(/^The/, 'the')} is can’t be read`
+    : `How full ${not.length} of ${run.length} machines are can’t be read`
 }
 
 /** What a group did in these hours, over its chart: `6 restarts in 1 h 2 min`, `At most 52% full`. */

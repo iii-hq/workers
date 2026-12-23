@@ -44,6 +44,8 @@ import {
   type Finding,
   findingOf,
   hasCopies,
+  heldText,
+  holds,
   isReady,
   type Login,
   opened,
@@ -57,13 +59,13 @@ import {
   stateText,
   storeName,
   TURNS,
+  underIt,
   worstOf,
 } from '../model/stores'
 import { and, bytes, called, grouped, MINUTE, Refusal, SECOND, why } from '../model/words'
 import {
   type Ask,
   again,
-  againEnv,
   cloud,
   cloudAsk,
   envPath,
@@ -76,7 +78,7 @@ import {
   type World,
 } from '../store'
 import { HoldOr } from './give'
-import { heldText, holds, storesAsk, underIt } from './house'
+import { storesAsk } from './house'
 import { Boxes, type InkColor } from './ink'
 import { Heading, Small } from './parts'
 import { useSoon } from './soon'
@@ -114,7 +116,7 @@ export function useKeeps(world: World, env: Accessor<Env>): Keeps {
   })
   useSoon(
     () => all().some((s) => s.status === 'provisioning' || s.logins.some((l) => l.turn && l.turn !== 'stuck')),
-    () => againEnv(env().id),
+    () => again((k) => k === storesAsk(env()).key),
   )
   return {
     env,
@@ -570,7 +572,7 @@ export function StoreView(props: {
         <Said
           name={s().kind === 'database' ? 'On disk' : 'It holds'}
           tag="bytes"
-          text={r() && s().kind !== 'queue' ? bytes(r()?.bytes ?? 0) : null}
+          text={s().kind === 'queue' || typeof r()?.bytes !== 'number' ? null : bytes(r()?.bytes as number)}
         />
         <Said name="Files" tag="files" text={r()?.files === null || !r() ? null : grouped(r()?.files ?? 0)} />
         <Said name="Memory" tag="memory" text={s().memory === null ? null : bytes(s().memory ?? 0)} />
