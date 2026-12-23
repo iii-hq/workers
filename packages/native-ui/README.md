@@ -1361,6 +1361,13 @@ for it:
   Row inside a sideways one) there is no space left to share: a weight
   there is no weight, and the child keeps its own size. Give the stack a
   height, or let the child be its own size.
+- **A Row with `align="stretch"` needs a height.** With none of its own (a
+  `height`, a `weight` in a Column, a stretching Row around it) it takes all
+  the height there is on a phone, and what comes after it has none left; on a
+  desktop and in the browser preview it is as tall as its tallest child (the
+  preview says so in its log). Give it one, or leave `align` out. A Column
+  does the same with the width, and stretches unless told otherwise: in a Row
+  give it a `width` or a `weight`, or another `align`.
 - **Two texts side by side: weight the one that may give way.** The host
   has no rule of its own for which text is cut.
 - **Pass `Chart.unit` bare** (`s`, `ms`, `%`): the host puts the space

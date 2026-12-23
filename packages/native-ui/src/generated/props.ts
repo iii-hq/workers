@@ -108,6 +108,7 @@ export interface CommonProps {
 /** Column (1). */
 export interface ColumnProps extends CommonProps {
   gap?: Prop<number>
+  /** stretch: its block children fill its width. A Column that stretches, as it does unless told otherwise, and has no width of its own (width, or a weight in a Row) takes all the width there is on a phone, in a Row too, where it leaves none to what comes after it: give it one, or another align. */
   align?: Prop<CrossAlign>
   /** Where the children sit along the Column: over its whole height, a filled one's too (height -1, a weight, a stretch). */
   justify?: Prop<MainArrange>
@@ -117,6 +118,7 @@ export interface ColumnProps extends CommonProps {
 /** Row (2). Two texts side by side: put a weight on the one that may give way; the host sets no rule of its own. */
 export interface RowProps extends CommonProps {
   gap?: Prop<number>
+  /** stretch: its block children fill its height. A Row that stretches and has no height of its own (height, a weight in a Column, or a Row around it that stretches) takes all the height there is on a phone, and leaves none to what comes after it: give it one, or leave align out. On a desktop it is as tall as its tallest child. In a vertical scroller there is no height to take: on a phone each child keeps its own there. */
   align?: Prop<CrossAlign>
   /** Where the children sit along the Row: over its whole width, a filled one's too (width -1, a weight, a stretch). */
   justify?: Prop<MainArrange>

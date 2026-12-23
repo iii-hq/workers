@@ -5,12 +5,15 @@
  */
 
 import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { typesByTag } from '../host/catalog'
+import type { HostNode, HostTree } from '../host/tree'
 import {
   common,
   InVerticalScrollContext,
   InWidgetContext,
   ItemContext,
   paddingCss,
+  read,
   subscribed,
   useFire,
   useHost,
@@ -60,9 +63,63 @@ function Column({ p, parent }: NodeProps): ReactNode {
   )
 }
 
+/** What keeps its own height in a Row that stretches, on every phone. */
+const NATURAL = new Set(
+  'Icon Badge StatusDot Spinner Image Spacer Button IconButton Chip Avatar Gauge Dial Pin'.split(' '),
+)
+const typeOf = (node: HostNode) => typesByTag.get(node.type)?.name ?? ''
+
+/** Whether a phone makes the child of a stretching Row as tall as there is room. */
+function fills(child: HostNode): boolean {
+  const height = read(child, 'height', null)
+  if (read(child, 'visible', null) === false || typeOf(child) === 'Sheet') return false
+  if (typeof height === 'number') return height === -1
+  const own = read(child, 'alignSelf', null)
+  if (own !== null) return own === 'stretch'
+  if (typeOf(child) === 'Switch') return read(child, 'label', null) !== null
+  if (typeOf(child) === 'Countdown') return read(child, 'kind', null) === 'bar'
+  return !NATURAL.has(typeOf(child))
+}
+
+/**
+ * Whether a phone gives this Row, which stretches, all the height there is: nothing says its height, a child fills
+ * it, and there is an end to fill up to (in a vertical scroller there is none). Here, as on a desktop, it is as tall
+ * as its tallest child, so a screen that a phone would empty looks right: the preview says so.
+ */
+function takesTheHeight(tree: HostTree, row: HostNode, inWidget: boolean): boolean {
+  const parentOf = (n: HostNode) => (n.parent ? tree.nodes.get(n.parent.id) : undefined)
+  const number = (n: HostNode, name: string) => Number(read(n, name, null) ?? 0)
+  const first = parentOf(row)
+  if (!first || read(row, 'height', null) !== null) return false
+  if (typeOf(first) === 'Row') {
+    const own = read(row, 'alignSelf', null)
+    if (own === 'stretch' || (own === null && read(first, 'align', null) === 'stretch')) return false
+  } else if (number(row, 'weight') > 0) return false
+  if (!(row.slots.get(0) ?? []).some((id) => fills(tree.nodes.get(id) as HostNode))) return false
+  for (let up: HostNode | undefined = first; up; up = parentOf(up)) {
+    const type = typeOf(up)
+    if (type === 'List' || type === 'DataGrid' || type === 'Sheet') return false
+    if (type === 'Scroll' && read(up, 'axis', null) !== 'horizontal' && !inWidget) return false
+    if (number(up, 'height') > 0) return true
+  }
+  return true
+}
+
 function Row({ p, parent }: NodeProps): ReactNode {
+  const host = useHost()
+  const inWidget = useContext(InWidgetContext)
+  const scope = useContext(ItemContext)
   const align = p.en('align') ?? 'center'
   const wrap = p.bool('wrap')
+  const takes = align === 'stretch' && !wrap && !scope && takesTheHeight(host.tree, p.node, inWidget)
+  const name = p.str('testTag') ? `Row "${p.str('testTag')}"` : `Row (node ${p.node.id})`
+  useEffect(() => {
+    if (!takes) return
+    host.logOnce(
+      `stretch:${name}`,
+      `${name} stretches and has no height: on a phone it takes all there is and leaves none to what comes after it. Give it a height or a weight, or leave align out`,
+    )
+  }, [host, takes, name])
   const gap = p.num('gap') || undefined
   const attrs = common(p, parent, align === 'stretch' && !wrap ? 'nui-row nui-stretch' : 'nui-row', {
     gap,

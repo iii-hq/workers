@@ -59,6 +59,57 @@ describe('layout and content', () => {
     expect(r.container.querySelector('.nui-status-panel')?.textContent).toContain('It broke')
     expect(r.container.querySelector('.nui-empty-title')?.textContent).toBe('Nothing here')
   })
+
+  /** The Rows the preview says a phone would give all the height, in these children of a Page. */
+  const taken = async (body: string, page = `<Page>${body}</Page>`) => {
+    r = await renderApp(`
+      import { Badge, Button, Card, Column, createList, defineApp, defineWidget, List, Page, Row, Scroll, Text, Widget } from '@iii-dev/native-ui'
+      const rows = createList({ key: 'id', items: [{ id: 1 }] })
+      defineApp({ pages: { root: () => ${page} } })
+    `)
+    const said = r.host.logs.map((l) => l.text).filter((text) => text.includes('on a phone it takes'))
+    r.unmount()
+    r = null
+    return said.map((text) => text.split(' stretches')[0])
+  }
+
+  it('says which Row a phone would give all the height there is', async () => {
+    const row = (tag: string, more = '', inside = '<Text>Now</Text>') =>
+      `<Row testTag="${tag}" align="stretch" ${more}>${inside}</Row>`
+    expect(await taken(row('news'))).toEqual(['Row "news"'])
+    expect(await taken('<Row align="stretch"><Text>Now</Text></Row>')).toEqual([
+      expect.stringMatching(/^Row \(node \d+\)$/),
+    ])
+    // Whatever holds it, as long as there is an end; the inner of two only when the outer doesn't stretch.
+    expect(await taken(`<Column><Card>${row('deep')}</Card></Column>`)).toEqual(['Row "deep"'])
+    expect(await taken(`<Scroll><Column height={300}>${row('sized')}</Column></Scroll>`)).toEqual(['Row "sized"'])
+    expect(await taken(`<Scroll axis="horizontal">${row('sideways')}</Scroll>`)).toEqual(['Row "sideways"'])
+    expect(await taken(`<Row>${row('inner', 'weight={1}')}</Row>`)).toEqual(['Row "inner"'])
+    expect(await taken(row('outer', '', row('inner')))).toEqual(['Row "outer"'])
+    // One child that fills it is enough: a block, or what asks for it.
+    expect(await taken(row('mixed', '', '<Badge>1</Badge><Text>Now</Text>'))).toEqual(['Row "mixed"'])
+    expect(await taken(row('asks', '', '<Button text="Go" alignSelf="stretch" />'))).toEqual(['Row "asks"'])
+  })
+
+  it('says nothing of a Row that has a height, that nothing fills, or that has no end to fill up to', async () => {
+    const row = (more = '', inside = '<Text>Now</Text>') => `<Row align="stretch" ${more}>${inside}</Row>`
+    for (const body of [
+      row('height={80}'),
+      row('height={-1}'),
+      row('weight={1}'),
+      row('wrap'),
+      '<Row><Text>Now</Text></Row>',
+      row('', '<Badge>1</Badge><Button text="Go" />'),
+      row('', '<Text height={20}>Now</Text><Text alignSelf="start">Now</Text><Text visible={false}>Now</Text>'),
+      `<Scroll>${row()}</Scroll>`,
+      `<Scroll><Column><Card>${row()}</Card></Column></Scroll>`,
+      `<List source={rows} header={${row()}} templates={[() => ${row()}]} />`,
+    ]) {
+      expect(await taken(body), body).toEqual([])
+    }
+    // The root of a page has all of it, and is asked for nothing.
+    expect(await taken('', row())).toEqual([])
+  })
 })
 
 describe('inputs', () => {
