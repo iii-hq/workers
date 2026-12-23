@@ -95,7 +95,6 @@ mod tests {
             "a2ui",
             "approval-gate",
             "bridge",
-            "canvas",
             "claude-code",
             "codex",
             "computer",

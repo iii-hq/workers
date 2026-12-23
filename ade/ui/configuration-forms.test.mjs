@@ -8,7 +8,6 @@ const EXPECTED_IDS = [
   'acp-client',
   'approval-gate',
   'bridge',
-  'canvas',
   'claude-code',
   'codex',
   'computer',
