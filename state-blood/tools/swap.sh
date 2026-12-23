@@ -92,15 +92,20 @@ stop() {
   die "still runs: process $left. Nothing was copied or started. Wait for its end, then run the command again"
 }
 
-start() { # state-rust | state-blood, and what was not ready before
-  local pid new
+start() { # state-rust | state-blood
+  local pid
   ln -sfn "$1" "$SWAP/current" && [ "$(readlink "$SWAP/current")" = "$1" ] || die "the link did not move: nothing was started"
   call compose::up file="$COMPOSE" || die "compose::up failed: look at its answer and at the log"
   status
   pid=$(worker_pid) && [ "$(readlink "/proc/$pid/exe")" = "$SWAP/$1" ] || die "this is not $SWAP/$1"
-  new=$(LC_ALL=C comm -13 <(echo "$2") <(not_ready))
+  check_folder "$1 runs now. If DATA is wrong, its data has no backup"
+}
+
+# Runs last: a worker that does not start must not hide a missing scope.
+same_ready() { # what was not ready before
+  local new
+  new=$(LC_ALL=C comm -13 <(echo "$1") <(not_ready))
   [ -z "$new" ] || die "not ready after this: $(xargs <<<"$new")"
-  check_folder "$1 runs now, on another folder: its data has no backup"
 }
 
 switch() { # state-rust | state-blood
@@ -121,9 +126,10 @@ switch() { # state-rust | state-blood
   cp -a "$DATA" "$backup/part" && diff -r "$DATA" "$backup/part" && mv "$backup/part" "$backup/data" ||
     die "the backup is not complete: the link did not move, and nothing was started"
   echo "backup: $backup"
-  start "$1" "$not_ready_before"
+  start "$1"
   missing=$(LC_ALL=C comm -12 <(echo "$had") <(saved_scopes "$backup/data") | LC_ALL=C comm -23 - <(scopes) | sed 's/.*/"&"/')
   [ -z "$missing" ] || die "MISSING SCOPE: $missing"
+  same_ready "$not_ready_before"
 }
 
 restore() { # folder of a backup, state-rust | state-blood
@@ -138,7 +144,8 @@ restore() { # folder of a backup, state-rust | state-blood
   if [ -d "$DATA" ]; then mv "$DATA" "$replaced/data" || die "cannot move $DATA: nothing was started"; fi
   mv "$new" "$DATA" || die "cannot move $new to $DATA: nothing was started. The data from before is in $replaced"
   echo "the data from before: $replaced"
-  start "$2" "$not_ready_before"
+  start "$2"
+  same_ready "$not_ready_before"
 }
 
 prepare() { # folder of state-blood

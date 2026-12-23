@@ -191,7 +191,7 @@ Read its last line: it says what is wrong.
 | `the worker does not save in ...` | Correct `DATA`. If the entry says `redis` or `in_memory`, do not swap |
 | `the backup is not complete` | Something else writes to the folder, a file cannot be read, or the disk is full. `state` is stopped, and the link did not move. Correct the cause, then `call compose::up file=...` starts `state` again |
 | `compose::up failed` or `does not run` after `switch state-blood` | The log names the file or the setting. Then `switch state-rust` |
-| `not ready after this` | The switch is done, but this worker did not start. Look at its log |
+| `not ready after this` | The switch is done and no public scope is missing, but this worker did not start. Look at its log. A second `switch` does not show it again |
 | `this is not ...` | The daemon did not read the compose file again. Restart it as in step 2 |
 | `NOT CHECKED` | `state` did not run before the command. Compare the scopes yourself |
 
