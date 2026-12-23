@@ -233,12 +233,20 @@ describe('the press', () => {
     await host.press('open-pull')
     await host.tick(200)
     expect(called(host, 'iii-cloud::promote')).toEqual([
-      { from_environment_id: 'shop-stg', to_environment_id: 'shop-prod' },
+      { from_environment_id: 'shop-stg', to_environment_id: 'shop-prod', commit: 'b27e0d4' },
     ])
     expect([w.cloud.writes, host.prop('pull', 'text')]).toEqual([[], 'Pull request #31'])
     expect(read(host, 'send-says')).toEqual(['It is open. production changes when somebody merges it, on GitHub.'])
     await host.press('pull')
     expect(host.opened).toEqual(['https://github.com/acme/shop/pull/31'])
+  })
+
+  it('takes no more than its button says, also when somebody pushed meanwhile', async () => {
+    const w = await open({ of: WITH(inside()), env: { windowClass: 'wide', width: 851, height: 900 } })
+    expect(host.prop('open-pull', 'text')).toBe('Open a pull request with 5 commits')
+    w.cloud.commits['shop-stg']?.unshift(['fffffff', 'Half of something', 'Mira'])
+    await host.press('open-pull')
+    expect(called(host, 'iii-cloud::promote')).toMatchObject([{ commit: 'b27e0d4' }])
   })
 
   it('is one pull request everywhere: once open, every button leads to it', async () => {
@@ -282,7 +290,9 @@ describe('the press', () => {
     })
     await host.press('open-pull')
     await host.tick(200)
-    expect(read(host, 'send-failed')).toEqual(['It couldn’t be opened from here: gh is not signed in'])
+    expect(read(host, 'send-failed')).toEqual([
+      'No clear answer about the pull request: gh is not signed in. It may have gone through: look at the pull requests on GitHub before you try again.',
+    ])
     await host.press('on-github')
     expect(host.opened).toEqual(['https://github.com/acme/shop/compare/main...staging'])
   })

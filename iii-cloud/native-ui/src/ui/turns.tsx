@@ -25,7 +25,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import type { Bars } from '../model/api'
-import { clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
+import { cameTo, clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
 import { requestsHeard, servedHeard, tookHeard } from '../model/heard'
 import type { Rect } from '../model/png'
 import { edgeOf } from '../model/release'
@@ -50,7 +50,7 @@ const saysOf = (t: Turn): string => {
   const n = `#${t.d.number}`
   if (t.went === 'coming') return `${n}, on its way`
   if (t.went === 'failed') return `${n}, didn’t go live`
-  if (t.next?.same) return `${n}, went up as #${t.next.d.number}`
+  if (t.next?.same) return `${n}, ${cameTo(t.next.d)}`
   if (t.went === 'never') return `${n}, never went live`
   return `${n}${t.took === null ? '' : `, ${clock(t.took)} to go live`}`
 }

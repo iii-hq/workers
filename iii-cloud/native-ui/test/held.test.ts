@@ -99,9 +99,9 @@ describe('giving a value', () => {
     const w = await open()
     for (const refuse of [
       () => {
-        throw new HostError('INVALID', `The value ${VALUE} has a space`)
+        throw new HostError('INVALID_REQUEST', `The value ${VALUE} has a space`)
       },
-      () => provided({ state: 'failed', cloud: 'failed', error: { code: 'INVALID', message: `Not ${VALUE}` } }),
+      () => provided({ state: 'failed', cloud: 'failed', error: { code: 'INVALID_REQUEST', message: `Not ${VALUE}` } }),
     ]) {
       w.more['iii-cloud::secret::provide'] = refuse
       await give()
@@ -125,7 +125,7 @@ describe('giving a value', () => {
     await give()
     expect(said()).toEqual([
       `${NAME} didn’t get its value: Your role in the team doesn’t allow it`,
-      `${NAME} didn’t get its value: nobody answered in time. Give it again`,
+      `No answer about ${NAME}’s value. It may have gone through.`,
     ])
   })
 

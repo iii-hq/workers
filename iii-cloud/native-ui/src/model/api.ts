@@ -570,6 +570,9 @@ export function readVitals(raw: unknown): Vitals | null {
 
 /** The memory of a group's machine, by the name of its size. */
 const MIB: Record<string, number> = { '0.25x': 500, '0.5x': 1024, '1x': 2048, '2x': 4096, '4x': 8192 }
+/** The names an environment has a value for, or could: as iii cloud says them. */
+export const readNames = (raw: unknown): Json[] | null => rows(obj(raw)?.variables, (v) => v)
+
 /** What a size gives, in bytes; null: one this version of the app doesn't know. */
 export const memoryOfSize = (size: string | null): number | null => (size && MIB[size] ? MIB[size] * 1024 * 1024 : null)
 

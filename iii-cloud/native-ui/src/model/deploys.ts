@@ -2,6 +2,7 @@
 
 import type { Bars, Deployment, Line, Stage } from './api'
 import { slice, startOf, sum } from './day'
+import { isSame } from './up'
 import { isGoing, wentLive } from './versions'
 import { lasting, SECOND, stageName } from './words'
 
@@ -69,20 +70,44 @@ export interface Turn {
 /**
  * A yes to a version that waits, or a value for it, makes a new version of
  * the same commit: this one is over then without ever going live, and what
- * the person did is in that one.
+ * the person did is in that one. iii cloud says which it is; where it doesn't,
+ * only the very next one can be it, and one that came later still never is.
  */
 export function nextOf(d: Deployment, all: readonly Deployment[]): Turn['next'] {
   if (d.status !== 'replaced') return null
-  const after = all.filter((x) => x.number > d.number).sort((a, b) => a.number - b.number)
-  const next =
-    after.find((x) => x.id === d.replacedBy) ?? after.find((x) => !!d.sha && x.sha === d.sha) ?? after[0] ?? null
-  return next && { d: next, same: !!d.sha && next.sha === d.sha }
+  const next = d.replacedBy ? all.find((x) => x.id === d.replacedBy) : afterOf(d, all)
+  return next ? { d: next, same: isSame(d.sha, next.sha) } : null
 }
-/** `It was approved and went up as #89`. */
+/** The very next version after that one. */
+const afterOf = (d: Deployment, all: readonly Deployment[]): Deployment | null =>
+  all.reduce<Deployment | null>((a, x) => (x.number > d.number && (!a || x.number < a.number) ? x : a), null)
+/** Where a yes to that one went, when its answer didn't say: the very next version, and only with the same commit. */
+export const wentTo = (d: Deployment, all: readonly Deployment[]): Deployment | null => {
+  const next = nextOf(d, all)?.d ?? afterOf(d, all)
+  return next && isSame(d.sha, next.sha) ? next : null
+}
+const ENDS: Partial<Record<Deployment['status'], string>> = {
+  failed: 'failed',
+  needs_action: 'waits',
+  canceled: 'was canceled',
+  replaced: 'another one replaced',
+}
+/** What that one came to, after `#88`: `went up as #89`, `was sent as #89, which failed`. */
+export function cameTo(next: Deployment): string {
+  const end = ENDS[next.status]
+  if (end) return `was sent as #${next.number}, which ${end}`
+  return `${isGoing(next) ? 'goes' : 'went'} up as #${next.number}`
+}
+/** `It was approved and went up as #89`. That it was is known only where iii cloud says what it became, and what it asked. */
 export function nextSays(d: Deployment, next: NonNullable<Turn['next']>): string {
-  const n = `#${next.d.number}`
-  if (!next.same) return `${n} took its place before it went live`
-  return `It was ${d.asks.length ? 'approved' : 'sent again'} and ${isGoing(next.d) ? 'goes' : 'went'} up as ${n}`
+  if (!next.same) return `#${next.d.number} took its place before it went live`
+  const how =
+    !d.replacedBy || !d.asks.length
+      ? 'It was sent again'
+      : d.asks.every((a) => a.code === 'SECRET_MISSING')
+        ? 'It got what it waited for'
+        : 'It was approved'
+  return `${how} and ${cameTo(next.d)}`
 }
 
 /** Every version, newest first, with what the ones around it say of it. */

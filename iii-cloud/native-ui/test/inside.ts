@@ -6,7 +6,7 @@ import { type Built, built, changeGroup, kept, machinesOf } from './machines'
 import { answerSettings, type Set as Settled } from './settings'
 import { answerStore, type Stored } from './stores'
 import { valuesOf } from './values'
-import { answer, at, iso, type Json, MINUTE, NOW } from './world'
+import { answer, at, iso, type Json, MINUTE, NOW, writeDown } from './world'
 
 export interface Kept {
   type: 'secret' | 'variable'
@@ -145,6 +145,7 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
         if (e.id === id) {
           if (what === 'machines/stop') {
             Object.assign(e, { status: 'stopped', health: 'stopped' })
+            writeDown(w.cloud, path)
             return { status: 202, body: {} }
           }
           const { production = false, status = 'active', url = `https://${p.name}-${e.name}.acme.example` } = e
@@ -204,6 +205,7 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
         .flatMap(([env, all]) => Object.entries(all).map(([name, k]) => wrote(env, name, k)))
         .concat(
           of.activity,
+          w.cloud.did.filter((a) => String(a.environment_id).startsWith(project.slice(0, 4))),
           Object.entries(of.config)
             .filter(([env]) => env.startsWith(project.slice(0, 4)))
             .flatMap(([env, c]) =>

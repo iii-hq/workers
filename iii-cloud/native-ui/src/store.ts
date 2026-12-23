@@ -371,12 +371,18 @@ export const sure = <T>(read: Reader<T>, raw: unknown): T => {
   return value
 }
 type Reader<T> = (raw: unknown) => T | null
+/** One page of iii cloud as it is now, for whoever is about to change something. */
+export const readNow = async <T>(read: Reader<T>, path: string, query?: JsonObject): Promise<T> =>
+  sure(read, await cloud(path, query))
 /** What one page of iii cloud answers, as it is. */
 export const cloudAsk = <T>(key: string, every: number, path: string, read: Reader<T>, query?: JsonObject): Ask<T> => ({
   key,
   every,
-  run: async () => sure(read, await cloud(path, query)),
+  run: () => readNow(read, path, query),
 })
+/** A function of the worker, with as long as a change may take. */
+export const ask = (fn: string, payload: JsonObject, seconds = 30): Promise<unknown> =>
+  iii.call(fn, payload, { timeoutMs: seconds * SECOND })
 /** What a function of the worker answers. */
 const workerAsk = <T>(
   key: string,
@@ -388,7 +394,7 @@ const workerAsk = <T>(
 ): Ask<T> => ({
   key,
   every,
-  run: async () => sure(read, await iii.call(fn, body, { timeoutMs: seconds * SECOND })),
+  run: async () => sure(read, await ask(fn, body, seconds)),
 })
 
 export const envPath = (e: Pick<Env, 'teamId' | 'id'>): string => `/teams/${e.teamId}/environments/${e.id}`

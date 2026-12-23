@@ -49,6 +49,8 @@ export interface Plate {
   by: string | null
   /** It was set after the version that serves took its values: what runs has the one before. */
   late: boolean
+  /** Who still has to restart to read it. */
+  groups: readonly string[]
 }
 export interface Row {
   name: string
@@ -73,14 +75,14 @@ export function tookAt(d: Deployment | null): number | null {
   if (!d) return null
   return d.stages.find((s) => s.name === 'config_secrets')?.finishedAt ?? d.finishedAt ?? d.createdAt
 }
-/** Whether somebody restarted all of these since. */
-const restarted = (acts: readonly Act[], env: string, groups: readonly string[], at: number): boolean =>
-  groups.length > 0 &&
-  groups.every((g) =>
-    acts.some(
-      (a) =>
-        a.type === 'group.restart' && a.environmentId === env && a.at > at && a.summary.split(/[^\w-]+/).includes(g),
-    ),
+/** The ones of these that nobody restarted since. */
+const unread = (acts: readonly Act[], env: string, groups: readonly string[], at: number): readonly string[] =>
+  groups.filter(
+    (g) =>
+      !acts.some(
+        (a) =>
+          a.type === 'group.restart' && a.environmentId === env && a.at > at && a.summary.split(/[^\w-]+/).includes(g),
+      ),
   )
 
 /** The last time each name was set in each environment, by both: a sentence is taken apart once, and not for every plate. */
@@ -102,7 +104,7 @@ interface Known {
   setters: ReadonlyMap<string, Act>
 }
 function plateOf(side: Side, name: string, v: Value | undefined, known: Known, secret: boolean): Plate {
-  const bare = { secret, text: '', raw: null, at: null, by: null, late: false }
+  const bare = { secret, text: '', raw: null, at: null, by: null, late: false, groups: [] }
   const asked = known.asked.has(name)
   if (!v) return { ...bare, kind: asked ? 'missing' : side.values ? 'absent' : 'unread' }
   if (v.had === 'unread') return { ...bare, kind: 'unread' }
@@ -110,6 +112,7 @@ function plateOf(side: Side, name: string, v: Value | undefined, known: Known, s
     if (v.fallback !== null && !asked) return { ...bare, kind: 'default', text: secret ? '' : v.fallback || 'empty' }
     return { ...bare, kind: v.required || asked ? 'missing' : 'bare' }
   }
+  const groups = v.at === null ? [] : unread(known.acts, side.env.id, side.reads?.get(name)?.groups ?? [], v.at)
   const act = known.setters.get(`${side.env.id} ${name}`)
   const reads = side.reads?.get(name)
   const took = tookAt(side.env.current)
@@ -126,7 +129,8 @@ function plateOf(side: Side, name: string, v: Value | undefined, known: Known, s
       v.at !== null &&
       took !== null &&
       v.at > took &&
-      !restarted(known.acts, side.env.id, reads.groups, v.at),
+      (!reads.groups.length || groups.length > 0),
+    groups,
   }
 }
 
@@ -333,10 +337,12 @@ export function awayText(
   )
   return out.join(' ')
 }
-/** The same once it is there and what serves has the one before; `going` is the version on its way. */
-export function lateText(r: Reads | undefined, going: Deployment | null): string {
+/** The same once it is there and what serves has the one before; `going` is the version on its way, `left` the groups that didn't restart since. */
+export function lateText(r: Reads | undefined, going: Deployment | null, left: readonly string[] = []): string {
   const deploy = going ? `when #${going.number} goes live` : 'with the next deploy'
+  // Once some of them restarted, only the others are still to do it.
+  const who = r && left.length && left.length < r.groups.length ? left : r ? whoReads(r) : []
   return r?.when === 'restart'
-    ? `${and(whoReads(r))} still ${whoReads(r).length > 1 ? 'have' : 'has'} the one before. It is read ${deploy}, or after a restart.`
+    ? `${and(who)} still ${who.length > 1 ? 'have' : 'has'} the one before. It is read ${deploy}, or after a restart.`
     : `What serves still has the one before. It is read ${deploy}.`
 }

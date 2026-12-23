@@ -71,10 +71,10 @@ import {
   usedUp,
   type Verify,
 } from '../model/agents'
-import type { Deployment, Env } from '../model/api'
+import { type Deployment, type Env, str } from '../model/api'
 import { oneLine } from '../model/text'
 import { called, grouped, HOUR, why } from '../model/words'
-import { FN, feedAsk, now, useCanWrite, useRead, useSeen, type World } from '../store'
+import { FN, feedAsk, now, toast, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
@@ -252,9 +252,15 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
   const busy = () => isBusy(reachKey(h()))
   const go = async (reach: Reach, of: Hand) => {
     setGoing(reach)
-    const said = await setReach(of, reach)
-    if (said?.note) setNote(said.note)
-    else if (said) close()
+    const came = await setReach(of, reach)
+    if (!came) return
+    const says = came.is === 'done' ? str(came.gave?.note) : came.says
+    setNote(says)
+    if (came.is === 'not_known')
+      void came.later.then((x) => x && note() === says && (x.is === 'done' ? close() : setNote(x.says)))
+    if (says) return
+    toast(came.says, 'success')
+    close()
   }
   const close = () => {
     setOpen(false)

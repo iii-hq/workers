@@ -15,6 +15,7 @@ import {
   IconButton,
   iii,
   type JsonObject,
+  onCleanup,
   Page,
   Row,
   Scroll,
@@ -28,6 +29,7 @@ import {
 } from '@iii-dev/native-ui'
 import { copy, isBusy } from '../actions'
 import { computersPath, create, createKey, turnKey, turnOff, turnOn } from '../actions-computers'
+import type { Came } from '../change'
 import type { Team } from '../model/api'
 import {
   aboutText,
@@ -382,6 +384,10 @@ function Making(props: { team: Team; onDone: () => void }) {
   const [disk, setDisk] = createSignal<number | null>(null)
   const [shared, setShared] = createSignal(false)
   const [failed, setFailed] = createSignal<string | null>(null)
+  let here = true
+  onCleanup(() => {
+    here = false
+  })
   const problem = () => nameProblem(typed(), had().value?.all ?? [], t().name)
   const full = () => {
     const [h, s] = [had().value, sizes().value]
@@ -397,9 +403,12 @@ function Making(props: { team: Team; onDone: () => void }) {
     const s = size()
     if (!s || s.no || !typed() || problem()) return
     setFailed(null)
-    const said = await create(t(), { name: typed(), size: s.size, disk: gib(), shared: shared() })
-    if (said?.failed) return void setFailed(said.failed)
-    if (said) props.onDone()
+    const tell = (came: Came<unknown> | null) => {
+      if (came?.is === 'done') return props.onDone()
+      if (came) setFailed(came.says)
+      if (came?.is === 'not_known') void came.later.then((x) => here && tell(x))
+    }
+    tell(await create(t(), { name: typed(), size: s.size, disk: gib(), shared: shared() }))
   }
   const can = useCanWrite()
   const phone = () => room() === 'phone'

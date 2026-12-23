@@ -8,6 +8,7 @@ import {
   EmptyState,
   iii,
   type JsonObject,
+  onCleanup,
   Page,
   Row,
   Show,
@@ -17,12 +18,23 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { clone, hand, handKey, isBusy, type NotPassed, type Passed, type Problem, suggestedPath } from '../actions'
+import {
+  type Brought,
+  clone,
+  hand,
+  handKey,
+  isBusy,
+  type NotPassed,
+  type Passed,
+  type Problem,
+  suggestedPath,
+} from '../actions'
+import type { Came } from '../change'
 import { isReach } from '../model/agents'
 import { num, obj, str } from '../model/api'
-import { FN, useWorld } from '../store'
+import { FN, toast, useWorld } from '../store'
 import { Gate } from '../ui/gate'
-import { CameOf, openAgent, Refused } from '../ui/hand'
+import { CameOf, fromAway, openAgent, Refused } from '../ui/hand'
 
 const readProblem = (raw: unknown): Problem | null => {
   const o = obj(raw)
@@ -61,12 +73,17 @@ export function CodePage(props: { params: JsonObject }) {
   const [came, setCame] = createSignal<Passed | null>(null)
   const [refused, setRefused] = createSignal<NotPassed | null>(null)
 
+  let gone = false
+  onCleanup(() => {
+    gone = true
+  })
   const goOn = async () => {
     const e = env()
     if (!e || !problem) return
     setFailed('')
     const said = await hand(e, problem, reach)
     if (said === null) return
+    if (gone) return void toast(...fromAway(said, e))
     // It was there a moment ago: moved, or let go of, while the agent was called.
     if (said === 'no folder')
       return void setFailed('The code came, and its folder isn’t known any more. No agent was started.')
@@ -81,11 +98,25 @@ export function CodePage(props: { params: JsonObject }) {
     if (!of || !repo || !to || since() !== null) return
     setFailed('')
     setSince(Date.now())
-    const answer = await clone(of, repo, to)
+    const came = await clone(of, repo, to)
     setSince(null)
-    if ('failed' in answer) return void setFailed(answer.failed)
-    setHere(answer)
-    await goOn()
+    await tell(came)
+  }
+  /** The agent starts for who waits for it here: for who left, nothing is started. */
+  const tell = async (x: Came<Brought> | null, known = false): Promise<void> => {
+    if (!x) return
+    if (gone) {
+      const then = x.is === 'done' ? '. No agent was started' : ''
+      // What became known later was said already.
+      if (!known || then) toast(`${x.says}${then}`, x.is === 'done' ? 'info' : 'error')
+      return
+    }
+    if (x.is === 'done') {
+      setHere(x.gave)
+      return goOn()
+    }
+    setFailed(x.says)
+    if (x.is === 'not_known') void x.later.then((y) => tell(y, true))
   }
   return (
     <Page testTag="code" title="Bring the code here">

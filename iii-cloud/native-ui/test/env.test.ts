@@ -137,7 +137,7 @@ describe('going back', () => {
       throw new HostError('timeout', 'x')
     }
     await hold('back:cour-prod')
-    expect(said()[0]).toBe('No answer about going back to #56. Look at what serves before you try again.')
+    expect(said()[0]).toBe('No answer about going back to #56. It may have gone through.')
     await host.tick(200)
     await hold('back:cour-prod')
     expect(w.cloud.writes).toHaveLength(2)
@@ -318,7 +318,7 @@ describe('handing it to an agent', () => {
     await host.type('path', '~/code/courier')
     await host.press('bring')
     await host.tick(100)
-    expect(read(host, 'clone-failed')).toEqual(['Something else is in ~/code/courier already. Write another folder'])
+    expect(read(host, 'clone-failed')).toEqual(['Something else is in ~/code/courier already. Write another folder.'])
     expect(host.prop('path', 'value')).toBe('~/code/courier')
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(1)
   })

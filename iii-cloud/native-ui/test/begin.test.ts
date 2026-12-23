@@ -227,12 +227,14 @@ describe('a new project', () => {
     expect(has('new-project')).toBe(false)
   })
 
-  it('makes it once when the answer is lost, and says to look first', async () => {
+  it('makes it once when the answer is lost, and says what became of it', async () => {
     setup({}, (x) => x.lost.add('iii-cloud::api::write'))
     await open()
     await host.press('make')
     await host.tick(500)
-    expect(JSON.stringify(host.toasts)).toContain('Look whether acme/loyalty is among your projects')
+    expect(host.toasts.map((t) => t.text)).toEqual([
+      'No answer about the project of acme/loyalty. It may have gone through.',
+    ])
     // It was made: it says so by itself, and nothing offers to make it again.
     expect(text('not-ready')).toContain('loyalty is already here')
     expect(has('make')).toBe(false)

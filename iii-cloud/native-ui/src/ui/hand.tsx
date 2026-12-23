@@ -219,7 +219,7 @@ export function CameOf(props: { of: Passed; onDone: () => void }) {
 }
 
 /** What came of it, for who went to another page meanwhile. */
-function fromAway(said: Handed, env: Env): [string, 'error' | 'success' | 'info'] {
+export function fromAway(said: Handed, env: Env): [string, 'error' | 'success' | 'info'] {
   const at = called(env)
   if (said === 'no folder')
     return [`No agent was started on ${at}: ${env.project} has no folder on this computer`, 'error']
@@ -290,6 +290,12 @@ function HandOne(props: HandProps) {
     }
     if ('failed' in said) {
       setRefused(said)
+      // Known later, it is said everywhere; here the sheet goes, or says that it wasn't handed over.
+      void said.later?.then((x) => {
+        if (!x || untrack(refused) !== said) return
+        if (x.is === 'done') close()
+        else setRefused({ failed: x.says, busy: false })
+      })
       return void setOpen(of)
     }
     if (!said.note) {

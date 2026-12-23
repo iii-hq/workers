@@ -209,10 +209,7 @@ export function why(error: unknown): string {
 }
 
 /** Why the code didn't come: `there`, where it was to go. What git itself said stays on its computer. */
-export function cloneWhy(error: unknown, repository: string, there: string): string {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown }
-  if (code !== 'CLONE_FAILED') return why(error)
-  const said = String(message)
+export function cloneWhy(said: string, repository: string, there: string): string {
   if (/already a folder/i.test(said)) return `Something else is in ${there} already. Write another folder`
   if (/too long/i.test(said)) return 'It took longer than ten minutes, and was stopped. Nothing is left of it'
   if (/could not read/i.test(said)) {

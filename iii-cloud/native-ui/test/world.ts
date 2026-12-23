@@ -478,6 +478,8 @@ export interface World {
   commits: Record<string, [string, string, string][]>
   days: Record<string, Quarter[]>
   activity: Json[]
+  /** What was asked of machines since, as iii cloud writes it down in the same step. */
+  did: Json[]
   /** When tracker died, and since when its memory stays low; null: it doesn't. */
   deaths: number[]
   calm: number | null
@@ -499,6 +501,7 @@ export function world(more: Partial<World> = {}): World {
     deployments,
     commits: structuredClone(COMMITS),
     days: Object.fromEntries(PROJECTS.flatMap((p) => p.envs.map((e) => [e.id, dayOf(e.id)]))),
+    did: [],
     activity: [
       act('a1', at(0, 15, 9), 'Ana', 'shop-prod', 'deployment.create', 'Started deployment 214 of f3c1a77.'),
       act('a2', at(0, 14, 48), 'Ana', 'supp-prod', 'deployment.create', 'Started deployment 88 of d07b9e4.'),
@@ -627,7 +630,7 @@ function body(w: World, path: string, query: Json): unknown {
   const activity = /\/projects\/([^/]+)\/activity$/.exec(path)
   if (activity) {
     const mine = new Set(w.projects.find((p) => p.id === activity[1])?.envs.map((e) => e.id))
-    return { entries: w.activity.filter((a) => mine.has(String(a.environment_id))), next_cursor: null }
+    return { entries: [...w.did, ...w.activity].filter((a) => mine.has(String(a.environment_id))), next_cursor: null }
   }
   const found = /\/environments\/([^/]+)\/(.+)$/.exec(path)
   const spec = found && flatten(w).find((x) => x.env.id === found[1])
@@ -725,6 +728,26 @@ function body(w: World, path: string, query: Json): unknown {
   return undefined
 }
 
+/** What iii cloud writes down of a restart, a start and a stop: the only place that shows them at once. */
+export function writeDown(w: World, path: string): void {
+  const [, env, what] = /\/environments\/([^/]+)\/machines\/(.+)$/.exec(path) ?? []
+  const [, group] = /^groups\/(.+)\/restart$/.exec(what ?? '') ?? []
+  const type = group
+    ? 'group.restart'
+    : { 'engine/restart': 'engine.restart', start: 'environment.start', stop: 'environment.stop' }[what ?? '']
+  if (!type) return
+  const name = env.endsWith('prod') ? 'production' : 'staging'
+  w.did.unshift({
+    id: `did-${w.did.length}`,
+    // After what was set just now.
+    at: iso(NOW + (w.did.length + 1) * 1000),
+    actor: { type: 'user', id: 'user-ana', name: 'Ana' },
+    type,
+    environment_id: env,
+    summary: group ? `Restarted group ${group} of ${name}.` : `Asked for ${what} of ${name}.`,
+  })
+}
+
 /** iii cloud's answer to a request, as `iii-cloud::api` passes it through. */
 export function answer(w: World, method: string, path: string, query: Json = {}, key?: unknown, sent?: unknown): Json {
   const refused = Object.entries(w.refused).find(([end]) => path.endsWith(end))?.[1]
@@ -735,23 +758,27 @@ export function answer(w: World, method: string, path: string, query: Json = {},
     // As iii cloud: the same key is the same change.
     if (!w.writes.some((x) => x.key === key)) {
       w.writes.push(change)
+      writeDown(w, path)
       const again = /\/environments\/([^/]+)\/deployments$/.exec(path)
       if (again) {
         const [, env] = again
         const all = w.deployments[env]
         const { commit: sha } = sent as { commit: string }
-        const same = all.find((d) => (d.commit as Json).sha === sha) as Json
+        const same = all.find((d) => (d.commit as Json).sha === sha)
+        const known = Object.values(w.commits)
+          .flatMap((c) => c ?? [])
+          .find(([id]) => id === sha)
         made = deployment({
           n: Math.max(...all.map((d) => Number(d.number))) + 1,
           env,
           asked: NOW,
           by: 'Ana',
           sha,
-          message: String((same.commit as Json).message).split('\n')[0],
+          message: String((same?.commit as Json | undefined)?.message ?? known?.[1] ?? 'A commit').split('\n')[0],
           status: 'in_progress',
           stage: 1,
         })
-        if (same.status === 'needs_action')
+        if (same?.status === 'needs_action')
           Object.assign(same, { status: 'replaced', replaced_by: w.mute ? null : made.id })
         all.unshift(made)
       }
