@@ -33,7 +33,7 @@ fn native_ui() -> NativeUi {
     NativeUi::new("canvas")
         .app(
             "Canvas",
-            "layout-grid",
+            "layout-dashboard",
             "Screens an agent draws: play them, write notes on them, see them change.",
         )
         .bundle(BUNDLE_PATH, BUNDLE)
