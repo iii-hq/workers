@@ -9,9 +9,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ctx::{Ctx, new_id};
-use crate::error::Res;
+use crate::error::{CloudError, Res};
 use crate::moment::{self, Evidence, Moment, stamp, time};
-use crate::said::{LogLevel, SaidGroup, SaidRequest, SaidState, said_since, sentence_of};
+use crate::said::{
+    CapReason, LogLevel, Said as Log, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of,
+};
 use crate::types::*;
 
 /// Shorter says nothing, and nobody waits longer.
@@ -91,25 +93,20 @@ enum Words {
     Known(String),
     /// The line the person pointed at, as a sentence, and which worker's (None: whichever).
     Line(Option<String>, String),
+    /// The same, when the evidence doesn't have it: the first words of a sentence, before what caused it.
+    First(Option<String>, String),
 }
 
 impl Words {
     fn are(&self, g: &SaidGroup) -> bool {
+        let of = |worker: &Option<String>| worker.is_none() || g.worker == *worker;
         match self {
             Words::Known(id) => g.id == *id,
-            Words::Line(worker, say) => {
-                (worker.is_none() || g.worker == *worker) && same_words(say, &g.say)
+            Words::Line(worker, say) => of(worker) && moment::same_words(say, &g.say),
+            Words::First(worker, say) => {
+                of(worker) && moment::same_words(say, &sentence_of(&g.sample.text))
             }
         }
-    }
-}
-
-/// `line` may have been cut when it was kept: its beginning is then what there is of it.
-fn same_words(line: &str, say: &str) -> bool {
-    match line.strip_suffix("...").filter(|l| l.len() > 400) {
-        // Its last word may be half a value.
-        Some(cut) => say.starts_with(cut.rsplit_once(' ').map_or(cut, |(l, _)| l)),
-        None => !line.is_empty() && line == say,
     }
 }
 
@@ -142,8 +139,10 @@ impl Baseline {
 struct Sign {
     /// What the log said.
     said: Vec<Words>,
-    /// All of it was said as an error.
-    errors: bool,
+    /// Some of it may be less than a warning.
+    quiet: bool,
+    /// The line the person pointed at was not found in the evidence.
+    unseen: bool,
     /// Requests failed: this many of the window's, of that many. Zero of zero when it was not counted.
     failed: Option<(u64, u64)>,
     /// Something restarted: the worker or the group the moment names (None: any).
@@ -161,11 +160,14 @@ impl Sign {
         if let Some(line) = &m.line {
             let say = sentence_of(&line.text);
             first.push(time(&line.at));
-            for s in said.iter().filter(|s| {
-                (m.worker.is_none() || s.worker == m.worker) && same_words(&say, &s.say)
-            }) {
+            for s in said.iter().filter(|s| s.is_line(m, &say)) {
                 out.said.push(Words::Known(s.id.clone()));
+                out.quiet |= s.level < LogLevel::Warn;
                 first.push(time(&s.first));
+            }
+            if out.said.is_empty() {
+                out.said.push(Words::First(m.worker.clone(), say.clone()));
+                (out.quiet, out.unseen) = (true, true);
             }
             out.said.push(Words::Line(m.worker.clone(), say));
         } else if m.request.is_some() {
@@ -185,7 +187,6 @@ impl Sign {
                 loud = errors(false);
             }
             out.said = loud.iter().map(|s| Words::Known(s.id.clone())).collect();
-            out.errors = true;
             first.extend(loud.iter().map(|s| time(&s.first)));
             let restarts: Vec<_> = e
                 .events
@@ -304,7 +305,8 @@ fn begin(
         if h.kind != HandoffKind::LiveFix {
             return None;
         }
-        let sign = Sign::of(h.live.moment.as_ref()?, h.live.evidence.as_ref()?);
+        let evidence = h.live.evidence.as_ref()?;
+        let sign = Sign::of(h.live.moment.as_ref()?, evidence);
         let minutes = ctx.secs(sign.minutes() as u64 * 60);
         let nothing = sign.nothing();
         h.live.verify = Some(Verify {
@@ -317,8 +319,11 @@ fn begin(
             deployment_id,
             restart,
             note: nothing.then(|| {
-                "Nothing in the log, the requests or the restarts showed this problem, so nothing can show that it is gone. Look at it yourself."
-                    .into()
+                match evidence.log {
+                    Some(_) => "Nothing in the log, the requests or the restarts showed this problem, so nothing can show that it is gone. Look at it yourself.",
+                    None => "The log could not be read when this started, so nothing can show that the problem is gone. Look at it yourself.",
+                }
+                .into()
             }),
         });
         Some(!nothing)
@@ -451,14 +456,16 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
             false => return true,
             true => (VerifyState::CameBack, Some(what), WORSE),
         },
+        Ok(Seen {
+            unsure: Some(u), ..
+        }) if over => match given_up || u.stays {
+            false => return true,
+            true => (VerifyState::NotKnown, Some(u.why), ""),
+        },
         Ok(seen) if over => (VerifyState::Held, seen.note, ""),
         Ok(_) => return true,
         Err(_) if !given_up => return true,
-        Err(e) => (
-            VerifyState::NotKnown,
-            Some(format!("iii cloud could not be read: {}", e.message)),
-            "",
-        ),
+        Err(e) => (VerifyState::NotKnown, Some(unread(&e)), ""),
     };
     end(ctx, &h, &v, state, note, why).await;
     // Another change may have started it again meanwhile: the next look says.
@@ -508,7 +515,7 @@ async fn ready_again(ctx: &Ctx, h: &Handoff, r: &Restart, asked: DateTime<Utc>) 
     let (health, engine) = match read.await {
         Ok(read) => read,
         Err(e) if after(RESTART_GIVE_UP_SECONDS) => {
-            return Again::Unread(format!("iii cloud could not be read: {}", e.message));
+            return Again::Unread(unread(&e));
         }
         Err(_) => return Again::NotYet { went: false },
     };
@@ -640,8 +647,81 @@ struct Seen {
     worse: Option<String>,
     /// A worker is not ready: it may still be starting.
     unready: Option<String>,
+    /// The log didn't say it, as far as it was read, and that is not enough.
+    unsure: Option<Unsure>,
     /// What to say beside a problem that stayed away.
     note: Option<String>,
+}
+
+/// How often `told` says the sign.
+fn again(sign: &Sign, told: &Log) -> u64 {
+    let is = |g: &&SaidGroup| sign.said.iter().any(|w| w.are(g));
+    told.groups.iter().filter(is).map(|g| g.count).sum()
+}
+
+/// Every line that could have said it was read.
+fn read_whole(sign: &Sign, told: &Log) -> bool {
+    told.whole.problems && (told.whole.others || !sign.quiet)
+}
+
+/// Why a sign that was not found may have been said all the same.
+#[derive(Debug, PartialEq)]
+struct Unsure {
+    why: String,
+    /// Reading it again would find the same.
+    stays: bool,
+}
+
+impl Unsure {
+    fn stays(why: &str) -> Self {
+        Self {
+            why: why.into(),
+            stays: true,
+        }
+    }
+
+    /// `told` doesn't have the sign. It stayed away only when every line that could have said it was read and told.
+    fn of(sign: &Sign, told: &Log) -> Option<Self> {
+        if !read_whole(sign, told) {
+            let again = |why: String| Self { why, stays: false };
+            return Some(match told.capped.as_ref().map(|c| (c.reason, &c.message)) {
+                Some((CapReason::Failed, why)) => {
+                    again(format!("The log could not be read to the end: {why}"))
+                }
+                Some((CapReason::Time, _)) => again(
+                    "The log took too long to read, and what was read of it is not enough to say that the problem is gone."
+                        .into(),
+                ),
+                Some((CapReason::Lines, _)) | None => Self::stays(
+                    "The log is too long to read all of it, and what was read is not enough to say that the problem is gone.",
+                ),
+            });
+        }
+        // The gravest are told first: what was left out may be as grave as the last one that is there.
+        let left = told.rest.is_some()
+            && (sign.quiet || told.groups.last().is_none_or(|g| g.level >= LogLevel::Warn));
+        if left {
+            return Some(Self::stays(
+                "The log says too many different things to look through all of them, so nobody can say that the problem is gone.",
+            ));
+        }
+        sign.unseen.then(|| {
+            Self::stays(
+                "The line this is about was not in the log that was read when it started, so nothing can show that it is gone. Look at it yourself.",
+            )
+        })
+    }
+}
+
+/// Why nothing is known when a read failed.
+fn unread(e: &CloudError) -> String {
+    match e.code.as_str() {
+        "LOGS_BUSY" => {
+            "The log could not be read: other logs were being read on this computer all that time."
+                .into()
+        }
+        _ => format!("iii cloud could not be read: {}", e.message),
+    }
 }
 
 /// Is any of it there again? And does what runs there run: an app that is down says nothing, so a sign that stayed away
@@ -669,24 +749,31 @@ async fn look(
             from: stamp(now.0),
             to: stamp(now.1),
             worker: m.worker.clone(),
-            level: sign.errors.then_some(LogLevel::Error),
+            level: (!sign.quiet).then_some(LogLevel::Warn),
             ..Default::default()
         };
-        let told = said_since(ctx, request, moment::READ_LOG_FOR).await?;
-        let again: u64 = told
-            .groups
-            .iter()
-            .filter(|g| sign.said.iter().any(|w| w.are(g)))
-            .map(|g| g.count)
-            .sum();
-        if again == 0 && moment::lost(&told) {
-            return Err(crate::home::unreadable("the log"));
-        }
-        if again > 0 {
-            seen.back = Some(match again {
-                1 => "The log said the same once.".into(),
-                n => format!("The log said the same {n} times."),
-            });
+        match said_apart(ctx, request, moment::READ_LOG_FOR, false).await {
+            Ok(told) => match again(sign, &told) {
+                0 => seen.unsure = Unsure::of(sign, &told),
+                n => {
+                    let least = match read_whole(sign, &told) {
+                        true => "",
+                        false => "at least ",
+                    };
+                    let times = match n {
+                        1 => "once".to_string(),
+                        n => format!("{n} times"),
+                    };
+                    seen.back = Some(format!("The log said the same {least}{times}."));
+                }
+            },
+            // Something else may tell that it is back.
+            Err(e) => {
+                seen.unsure = Some(Unsure {
+                    why: unread(&e),
+                    stays: false,
+                });
+            }
         }
     }
     if seen.back.is_some() {
@@ -850,6 +937,7 @@ fn fails_again(then: (u64, u64), now: (u64, u64)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::moment::same_words;
     use crate::moment::{
         ByOthers, HealthEvent, MomentLine, MomentRequest, Said, TrafficPoint, TrafficSeen, Version,
     };
@@ -919,7 +1007,7 @@ mod tests {
         ]);
         let s = Sign::of(&m, &e);
         assert_eq!(s.said[0], known("no connection after 30 s"));
-        // And its words by themselves: the evidence may not have them.
+        // And its words by themselves: they may be said as something graver now.
         assert_eq!(s.said.len(), 2);
         assert!(matches!(&s.said[1], Words::Line(None, w) if w.contains("no connection")));
         // It first showed 10 minutes after the version went live, not when the person tapped it.
@@ -935,7 +1023,7 @@ mod tests {
         ]);
         let s = Sign::of(&moment(), &e);
         assert_eq!(s.said, [known("no connection")]);
-        assert!(s.errors);
+        assert!(!s.quiet && !s.unseen);
         assert_eq!(s.minutes(), 13);
         // Only noise: that, rather than nothing.
         e.written_by_others.said.remove(1);
@@ -995,6 +1083,120 @@ mod tests {
             ((u64::MAX, u64::MAX), (u64::MAX / 5, u64::MAX / 5), true),
         ] {
             assert_eq!(fails_again(then, now), back, "{then:?} {now:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_what_the_evidence_says_it_is() {
+        let mut m = moment();
+        m.line = Some(MomentLine {
+            at: t(20),
+            text: "ready in 30 ms".into(),
+        });
+        let of = |level| {
+            Sign::of(
+                &m,
+                &evidence(vec![said("ready in 31 ms", level, 12, SaidState::Same)]),
+            )
+        };
+        for (level, quiet) in [
+            (LogLevel::Error, false),
+            (LogLevel::Warn, false),
+            (LogLevel::Info, true),
+            (LogLevel::Debug, true),
+        ] {
+            let s = of(level);
+            assert_eq!((s.quiet, s.unseen), (quiet, false), "{level:?}");
+            assert_eq!(s.said[0], known("ready in 31 ms"));
+        }
+        // Not there: its words by themselves, whatever they were said as.
+        let s = Sign::of(&m, &evidence(vec![]));
+        assert_eq!((s.quiet, s.unseen), (true, true));
+        assert!(matches!(&s.said[..], [Words::First(None, a), Words::Line(None, b)] if a == b));
+    }
+
+    fn told(problems: bool, others: bool, last: LogLevel, left: bool) -> Log {
+        let group = SaidGroup {
+            id: "another".into(),
+            say: "another".into(),
+            holes: vec![],
+            worker: None,
+            source: "worker".into(),
+            level: last,
+            count: 1,
+            first: t(1),
+            last: t(1),
+            buckets: vec![None; 24],
+            state: SaidState::Unknown,
+            sample: crate::said::Sample {
+                at: t(1),
+                text: "another".into(),
+                body: None,
+                trace_id: None,
+            },
+            before: None,
+        };
+        Log {
+            total: None,
+            read: 1,
+            whole: crate::said::Whole { problems, others },
+            capped: None,
+            compared: None,
+            groups: vec![group],
+            rest: left.then_some(crate::said::Rest {
+                groups: 1,
+                lines: 1,
+            }),
+            unhidden: None,
+        }
+    }
+
+    #[test]
+    fn it_stayed_away_only_when_all_that_could_say_it_was_read_and_told() {
+        use LogLevel::{Info, Warn};
+        let sign = |quiet, unseen| Sign {
+            said: vec![known("it")],
+            quiet,
+            unseen,
+            ..Sign::default()
+        };
+        let loud = sign(false, false);
+        let quiet = sign(true, false);
+        for (s, log, sure) in [
+            (&loud, told(true, true, Warn, false), true),
+            (&loud, told(true, false, Warn, false), true),
+            (&loud, told(false, true, Warn, false), false),
+            (&quiet, told(true, true, Info, false), true),
+            (&quiet, told(true, false, Info, false), false),
+            // Sentences were left out: after the last warning, or among them.
+            (&loud, told(true, true, Info, true), true),
+            (&loud, told(true, true, Warn, true), false),
+            (&quiet, told(true, true, Info, true), false),
+            (&sign(true, true), told(true, true, Info, false), false),
+        ] {
+            assert_eq!(Unsure::of(s, &log).is_none(), sure, "{s:?} {log:?}");
+        }
+    }
+
+    /// Reading a log that is too long again finds the same. One that didn't come, or took too long, may come.
+    #[test]
+    fn what_may_change_is_looked_at_again() {
+        let sign = Sign {
+            said: vec![known("it")],
+            ..Sign::default()
+        };
+        for (reason, stays) in [
+            (CapReason::Lines, true),
+            (CapReason::Time, false),
+            (CapReason::Failed, false),
+        ] {
+            let mut log = told(false, true, LogLevel::Warn, false);
+            log.capped = Some(crate::said::Capped {
+                at: None,
+                reason,
+                message: "iii cloud didn't answer.".into(),
+            });
+            assert_eq!(Unsure::of(&sign, &log).unwrap().stays, stays, "{reason:?}");
         }
     }
 

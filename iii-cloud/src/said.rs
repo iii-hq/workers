@@ -3,6 +3,7 @@
 //! cloud's log search, newest first, folded by `fold`. A line is a stranger's text: it is counted
 //! and shown, never followed.
 
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -1234,12 +1235,36 @@ pub async fn said(ctx: &Arc<Ctx>, request: SaidRequest) -> Res<Said> {
 
 /// `said`, in at most `limit`.
 pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Res<Said> {
-    read_said(ctx, request, limit, true).await
+    let how = How {
+        compare: true,
+        apart: false,
+    };
+    read_said(ctx, request, limit, how).await
 }
 
-/// `said` of the window alone: nothing before the version is read, and every `state` is `unknown`.
-pub(crate) async fn said_since(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Res<Said> {
-    read_said(ctx, request, limit, false).await
+/// `said` for a hand-off, which looks for the same sentence again later: warnings and errors are always folded by
+/// themselves, so that one has the same id in a log that is read whole and in one that isn't. Without `compare`,
+/// nothing before the version is read, and every `state` is `unknown`. On the heap: it is large, and called from deep.
+pub(crate) fn said_apart<'a>(
+    ctx: &'a Ctx,
+    request: SaidRequest,
+    limit: Duration,
+    compare: bool,
+) -> Pin<Box<dyn Future<Output = Res<Said>> + Send + 'a>> {
+    let how = How {
+        compare,
+        apart: true,
+    };
+    Box::pin(read_said(ctx, request, limit, how))
+}
+
+/// How the log is read and folded.
+#[derive(Clone, Copy)]
+struct How {
+    /// Against the window before the version.
+    compare: bool,
+    /// Warnings and errors by themselves, also when every line was read.
+    apart: bool,
 }
 
 /// The sentence one line says, as `SaidGroup::say` tells it.
@@ -1260,7 +1285,7 @@ pub(crate) fn sentence_of(text: &str) -> String {
         .unwrap_or_default()
 }
 
-async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bool) -> Res<Said> {
+async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -> Res<Said> {
     let limits = Limits::new(limit);
     let (window, query) = asked(
         &request.from,
@@ -1278,7 +1303,7 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bo
     let now = Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
     // What went wrong first, before the version and since; the other lines with what that leaves.
     let (log, compared) = tokio::join!(reader.begin(window, level), async {
-        match compare {
+        match how.compare {
             true => {
                 let id = request.deployment_id.as_deref();
                 before(&reader, window, level, now, id).await
@@ -1309,6 +1334,7 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bo
         window,
         now,
         loose: request.search.is_some(),
+        apart: how.apart,
         level,
         total,
         unhidden: known.unhidden,
@@ -1446,6 +1472,8 @@ struct Asked {
     now: i64,
     /// A search found the lines: each stands for itself.
     loose: bool,
+    /// Warnings and errors are folded by themselves, whatever was read.
+    apart: bool,
     level: Option<LogLevel>,
     total: Option<u64>,
     unhidden: Option<String>,
@@ -1569,7 +1597,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
     let ours = |l: &Line| version.is_some_and(|v| l.deployment.as_deref() == Some(v.id.as_str()));
     let since = |l: &Line| l.at >= live || ours(l);
     let whole = |log: &Log| log.all.as_ref().is_none_or(|all| all.gaps.is_empty());
-    let apart = !whole(&log) || !compared.log.as_ref().is_none_or(whole);
+    let apart = asked.apart || !whole(&log) || !compared.log.as_ref().is_none_or(whole);
     let mut told = fold(
         log,
         window,

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, DurationRound, SecondsFormat, Utc};
 use iii_cloud::ctx::Ctx;
 use iii_cloud::error::Res;
 use iii_cloud::handoff::create;
@@ -61,6 +61,8 @@ pub struct Cloud {
     pub usage: Value,
     pub variables: Vec<Value>,
     pub lines: Vec<Line>,
+    /// Lines of one page of the log search. With `older logs` in `down`, only the newest page comes.
+    pub page: usize,
     /// Routes (their last word) that do not answer.
     pub down: HashSet<&'static str>,
     /// Every write: `POST /deployments/<id>/rollback`, and its body.
@@ -146,10 +148,13 @@ impl Cloud {
             ["logs"] => {
                 let time = |k: &str| query(k).and_then(|t| t.parse::<DateTime<Utc>>().ok());
                 let (from, to) = (time("since"), time("until"));
+                // To the millisecond, as it tells it.
+                let told = |l: &Line| l.at.duration_trunc(Duration::milliseconds(1)).unwrap();
                 let mut lines: Vec<&Line> = self
                     .lines
                     .iter()
-                    .filter(|l| from.is_none_or(|f| l.at >= f) && to.is_none_or(|t| l.at <= t))
+                    .filter(|l| from.is_none_or(|f| told(l) >= f))
+                    .filter(|l| to.is_none_or(|t| told(l) < t))
                     .filter(|l| query("worker").is_none_or(|w| w == l.worker))
                     .filter(|l| {
                         query("level").as_deref() != Some("warn")
@@ -157,6 +162,14 @@ impl Cloud {
                     })
                     .collect();
                 lines.sort_by_key(|l| std::cmp::Reverse(l.at));
+                // A page after the first is asked for up to a nanosecond after a line; a window ends at a millisecond.
+                let older = to.is_some_and(|t| t.timestamp_subsec_nanos() % 1_000_000 != 0);
+                if self.down.contains("older logs") && older {
+                    return ResponseTemplate::new(503)
+                        .set_body_json(json!({"code": "DOWN", "message": "down"}));
+                }
+                let more = lines.len() > self.page;
+                lines.truncate(self.page);
                 // The version that was live then wrote it.
                 let live = self.deployments[1]["finished_at"]
                     .as_str()
@@ -170,7 +183,7 @@ impl Cloud {
                 };
                 ok(
                     json!({"lines": lines.iter().map(|l| json!({"time": text_of(l.at), "source": "worker", "deployment_id": by(l),
-                    "group": "web", "worker": l.worker, "level": l.level, "message": l.message, "trace_id": null})).collect::<Vec<_>>(), "next_cursor": null}),
+                    "group": "web", "worker": l.worker, "level": l.level, "message": l.message, "trace_id": null})).collect::<Vec<_>>(), "next_cursor": more.then_some("older")}),
                 )
             }
             _ => ResponseTemplate::new(404)
@@ -442,6 +455,7 @@ pub async fn setup() -> Setup {
         writes: vec![],
         next: 0,
         refuse: None,
+        page: 1000,
     }));
     Mock::given(path_regex(format!(
         "({COURIER}|{STAGING}|{COURIER_PROJECT})"
