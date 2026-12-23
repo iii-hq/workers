@@ -241,6 +241,28 @@ describe('who gets it', () => {
     ])
   })
 
+  it('its line says what it goes for, and only of what goes there', async () => {
+    const REMOTE = ready('custom', 'Custom', 'remote')
+    const [learn, compare] = ['To learn from chats', 'To compare by meaning']
+    const there = 'To models on the engine’s computer, for now'
+    for (const [learning, meaning, to, more] of [
+      [LOCAL, OFF, there, learn],
+      [OFF, LOCAL, there, compare],
+      [REMOTE, OFF, 'To Custom', learn],
+      [OFF, OFF, 'To no model', 'It is set to use none'],
+      // The other one stays there, or nobody does it now.
+      [LOCAL, REMOTE, 'To Custom', compare],
+      [LOCAL, DOWN, there, learn],
+      [DOWN, OFF, 'To no model, for now', learn],
+      [LOCAL, LOCAL, there, 'To learn from chats, and to compare by meaning'],
+    ] as const) {
+      await book(goes(world(), learning, meaning))
+      expect(read(host, 'goes')).toEqual([to, more])
+      host.dispose()
+    }
+    await book()
+  })
+
   it('models there, for as long as it may use no other', async () => {
     await book(goes(world(), LOCAL, LOCAL))
     expect(read(host, 'goes')[0]).toBe('To models on the engine’s computer, for now')

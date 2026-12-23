@@ -122,16 +122,26 @@ const outside = (s: Sends): string[] => [
   ...new Set([s.learning, s.meaning].filter(leaves).map((g) => g.name ?? NAMELESS)),
 ]
 
-/** Who gets its text, in a line, and what else there is to know of it. */
+/** What the calls are for: the ones of both that `which` takes. */
+const purposes = (s: Sends, which: (g: Goes) => boolean): string =>
+  [which(s.learning) ? 'to learn from chats' : '', which(s.meaning) ? 'to compare by meaning' : '']
+    .filter(Boolean)
+    .join(', and ')
+
+/** Who gets its text, in a line, and under it for what, or what else there is to know of it. */
 export function goings(s: Sends): { to: string; more: string } {
-  const [names, set] = [outside(s), [s.learning, s.meaning].filter((g) => g.state !== 'off')]
-  const inside = set.some((g) => g.state === 'ready') ? `To models on ${THERE}` : 'To no model'
+  const names = outside(s)
+  const isReady = (g: Goes) => g.state === 'ready'
+  const set = (g: Goes) => g.state !== 'off'
+  const inside = purposes(s, isReady) ? `To models on ${THERE}` : 'To no model'
+  // Of whom the line names: what is off, or done elsewhere, does not go there.
+  const what = purposes(s, leaves) || purposes(s, isReady) || purposes(s, set)
   const other = s.others[0]
   return {
     // Free to use any, it uses the first that can: another one tomorrow.
-    to: names.length ? `To ${names.join(' and ')}` : `${inside}${set.length && !s.only ? ', for now' : ''}`,
+    to: names.length ? `To ${names.join(' and ')}` : `${inside}${what && !s.only ? ', for now' : ''}`,
     more: !other
-      ? 'To learn from chats, and to compare by meaning'
+      ? capital(what) || 'It is set to use none'
       : other.sure
         ? `And ${other.name} can send memories to another`
         : `It can’t tell if ${other.name} sends them on`,
