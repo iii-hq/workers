@@ -1244,17 +1244,17 @@ fn together(
         .flat_map(move |from| {
             let mut so_far = vec![String::new()];
             let mut ranges = Vec::new();
-            for to in from..(from + NUMBERS_IN_ONE).min(numbers.len()) {
-                if to > from && !numbers[to].goes_on {
+            for (at, number) in numbers[from..].iter().enumerate().take(NUMBERS_IN_ONE) {
+                if at > 0 && !number.goes_on {
                     break;
                 }
                 let more = |digits: &String| {
-                    let also = numbers[to].digits.iter();
+                    let also = number.digits.iter();
                     also.map(|more| format!("{digits}{more}"))
                         .collect::<Vec<_>>()
                 };
                 so_far = so_far.iter().flat_map(more).take(MOST_READINGS).collect();
-                ranges.extend(so_far.iter().map(|digits| (from..=to, bare(digits))));
+                ranges.extend((so_far.iter()).map(|digits| (from..=from + at, bare(digits))));
             }
             ranges
         })
