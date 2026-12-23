@@ -712,8 +712,12 @@ rules:
   # canvas::on-notes and canvas::on-change have no rule: a deny would keep
   # agents from observing them too, and they carry nothing to hide. A call,
   # which would make an event up, asks.
-  # canvas::notes::add (a note is the person's word) and canvas::export (it
-  # writes files anywhere on the engine's machine) ask.
+  # canvas::export: no rule, on purpose. It writes files on the engine's
+  # machine, where the call says: each call waits for a person's yes.
+  # canvas::notes::add: no rule, on purpose. A note is a person's word, and an
+  # agent acts on it: each call waits for a person's yes.
+  # In the mode `full` nothing waits but what the gate's `always_ask` lists: to
+  # hold both there too, add them to it.
   # Drawing is what a canvas is for: a round keeps what was there before.
   - canvas::create
   - canvas::list
