@@ -111,6 +111,8 @@ pub struct SessionInfo {
     pub last_used_ms: i64,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
+    /// Steps this tab waits for a human to do, oldest first.
+    pub handoffs: Vec<super::handoff::WaitingHandoff>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

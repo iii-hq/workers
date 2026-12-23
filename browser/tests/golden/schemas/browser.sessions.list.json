@@ -28,6 +28,7 @@
           "active",
           "console_entries",
           "created_ms",
+          "handoffs",
           "headless",
           "incognito",
           "last_used_ms",
@@ -56,6 +57,13 @@
               "string",
               "null"
             ]
+          },
+          "handoffs": {
+            "description": "Steps this tab waits for a human to do, oldest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/WaitingHandoff"
+            }
           },
           "headless": {
             "type": "boolean"
@@ -91,6 +99,35 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "WaitingHandoff": {
+        "description": "A handoff still waiting for its human, as `browser::sessions::list` shows it: a viewer that opens after the request reads it here.",
+        "type": "object",
+        "required": [
+          "confirm_label",
+          "handoff_id",
+          "instructions",
+          "timestamp"
+        ],
+        "properties": {
+          "confirm_label": {
+            "description": "The words on the button that confirms.",
+            "type": "string"
+          },
+          "handoff_id": {
+            "description": "Pass this to `browser::handoff::confirm`.",
+            "type": "string"
+          },
+          "instructions": {
+            "description": "What the human must do.",
+            "type": "string"
+          },
+          "timestamp": {
+            "description": "When it was requested.",
+            "type": "integer",
+            "format": "int64"
           }
         }
       }
