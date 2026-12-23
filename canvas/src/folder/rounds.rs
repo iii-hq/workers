@@ -86,36 +86,38 @@ impl Round {
         }
     }
 
-    /// The screens it has to draw, and how far each is.
+    /// The screens it has to draw or has drawn, and how far each is: what was
+    /// planned, what the notes are on, and what was drawn besides. Of one that
+    /// is over, only what it did.
     pub fn steps(&self) -> Vec<(String, StepState)> {
-        let mut boards: Vec<String> = self.plan.clone();
-        let planned = !boards.is_empty();
-        if !planned {
-            for board in self.notes.iter().filter_map(|note| note.board.as_ref()) {
-                if !boards.contains(board) {
-                    boards.push(board.clone());
-                }
+        let mut boards = self.plan.clone();
+        let noted = self.notes.iter().filter_map(|note| note.board.as_ref());
+        for board in noted.chain(&self.drawn) {
+            if !boards.contains(board) {
+                boards.push(board.clone());
             }
         }
         let mut now = self.status == Status::Drawing;
-        boards
-            .into_iter()
-            .map(|board| {
-                let mut notes = self
-                    .notes
-                    .iter()
-                    .filter(|n| n.board.as_ref() == Some(&board));
-                let done = match planned {
-                    true => self.drawn.contains(&board),
-                    false => notes.all(Note::is_answered),
-                };
-                let state = match done {
-                    true => StepState::Done,
-                    false if std::mem::take(&mut now) => StepState::Drawing,
-                    false => StepState::Waiting,
-                };
-                (board, state)
-            })
+        let steps = boards.into_iter().map(|board| {
+            let mut notes = self
+                .notes
+                .iter()
+                .filter(|note| note.board.as_ref() == Some(&board))
+                .peekable();
+            let done = match self.plan.contains(&board) || notes.peek().is_none() {
+                true => self.drawn.contains(&board),
+                false => notes.all(Note::is_answered),
+            };
+            let state = match done {
+                true => StepState::Done,
+                false if std::mem::take(&mut now) => StepState::Drawing,
+                false => StepState::Waiting,
+            };
+            (board, state)
+        });
+        let over = self.status.is_over();
+        steps
+            .filter(|(_, state)| !over || *state == StepState::Done)
             .collect()
     }
 
@@ -327,8 +329,15 @@ impl Canvas<'_> {
                 format!("{count} notes wait to be read first: canvas::notes::read"),
             ));
         }
-        self.end_quiet_round()?;
         let by = by.or_else(|| self.drawer());
+        if let Some(n) = self.only_planned() {
+            let round = self.round_mut(n)?;
+            round.kind = Kind::Asked;
+            (round.title, round.about, round.by) = (title, Some(about), by);
+            self.changed(What::Round);
+            return Ok(n);
+        }
+        self.end_quiet_round()?;
         let (now, before) = (self.now, self.scene());
         Ok(self.add_round(Round {
             kind: Kind::Asked,
@@ -342,6 +351,14 @@ impl Canvas<'_> {
             session: self.drawer_session(),
             ..Round::default()
         }))
+    }
+
+    /// The round being drawn, when nobody announced it and nothing is drawn in
+    /// it yet: what is announced now is that one.
+    fn only_planned(&self) -> Option<u32> {
+        let round = self.drawing()?;
+        let quiet = round.kind == Kind::Conversation && round.drawn.is_empty();
+        quiet.then_some(round.n)
     }
 
     /// Ends the round being drawn if nobody announced it. Refused if somebody
@@ -363,7 +380,7 @@ impl Canvas<'_> {
 
     /// Ends the round. Notes that waited for that are told of once the turn
     /// ends: the agent learns of them now, and may read them in this one.
-    pub fn finish(&mut self, summary: Option<String>) -> Res<Finish> {
+    pub fn finish(&mut self, title: Option<String>, summary: Option<String>) -> Res<Finish> {
         let Some(round) = self.drawing() else {
             return Err(match self.waiting() {
                 Some(_) => refuse(
@@ -377,6 +394,9 @@ impl Canvas<'_> {
         if !open.is_empty() && !round.warned {
             self.round_mut(n)?.warned = true;
             return Ok(Finish::Unanswered(n, open));
+        }
+        if title.is_some() {
+            self.round_mut(n)?.title = title;
         }
         self.close_round(summary)
             .map(|round| Finish::Closed(Box::new(round)))

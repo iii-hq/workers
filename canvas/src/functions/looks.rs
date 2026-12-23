@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::Book;
 use super::block::Block;
 use super::view::{short, widths};
+use crate::caller::Caller;
 use crate::check::measured::{Measured, Under};
 use crate::check::{self, Checked, Finding};
 use crate::error::{Refusal, Res, bad, codes, refuse};
@@ -78,11 +79,17 @@ pub struct LookRequest {
     /// How many pixels wide each picture is. Missing: large enough to read.
     #[serde(default)]
     pub width: Option<u32>,
+    /// The pictures in the answer itself, in base64: only if you can't open
+    /// files of the engine's machine. An agent of the harness gets them so by
+    /// itself.
+    #[serde(default)]
+    pub bytes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct LookResponse {
-    /// For each screen its name with what looks wrong, then its picture.
+    /// For each screen its name with what looks wrong, then where its picture
+    /// is, or the picture itself.
     pub content: Vec<Block>,
     pub details: LookDetails,
 }
@@ -113,6 +120,10 @@ pub struct Looked {
     /// What nobody can tell without looking: colours over a picture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cant_tell: Vec<String>,
+    /// What is as it should be if you meant it: a page that goes on below the
+    /// screen, a lower half with nothing in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remarks: Vec<String>,
 }
 
 /// Wide enough to read, and not so wide that a model gets it made smaller.
@@ -149,6 +160,7 @@ impl Sight {
 }
 
 async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
+    let inside = ask.bytes || Caller::now().sees;
     // A picture with the wrong letters would be judged for them.
     worker.with_fonts(&ask.canvas_id).await?;
     let only = ask.boards.clone();
@@ -202,7 +214,14 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
         for unsure in &checked.cant_tell {
             said.push_str(&format!("\n- look for yourself at {unsure}"));
         }
+        for remark in &checked.remarks {
+            said.push_str(&format!("\n- no fault: {remark}"));
+        }
         let (path, why_not) = match seen {
+            Ok(seen) if !inside => {
+                content.push(Block::text(format!("{said}\nPicture: {}", seen.path)));
+                (Some(seen.path), None)
+            }
             Ok(seen) => {
                 content.push(Block::text(said));
                 content.push(Block::image(seen.mime, STANDARD.encode(seen.bytes)));
@@ -226,6 +245,7 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
             why_not,
             findings: checked.findings,
             cant_tell: checked.cant_tell,
+            remarks: checked.remarks,
         });
     }
     if !more.is_empty() {
@@ -389,7 +409,7 @@ pub fn write_down(book: &mut impl Book) {
         "canvas::look",
         "Look at the screens",
         "Pictures of the screens as the person sees them, with what looks wrong in each. Look at every screen after you \
-         draw it, and fix what you see before you go on. Each picture is also a file on the engine's machine (`path`).",
+         draw it, and fix what you see before you go on. Each picture is a file on the engine's machine (`path`): open it.",
         look,
     );
     book.function(

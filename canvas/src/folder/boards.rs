@@ -363,6 +363,11 @@ impl Canvas<'_> {
             }
         }
         self.file.boards.retain(|board| !leaves(board));
+        // An outline that goes is no step any more; a screen that goes is one.
+        if let Some(n) = self.drawing().map(|round| round.n) {
+            let gone = |id: &String| ids.contains(id) && !drawn.contains(id);
+            self.round_mut(n)?.plan.retain(|id| !gone(id));
+        }
         self.drop_empty_sections();
         self.arrange();
         self.prune_files();
@@ -370,7 +375,9 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    /// Shows which screens are coming, in the order they will be drawn.
+    /// Shows which screens are coming or are to change, in the order they will
+    /// be drawn. What was planned in this round before and isn't named comes
+    /// after them.
     pub fn plan(&mut self, outlines: Vec<Outline>) -> Res<u32> {
         if outlines.is_empty() {
             return Err(bad("name at least one screen"));
@@ -415,8 +422,13 @@ impl Canvas<'_> {
             None => self.begin(was, None),
         };
         let now = self.now;
+        let here: Vec<String> = self.file.boards.iter().map(|b| b.id.clone()).collect();
         let round = self.round_mut(n)?;
-        round.plan = ids;
+        let mut rest = std::mem::take(&mut round.plan);
+        rest.retain(|id| !ids.contains(id) && here.contains(id));
+        let (done, ahead): (Vec<_>, Vec<_>) =
+            rest.into_iter().partition(|id| round.drawn.contains(id));
+        round.plan = [done, ids, ahead].concat();
         round.wrote_at = Some(now);
         self.drop_empty_sections();
         self.arrange();

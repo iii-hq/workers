@@ -210,7 +210,8 @@ pub enum NoteState {
     /// The agent is on it.
     Doing,
     Done,
-    /// The agent asked something back, and the person hasn't answered.
+    /// The agent asked something back, and the person hasn't answered. It may
+    /// have done a part of it already: then there is an `answer` too.
     Asked,
     /// Its round ended without an answer.
     NotAnswered,
@@ -277,7 +278,9 @@ pub struct RoundHead {
     pub by: Option<By>,
     pub notes: usize,
     pub answered: usize,
-    /// How far the screens it has to draw are, for `Blocks`.
+    /// How far the screens it has to draw are, for `Blocks`: what was planned,
+    /// what its notes are on, and what was drawn besides. A drawn screen that
+    /// is `waiting` is going to change. Once it is over, what it did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
     /// What it changed, once it is over.
@@ -353,9 +356,8 @@ pub fn notes(canvas: &Canvas, notes: &[Note], round: Option<&Round>) -> Vec<Note
         .map(|(index, note)| {
             let state = match status {
                 None => NoteState::Draft,
-                _ if note.answer.is_some() => NoteState::Done,
-                _ if note.question.is_some() && replied(&note.id) => NoteState::Done,
-                _ if note.question.is_some() => NoteState::Asked,
+                _ if note.question.is_some() && !replied(&note.id) => NoteState::Asked,
+                _ if note.is_answered() => NoteState::Done,
                 Some(Status::Done | Status::Stopped) => NoteState::NotAnswered,
                 Some(_) if std::mem::take(&mut doing) => NoteState::Doing,
                 Some(_) => NoteState::Waiting,

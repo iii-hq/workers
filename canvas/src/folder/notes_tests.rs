@@ -107,7 +107,7 @@ fn a_question_is_answered_by_another_note() {
         .with(|canvas| canvas.add_note(note("cart", "Add a tip")))
         .unwrap();
     box_.with(|canvas| canvas.send_notes(None)).unwrap();
-    let early = box_.with(|canvas| canvas.answer(&first.id, "Done", false));
+    let early = box_.with(|canvas| canvas.answer(&first.id, Some("Done"), None));
     assert_eq!(early.unwrap_err().code, codes::NOTES_WAIT);
     box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
     let reply = Note {
@@ -120,14 +120,23 @@ fn a_question_is_answered_by_another_note() {
         "nothing was asked"
     );
     let (n, asked) = box_
-        .with(|canvas| canvas.answer(&first.id, "How much?", true))
+        .with(|canvas| canvas.answer(&first.id, None, Some("How much?")))
         .unwrap();
     assert_eq!((n, asked.question.unwrap().text.as_str()), (2, "How much?"));
     let reply = box_.with(|canvas| canvas.add_note(reply)).unwrap();
     assert_eq!((reply.board.as_deref(), reply.x), (Some("cart"), Some(0.5)));
-    box_.with(|canvas| canvas.answer(&first.id, "Added", false))
+    box_.with(|canvas| canvas.answer(&first.id, Some("Added"), None))
         .unwrap();
     assert_eq!(box_.round(2).notes[0].question, None);
+    // Both: what is done, and what it still asks.
+    box_.with(|canvas| canvas.answer(&first.id, Some("Added"), Some("In reais?")))
+        .unwrap();
+    let both = box_.round(2).notes[0].clone();
+    assert!(both.answer.is_some() && both.question.is_some());
+    assert!(
+        box_.with(|canvas| canvas.answer(&first.id, None, None))
+            .is_err()
+    );
 }
 
 #[test]
@@ -166,9 +175,9 @@ fn notes_sent_while_it_draws_wait_for_its_turn_to_end() {
     assert_eq!(same.notes, first.notes);
     box_.heard();
     let id = first.notes[0].id.clone();
-    box_.with(|canvas| canvas.answer(&id, "Done", false))
+    box_.with(|canvas| canvas.answer(&id, Some("Done"), None))
         .unwrap();
-    box_.with(|canvas| canvas.finish(None)).unwrap();
+    box_.with(|canvas| canvas.finish(None, None)).unwrap();
     assert!(
         !box_.heard().iter().any(told),
         "it was answered that they wait"

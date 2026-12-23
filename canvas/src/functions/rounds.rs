@@ -34,14 +34,17 @@ pub struct StartResponse {
     pub title: String,
 }
 
+fn title_from(title: Option<String>) -> Res<Option<String>> {
+    let title = title
+        .map(|title| line(&title, 60, "the title"))
+        .transpose()?;
+    Ok(title.filter(|title| !title.is_empty()))
+}
+
 async fn start(worker: Arc<Worker>, ask: StartRequest) -> Res<StartResponse> {
     let caller = Caller::now();
     let session = caller.session();
-    let title = ask
-        .title
-        .map(|title| line(&title, 60, "the title"))
-        .transpose()?;
-    let title = title.filter(|title| !title.is_empty());
+    let title = title_from(ask.title)?;
     let begin = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         let round = canvas.start_round(&ask.about, title, None)?;
@@ -59,6 +62,10 @@ async fn start(worker: Arc<Worker>, ask: StartRequest) -> Res<StartResponse> {
 #[serde(deny_unknown_fields)]
 pub struct FinishRequest {
     pub canvas_id: String,
+    /// Two or three words for the round, as in canvas::rounds::start. Missing:
+    /// it keeps the one it has.
+    #[serde(default)]
+    pub title: Option<String>,
     /// One or two plain sentences for the person: what is different now.
     #[serde(default)]
     pub summary: Option<String>,
@@ -131,9 +138,10 @@ async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> 
         .map(|summary| line(&summary, 1_000, "the summary"))
         .transpose()?;
     let summary = summary.filter(|summary| !summary.is_empty());
+    let title = title_from(ask.title)?;
     let end = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
-        let round = match canvas.finish(summary)? {
+        let round = match canvas.finish(title, summary)? {
             Finish::Closed(round) => round,
             // Said outside: a refusal here would forget that it was said.
             Finish::Unanswered(n, open) => return Ok(Err((n, brief(&open)))),
@@ -367,7 +375,8 @@ pub fn write_down(book: &mut impl Book) {
         "canvas::rounds::start",
         "Begin a round",
         "Begins a round for something the person asked in the conversation, so that what you change now is kept together, \
-         with what was asked. Not for notes: canvas::notes::read begins theirs.",
+         with what was asked. A round that is open and has nothing drawn yet, as after canvas::create with `boards`, \
+         takes these words and goes on. Not for notes: canvas::notes::read begins theirs.",
         start,
     );
     book.function(

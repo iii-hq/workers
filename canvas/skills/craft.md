@@ -37,6 +37,7 @@ emoji as icons, a big centred welcome over what the person came for.
 - Real, plausible content, in the language of the product: names of different
   lengths, prices that aren't round, dates that make sense today. Never lorem,
   "Item 1" or "John Doe".
+- Check the weekday of every date you write: "Sat 27 Dec" was a Sunday.
 - Make it agree: the total is the sum, the order of screen two is the one of
   screen three, "4 items" shows four. If numbers come from one rule (a price, a
   tide, a week), work them out once and use them everywhere.
@@ -63,8 +64,8 @@ emoji as icons, a big centred welcome over what the person came for.
 ## The screens that hurt
 
 The happy one is a third of the work. For each main screen ask which of these a
-person will meet, and draw those as boards of their own, in a section such as
-"When it goes wrong":
+person will meet, and draw those as boards of their own, in the section of that
+screen: beside it, in the same row or the next.
 
 | State | What it owes the person |
 |---|---|
@@ -78,9 +79,10 @@ person will meet, and draw those as boards of their own, in a section such as
 ## Phone, foldable and computer, one set
 
 The same page at three sizes is three boards: `inbox-phone` 390 by 844,
-`inbox-fold` 884 by 1104, `inbox-computer` 1440 by 900. Give each screen a
-section of its own ("Inbox") and list the three in this order: they sit in one
-row and are compared at a glance. Leave the places to the canvas. If you do
+`inbox-fold` 884 by 1104, `inbox-computer` 1440 by 900. **One section for each
+screen** ("Inbox"), and no other kind: the three sizes first, in this order, so
+that they are compared at a glance, and then its bad states
+(`inbox-empty-phone`). Leave the places to the canvas. If you do
 choose them (`canvas::board::place`), leave 120 between two boards and 300 over
 a row: the names keep their size on the glass, and on a phone they need it.
 
@@ -137,5 +139,11 @@ After `canvas::look`, before you read what it measured:
 6. Would you know this product with the logo covered? If any product could wear
    this screen, go back to the idea.
 
-Then fix what was measured. `check` finds what is cut, too small, too pale or
-leads nowhere; it can't tell that a screen is dull. That part is yours.
+Then fix what was measured. `check` finds words that are cut, too small, too
+pale or over other words, what can't be pressed because it is small or covered,
+and links that lead nowhere. What it says is "no fault" is fine if you meant it:
+a list that goes on below, a screen half empty.
+
+It doesn't see a part that sits a little off its line, a size that is wrong for
+its job, a drawing under another, two screens that disagree, a date that can't
+be, or a screen that is dull. That part is yours.

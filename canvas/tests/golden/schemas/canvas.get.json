@@ -594,7 +594,7 @@
             "type": "string"
           },
           {
-            "description": "The agent asked something back, and the person hasn't answered.",
+            "description": "The agent asked something back, and the person hasn't answered. It may have done a part of it already: then there is an `answer` too.",
             "enum": [
               "asked"
             ],
@@ -821,7 +821,7 @@
             "$ref": "#/definitions/Status"
           },
           "steps": {
-            "description": "How far the screens it has to draw are, for `Blocks`.",
+            "description": "How far the screens it has to draw are, for `Blocks`: what was planned, what its notes are on, and what was drawn besides. A drawn screen that is `waiting` is going to change. Once it is over, what it did.",
             "items": {
               "$ref": "#/definitions/Step"
             },

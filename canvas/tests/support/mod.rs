@@ -34,6 +34,8 @@ pub struct Around {
     pub no_browser: Mutex<Option<Refusal>>,
     /// What its pages have wrong with them, as the script says it.
     pub found: Mutex<Vec<Value>>,
+    /// What it would only remark on.
+    pub remarks: Mutex<Vec<String>>,
     /// Pages that contain this can't be measured.
     pub unmeasured: Mutex<Option<&'static str>>,
     /// The folder of the conversation `s-held`.
@@ -85,9 +87,10 @@ impl Browser for Fake {
             return Err(refuse(UNMEASURED, "x is not a function"));
         }
         let measured = page.measure.as_deref().map(|script| {
-            // `(script)(what it is asked)`.
-            let ask = script.rsplit_once(")(").unwrap().1.trim_end_matches(')');
-            let ask: Value = serde_json::from_str(ask).unwrap();
+            // `(script)(what it is asked, its tools)`.
+            let ask = &script[script.rfind(")({\"").unwrap() + 2..];
+            let ask = serde_json::Deserializer::from_str(ask).into_iter().next();
+            let ask: Value = ask.unwrap().unwrap();
             let points = ask["points"].as_array().unwrap().iter();
             let under = points.map(|point| {
                 json!({ "selector": format!("#at-{}-{}", point[0], point[1]), "text": "Pay", "html": "<b>Pay</b>" })
@@ -99,7 +102,8 @@ impl Browser for Fake {
                 true => vec![json!({ "what": "trouble", "detail": "the page shows nothing" })],
                 false => self.0.found.lock().unwrap().clone(),
             };
-            json!({ "found": found, "unsure": [], "more": 0, "under": under })
+            let remarks = self.0.remarks.lock().unwrap().clone();
+            json!({ "found": found, "unsure": [], "remarks": remarks, "more": 0, "under": under })
         });
         let scale = page.scale.unwrap_or(1.0);
         let side = |points: f64| (points * scale).round() as u32;

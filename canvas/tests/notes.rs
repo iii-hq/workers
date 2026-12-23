@@ -119,10 +119,24 @@ async fn a_question_is_answered_with_a_note() {
     let first = note(&desk, &canvas, "Make it clearer").await;
     send(&desk, &canvas).await;
     read(&desk, &canvas).await;
-    let asks = json!({ "note": first, "question": "The price or the button?" });
+    let asks = json!({ "note": first, "text": "The total is larger", "question": "The price or the button?" });
     let payload = json!({ "canvas_id": canvas, "session_id": "s-1", "answers": [asks] });
-    desk.call("canvas::notes::answer", payload).await;
-    finish(&desk, &canvas).await;
+    let answered = desk.call("canvas::notes::answer", payload).await;
+    assert_eq!(answered["left"], json!([]));
+    let next = answered["next"].as_str().unwrap();
+    assert!(next.contains("canvas::rounds::finish"), "{next}");
+    let end = json!({ "canvas_id": canvas, "session_id": "s-1", "title": "A clearer cart" });
+    assert_eq!(
+        desk.call("canvas::rounds::finish", end).await["title"],
+        "A clearer cart"
+    );
+    let of = json!({ "canvas_id": canvas, "round": 2 });
+    let notes = desk.call("canvas::notes::list", of).await;
+    assert_eq!(
+        notes["notes"][0]["state"], "asked",
+        "it is the person's turn"
+    );
+    assert_eq!(notes["notes"][0]["answer"]["text"], "The total is larger");
     let row = desk.call("canvas::list", json!({})).await["canvases"][0].clone();
     assert_eq!(row["news"]["questions"], 1);
     let reply = json!({ "canvas_id": canvas, "words": "The price", "reply_to": first });
@@ -185,4 +199,12 @@ async fn what_was_agreed_goes_with_the_notes() {
     let agreed = taken["details"]["agreed"].to_string();
     assert!(agreed.contains("Prices are in euros"), "{agreed}");
     assert_eq!(desk.get(&canvas).await["agreed"], 1);
+    let change = |change: Value| json!({ "canvas_id": canvas, "remove": change, "add": ["Prices in R$, but in the list"] });
+    let wrong = desk
+        .refused("canvas::agreed::write", change(json!(["Prices"])))
+        .await;
+    assert_eq!(wrong.code, codes::NOT_FOUND);
+    let gone = change(json!(["Prices are in euros"]));
+    let left = desk.call("canvas::agreed::write", gone).await;
+    assert_eq!(left["lines"], json!(["Prices in R$, but in the list"]));
 }

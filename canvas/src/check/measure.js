@@ -1,103 +1,48 @@
 // Looks at a drawn page as a person would: what goes past its frame, words cut or too small, colours too close, things
 // too small to press; and what is under a point. It runs right before the picture, in a world of its own: the page can't
-// change the functions it calls. What it can't be sure of it says apart (`unsure`), and never as a fault.
+// change the functions it calls. What it can't be sure of it says apart (`unsure`), and so what is wrong only if nobody
+// meant it (`remarks`): neither is a fault.
 //
 // ask: { w, h, press, grow, points: [[x, y]] } in points of the screen. Only what is inside the frame is judged.
-(ask) => {
+(ask, tools) => {
   const { w: W, h: H, press } = ask
+  const {
+    all,
+    attr,
+    body,
+    boxOf,
+    checkVisibility,
+    classOf,
+    closest,
+    colour,
+    empty,
+    find,
+    findAll,
+    hex,
+    holds,
+    htmlOf,
+    matches,
+    meet,
+    nodesOf,
+    over,
+    parentOf,
+    place,
+    quoted,
+    ratio,
+    root,
+    round,
+    says,
+    selectorOf,
+    stackAt,
+    tagOf,
+    textOf,
+    topAt,
+    union,
+  } = tools
   const MOST = 20000
   const EACH = 14
 
-  // An element's name can hide a property (<form><input name="id">), so those are read from the prototypes.
-  const reads = (proto, name) => {
-    const { get } = Object.getOwnPropertyDescriptor(proto, name)
-    return (it) => get.call(it)
-  }
-  const calls = (proto, name) => {
-    const does = proto[name]
-    return (it, ...args) => does.apply(it, args)
-  }
-  const idOf = reads(Element.prototype, 'id')
-  const tagOf = reads(Element.prototype, 'localName')
-  const classOf = reads(Element.prototype, 'classList')
-  const htmlOf = reads(Element.prototype, 'outerHTML')
-  const childrenOf = reads(Element.prototype, 'children')
-  const parentOf = reads(Node.prototype, 'parentElement')
-  const nodesOf = reads(Node.prototype, 'childNodes')
-  const textOf = reads(Node.prototype, 'textContent')
-  const boxOf = calls(Element.prototype, 'getBoundingClientRect')
-  const attr = calls(Element.prototype, 'getAttribute')
-  const matches = calls(Element.prototype, 'matches')
-  const closest = calls(Element.prototype, 'closest')
-  const checkVisibility = calls(Element.prototype, 'checkVisibility')
-  const holds = calls(Node.prototype, 'contains')
-  const all = (selector) => [...Document.prototype.querySelectorAll.call(document, selector)]
-  const stackAt = (x, y) => Document.prototype.elementsFromPoint.call(document, x, y)
-  const topAt = (x, y) => Document.prototype.elementFromPoint.call(document, x, y)
-  const root = reads(Document.prototype, 'documentElement')(document)
-  const body = reads(Document.prototype, 'body')(document) ?? root
-
-  const round = (n) => Math.round(n * 10) / 10
-  const place = (box) => ({
-    x: round(box.left),
-    y: round(box.top),
-    w: round(box.right - box.left),
-    h: round(box.bottom - box.top),
-  })
-  const meet = (a, b) => ({
-    left: Math.max(a.left, b.left),
-    top: Math.max(a.top, b.top),
-    right: Math.min(a.right, b.right),
-    bottom: Math.min(a.bottom, b.bottom),
-  })
-  const empty = (box) => box.right - box.left < 0.5 || box.bottom - box.top < 0.5
-  const union = (boxes) => ({
-    left: Math.min(...boxes.map((b) => b.left)),
-    top: Math.min(...boxes.map((b) => b.top)),
-    right: Math.max(...boxes.map((b) => b.right)),
-    bottom: Math.max(...boxes.map((b) => b.bottom)),
-  })
   const FRAME = { left: 0, top: 0, right: W, bottom: H }
-  const says = /[\p{L}\p{N}]/u
-  const quoted = (text) => {
-    const words = text
-      .replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
-      .replace(/["\u201c-\u201f\u00ab\u00bb\u2033\u300c-\u300f\uff02]/g, "'")
-      .trim()
-    return `"${words.length > 40 ? `${words.slice(0, 39)}…` : words}"`
-  }
-
-  // ---- a selector that finds one element ----
-
-  const plain = /^[A-Za-z][\w-]*$/
-  const alone = (selector) => {
-    try {
-      return all(selector).length === 1
-    } catch {
-      return false
-    }
-  }
-  const selectorOf = (element) => {
-    let path = ''
-    let it = element
-    for (let depth = 0; it && it !== body && it !== root && depth < 9; depth++) {
-      const id = idOf(it)
-      const join = (step) => (path ? `${step} > ${path}` : step)
-      if (plain.test(id) && alone(`#${id}`)) return join(`#${id}`)
-      const tag = tagOf(it)
-      const classes = [...classOf(it)].filter((name) => plain.test(name)).slice(0, 2)
-      let step = [tag, ...classes].join('.')
-      if (alone(join(step))) return join(step)
-      const parent = parentOf(it)
-      const same = parent ? [...childrenOf(parent)].filter((other) => tagOf(other) === tag) : []
-      if (same.length > 1) step += `:nth-of-type(${same.indexOf(it) + 1})`
-      path = join(step)
-      if (alone(path)) return path
-      it = parent
-    }
-    return path || tagOf(element)
-  }
-
   // ---- what shows of each element ----
 
   const elements = [body, ...all('body *')].slice(0, MOST)
@@ -119,6 +64,13 @@
     style.filter !== 'none' ||
     style.perspective !== 'none' ||
     /paint|layout|strict|content/.test(style.contain)
+
+  /** Turned, a box is larger than what is in it, and says nothing of where that is. */
+  const turns = (style) => {
+    const flat = /^matrix\(([^)]+)\)/.exec(style.transform)
+    if (flat) return Math.abs(Number(flat[1].split(',')[1])) > 0.02
+    return style.transform !== 'none' || (style.rotate ?? 'none') !== 'none'
+  }
 
   for (const it of elements) {
     const style = getComputedStyle(it)
@@ -153,6 +105,7 @@
       placedIn: placed ? within : (above?.placedIn ?? null),
       fixedIn: keeps(style) ? within : (above?.fixedIn ?? null),
       opacity: (above?.opacity ?? 1) * Number(style.opacity),
+      turned: (above?.turned ?? false) || turns(style),
       shows: checkVisibility(it, { visibilityProperty: true, opacityProperty: true, contentVisibilityAuto: true }),
     })
   }
@@ -167,6 +120,7 @@
   const found = []
   const groups = new Map()
   const unsure = new Map()
+  const remarks = []
   /** Things alike are told once, with how many there are. */
   const tell = (what, key, it, box, say, word) => {
     const group = groups.get(`${what} ${key}`)
@@ -224,7 +178,9 @@
       const wide = link.cutX && parts.some((p) => p.lost > 2)
       const tall = link.cutY && parts.some((p) => p.y < 0.75)
       if ((wide && !dots && !clamp && !fades) || (tall && !clamp && !fades)) {
-        return { left: parts.filter((p) => !gone(p)).map((p) => p.line), short, by: link, wide, tall }
+        // The box ends where the screen does: what it cuts goes on below.
+        const below = tall && !wide && box.bottom > H - 2
+        return { left: parts.filter((p) => !gone(p)).map((p) => p.line), short, by: link, wide, tall, below }
       }
       short ||= wide || tall
       left = parts.filter((p) => !gone(p)).map((p) => meet(p.line, box))
@@ -248,6 +204,7 @@
 
   const texts = []
   let lowest = null
+  let half = null
   let anything = false
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   for (let count = 0; walker.nextNode() && count < MOST; count++) {
@@ -259,12 +216,14 @@
     if (!its?.shows || closest(it, SILENT)) continue
     const boxes = lines(node)
     if (!boxes.length) continue
-    const { left, short, by, wide } = cutBy(it, boxes)
+    const { left, short, by, wide, below } = cutBy(it, boxes)
     if (!left.length) continue
     anything = true
     const real = says.test(words)
     const whole = union(left)
-    if (by && real) {
+    if (below) {
+      half ??= words
+    } else if (by && real) {
       const how = wide ? 'at its side' : 'at the bottom'
       tell('cut_text', kindOf(it) + kindOf(by.it), it, whole, () => `${quoted(words)} is cut ${how} by its box`, 'like it')
     }
@@ -352,12 +311,12 @@
       tell('cut_text', kindOf(it), it, box, () => `${quoted(String(it.value))} doesn't fit in its field`, 'like it')
     }
   }
-  if (lowest) {
-    const tall = Math.ceil(lowest.box.bottom)
-    const what = lowest.words ? ` (${quoted(lowest.words)})` : ''
-    const say = () =>
-      `the page goes on to ${tall} points${what} and the screen ends at ${H}: make the screen taller, or let a part of it scroll`
-    tell('overflow', 'bottom', lowest.it, lowest.box, say, '')
+  if (lowest || half) {
+    const words = lowest?.words || half
+    const to = lowest ? ` to ${Math.ceil(lowest.box.bottom)} points, and the screen ends at ${H}` : ''
+    remarks.push(
+      `the page goes on below${to}${words ? ` (${quoted(words)})` : ''}: fine if you meant it. If all of it matters, make the screen taller`,
+    )
   }
 
   // ---- things to press ----
@@ -365,6 +324,37 @@
   const PRESSED =
     'a[href], button, input:not([type="hidden"]), select, textarea, summary, [onclick], [role="button"], [role="link"], ' +
     '[role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="option"]'
+  const nameOf = (it, main) => {
+    const label = attr(it, 'aria-label') || textOf(main).trim() || attr(it, 'placeholder') || attr(it, 'title') || ''
+    return says.test(label) ? quoted(label) : `this ${tagOf(it)}`
+  }
+  const OPENED = 'dialog, [popover], ' + ['dialog', 'alertdialog', 'menu', 'listbox', 'tooltip'].map((r) => `[role="${r}"]`)
+  /** Something else is over it, where a finger would land. What opens over a page on purpose isn't told. */
+  const covered = (it, main, labels, part) => {
+    const at = (x, y) => {
+      const [px, py] = [part.left + (part.right - part.left) * x, part.top + (part.bottom - part.top) * y]
+      const top = topAt(px, py)
+      const own = !top || [it, main, ...labels].some((mine) => holds(mine, top) || holds(top, mine))
+      return own ? null : { top, stack: stackAt(px, py) }
+    }
+    const middle = at(0.5, 0.5)
+    const around = [at(0.2, 0.25), at(0.8, 0.25), at(0.2, 0.75), at(0.8, 0.75)]
+    if (!middle || around.filter(Boolean).length < 2) return
+    const over = middle.stack.slice(0, middle.stack.indexOf(main))
+    const sheet = over.some((other) => {
+      const box = boxOf(other)
+      return box.right - box.left > W / 2 && box.bottom - box.top > H / 3
+    })
+    if (sheet || closest(middle.top, OPENED) || barOver(middle.top)) return
+    let cover = middle.top
+    while (parentOf(cover) && !holds(parentOf(cover), it)) cover = parentOf(cover)
+    const name = nameOf(it, main)
+    if (matches(cover, PRESSED) || find(cover, PRESSED)) {
+      doubt('covered', `${name}, under ${selectorOf(cover)}: fine if that opens over it`)
+      return
+    }
+    tell('covered', kindOf(main), it, part, () => `${name} can't be pressed: ${selectorOf(cover)} is over it`, 'like it')
+  }
   let pressed = 0
   for (const it of all(PRESSED)) {
     if (pressed >= 400) break
@@ -386,6 +376,7 @@
     const box = boxOf(main)
     const part = shownPart(main, box)
     if (empty(part)) continue
+    covered(it, main, labels, part)
     if (part.right - part.left >= press - 0.5 && part.bottom - part.top >= press - 0.5) continue
     // Less of it shows than there is: it comes into view when its list is scrolled.
     if (part.right - part.left < (box.right - box.left) * 0.6 || part.bottom - part.top < (box.bottom - box.top) * 0.6) continue
@@ -409,44 +400,41 @@
     const wide = Math.max(far(-1, 0) + far(1, 0) + 1, Math.round(part.right - part.left))
     const tall = Math.max(far(0, -1) + far(0, 1) + 1, Math.round(part.bottom - part.top))
     if (wide >= press - 1 && tall >= press - 1) continue
-    const label = attr(it, 'aria-label') || textOf(main).trim() || attr(it, 'placeholder') || attr(it, 'title') || ''
-    const name = says.test(label) ? quoted(label) : `this ${tagOf(it)}`
-    const say = () => `${name} is ${wide} by ${tall} points to press: ${press} by ${press} is the least here`
+    const say = () => `${nameOf(it, main)} is ${wide} by ${tall} points to press: ${press} by ${press} is the least here`
     tell('small_target', `${kindOf(main)}${Math.round(tall / 4)}`, it, box, say, 'like it')
+  }
+
+  // ---- room that nothing uses ----
+
+  const drawn = (style) => {
+    const filled = !/^rgba\(.*, 0\)$|^transparent$/.test(style.backgroundColor) || style.backgroundImage !== 'none'
+    return filled || ['Top', 'Bottom'].some((side) => Number.parseFloat(style[`border${side}Width`]) > 0)
+  }
+  /** What goes along the bottom of every screen says nothing of this one. */
+  const tabs = elements.filter((it) => {
+    const { style, box } = known.get(it)
+    const stays = /^(fixed|absolute|sticky)$/.test(style.position) || matches(it, 'nav, footer, [role="tablist"]')
+    if (!stays || box.bottom < H - 40 || box.top < H * 0.75 || box.right - box.left < W / 2) return false
+    return findAll(it, PRESSED).length > 1
+  })
+  const ends = [...texts.map(({ it, whole }) => ({ it, box: whole }))]
+  for (const it of elements) {
+    const { style, box, shows } = known.get(it)
+    const tall = box.bottom - box.top
+    const thing = matches(it, 'img, video, canvas, svg, button, input, select, textarea, iframe')
+    if (shows && it !== body && (thing || (tall > 7 && tall < H / 2 && drawn(style)))) ends.push({ it, box: shownPart(it, box) })
+  }
+  const end = Math.max(
+    0,
+    ...ends.filter(({ it, box }) => !empty(meet(box, FRAME)) && !tabs.some((bar) => holds(bar, it))).map(({ box }) => box.bottom),
+  )
+  if (anything && !lowest && end <= H / 2 && H > 300) {
+    const share = Math.round((1 - end / H) * 100)
+    remarks.push(`the lower ${share} % of the screen is empty: the last thing ends at ${Math.round(end)} of ${H} points. Fine if you meant it`)
   }
 
   // ---- colours ----
 
-  const pixel = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })
-  const colours = new Map()
-  /** Any colour CSS can say, as [red, green, blue, how opaque]. */
-  const colour = (text) => {
-    let rgba = colours.get(text)
-    if (!rgba) {
-      pixel.clearRect(0, 0, 1, 1)
-      pixel.fillStyle = '#000'
-      pixel.fillStyle = text
-      pixel.fillRect(0, 0, 1, 1)
-      const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data
-      rgba = [r, g, b, a / 255]
-      colours.set(text, rgba)
-    }
-    return rgba
-  }
-  const over = (top, under) => {
-    const [r, g, b, a] = top
-    const mix = (up, down) => up * a + down * (1 - a)
-    return [mix(r, under[0]), mix(g, under[1]), mix(b, under[2]), 1]
-  }
-  const light = ([r, g, b]) => {
-    const line = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4)
-    return 0.2126 * line(r) + 0.7152 * line(g) + 0.0722 * line(b)
-  }
-  const ratio = (a, b) => {
-    const [x, y] = [light(a), light(b)]
-    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
-  }
-  const hex = (rgb) => `#${rgb.slice(0, 3).map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')}`
   const COLOUR = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|#[0-9a-f]{3,8}\b/gi
   /** The colours an element may paint at a point, `null` when nobody can say. An empty list: none. */
   const paint = (it) => {
@@ -561,6 +549,43 @@
       tell('low_contrast', `${shown}${hex(one.under)}${need}`, it, whole, say, 'in these colours')
     }
 
+    // ---- words over words ----
+
+    /** Where the letters are in a line: it is taller than they are. */
+    const letters = (box) => {
+      const air = (box.bottom - box.top) * 0.22
+      return { left: box.left + 1, right: box.right - 1, top: box.top + air, bottom: box.bottom - air }
+    }
+    const flowOf = (it) => (it instanceof SVGElement ? (closest(it, 'text') ?? it) : blockOf(it))
+    const spots = []
+    for (const text of texts) {
+      const { turned, opacity } = known.get(text.it)
+      const askew = text.it instanceof SVGElement && Math.abs(text.it.getScreenCTM?.()?.b ?? 0) > 0.02
+      if (turned || askew || opacity < 0.3 || closest(text.it, '[aria-hidden="true"]')) continue
+      for (const box of text.boxes.map((box) => letters(meet(box, FRAME)))) {
+        if (!empty(box) && spots.length < 3000) spots.push({ ...text, box })
+      }
+    }
+    spots.sort((a, b) => a.box.top - b.box.top)
+    spots.forEach((one, index) => {
+      for (let next = index + 1; next < spots.length && spots[next].box.top < one.box.bottom - 2.5; next++) {
+        const other = spots[next]
+        const both = meet(one.box, other.box)
+        if (both.right - both.left < 3 || both.bottom - both.top < 2.5 || flowOf(one.it) === flowOf(other.it)) continue
+        const stack = stackAt((both.left + both.right) / 2, (both.top + both.bottom) / 2)
+        const at = [one, other].map(({ it }) => stack.findIndex((found) => found === it || holds(it, found)))
+        if (at.includes(-1)) continue
+        // Something between the two hides the one below: a card, a sheet.
+        const between = stack.slice(Math.min(...at), Math.max(...at)).some((found) => {
+          const layers = paint(found)
+          return !layers || layers.some((layer) => layer.every((c) => c[3] > 0.6))
+        })
+        if (between) continue
+        const say = () => `${quoted(one.words)} and ${quoted(other.words)} are one over the other`
+        tell('text_over_text', `${kindOf(one.it)} ${kindOf(other.it)}`, other.it, both, say, 'like it')
+      }
+    })
+
     // ---- what is under a point ----
 
     const under = ask.points.map(([x, y]) => {
@@ -592,6 +617,7 @@
         place: at,
       })),
       unsure: [...unsure.values()],
+      remarks,
       under,
     }
   } finally {

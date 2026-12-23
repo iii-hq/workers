@@ -8,10 +8,20 @@ use crate::folder::MAX_FILE;
 use crate::held::{Held, Kind};
 use crate::page::kind;
 
+/// What a file somebody named is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum For {
+    /// A screen: a page or a picture.
+    Screen,
+    /// What a page uses.
+    Asset,
+}
+
 /// A file somebody named on this machine. It becomes part of the canvas, which
-/// anybody who opens it can read: only pages and pictures are taken, and an
-/// agent that is held to folders (`within`) gets nothing from outside of any.
-pub fn from_path(path: &str, picture_only: bool, within: &[PathBuf]) -> Res<Vec<u8>> {
+/// anybody who opens it can read: only what a screen is made of is taken, and
+/// an agent that is held to folders (`within`) gets nothing from outside of
+/// any.
+pub fn from_path(path: &str, what: For, within: &[PathBuf]) -> Res<Vec<u8>> {
     let short: String = path.chars().take(200).collect();
     let cant = |why: &str| -> Refusal { refuse(codes::UNSUPPORTED, format!("{short}: {why}")) };
     let place = Path::new(path);
@@ -58,14 +68,48 @@ pub fn from_path(path: &str, picture_only: bool, within: &[PathBuf]) -> Res<Vec<
     if bytes.len() as u64 > MAX_FILE {
         return Err(refuse(codes::TOO_BIG, "a file has at most 8 MB"));
     }
-    let page = || !picture_only && std::str::from_utf8(&bytes).is_ok_and(kind::is_page);
-    if kind::picture(&bytes).is_none() && !page() {
-        return Err(cant(match picture_only {
-            true => "this is no PNG, JPEG, WebP or GIF: send the bytes of anything else in `data`",
-            false => "this is no HTML page, PNG, JPEG, WebP or GIF",
+    let taken = kind::picture(&bytes).is_some()
+        || match what {
+            For::Screen => std::str::from_utf8(&bytes).is_ok_and(kind::is_page),
+            For::Asset => is_of_pages(&real, &bytes),
+        };
+    if !taken {
+        return Err(cant(match what {
+            For::Screen => "this is no HTML page, PNG, JPEG, WebP or GIF",
+            For::Asset => {
+                "from the disk come CSS, JavaScript, JSON, SVG, WOFF2, WOFF, TTF, OTF, PNG, JPEG, WebP and GIF, \
+                 and no JSON of a hidden folder: send the bytes of anything else in `data`"
+            }
         }));
     }
     Ok(bytes)
+}
+
+/// Whether a file is one of those a page is made with: its own name says so,
+/// and so do its bytes. A name can't make a key of a file.
+fn is_of_pages(real: &Path, bytes: &[u8]) -> bool {
+    let ext = real.extension().and_then(|ext| ext.to_str());
+    let ext = ext.unwrap_or_default().to_ascii_lowercase();
+    let starts = |marks: &[&[u8]]| marks.iter().any(|mark| bytes.starts_with(mark));
+    let text = || {
+        std::str::from_utf8(bytes)
+            .ok()
+            .filter(|text| !text.contains('\0'))
+    };
+    // Programs keep their settings, and what opens doors, in those.
+    let hidden = || {
+        let mut names = real.components().map(|part| part.as_os_str());
+        names.any(|name| name.as_encoded_bytes().starts_with(b"."))
+    };
+    match ext.as_str() {
+        "css" | "js" | "mjs" => text().is_some(),
+        "svg" => text().is_some_and(|text| text.contains("<svg")),
+        "json" => !hidden() && serde_json::from_slice::<serde_json::Value>(bytes).is_ok(),
+        "woff2" => starts(&[b"wOF2"]),
+        "woff" => starts(&[b"wOFF"]),
+        "ttf" | "otf" => starts(&[b"\0\x01\0\0", b"OTTO", b"true"]),
+        _ => false,
+    }
 }
 
 /// An agent asked for a place it may not reach.
@@ -95,22 +139,63 @@ mod tests {
     fn only_pages_and_pictures_come_from_the_disk() {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str, bytes: &[u8]| file(folder.path(), name, bytes);
-        let from_path = |path: &str, picture| from_path(path, picture, &[]);
-        assert!(from_path(&file("a.html", b"<p>x"), false).is_ok());
-        assert!(from_path(&file("a", &png(4, 4)), true).is_ok());
-        let code = |path: &str, picture| from_path(path, picture).unwrap_err().code;
-        assert_eq!(code(&file("a.html", b"<p>x"), true), codes::UNSUPPORTED);
-        assert_eq!(
-            code(&file("id.html", b"-----BEGIN KEY-----"), false),
-            codes::UNSUPPORTED
-        );
-        assert_eq!(code("a.html", false), codes::BAD_REQUEST);
-        assert_eq!(code("/no/such/file", false), codes::NOT_FOUND);
-        assert_eq!(code("/dev/zero", false), codes::UNSUPPORTED);
-        assert_eq!(
-            code(&folder.path().display().to_string(), false),
-            codes::UNSUPPORTED
-        );
+        let take = |path: &str, what| from_path(path, what, &[]);
+        assert!(take(&file("a.html", b"<p>x"), For::Screen).is_ok());
+        assert!(take(&file("a", &png(4, 4)), For::Asset).is_ok());
+        let code = |path: &str, what| take(path, what).unwrap_err().code;
+        for (path, what) in [
+            (file("a.html", b"<p>x"), For::Asset),
+            (file("id.html", b"-----BEGIN KEY-----"), For::Screen),
+            (file("a.css", b"p{}"), For::Screen),
+            ("/dev/zero".to_string(), For::Asset),
+            (folder.path().display().to_string(), For::Screen),
+        ] {
+            assert_eq!(code(&path, what), codes::UNSUPPORTED, "{path}");
+        }
+        assert_eq!(code("a.html", For::Screen), codes::BAD_REQUEST);
+        assert_eq!(code("/no/such/file", For::Screen), codes::NOT_FOUND);
+    }
+
+    #[test]
+    fn what_a_page_uses_is_told_by_its_name_and_its_bytes() {
+        let folder = tempfile::Builder::new().prefix("canvas").tempdir().unwrap();
+        let code = |name: &str, bytes: &[u8]| {
+            let path = file(folder.path(), name, bytes);
+            from_path(&path, For::Asset, &[]).map_err(|refusal| refusal.code)
+        };
+        for (name, bytes) in [
+            ("ui.css", &b"p { color: red }"[..]),
+            ("Tide.JS", b"let a = 1"),
+            ("tides.json", b"[1, 2]"),
+            ("logo.svg", b"<?xml version='1.0'?><svg/>"),
+            ("a.woff2", b"wOF2..."),
+            ("a.woff", b"wOFF..."),
+            ("a.ttf", b"\0\x01\0\0..."),
+            ("a.otf", b"OTTO..."),
+        ] {
+            assert!(code(name, bytes).is_ok(), "{name}");
+        }
+        for (name, bytes) in [
+            ("id_rsa", &b"-----BEGIN KEY-----"[..]),
+            ("ui.css.bak", b"p {}"),
+            ("b.css", b"\0\0"),
+            ("b.json", b"KEY=1"),
+            ("b.svg", b"<key>1</key>"),
+            ("b.woff2", b"KEY=1"),
+            (".env", b"KEY=1"),
+            (".claude.json", b"{}"),
+            (".config/shop/keys.json", b"{}"),
+        ] {
+            assert_eq!(code(name, bytes), Err(codes::UNSUPPORTED), "{name}");
+        }
+        // It is the file's own name that counts, not the one of a link to it.
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("nice.json");
+            std::os::unix::fs::symlink(folder.path().join(".claude.json"), &link).unwrap();
+            let refused = from_path(&link.display().to_string(), For::Asset, &[]);
+            assert_eq!(refused.unwrap_err().code, codes::UNSUPPORTED);
+        }
     }
 
     #[test]
@@ -120,7 +205,7 @@ mod tests {
         let inside = file(&shop, "img/mug.png", &png(4, 4));
         let outside = file(disk.path(), "shop-2/plan.png", &png(4, 4));
         let read = |path: &str| {
-            from_path(path, true, std::slice::from_ref(&shop)).map_err(|refusal| refusal.code)
+            from_path(path, For::Asset, std::slice::from_ref(&shop)).map_err(|refusal| refusal.code)
         };
         assert!(read(&inside).is_ok());
         assert_eq!(read(&outside), Err(codes::FORBIDDEN));
@@ -144,12 +229,12 @@ mod tests {
         {
             let link = disk.path().join("here");
             std::os::unix::fs::symlink(&shop, &link).unwrap();
-            assert!(from_path(&inside, true, &[link]).is_ok());
+            assert!(from_path(&inside, For::Asset, &[link]).is_ok());
         }
         // A folder that is gone holds nothing.
         let gone = disk.path().join("gone");
         assert_eq!(
-            from_path(&inside, true, &[gone]).unwrap_err().code,
+            from_path(&inside, For::Asset, &[gone]).unwrap_err().code,
             codes::FORBIDDEN
         );
     }
@@ -162,14 +247,14 @@ mod tests {
         let deep = file(&part, "mug.png", &png(4, 4));
         let high = file(&shop, "plan.png", &png(4, 4));
         for both in [[part.clone(), shop.clone()], [shop.clone(), part.clone()]] {
-            assert!(from_path(&deep, true, &both).is_ok());
-            let refused = from_path(&high, true, &both).unwrap_err();
+            assert!(from_path(&deep, For::Asset, &both).is_ok());
+            let refused = from_path(&high, For::Asset, &both).unwrap_err();
             assert_eq!(refused.code, codes::FORBIDDEN);
         }
         // A folder chosen outside of the first one gives nothing at all.
         let far = disk.path().join("far");
         let other = file(&far, "mug.png", &png(4, 4));
-        let refused = from_path(&other, true, &[far, shop]).unwrap_err();
+        let refused = from_path(&other, For::Asset, &[far, shop]).unwrap_err();
         assert_eq!(refused.code, codes::FORBIDDEN);
     }
 }

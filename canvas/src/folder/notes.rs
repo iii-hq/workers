@@ -269,9 +269,20 @@ impl Canvas<'_> {
         Err(not_found(format!("there is no note {id:?}")))
     }
 
-    /// Answers a note, or asks about it. The one there was is replaced.
-    pub fn answer(&mut self, id: &str, text: &str, asks: bool) -> Res<(u32, Note)> {
-        let text = words(text, if asks { "a question" } else { "an answer" })?;
+    /// Says what was done about a note, asks what has to be known, or both:
+    /// with a question it is the person's turn. What was said before is
+    /// replaced.
+    pub fn answer(
+        &mut self,
+        id: &str,
+        text: Option<&str>,
+        question: Option<&str>,
+    ) -> Res<(u32, Note)> {
+        let text = text.map(|text| words(text, "an answer")).transpose()?;
+        let question = question.map(|text| words(text, "a question")).transpose()?;
+        if text.is_none() && question.is_none() {
+            return Err(bad(format!("give `text`, `question` or both for {id}")));
+        }
         let (n, at) = self.find_note(id)?;
         if self.waiting().is_some_and(|round| round.n == n) {
             return Err(refuse(
@@ -279,10 +290,11 @@ impl Canvas<'_> {
                 "read the notes first: canvas::notes::read",
             ));
         }
-        let said = Some(Said { text, at: self.now });
+        let at_once = self.now;
+        let said = |text: Option<String>| text.map(|text| Said { text, at: at_once });
         let round = self.round_mut(n)?;
         let note = &mut round.notes[at];
-        (note.answer, note.question) = if asks { (None, said) } else { (said, None) };
+        (note.answer, note.question) = (said(text), said(question));
         let note = note.clone();
         self.changed(What::Notes);
         Ok((n, note))

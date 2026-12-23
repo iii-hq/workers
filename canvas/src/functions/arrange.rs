@@ -51,7 +51,9 @@ impl From<BoardPlan> for Outline {
 #[serde(deny_unknown_fields)]
 pub struct PlanRequest {
     pub canvas_id: String,
-    /// The screens you will draw or change now, in the order you will.
+    /// The screens you will draw or change now, in the order you will. One
+    /// that is drawn already is shown as going to change, and keeps its picture
+    /// until you draw it again. What you planned before in this round stays.
     pub boards: Vec<BoardPlan>,
 }
 
@@ -223,8 +225,9 @@ pub fn write_down(book: &mut impl Book) {
     book.function(
         "canvas::plan",
         "Show which screens are coming",
-        "Puts the outlines of the screens you are about to draw on the canvas, at their size and in their section, so \
-         the person sees what is coming and how far you are. Call it before the first screen of a round.",
+        "Says which screens you are about to draw or to change, so that the person sees what is coming and how far you \
+         are: a new one is an outline at its size and in its section, one that is drawn keeps its picture until you draw \
+         it again. What you draw without naming it here counts all the same.",
         plan,
     );
     book.function(

@@ -117,7 +117,9 @@ checkout-in-one-page-7f3a/
 ```
 
 The files are the truth. Edit `boards/cart.html` with any tool, or put a new
-page in `boards/`, and the canvas sees it at the next call.
+page in `boards/`, and the canvas sees it at the next call. Pictures, styles,
+scripts, JSON and fonts go in `assets/`, by hand or with `assets` in
+`canvas::board::write`, which also takes a file by its `path`.
 
 A round keeps how every screen was when it began and when it ended. What the
 agent drew in between can be gone back to until a day after the round, and then
@@ -129,14 +131,22 @@ fetched, ever: `canvas::check` says what won't load.
 
 ## Pictures, and what looks wrong
 
-`canvas::look` returns up to six pictures in one call, each also as a file on
-the engine's machine, with what was measured in the page:
+`canvas::look` makes up to six pictures in one call. The harness's own agents
+see them in the answer; anybody else gets the `path` of each on the engine's
+machine, and the bytes with `"bytes": true`. `canvas::notes::read` does the same
+with the place each note points at. With them comes what was measured in the
+page:
 
-- what goes past the frame, and words cut or under 11 px;
+- what goes past the sides of the frame, words cut or under 11 px, and words
+  over other words;
 - contrast under 4.5:1, or 3:1 for large text;
-- things to press smaller than 44 points, or 32 on a computer's screen;
+- things to press smaller than 44 points, or 32 on a computer's screen, and
+  what can't be pressed because something is over it;
 - links that lead nowhere, addresses that won't load, errors of the page's
   script.
+
+What is wrong only if nobody meant it is said apart, in `remarks`: a page that
+goes on below the screen, a lower half with nothing in it.
 
 `canvas::check` says the same of up to 40 screens, without the pictures.
 
@@ -149,7 +159,7 @@ schema of any of them.
 |---|---|
 | `canvas::create`, `canvas::update`, `canvas::delete` | Start a canvas; its title, project and tags; delete it for good |
 | `canvas::list`, `canvas::get`, `canvas::find` | All of them; one as it is now or after a round; the screens that say some words |
-| `canvas::plan` | The outlines of the screens to come |
+| `canvas::plan` | The screens about to be drawn or changed |
 | `canvas::board::write`, `::edit`, `::read` | A whole screen, exact pieces of it, its lines |
 | `canvas::board::place`, `::remove` | Places, sizes, titles and sections, or everything in rows with `tidy` |
 | `canvas::look`, `canvas::check` | Pictures with what looks wrong; only what looks wrong |

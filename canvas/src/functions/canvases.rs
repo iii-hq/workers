@@ -10,7 +10,7 @@ use super::arrange::BoardPlan;
 use super::list::{News, news};
 use super::view::{self, BoardView, NoteView, RoundHead, SectionView, notes, round_head};
 use crate::caller::Caller;
-use crate::error::{Res, bad};
+use crate::error::{Res, bad, not_found};
 use crate::folder::model::{Agent, Scene, Status};
 use crate::folder::names::fold;
 use crate::folder::{Canvas, What, line};
@@ -472,17 +472,20 @@ pub struct AgreeRequest {
     /// Lines to add at the end: "Prices always with R$".
     #[serde(default)]
     pub add: Vec<String>,
+    /// Lines to take out, as `lines` of canvas::agreed::read has them.
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+/// A line of it without its mark.
+fn bare(line: &str) -> &str {
+    line.trim().trim_start_matches(['-', '*']).trim()
 }
 
 fn agreed_view(text: String) -> AgreedResponse {
     let lines = text
         .lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches(['-', '*'])
-                .trim()
-                .to_string()
-        })
+        .map(|line| bare(line).to_string())
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     AgreedResponse { text, lines }
@@ -495,9 +498,9 @@ async fn agreed(worker: Arc<Worker>, ask: AgreedRequest) -> Res<AgreedResponse> 
 }
 
 async fn agree(worker: Arc<Worker>, ask: AgreeRequest) -> Res<AgreedResponse> {
-    if ask.text.is_none() && ask.add.is_empty() {
+    if ask.text.is_none() && ask.add.is_empty() && ask.remove.is_empty() {
         return Err(bad(
-            "say in `add` what was agreed, or the whole of it in `text`",
+            "say in `add` what was agreed, in `remove` what isn't any more, or the whole of it in `text`",
         ));
     }
     let lines = ask.add.iter().map(|added| line(added, 500, "a line"));
@@ -509,6 +512,18 @@ async fn agree(worker: Arc<Worker>, ask: AgreeRequest) -> Res<AgreedResponse> {
             Some(text) => text,
             None => canvas.agreed()?,
         };
+        for gone in &ask.remove {
+            let had = text.lines().count();
+            let left = text.lines().filter(|line| bare(line) != bare(gone));
+            let left: String = left.map(|line| format!("{line}\n")).collect();
+            if left.lines().count() == had {
+                let gone: String = gone.chars().take(80).collect();
+                return Err(not_found(format!(
+                    "no line says {gone:?}. canvas::agreed::read has them as they are"
+                )));
+            }
+            text = left;
+        }
         let known = agreed_view(text.clone()).lines;
         for line in lines
             .iter()
@@ -530,8 +545,8 @@ pub fn write_down(book: &mut impl Book) {
         "canvas::create",
         "Start a canvas",
         "Starts a canvas: a surface where the person sees the screens you draw, plays them and writes notes on them. \
-         Name in `boards` the screens to come and their outlines are there at once; then draw each with \
-         canvas::board::write. `notes.reach_you` says whether the person's notes come to this conversation by themselves.",
+         Name in `boards` the screens to come: their outlines are there at once and the first round is open. Then draw \
+         each with canvas::board::write. `notes.reach_you` says whether the person's notes come to this conversation by themselves.",
         create,
     );
     book.function(
@@ -565,8 +580,9 @@ pub fn write_down(book: &mut impl Book) {
     book.function(
         "canvas::agreed::write",
         "Write down what was agreed",
-        "Keeps what the person decided and every later screen must follow: `add` puts lines at the end, `text` replaces \
-         the whole. One plain line for each: \"Prices always with R$\".",
+        "Keeps what the person said or accepted and every later screen must follow: `add` puts lines at the end, `remove` \
+         takes lines out, `text` replaces the whole. One plain line for each, with its exceptions: \"Prices always with \
+         R$, but in the list\".",
         agree,
     );
 }

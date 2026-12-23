@@ -8,10 +8,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Book;
-use super::disk::from_path;
+use super::disk::{For, from_path};
 use super::view::short;
 use crate::caller::Caller;
-use crate::error::{Res, bad, codes, refuse};
+use crate::error::{Refusal, Res, bad, codes, refuse};
 use crate::folder::boards::Draw;
 use crate::folder::model::Board;
 use crate::folder::{Canvas, MAX_FILE};
@@ -69,7 +69,8 @@ pub struct Asset {
     /// Its bytes in base64, or `path`.
     #[serde(default)]
     pub data: Option<String>,
-    /// A picture on the engine's machine, by its full path.
+    /// A file on the engine's machine, by its full path: CSS, JavaScript,
+    /// JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture.
     #[serde(default)]
     pub path: Option<String>,
 }
@@ -117,12 +118,23 @@ fn from_base64(data: &str, what: &str) -> Res<Vec<u8>> {
         .map_err(|_| bad(format!("{what} isn't base64")))
 }
 
+/// Whoever is refused isn't left to wonder what the screen is now.
+fn nothing(refusal: Refusal) -> Refusal {
+    Refusal {
+        message: format!(
+            "{}. Nothing was written",
+            refusal.message.trim_end_matches('.')
+        ),
+        ..refusal
+    }
+}
+
 async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
     let session = Caller::now().session();
     let canvas_id = ask.canvas_id.clone();
     let from_disk = ask.path.is_some() || ask.assets.iter().any(|asset| asset.path.is_some());
     let within = match &session {
-        Some(session) if from_disk => worker.agents.held_to(session).await?,
+        Some(session) if from_disk => worker.agents.held_to(session).await.map_err(nothing)?,
         _ => Vec::new(),
     };
     let draw = move |canvas: &mut Canvas| {
@@ -130,13 +142,13 @@ async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
         let bytes = match (ask.html, ask.image, ask.path) {
             (Some(html), None, None) => html.into_bytes(),
             (None, Some(image), None) => from_base64(&image, "`image`")?,
-            (None, None, Some(path)) => from_path(&path, false, &within)?,
+            (None, None, Some(path)) => from_path(&path, For::Screen, &within)?,
             _ => return Err(bad("give one of `html`, `image` and `path`")),
         };
         let assets = ask.assets.into_iter().map(|asset| {
             let bytes = match (&asset.data, &asset.path) {
                 (Some(data), None) => from_base64(data, &asset.name)?,
-                (None, Some(path)) => from_path(path, true, &within)?,
+                (None, Some(path)) => from_path(path, For::Asset, &within)?,
                 _ => return Err(bad(format!("give `data` or `path` for {}", asset.name))),
             };
             Ok((asset.name, bytes))
@@ -152,7 +164,7 @@ async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
         })?;
         written(canvas, &board, None)
     };
-    let written = worker.on(&canvas_id, draw).await?;
+    let written = worker.on(&canvas_id, draw).await.map_err(nothing)?;
     worker.bring_fonts(&canvas_id);
     Ok(written)
 }
@@ -270,7 +282,7 @@ async fn edit(worker: Arc<Worker>, ask: EditRequest) -> Res<Written> {
         let (board, changed) = canvas.edit(&ask.board, &edits, ask.version)?;
         written(canvas, &board, Some(changed))
     };
-    let written = worker.on(&canvas_id, change).await?;
+    let written = worker.on(&canvas_id, change).await.map_err(nothing)?;
     worker.bring_fonts(&canvas_id);
     Ok(written)
 }

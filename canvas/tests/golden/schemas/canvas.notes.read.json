@@ -1,10 +1,15 @@
 {
-  "description": "The notes the person sent, each with its screen, what is under its point and a picture of the place. Reading them begins their round: draw, answer each one, then canvas::rounds::finish.",
+  "description": "The notes the person sent, each with its screen, what is under its point and a picture of the place, a file to open. Reading them begins their round: draw, answer each one, then canvas::rounds::finish.",
   "function_id": "canvas::notes::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "properties": {
+      "bytes": {
+        "default": false,
+        "description": "The pictures in the answer itself, in base64, and no files: only if you can't open files of the engine's machine. An agent of the harness gets them so by itself.",
+        "type": "boolean"
+      },
       "canvas_id": {
         "type": "string"
       },
@@ -147,6 +152,13 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "picture": {
+            "description": "The picture on the engine's machine: the place, with a pink ring on the point, or the whole screen. Missing when it is in `content`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "question": {
             "anyOf": [
               {
@@ -237,7 +249,7 @@
             "type": "string"
           },
           {
-            "description": "The agent asked something back, and the person hasn't answered.",
+            "description": "The agent asked something back, and the person hasn't answered. It may have done a part of it already: then there is an `answer` too.",
             "enum": [
               "asked"
             ],
@@ -333,7 +345,7 @@
     },
     "properties": {
       "content": {
-        "description": "The notes in words, then a picture of each place they point at.",
+        "description": "The notes in words, with where the picture of each place is, or the pictures themselves after them.",
         "items": {
           "$ref": "#/definitions/Block"
         },

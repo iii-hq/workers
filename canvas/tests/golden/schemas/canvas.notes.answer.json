@@ -1,5 +1,5 @@
 {
-  "description": "Tells the person what you did about each note, in one plain line, or asks what you need to know first.",
+  "description": "Tells the person what you did about each note, in one plain line, asks what you need to know, or both.",
   "function_id": "canvas::notes::answer",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -13,7 +13,7 @@
           },
           "question": {
             "default": null,
-            "description": "In place of `text`: what you need to know first.",
+            "description": "What you need to know, alone or beside `text`: the note then waits for the person.",
             "type": [
               "string",
               "null"
@@ -69,6 +69,13 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "next": {
+        "description": "What to do now that none is left.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

@@ -95,7 +95,7 @@
             "type": "string"
           },
           {
-            "description": "The agent asked something back, and the person hasn't answered.",
+            "description": "The agent asked something back, and the person hasn't answered. It may have done a part of it already: then there is an `answer` too.",
             "enum": [
               "asked"
             ],

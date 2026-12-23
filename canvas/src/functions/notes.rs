@@ -211,7 +211,8 @@ pub struct Answer {
     /// What you did about it, in one plain line: "The total stays in view now".
     #[serde(default)]
     pub text: Option<String>,
-    /// In place of `text`: what you need to know first.
+    /// What you need to know, alone or beside `text`: the note then waits for
+    /// the person.
     #[serde(default)]
     pub question: Option<String>,
 }
@@ -220,6 +221,9 @@ pub struct Answer {
 pub struct AnswerResponse {
     /// Notes of the round that still have no answer.
     pub left: Vec<String>,
+    /// What to do now that none is left.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 async fn answer(worker: Arc<Worker>, ask: AnswerRequest) -> Res<AnswerResponse> {
@@ -230,15 +234,15 @@ async fn answer(worker: Arc<Worker>, ask: AnswerRequest) -> Res<AnswerResponse> 
     let answer = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         for one in &ask.answers {
-            let (text, asks) = match (&one.text, &one.question) {
-                (Some(text), None) => (text, false),
-                (None, Some(question)) => (question, true),
-                _ => return Err(bad(format!("give `text` or `question` for {}", one.note))),
-            };
-            canvas.answer(&one.note, text, asks)?;
+            canvas.answer(&one.note, one.text.as_deref(), one.question.as_deref())?;
         }
         let left = canvas.drawing().map(Round::unanswered).unwrap_or_default();
+        let ends = left.is_empty() && canvas.drawing().is_some();
         Ok(AnswerResponse {
+            next: ends.then(|| {
+                "Every note has an answer. End the round: canvas::rounds::finish, with a `title` and a `summary`."
+                    .to_string()
+            }),
             left: left.into_iter().map(|note| note.id).collect(),
         })
     };
@@ -340,14 +344,14 @@ pub fn write_down(book: &mut impl Book) {
     book.function(
         "canvas::notes::read",
         "Take the notes and begin",
-        "The notes the person sent, each with its screen, what is under its point and a picture of the place. Reading them \
-         begins their round: draw, answer each one, then canvas::rounds::finish.",
+        "The notes the person sent, each with its screen, what is under its point and a picture of the place, a file to \
+         open. Reading them begins their round: draw, answer each one, then canvas::rounds::finish.",
         super::taking::read,
     );
     book.function(
         "canvas::notes::answer",
         "Answer the notes",
-        "Tells the person what you did about each note, in one plain line, or asks what you need to know first.",
+        "Tells the person what you did about each note, in one plain line, asks what you need to know, or both.",
         answer,
     );
     book.function(
