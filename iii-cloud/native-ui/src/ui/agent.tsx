@@ -11,6 +11,7 @@ import {
   Chart,
   Checkbox,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   For,
@@ -18,6 +19,7 @@ import {
   Icon,
   type IconName,
   Meter,
+  onCleanup,
   Row,
   Segmented,
   Sheet,
@@ -108,6 +110,9 @@ const REACH: Record<Reach, { squares: string; word: string; says: string }> = {
   prepare: { squares: '■■□', word: 'Prepares', says: 'It prepares now, and you deploy.' },
   production: { squares: '■■■', word: 'Deploys', says: 'It deploys by itself now.' },
 }
+const reachOf = (h: Hand) => REACH[h.reach === 'prepare' && !h.production ? 'production' : h.reach]
+/** `■■□ Prepares` */
+export const reachText = (h: Hand): string => `${reachOf(h).squares} ${reachOf(h).word}`
 /** How far it may go, and Stop: always in sight while it works, and never on somebody else's. */
 export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbered; small?: boolean }) {
   const h = () => props.of
@@ -126,7 +131,6 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
     setNote(null)
   }
   const used = () => deploysOf(h())
-  const now = () => REACH[h().reach === 'prepare' && !props.env.production ? 'production' : h().reach]
   const fixed = () => onlyReads(h()) || !props.world.can(FN.reach)
   const ways = (): Way[] => {
     const { production } = props.env
@@ -156,10 +160,10 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
           weight={props.small ? undefined : 1}
           trailingIcon={fixed() ? undefined : 'chevron-down'}
           enabled={!fixed()}
-          a11yLabel={`How far it may go: ${now().word}`}
+          a11yLabel={`How far it may go: ${reachOf(h()).word}`}
           onPress={() => setOpen(true)}
         >
-          {`${now().squares} ${now().word}`}
+          {reachText(h())}
         </Button>
         <Show when={props.world.can(FN.stop)}>
           <Button
@@ -177,7 +181,7 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
       </Row>
       <Sheet open={open()} title="How far it may go" onDismiss={close}>
         <Column gap={12} testTag="reach-sheet">
-          <Text tone="secondary">{now().says}</Text>
+          <Text tone="secondary">{reachOf(h()).says}</Text>
           <Show when={note() ?? h().reachNote}>
             {(n) => (
               <Text tone="attention" testTag="reach-note">
@@ -213,6 +217,8 @@ export function Ask(props: {
   hue: Hue
   /** One of a list: its options and the way to its page, where the rest is. */
   brief?: boolean
+  /** Where its lines are drawn beside it: the option they are to show. */
+  onPicked?: (label: string | null) => void
 }) {
   const h = () => props.of
   const feed = useRead<Feed>(() => (props.world.can(FN.feed) ? feedAsk(h().handoff) : null))
@@ -249,14 +255,28 @@ export function Ask(props: {
         }
       >
         {(id: string) => (
-          <Questions id={id} questions={ask()?.questions ?? []} of={h()} hue={props.hue} brief={props.brief} />
+          <Questions
+            id={id}
+            questions={ask()?.questions ?? []}
+            of={h()}
+            hue={props.hue}
+            brief={props.brief}
+            onPicked={props.onPicked}
+          />
         )}
       </Show>
     </Card>
   )
 }
 
-function Questions(props: { id: string; questions: readonly Question[]; of: Hand; hue: Hue; brief?: boolean }) {
+function Questions(props: {
+  id: string
+  questions: readonly Question[]
+  of: Hand
+  hue: Hue
+  brief?: boolean
+  onPicked?: (label: string | null) => void
+}) {
   // The ones it began with: a later reading of the same question changes nothing under the finger.
   const questions = props.questions
   const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
@@ -273,6 +293,10 @@ function Questions(props: { id: string; questions: readonly Question[]; of: Hand
   }
   const answers = () =>
     questions.map((q, i) => ({ header: q.header, several: q.several, own: own()[i].trim(), picked: picked()[i] }))
+  /** What the first question's answer is now; its own words are no option. */
+  const first = () => (own()[0].trim() && !questions[0].several ? null : (picked()[0][0] ?? null))
+  createEffect(() => props.onPicked?.(first()))
+  onCleanup(() => props.onPicked?.(null))
   const ready = () => answers().every((a) => a.own || a.picked.length)
   return (
     <>
@@ -308,7 +332,7 @@ function Questions(props: { id: string; questions: readonly Question[]; of: Hand
               >
                 {(m) => (
                   <>
-                    <Show when={!props.brief}>
+                    <Show when={!props.brief && !props.onPicked}>
                       <Measured of={m()} hue={props.hue} picked={mine()[0]} />
                     </Show>
                     <Segmented

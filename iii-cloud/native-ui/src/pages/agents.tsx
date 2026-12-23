@@ -21,7 +21,7 @@ import { type Acted, actSays, type Hand, headlineOf, inTurn, isOpen, type Number
 import { isCounted, lastHours, startOf } from '../model/day'
 import { grouped, many, why } from '../model/words'
 import { allHandoffsAsk, FN, now, useRead, useWorld, type World } from '../store'
-import { Ask, lookOf, StageMark, Stretch } from '../ui/agent'
+import { Ask, lookOf, reachText, StageMark, Stretch } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { openAgent } from '../ui/hand'
@@ -99,6 +99,14 @@ export function Agents(props: { world: World; hue: (projectId: string) => Hue })
               {head().detail}
             </Text>
           </Column>
+          <Show when={desk()}>
+            <Row gap={24}>
+              <Small width={LEFT}>What was handed over</Small>
+              <Small weight={1}>The last six hours, and when it was at work</Small>
+              <Small width={CHANGED}>What it did and changed</Small>
+              <Small width={STATE}>Did it hold</Small>
+            </Row>
+          </Show>
           <Each of={all()} id={(h) => h.handoff} first={6} step={2}>
             {(h) => (
               <>
@@ -136,14 +144,20 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
           <Show when={env()} fallback={<Small>Its environment isn’t here any more</Small>}>
             {(e) => (
               <>
-                <StatusDot hue={hue()} />
-                <Text role="small" tone="secondary" maxLines={1}>
-                  {e().project}
-                </Text>
+                {/* The dot stays by its name, however long that is. */}
+                <Row gap={8} align="center">
+                  <StatusDot hue={hue()} />
+                  <Text role="small" tone="secondary" maxLines={1} overflow="middle">
+                    {e().project}
+                  </Text>
+                </Row>
                 <EnvTag env={e()} />
               </>
             )}
           </Show>
+          <Small visible={isOpen(h())} testTag="goes">
+            {reachText(h())}
+          </Small>
           <Small visible={!h().mine}>Another person’s</Small>
         </Row>
       </Column>
@@ -216,7 +230,8 @@ function Day(props: { of: Hand; world: World; hue: Hue }) {
     const d = day()
     return d && isCounted(d) ? lastHours(d, 6) : null
   })
-  const to = () => props.of.verify?.until ?? (isOpen(props.of) ? now() : (props.of.since ?? 0))
+  const v = () => props.of.verify
+  const to = () => (!isOpen(props.of) ? (props.of.since ?? 0) : v()?.state === 'verifying' ? (v()?.until ?? 0) : now())
   return (
     <Show when={bars() && to() > (bars()?.from ?? 0) && bars()}>
       {(b) => {

@@ -15,6 +15,7 @@ import {
   iii,
   type JSX,
   type JsonObject,
+  onMount,
   Page,
   Row,
   Scroll,
@@ -44,6 +45,7 @@ import { endOf, isCounted, slice } from '../model/day'
 import { changeBefore, marksIn } from '../model/versions'
 import { grouped, HOUR, lasting, many, why } from '../model/words'
 import {
+  again,
   allHandoffsAsk,
   deploymentsAsk,
   FN,
@@ -72,6 +74,12 @@ export function AgentPage(props: { params: JsonObject }) {
   const [env, setEnv] = createSignal<readonly string[]>([])
   const world = useWorld(env)
   const all = useRead<readonly Hand[]>(() => (world.can(FN.handoffs) ? allHandoffsAsk : null))
+  // One handed over just now isn't in a list read before that: only a newer one can say that it is gone.
+  const born = Date.now()
+  const read = () => (all().at ?? 0) >= born || h() !== undefined
+  onMount(() => {
+    if (!h()) again((key) => key === allHandoffsAsk.key)
+  })
   const h = createMemo(() => all().value?.find((x) => x.handoff === id))
   const place = createMemo(() => h()?.environmentId)
   // Its day is read by the quarter of an hour, whatever it is.
@@ -90,7 +98,7 @@ export function AgentPage(props: { params: JsonObject }) {
       fallback={
         <Page testTag="agent" title="An agent">
           <Show
-            when={all().value || all().error || (world.look().value && !world.can(FN.handoffs))}
+            when={(all().value && read()) || all().error || (world.look().value && !world.can(FN.handoffs))}
             fallback={<Spinner padding={24} />}
           >
             <EmptyState
@@ -151,13 +159,14 @@ function Work(props: Shared) {
   )
   const Asks = () => (
     <Show when={asks()}>
-      <Ask of={h()} world={props.world} hue={props.hue()} />
+      <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} />
     </Show>
   )
-  // With a question its lines are over its options, and move with them.
+  // With a question its lines move with its options: over them, or beside them on a desk.
+  const [picked, setPicked] = createSignal<string | null>(null)
   const Test = () => (
-    <Show when={!asks() && h().measure}>
-      {(m) => <Measured of={m()} hue={props.hue()} height={desk() ? 200 : undefined} />}
+    <Show when={(desk() || !asks()) && h().measure}>
+      {(m) => <Measured of={m()} hue={props.hue()} picked={picked()} height={desk() ? 240 : undefined} />}
     </Show>
   )
   const After = () => (

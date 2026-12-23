@@ -149,6 +149,18 @@ describe('its question', () => {
     ])
     expect(said()).toEqual(['It has your answer'])
   })
+  it('has those lines beside it on a desk, moving with the option there too', async () => {
+    await question({}, {}, { env: DESK })
+    expect([tagged(host, 'measure').length, read(host, 'ask').includes('437 MiB at most, of 1,024 MiB')]).toEqual([
+      1,
+      false,
+    ])
+    expect(read(host, 'at-most')).toEqual(['437 MiB at most, of 1,024 MiB'])
+    await host.select('dial', 5)
+    expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
+    await host.select('dial', 0)
+    expect(read(host, 'at-most')).toEqual(['381 MiB at most, of 1,024 MiB'])
+  })
   it('takes my own words in place of the options', async () => {
     await question()
     await host.type('own:0', '  36 hours ')
@@ -435,6 +447,22 @@ describe('handing it over', () => {
   it('doesn’t say it wasn’t given when nobody answered', async () => {
     await refusing({ id: 'hand-9', delivered: true, session_id: 's9' }, 'timeout')
     expect(read(host, 'hand-failed')[0]).toMatch(/^Nobody answered, and it may act on production now/)
+  })
+  it('isn’t said to be gone by a list from before it was handed over', async () => {
+    const w = await open(
+      'agents',
+      {},
+      withHands(worker(world()), () => [hand({ id: 'older' })]),
+    )
+    await host.tick(2000)
+    let give: (v: Json) => void = () => undefined
+    w.more['iii-cloud::handoffs'] = () => new Promise<Json>((done) => (give = done))
+    await host.mount('agent', { id: 'hand-9' })
+    await host.tick(200)
+    expect(there('no-hand')).toBe(false)
+    give({ handoffs: [hand({ id: 'hand-9' })] })
+    await host.tick(200)
+    expect(read(host, 'sentence')).toEqual(['It looks for the cause'])
   })
   it('leads to the one that is at work there already', async () => {
     const w = withHands(worker(world(), { without: new Set() }), () => [hand()])
