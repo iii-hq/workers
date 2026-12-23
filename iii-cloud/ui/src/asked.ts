@@ -94,8 +94,8 @@ export type Launch =
   | { kind: 'sent'; check?: string }
   /** The agent's chat is open, but the worker could not put anything into it: the person tells it. */
   | { kind: 'told'; check?: string }
-  /** The agent has a question open: the person answers it in the chat first. */
-  | { kind: 'asks'; check?: string }
+  /** The agent has a question open: the person answers it in the chat first. `then`: what comes of a fix after that. */
+  | { kind: 'asks'; check?: string; then?: string }
   | { kind: 'waiting'; check?: string }
   | { kind: 'started' }
   | { kind: 'error'; retry: () => void }
@@ -122,6 +122,11 @@ export function setLaunch(next: Launch) {
 /** Drops a refusal that is still on screen (the person moved on, or dismissed it). */
 export const clearRefusal = () => {
   if (launch?.kind === 'refused') setLaunch(null)
+}
+
+/** Drops what was said of a fix that waits for an answer, once the agent asks nothing more. */
+export const clearAnswered = () => {
+  if (launch?.kind === 'asks' && launch.then) setLaunch(null)
 }
 
 export const isLaunching = () => launch?.kind === 'launching'

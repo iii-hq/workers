@@ -142,8 +142,8 @@ export function LaunchNote({ host, check }: { host: Host; check?: string | null 
       <div className="iii-cloud-body">
         <Notice
           variant="info"
-          headline="Your agent has a question"
-          detail="Answer it in the chat first, then press this again."
+          headline={launch.then ? 'Your agent waits for your answer' : 'Your agent has a question'}
+          detail={launch.then ?? 'Answer it in the chat first, then press this again.'}
         />
       </div>
     )

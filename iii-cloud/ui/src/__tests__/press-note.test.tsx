@@ -9,6 +9,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { WATCHING_AT } from '../fixtures/overview'
 import { handOff } from '../handoff'
+import { hubOf } from '../hub'
 import { pressAllows } from '../model'
 import { PressNote } from '../parts'
 import type { Status } from '../types'
@@ -97,6 +98,40 @@ describe('what the press of a fix allows', () => {
       await settle()
       expect(sentBy(h)).toEqual([true])
     })
+
+  for (const [board, at, label] of places.slice(1))
+    for (const [what, waits, says] of [
+      [
+        'another fix is kept, and starts after the answer',
+        true,
+        'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.',
+      ],
+      ['the same fix goes on from the answer', false, 'Answer it in the chat: this fix goes on from there.'],
+    ] as const)
+      it(`while the agent waits for the person, says so (${board}): ${what}`, async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(WATCHING_AT)
+        const b = boards[board]
+        const asks = withAuto(b.status, DEV.id, 'waiting_for_you')
+        let now: Status = { ...asks, agent: { ...asks.agent!, question: 'Which one?', question_source: 'agent' } }
+        const h = await mount(() => now, ctx({ at, env: DEV.id }, 9), {
+          ...cloudAnswers(b.cloud ?? {}),
+          'iii-cloud::handoff': { id: 'ho-5', marker: '[m]', reused: true, asks: true, waits, session_id: 's-1' },
+        })
+        const openConversation = vi.fn()
+        Object.assign(h.host.chat as object, { openConversation })
+        await settle()
+        await click(btn(label))
+        await settle()
+        expect(openConversation).toHaveBeenCalledWith('s-1')
+        expect(text()).toContain('Your agent waits for your answer')
+        expect(text()).toContain(says)
+        expect(text()).not.toContain('press this again')
+        // Answered, there is nothing left to say of it.
+        now = withAuto(now, DEV.id, 'working')
+        await act(async () => void (await hubOf(h.host).refresh(false)))
+        expect(text()).not.toContain(says)
+      })
 
   it("is of the button's environment, not of the selected one", async () => {
     // `production` is selected; the failed deployment is of `dev`, and what restarts too.

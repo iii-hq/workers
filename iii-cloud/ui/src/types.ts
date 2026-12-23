@@ -611,6 +611,8 @@ export type HandoffResult = {
   sent?: boolean
   /** With `reused`: the agent has a real question open; nothing was sent, the person answers it first. */
   asks?: boolean
+  /** The fix is kept: it starts by itself when that agent ends what it is on (with `asks`, after the answer). */
+  waits?: boolean
   session_id?: string | null
 }
 

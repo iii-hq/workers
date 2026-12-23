@@ -387,6 +387,11 @@
           "string",
           "null"
         ]
+      },
+      "waits": {
+        "default": false,
+        "description": "The fix is kept: it starts by itself when the agent of its environment ends what it is on. With `asks`, that is after the person's answer.",
+        "type": "boolean"
       }
     },
     "required": [

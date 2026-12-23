@@ -3082,6 +3082,63 @@ async fn an_order_stands_while_the_person_lets_iii_cloud_give_this_machine_work(
     );
 }
 
+/// The agent of the environment waits for the person: a fix asked for meanwhile says that it waits for
+/// their answer, from its first word to iii cloud, and starts when the worker says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_starts() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.view_where("the machine can fix", |v| {
+        v["machine"]["fixes"] == true && v["projects"][0]["cloud"] == json!([SHOP])
+    })
+    .await;
+    w.put(session("s1", Some("p1"))).await;
+    let id = session_id("s1");
+    let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&id].clone());
+
+    let answer = Ok(
+        json!({ "id": "h2", "marker": "[m]", "delivered": false, "session_id": "s1",
+        "reused": true, "sent": false, "asks": true, "waits": true }),
+    );
+    answers_with("iii-cloud.handoff", &answer);
+    linked.handoff.lock().unwrap().answer = answer;
+    let about = fix_of(json!({ "deployment_id": FAILED }));
+    let order = json!({ "message": "Fix #41 in production.", "fix": about });
+    let answer = w.offer("w1", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    assert_eq!(
+        answer["result"]["activity_id"],
+        json!(id),
+        "where the answer goes"
+    );
+    let first = w
+        .view_where("the fix is told", |v| {
+            told(v).is_some_and(|f| f[0]["state"].is_string())
+        })
+        .await;
+    let entry = told(&first).unwrap()[0].clone();
+    assert_eq!(
+        (&entry["state"], &entry["deployment_id"]),
+        (&json!("asking"), &json!(FAILED))
+    );
+
+    // From then on it is what the worker says: it waits, and it starts.
+    for state in ["asking", "starting"] {
+        *linked.fixes.lock().unwrap() = json!([{
+            "handoff_id": "h2", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 0,
+            "checked_at": null, "pull_url": null, "risk": null,
+        }]);
+        w.moved().await;
+        w.view_where(state, |v| {
+            told(v).is_some_and(|f| f[0]["state"] == state && f.as_array().unwrap().len() == 1)
+        })
+        .await;
+    }
+}
+
 /// §6.2: the order goes to the worker in the folder of the project, how it goes comes back sealed,
 /// and only the person puts it live, once.
 #[tokio::test(flavor = "multi_thread")]

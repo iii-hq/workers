@@ -951,6 +951,10 @@ pub struct HandoffResponse {
     /// the page's `text` (it would read as the answer): the person answers in the chat.
     #[serde(default)]
     pub asks: bool,
+    /// The fix is kept: it starts by itself when the agent of its environment ends what it is on.
+    /// With `asks`, that is after the person's answer.
+    #[serde(default)]
+    pub waits: bool,
 }
 
 /// `iii-cloud::handoff::stop` input.

@@ -4,7 +4,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
-import { clearRefusal } from './asked'
+import { clearAnswered, clearRefusal } from './asked'
 import { ConnectView } from './ConnectView'
 import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
@@ -12,7 +12,16 @@ import { useActions, useHeld, useStatus } from './hub'
 import { LookArea } from './Look'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
-import { drafts, hasAgentContext, needsConnect, needsProject, servingDeploy, whoLine } from './model'
+import {
+  agentAsks,
+  drafts,
+  hasAgentContext,
+  heldCall,
+  needsConnect,
+  needsProject,
+  servingDeploy,
+  whoLine,
+} from './model'
 import { openDeploy } from './openDeploy'
 import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, type RouteAt, routeFromContext } from './route'
@@ -107,6 +116,11 @@ export function CloudPage({
   // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
   const routeKey = JSON.stringify(route)
   useEffect(() => clearRefusal, [routeKey])
+  // What is said of a fix that waits for the person's answer goes with the question.
+  const asksPerson = !!status && (agentAsks(status) || !!heldCall(status.agent))
+  useEffect(() => {
+    if (!asksPerson) clearAnswered()
+  }, [asksPerson])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
   // One that is only looked at (`of`) is `LookArea`'s: it opens the project when its folder is here.

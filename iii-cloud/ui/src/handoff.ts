@@ -224,7 +224,11 @@ async function startFix(
   await hubOf(host).refresh(false)
   if (made.session_id) openChatFor(host, made.session_id)
   // Its question comes first; else the agent of this environment has the fix, now or after what it is on.
-  setLaunch({ kind: made.asks ? 'asks' : 'sent', check: status.check?.id })
+  const check = status.check?.id
+  const then = made.waits
+    ? 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
+    : 'Answer it in the chat: this fix goes on from there.'
+  setLaunch(made.asks ? { kind: 'asks', check, then } : { kind: 'sent', check })
   return true
 }
 

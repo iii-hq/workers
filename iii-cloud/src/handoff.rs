@@ -357,6 +357,7 @@ async fn join_active(
         reused: true,
         sent: Some(sent),
         asks: false,
+        waits: false,
     };
     let scope = &active.agent.problem_ids;
     if ids.is_empty() {
@@ -651,6 +652,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 reused: true,
                 sent: Some(false),
                 asks: true,
+                waits: false,
             });
         }
         // Another failed deployment sent into this agent: its brief is about that one now (the
@@ -700,6 +702,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             reused: true,
             sent: Some(sent),
             asks: false,
+            waits: false,
         });
     }
     let (mut workspace_path, mut branch, checkout, source) = ctx.store.read(|s| {
@@ -804,6 +807,12 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     }
     // One open hand-off per environment: a new one replaces it.
     ctx.store.update(|s| {
+        // A fix that waited for the one it replaces waits for this one.
+        let mut there = s.handoffs.iter_mut();
+        let old = there.find(|h| h.environment_id == handoff.environment_id);
+        handoff.next = old
+            .and_then(|h| h.next.take())
+            .filter(|next| next.why.is_none());
         s.handoffs
             .retain(|h| h.environment_id != handoff.environment_id);
         s.handoffs.push(handoff.clone());
@@ -818,6 +827,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         reused: false,
         sent: None,
         asks: false,
+        waits: false,
     })
 }
 
@@ -956,6 +966,7 @@ async fn ask_live(
         reused: true,
         sent: Some(sent),
         asks: false,
+        waits: false,
     })
 }
 

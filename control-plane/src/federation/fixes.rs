@@ -166,11 +166,7 @@ pub(super) async fn start(
             "UPDATE activities SET work_id = ?2 WHERE id = ?1 AND work_id IS NULL",
             params![activity, work_id],
         )?;
-        // One that waits for the person's answer was not given this.
-        if answer["asks"] == true {
-            return Ok(());
-        }
-        let last = match open_rows(conn)?
+        let mut last = match open_rows(conn)?
             .into_iter()
             .find(|r| r.last.handoff_id == handoff)
         {
@@ -181,6 +177,10 @@ pub(super) async fn start(
                 ..Last::default()
             },
         };
+        // Its agent, or the one it waits for, has a question open: nothing starts before the answer.
+        if answer["asks"] == true {
+            last.state = "asking".into();
+        }
         put(
             conn,
             &Row {

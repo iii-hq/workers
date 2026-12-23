@@ -223,6 +223,7 @@ async fn start(
         reused: false,
         sent: None,
         asks: false,
+        waits: false,
     })
 }
 
@@ -385,6 +386,14 @@ fn about(kind: HandoffKind, deployment: Option<&str>, incident: Option<&str>) ->
     }
 }
 
+fn about_request(request: &HandoffRequest) -> String {
+    about(
+        request.kind,
+        request.deployment_id.as_deref(),
+        request.incident_id.as_deref(),
+    )
+}
+
 fn about_of(h: &Handoff) -> String {
     about(
         h.kind,
@@ -419,20 +428,22 @@ async fn join(
     }) else {
         return Ok(Joined::None);
     };
-    let same = h.kind == request.kind
-        && about_of(&h)
-            == about(
-                request.kind,
-                request.deployment_id.as_deref(),
-                request.incident_id.as_deref(),
-            )
-        // With no incident to tell them apart, the errors of two workers are two fixes.
-        && (request.kind != HandoffKind::LiveFix
-            || request.incident_id.is_some()
-            || match (&h.fix, &request.worker) {
-                (Some(fix), Some(worker)) => fix.worker.as_ref().is_none_or(|w| w == worker),
-                _ => true,
-            });
+    let is_it = |kind: HandoffKind, what: String, worker: Option<&String>| {
+        kind == request.kind
+            && what == about_request(request)
+            // With no incident to tell them apart, the errors of two workers are two fixes.
+            && (kind != HandoffKind::LiveFix
+                || request.incident_id.is_some()
+                || match (worker, &request.worker) {
+                    (Some(one), Some(other)) => one == other,
+                    _ => true,
+                })
+    };
+    let same = is_it(
+        h.kind,
+        about_of(&h),
+        h.fix.as_ref().and_then(|f| f.worker.as_ref()),
+    );
     let ready = h.agent.state == AgentPhase::Done
         && check.is_some_and(|c| c.ready)
         && Path::new(&h.workspace_path).exists();
@@ -440,16 +451,21 @@ async fn join(
         h.agent.state,
         AgentPhase::Starting | AgentPhase::Working | AgentPhase::Waiting
     );
+    let starting = || {
+        CloudError::new(
+            "AGENT_BUSY",
+            "An agent is starting on this environment: ask again in a moment.",
+        )
+    };
     let Some(session) = h.agent.session_id.clone() else {
         if busy && !h.agent.draft {
-            return Err(CloudError::new(
-                "AGENT_BUSY",
-                "An agent is starting on this environment: ask again in a moment.",
-            ));
+            return Err(starting());
         }
         return Ok(Joined::None);
     };
-    let answer = |id: &str, asks: bool| {
+    // Nothing goes into a chat that waits for the person's answer: it would read as one.
+    let asks = asks_the_person(&h);
+    let answer = |id: &str, waits: bool| {
         Ok(Joined::Answer(HandoffResponse {
             id: id.to_string(),
             marker: crate::handoff::marker_of(id),
@@ -458,6 +474,7 @@ async fn join(
             reused: true,
             sent: Some(false),
             asks,
+            waits,
         }))
     };
     // A fix that is ready stays so until the person deploys it, however long that takes.
@@ -467,11 +484,7 @@ async fn join(
     if crate::handoff::retired(ctx, &h) || !crate::handoff::hand_off_alive(ctx, &h).await {
         return Ok(Joined::None);
     }
-    // It waits for the person's answer: this would read as one.
-    if h.agent.owed() || at_risk(&h) {
-        return answer(&h.id, true);
-    }
-    if same && (busy || ready) {
+    if same && (busy || ready || asks) {
         // One the page made is followed as this kind of fix from now on.
         if h.fix.is_none()
             && let Some(project) = sel.project.as_deref()
@@ -506,25 +519,42 @@ async fn join(
                 }
             });
         }
-        // Ready, there is nothing left for the press to begin.
-        if busy {
+        // Ready, there is nothing left for the press to begin; and one that asks needs the answer.
+        if busy && !asks {
             crate::leave::pressed_again(ctx, &h.id, press.clone());
         }
         return answer(&h.id, false);
     }
-    if busy {
-        // Its turn may change things, and this one starts by only reading: it waits for the turn to end.
-        ctx.store.update(|s| {
-            if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
-                h.next = Some(Box::new(NextFix {
-                    id: id.to_string(),
-                    request: request.clone(),
-                    why: None,
-                    leave: press.clone(),
-                }));
+    if busy || asks {
+        // Its turn may change things, and this one starts by only reading: it waits for the turn to
+        // end, and for the person's answer before that.
+        let kept = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+            let waiting = h.next.as_deref_mut().filter(|n| {
+                let asked = &n.request;
+                is_it(asked.kind, about_request(asked), asked.worker.as_ref())
+            });
+            match waiting {
+                // Asked for again, it is the one that waits already.
+                Some(next) => {
+                    if crate::leave::again(&mut next.leave, press.clone()) {
+                        next.request = request.clone();
+                    }
+                    next.why = None;
+                }
+                None => {
+                    h.next = Some(Box::new(NextFix {
+                        id: id.to_string(),
+                        request: request.clone(),
+                        why: None,
+                        leave: press.clone(),
+                    }));
+                }
             }
+            h.next.as_ref().map(|next| next.id.clone())
         });
-        return answer(id, false);
+        // Another took the place of that agent meanwhile.
+        return answer(&kept.ok_or_else(starting)?, true);
     }
     // A turn that hangs would take this message under its own policy: it is stopped, and the fix
     // gets a chat of its own.
@@ -548,17 +578,23 @@ async fn join(
 
 /// The fix that waited for the agent of `id` to end starts now.
 pub(crate) async fn start_next(ctx: &Arc<Ctx>, id: &str) {
-    let next = ctx.store.read(|s| {
-        let h = s.handoffs.iter().find(|h| h.id == id)?;
-        let over = match h.agent.state {
-            AgentPhase::Starting | AgentPhase::Working | AgentPhase::Waiting => false,
-            AgentPhase::WaitingForYou => !h.agent.owed(),
-            AgentPhase::Stalled | AgentPhase::Done | AgentPhase::Stopped => true,
-        };
-        h.next.clone().filter(|n| over && n.why.is_none())
-    });
-    let Some(next) = next else { return };
+    let due = || {
+        ctx.store.read(|s| {
+            let h = s.handoffs.iter().find(|h| h.id == id)?;
+            let goes_on = matches!(
+                h.agent.state,
+                AgentPhase::Starting | AgentPhase::Working | AgentPhase::Waiting
+            );
+            let over = !goes_on && !asks_the_person(h);
+            h.next.clone().filter(|n| over && n.why.is_none())
+        })
+    };
+    if due().is_none() {
+        return;
+    }
     let _one = STARTING.lock().await;
+    // The person may have taken it back, or asked for something else, while another one started.
+    let Some(next) = due() else { return };
     if let Err(e) = start(ctx, next.request.clone(), next.id.clone(), next.leave).await {
         let agent = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
@@ -933,6 +969,17 @@ fn found(result: &Value, evidence: &[String]) -> Option<Option<Risk>> {
 pub(crate) fn at_risk(h: &Handoff) -> bool {
     let study = h.fix.as_ref().and_then(|f| f.study.as_ref());
     studying(h) && study.is_some_and(|s| !s.failed && s.risk.is_some())
+}
+
+/// It waits for the person's answer. Stopped, it waits for nothing.
+fn asks_the_person(h: &Handoff) -> bool {
+    h.agent.state != AgentPhase::Stopped && (h.agent.owed() || at_risk(h))
+}
+
+/// What the first turn of a fix found, while the person has not said to go on.
+fn risk_of(h: &Handoff) -> Option<String> {
+    let study = h.fix.as_ref()?.study.as_ref().filter(|_| studying(h))?;
+    study.risk.as_ref().map(|r| r.kind.clone())
 }
 
 fn question_of(risk: &Risk) -> String {
@@ -1373,19 +1420,18 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
                 incident_id: next.request.incident_id.clone(),
                 state: match next.why {
                     Some(_) => FixState::Failed,
+                    // The answer it waits for is in the same chat.
+                    None if asks_the_person(&h) => FixState::Asking,
                     None => FixState::Starting,
                 },
                 why: next.why.clone(),
                 files: 0,
                 checked_at: None,
                 pull_url: None,
-                about: about(
-                    next.request.kind,
-                    next.request.deployment_id.as_deref(),
-                    next.request.incident_id.as_deref(),
-                ),
+                about: about_request(&next.request),
                 cause: None,
-                risk: None,
+                // What the person answers there is about that risk.
+                risk: risk_of(&h).filter(|_| next.why.is_none() && asks_the_person(&h)),
                 check_id: None,
                 pull_request: None,
                 commit: None,
@@ -1426,12 +1472,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
                 true => FixCause::Found,
                 false => FixCause::NotFound,
             }),
-            risk: fix
-                .study
-                .as_ref()
-                .filter(|_| studying(&h))
-                .and_then(|s| s.risk.as_ref())
-                .map(|r| r.kind.clone()),
+            risk: risk_of(&h),
             about: about_of(&h),
             checked_at: ready.as_ref().map(|c| c.checked_at.clone()),
             commit: ready.as_ref().map(|c| c.commit.clone()),

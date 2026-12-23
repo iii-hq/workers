@@ -84,15 +84,22 @@ pub(crate) fn says_more(text: Option<&str>, environment: &str) -> bool {
 /// what they said since; pressed for on this machine, it no longer hangs on what iii cloud may do.
 pub(crate) fn pressed_again(ctx: &Ctx, id: &str, press: Leave) {
     ctx.store.update(|s| {
-        let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) else {
-            return;
-        };
-        if h.leave.over || h.leave.from == AskedFrom::Unknown {
-            h.leave = press;
-        } else if press.from == AskedFrom::Machine {
-            (h.leave.from, h.leave.order) = (press.from, None);
+        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+            again(&mut h.leave, press);
         }
     });
+}
+
+/// The same, of one that may still wait for the agent. True: this press is the one it goes by now.
+pub(crate) fn again(leave: &mut Leave, press: Leave) -> bool {
+    if leave.over || leave.from == AskedFrom::Unknown {
+        *leave = press;
+        return true;
+    }
+    if press.from == AskedFrom::Machine {
+        (leave.from, leave.order) = (press.from, None);
+    }
+    false
 }
 
 /// Whether the person still lets iii cloud ask this machine for the fix. None: it can't be told now.
