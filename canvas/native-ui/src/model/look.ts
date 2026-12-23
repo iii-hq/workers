@@ -99,15 +99,29 @@ export function together<T extends Rect>(some: readonly T[], box: Size, zoom: nu
   return kept
 }
 
-/** The screens a round did that are gone to: on a phone the first one, whole; where there is room, with the ones of its line that can be read with it. */
-export const doneLook = <T extends Rect>(done: readonly T[], box: Size, compact: boolean): T[] =>
-  compact
-    ? done.slice(0, 1)
-    : together(
-        done.filter((b) => sameLine(b, done[0])),
-        { w: box.w - AROUND.across * 2, h: box.h - AROUND.along * 2 },
-        READ,
-      )
+/** What a round did, `done` with the most wanted first: on a phone the first screen, whole; where there is room, with the ones of its line that can be read with it. */
+export function doneLook(
+  boards: readonly Placed[],
+  done: readonly (Placed & { id: string })[],
+  box: Size,
+  compact: boolean,
+): CanvasView {
+  const [first] = done
+  if (compact) return { boards: [first.id], pad: 24 }
+  const over = UNDER_BAR + (first.section ? NAME : TITLES)
+  const room = { w: box.w - AROUND.across * 2, h: box.h - over - AROUND.across }
+  const some = together(
+    done.filter((b) => sameLine(b, first)),
+    room,
+    READ,
+  )
+  const on = around(some)
+  const zoom = Math.min(1, room.w / on.w, room.h / on.h)
+  const [w, h] = [box.w / zoom, box.h / zoom]
+  // Under the bar, as a canvas opens, and in the middle across.
+  const x = across(around(boards), on.x + on.w / 2 - w / 2, w, AROUND.across / zoom)
+  return { x, y: on.y - over / zoom, w, h, pad: 0 }
+}
 
 /** Whether the surface came to rest where `view` asks: then nobody moved it since. */
 export function restsAt(view: CanvasView, region: Region, boards: readonly Rect[]): boolean {

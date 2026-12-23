@@ -284,11 +284,7 @@ export function useDesk(id: string, params: JsonObject) {
   /** To what a round did: `ids` with the most wanted first. */
   const goToDone = (ids: readonly string[]) => {
     const done = [...new Set(ids)].flatMap((of) => board(of) ?? [])
-    if (done.length)
-      goTo(
-        doneLook(done, room(), compact()).map((b) => b.id),
-        compact() ? 24 : 40,
-      )
+    if (done.length) fit((box) => doneLook(boards(), done, box, compact()))
     return done.length > 0
   }
   /** At first: what is new, else the screens that something is said about, else the first ones. */

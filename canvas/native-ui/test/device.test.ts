@@ -180,12 +180,24 @@ describe('where a canvas opens', () => {
     expect(y + h).toBeLessThan(469)
     expect(said()).toContain('We open on Sundays and close on Mondays.')
   })
-  it('after a round, on a computer: with the others of its line', async () => {
-    await open(repair('done'), DESKTOP)
-    expect(surface().view).toEqual({
-      boards: ['day-phone', 'repair-phone', 'details-phone', 'book-computer'],
-      pad: 40,
-    })
+  it('after a round, where there is room: with the others of its line that can be read, under the bar', async () => {
+    for (const [env, box, ids] of [
+      [DESKTOP, LARGE, ['repair-phone', 'day-phone', 'details-phone', 'book-computer']],
+      [FOLD, HALF, ['repair-phone', 'day-phone', 'details-phone']],
+    ] as const) {
+      await open(repair('done'), env)
+      const at = await rests(box as Box)
+      const line = surface().boards.filter((b) => b.y === 0)
+      const inside = line.filter((b) => {
+        const { x, y, w, h } = drawnRect(at, b)
+        return x >= 0 && y >= 0 && x + w <= box[0] && y + h <= box[1]
+      })
+      expect(inside.map((b) => b.id)).toEqual(ids)
+      expect(at.zoom).toBeGreaterThan(1 / 4)
+      expect(names(at)[0].y).toBeCloseTo(12, 0)
+      host.dispose()
+    }
+    await open(repair('done'))
   })
   it('after a round nobody can read: at what it changed', async () => {
     const w = only(repair('done'), { broken: { 'canvas::rounds::get': { code: 'timeout', message: 'x' } } })
@@ -260,6 +272,8 @@ describe('what is new in the library', () => {
     expect(host.prop('news-loans', 'subtitle')).toBe('Loans desk')
     // Read once for all that show it, and again only when the canvas changes.
     await changed(host, 'repair')
+    await host.mount('root')
+    await host.tick(300)
     expect(called(host, 'canvas::rounds::get')).toEqual([{ canvas_id: 'loans', round: 2 }])
   })
   it('is the question at the top too, and on a computer', async () => {

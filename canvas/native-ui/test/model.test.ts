@@ -2,11 +2,11 @@
 import { describe, expect, it } from 'vitest'
 import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
-import { type Group, goesOn, groupsOf, recent, strip, tight } from '../src/model/library'
+import { type Group, goesOn, groupsOf, inColumns, recent, strip, tight } from '../src/model/library'
 import { firstLook } from '../src/model/look'
 import { boardId, canvasOf, tableOf as drawn, planOf, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
-import { answer, at, checkout, DAY, MINUTE, NOW, SAO_PAULO, type World, world } from './world'
+import { answer, at, checkout, DAY, MINUTE, NOW, repair, SAO_PAULO, type World, world } from './world'
 
 const listing = (w: World = world()) =>
   readListing(answer(w, 'canvas::list', { limit: 200, viewer_timezone: SAO_PAULO }, NOW))
@@ -48,6 +48,23 @@ describe('screens seen small', () => {
     // The gap between two sections is one gap too, and the second line starts where the first does.
     expect((place('late')?.x ?? 0) - (place('done')?.x ?? 0)).toBe(390 + 36)
     expect(place('fold')).toMatchObject({ x: 0, y: 844 + 36 })
+  })
+  it('puts the lines of one with many of them in columns, so that it isn’t a thread', () => {
+    const room = { w: 620, h: 340 }
+    const thread = tight(repair().scene, 36)
+    const seen = inColumns(thread, 36, room)
+    const place = (id: string) => seen.find((b) => b.id === id)
+    expect(place('repair-phone')).toMatchObject({ x: 0, y: 0 })
+    expect(place('ready-phone')).toMatchObject({ x: 4 * 36 + 390 * 3 + 1440, y: 0 })
+    expect(place('unsure-computer')?.y).toBe(place('with-us-computer')?.y)
+    expect(new Set(seen.map((b) => `${b.x} ${b.y}`)).size).toBe(14)
+    // One that is seen well as it is keeps its shape.
+    const usual = tight(checkout().scene, 36)
+    expect(inColumns(usual, 36, room)).toEqual(usual)
+    const two = [0, 936].map((y) => ({ x: 0, y, w: 1400, h: 900 }))
+    expect(inColumns(two, 36, room)).toEqual(two)
+    const [w] = [Math.max(...seen.map((b) => b.x + b.w))]
+    expect(w * (340 / Math.max(...seen.map((b) => b.y + b.h)))).toBeGreaterThan(500)
   })
   it('leaves screens that overlap where they are', () => {
     const [a, b] = tight(

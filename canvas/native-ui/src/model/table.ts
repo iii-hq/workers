@@ -6,7 +6,7 @@
 
 import type { Board, BoardFile, CanvasLabel } from '@iii-dev/native-ui'
 import type { Canvas, Rect, SmallBoard } from './api'
-import { type Group, recent, tight } from './library'
+import { type Group, inColumns, recent, tight } from './library'
 
 export interface Table {
   boards: readonly Board[]
@@ -20,6 +20,8 @@ export interface Table {
 /** In units: a canvas's screens, the room between two, the names under them, the heading over them. */
 const TALL = 340
 const WIDEST = 1000
+/** As wide as one is before its lines go in columns. */
+const USUAL = 620
 const GAP = 90
 const ROW = 230
 const HEAD = 90
@@ -63,7 +65,7 @@ const alone = new WeakMap<Canvas, Alone>()
 function aloneOf(canvas: Canvas): Alone {
   const known = alone.get(canvas)
   if (known) return known
-  const boards = tight(boardsOf(canvas), BETWEEN)
+  const boards = inColumns(tight(boardsOf(canvas), BETWEEN), BETWEEN, { w: USUAL, h: TALL })
   const [x, y] = [Math.min(...boards.map((b) => b.x)), Math.min(...boards.map((b) => b.y))]
   const made = {
     boards: boards.map((b) => ({ id: b.id, x: b.x - x, y: b.y - y, w: b.w, h: b.h })),

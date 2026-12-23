@@ -145,9 +145,15 @@ export function goesOn(
   })
 }
 
-/** The same screens with no more than `gap` between two lines, and between two of a line: what matters small is what they are. */
-export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
-  const lines: { from: number; to: number; on: T[] }[] = []
+interface Line<T> {
+  from: number
+  to: number
+  on: T[]
+}
+
+/** The screens beside each other, from the top. */
+function linesOf<T extends Rect>(boards: readonly T[]): Line<T>[] {
+  const lines: Line<T>[] = []
   for (const b of [...boards].sort((a, c) => a.y - c.y)) {
     const last = lines[lines.length - 1]
     if (last && b.y < last.to) {
@@ -155,6 +161,38 @@ export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
       last.to = Math.max(last.to, b.y + b.h)
     } else lines.push({ from: b.y, to: b.y + b.h, on: [b] })
   }
+  return lines
+}
+
+/** The same screens with their lines in columns, when they are much larger so in `room`: one with a line for each moment would be a thread. */
+export function inColumns<T extends Rect>(boards: readonly T[], gap: number, room: { w: number; h: number }): T[] {
+  const lines = linesOf(boards)
+  const size = (all: readonly T[]) =>
+    Math.min(
+      room.w / (Math.max(...all.map((b) => b.x + b.w)) - Math.min(...all.map((b) => b.x))),
+      room.h / (Math.max(...all.map((b) => b.y + b.h)) - Math.min(...all.map((b) => b.y))),
+    )
+  let best = [...boards]
+  for (let columns = 2; columns <= Math.min(4, lines.length); columns++) {
+    const each = Math.ceil(lines.length / columns)
+    const moved = new Map<T, T>()
+    let left = 0
+    for (let i = 0; i < lines.length; i += each) {
+      const mine = lines.slice(i, i + each)
+      const on = mine.flatMap((line) => line.on)
+      const [x, y] = [Math.min(...on.map((b) => b.x)), mine[0].from - lines[0].from]
+      for (const b of on) moved.set(b, { ...b, x: b.x - x + left, y: b.y - y })
+      left += Math.max(...on.map((b) => b.x + b.w)) - x + gap
+    }
+    const now = boards.map((b) => moved.get(b) as T)
+    if (size(now) > size(best) * 1.25) best = now
+  }
+  return best
+}
+
+/** The same screens with no more than `gap` between two lines, and between two of a line: what matters small is what they are. */
+export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
+  const lines = linesOf(boards)
   const at = new Map<T, { x: number; y: number }>()
   let up = 0
   lines.forEach((line, i) => {
