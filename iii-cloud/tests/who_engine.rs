@@ -619,6 +619,11 @@ async fn a_press_on_the_real_page_while_its_observer_runs() {
         return skipped();
     };
     let Some(sdk) = browser_sdk() else {
+        // CI installs the whole pnpm workspace before the tests, so there this is a fault, not a skip.
+        assert!(
+            !std::env::var("CI").is_ok_and(|v| v == "true"),
+            "no iii-browser-sdk under CI=true: `pnpm install` puts it in node_modules/.pnpm"
+        );
         eprintln!("skipped: no iii-browser-sdk here (`pnpm install`, or BROWSER_SDK)");
         return;
     };
