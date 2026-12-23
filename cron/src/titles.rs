@@ -35,10 +35,9 @@ const TITLES: [(&str, &str); 17] = [
 ];
 
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
-/// that has no title here.
+/// that has no title here. The case with no title has no line of its own: a
+/// line that no case can run makes a function `unknown` in interface.json.
 pub fn metadata(function_id: &str) -> Value {
-    match TITLES.iter().find(|(id, _)| *id == function_id) {
-        Some((_, title)) => json!({ "title": title }),
-        None => json!({}),
-    }
+    let title = TITLES.iter().find(|(id, _)| *id == function_id);
+    title.map_or(json!({}), |(_, title)| json!({ "title": title }))
 }
