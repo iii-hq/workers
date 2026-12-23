@@ -4,13 +4,15 @@ import {
   type Accessor,
   batch,
   createEffect,
+  createMemo,
   createSignal,
   iii,
   onCleanup,
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Drawing, type RoundView, readDrawing, readRoundView } from './model/api'
+import { type Drawing, type Note, type RoundView, readDrawing, readRoundView } from './model/api'
+import { askingRound, questionsOf, repliesOf } from './model/asked'
 import { why } from './model/words'
 import { FN, followed, keepClock, OnScreen, onCanvas, read, readTimed, TOGETHER } from './store'
 
@@ -130,6 +132,15 @@ export function useRound(id: string, round: Accessor<number | null>, version: Ac
     },
     (n) => read(FN.round, { canvas_id: id, round: n }).then(readRoundView),
   )
+}
+
+/** What the agent asked in the last round and nobody answered. */
+export function useQuestions(id: string, drawing: Accessor<Drawing | null>): Accessor<readonly Note[]> {
+  const drafts = () => drawing()?.drafts ?? []
+  const of = createMemo(() => askingRound(drawing()))
+  const replies = createMemo(() => repliesOf(drafts()))
+  const round = useRound(id, of, replies)
+  return () => questionsOf(round.value()?.notes ?? [], drafts())
 }
 
 /** What `ask` answers, read when the page is shown and again when it comes back. What was there stays when it fails. */

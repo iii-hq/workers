@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { openChat, tellAgain } from './actions'
 import type { Desk } from './desk'
-import { phoneRoom, say, sideRoom } from './fit'
+import { grows, phoneRoom, say, sideRoom } from './fit'
 import type { Agent, BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
@@ -61,6 +61,38 @@ export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => 
           </Button>
         </Show>
       </>
+    )}
+  </Show>
+)
+
+/** What waits for the person's answer: the first question, and how many there are more. */
+export const Question = (props: {
+  notes: readonly Note[]
+  /** The round it was asked in. */
+  round: number | null
+  lines: number
+  /** To all that was said in that round. */
+  onOpen?: () => void
+  onReply: (note: Note) => void
+}) => (
+  <Show when={props.notes[0]}>
+    {(note: Accessor<Note>) => (
+      <Row gap={12} align="start" padding={[8, 0]} testTag="asks">
+        <Pin n={note().n || undefined} state={pinState(note())} hue="amber" />
+        <Column weight={1} gap={6} padding={[2, 0, 0, 0]}>
+          <Text testTag="asks-words" role="strong" maxLines={props.lines} onPress={props.onOpen}>
+            {note().question ?? ''}
+          </Text>
+          <Text testTag="asks-more" role="small" tone="muted" maxLines={2} onPress={props.onOpen}>
+            {[`Asked in round ${props.round}`, props.notes.length > 1 ? count(props.notes.length - 1, 'other') : '']
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+          <Button testTag="answer-it" small onPress={() => props.onReply(note())}>
+            Answer it
+          </Button>
+        </Column>
+      </Row>
     )}
   </Show>
 )
@@ -206,8 +238,9 @@ export function Waits(props: {
   )
 }
 
-const CANCEL = 132
-const KEYS = 36
+/** The desktop draws "Ctrl+Enter" beside the words of the one that adds; a phone only has it with a keyboard. */
+const cancelWidth = () => (grows() ? 132 : 96)
+const keysWidth = () => (grows() ? 36 : 74)
 
 /** What should change here, in the person's words; a few beginnings for who would rather tap. */
 export function WriteNote(props: { desk: Desk; compact?: boolean }) {
@@ -229,7 +262,8 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
     return now?.note ? ['Save note', 'Save'] : now?.replyTo ? ['Add answer', 'Add'] : ['Add note', 'Add']
   }
   /** Beside Cancel, and with the key the desktop draws in it. */
-  const saveRoom = () => (props.compact ? phoneRoom() : sideRoom()) - (isStacked() ? 0 : 10 + CANCEL) - KEYS
+  const saveRoom = () =>
+    (props.compact ? phoneRoom() : sideRoom()) - (isStacked() ? 0 : 10 + cancelWidth()) - keysWidth()
   const Save = (place: { weight?: number; alignSelf?: 'stretch' }) => (
     <Button
       testTag="add"
@@ -241,7 +275,7 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
       loading={desk.saving()}
       onPress={() => void desk.save()}
     >
-      {say(saveRoom(), saveWords())}
+      {say(saveRoom(), saveWords(), { icon: !grows() && desk.saving() })}
     </Button>
   )
   return (
@@ -273,7 +307,7 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
         when={isStacked()}
         fallback={
           <Row gap={10}>
-            <Button testTag="cancel" width={CANCEL} onPress={desk.cancel}>
+            <Button testTag="cancel" width={cancelWidth()} onPress={desk.cancel}>
               Cancel
             </Button>
             <Save weight={1} />

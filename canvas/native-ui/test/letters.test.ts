@@ -5,7 +5,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, calm, DESKTOP, FOLD, Held, PHONE } from './fake'
-import { cut, type Node } from './letters'
+import { cut, endless, type Node } from './letters'
 import { acme, checkout, only, type Stage, type World, world } from './world'
 
 let host: TestHost
@@ -32,7 +32,8 @@ const ALL: [string, object & { width: number; windowClass: 'compact' | 'wide' }]
 ]
 const noneIsCut = (where: string, env: object & { width: number }, inst?: number, height?: number) => {
   const times = ['macos', 'web'].includes((env as { platform?: string }).platform ?? '') ? 1 : 2
-  expect([where, ...cut(host.tree(inst) as Node, env.width, height, times)]).toEqual([where])
+  const tree = host.tree(inst) as Node
+  expect([where, ...cut(tree, env.width, height, times), ...endless(tree)]).toEqual([where])
 }
 const drafts = (w: World, n: number) => {
   const c = w.canvases.find((one) => one.id === 'checkout') as World['canvases'][0]
@@ -100,6 +101,14 @@ describe('no button is cut with the largest letters', () => {
         tap('good'),
       ],
     ],
+    [
+      'a round that is done, with notes to send',
+      'done',
+      2,
+      'canvas',
+      {},
+      [tap('see-unsent'), tap('stop'), tap('next'), tap('next'), tap('good'), tap('round-4')],
+    ],
     ['the first drawing', 'drawn', 0, 'canvas', {}, [tap('watch-here')]],
     ['an earlier round', 'calm', 0, 'canvas', {}, [tap('round-1')]],
     ['the page of a round', 'done', 0, 'round', { round: 4 }, [tap('near'), tap('turn'), tap('next')]],
@@ -123,17 +132,32 @@ describe('no button is cut with the largest letters', () => {
 
   it.each(ALL)('on %s, while a button waits for its answer', async (_, env) => {
     const SEND = 'canvas::notes::send'
-    const WAITS: [page: string, fn: string, stage: Stage, n: number, params: object, steps: Step[]][] = [
-      ...[2, 12, 120].map((n) => ['canvas', SEND, 'draft', n, {}, [tap('add-note'), tap('send')]] as never),
-      ['canvas', SEND, 'sent', 12, {}, [tap('send')]],
-      ['canvas', 'canvas::notes::add', 'draft', 2, {}, [tap('note'), tap('add-note'), point, type, tap('add')]],
-      ['play', SEND, 'draft', 12, { board: 'pay' }, [tap('send')]],
-      ['play', SEND, 'draft', 120, { board: 'pay' }, [['typing', typing], tap('send')]],
-      ['agent', 'canvas::hand', 'draft', 2, {}, [tap('hand')]],
-      ['round', 'canvas::rounds::bring-back', 'done', 0, { round: 4 }, [tap('turn')]],
-    ]
-    for (const [page, fn, stage, n, params, steps] of WAITS) {
-      host = await app(drafts(only(checkout(stage)), n), { env, hold: new Held([fn]) })
+    const WAITS: [page: string, fn: string, stage: Stage, n: number, params: Record<string, unknown>, steps: Step[]][] =
+      [
+        ...[2, 12, 120].map((n) => ['canvas', SEND, 'draft', n, {}, [tap('add-note'), tap('send')]] as never),
+        ['canvas', SEND, 'sent', 12, {}, [tap('send')]],
+        ['canvas', 'canvas::notes::add', 'draft', 2, {}, [tap('note'), tap('add-note'), point, type, tap('add')]],
+        ['canvas', 'canvas::notes::add', 'done', 0, { asks: true }, [tap('answer-it'), type, tap('add')]],
+        [
+          'canvas',
+          'canvas::notes::edit',
+          'draft',
+          2,
+          {},
+          [['open', () => host.open('surface', 'd0')], type, tap('add')],
+        ],
+        ['play', SEND, 'draft', 12, { board: 'pay' }, [tap('send')]],
+        ['play', SEND, 'draft', 120, { board: 'pay' }, [['typing', typing], tap('send')]],
+        ['agent', 'canvas::hand', 'draft', 2, {}, [tap('hand')]],
+        ['round', 'canvas::rounds::bring-back', 'done', 0, { round: 4 }, [tap('turn')]],
+      ]
+    for (const [page, fn, stage, n, { asks, ...params }, steps] of WAITS) {
+      const w = drafts(only(checkout(stage)), n)
+      if (asks) {
+        w.canvases[0].seen = 4
+        Object.assign(w.canvases[0].rounds[3].notes[0], { state: 'asked', question: 'With VAT?' })
+      }
+      host = await app(w, { env, hold: new Held([fn]) })
       await host.mount(page, { id: 'checkout', ...params } as never)
       await host.tick(300)
       for (const [, step] of steps) await step()
@@ -154,6 +178,38 @@ describe('no button is cut with the largest letters', () => {
     await host.tick(300)
     expect(has('earlier')).toBe(env.windowClass === 'wide')
     noneIsCut('done', env)
+  })
+
+  it.each(ALL)('on %s, when the agent asked something', async (_, env) => {
+    const LONG =
+      'Should the address be asked before the payment, or only once the person knows what the delivery costs?'
+    for (const n of [0, 2])
+      for (const [page, params] of [
+        ['canvas', {}],
+        ['play', { board: 'pay' }],
+        ['rounds', {}],
+        ['round', { round: 4 }],
+      ] as const) {
+        const w = drafts(only({ ...checkout('done'), seen: 4 }), n)
+        for (const note of w.canvases[0].rounds[3].notes) Object.assign(note, { state: 'asked', question: LONG })
+        host = await app(w, { env })
+        await host.mount(page, { id: 'checkout', ...params } as never)
+        await host.tick(300)
+        if (page === 'canvas') expect(has('asks')).toBe(true)
+        noneIsCut(`${page}, asked`, env)
+        if (page === 'canvas') {
+          await host.press('answer-it')
+          await host.type('words', 'Before it')
+          noneIsCut('answering', env)
+          await host.press('cancel')
+          await host.press('asks-words')
+          await host.tick(300)
+          noneIsCut('opened again', env)
+        }
+        calm(host)
+        host.dispose()
+      }
+    host = await app(world())
   })
 
   it.each(ALL)('on %s, when nobody answers the notes', async (_, env) => {

@@ -3,6 +3,7 @@
 import { type Block, Blocks, Card, Column, createMemo, Divider, For, Row, Scroll, Show, Text } from '@iii-dev/native-ui'
 import type { Desk } from './desk'
 import type { Round } from './model/api'
+import { isOver } from './model/asked'
 import { blocksLabel, count, isBlank, openBlocks, roundLine } from './model/words'
 
 /** Cells side by side before they scroll. */
@@ -13,11 +14,16 @@ const MOST_BLOCKS = 12
 export function RoundStrip(props: { desk: Desk }) {
   const { desk } = props
   const rounds = createMemo(() => (desk.drawing()?.rounds ?? []).filter((r) => !isBlank(r)).reverse())
-  const newest = () => rounds()[rounds().length - 1]?.round
+  const newest = () => desk.newest()?.round
   /** The notes being written are a round to be, once there is one. */
   const coming = () => desk.drafts().length > 0
   const many = () => rounds().length + (coming() ? 1 : 0)
-  const isNow = (r: Round) => desk.past() === null && !coming() && r.round === newest()
+  /** The answers of the last round are what is looked at, or nothing came after it. */
+  const isNow = (r: Round) => desk.past() === null && r.round === newest() && (desk.stage() === 'done' || !coming())
+  const press = (r: Round) => {
+    if (r.round === newest() && isOver(r)) desk.seeAnswers()
+    else desk.seePast(r.status === 'done' ? r.round : null)
+  }
   const cells = () => (
     <>
       <For each={rounds()}>
@@ -30,7 +36,7 @@ export function RoundStrip(props: { desk: Desk }) {
             blocks={blocksOf(r, desk, isNow(r))}
             label={blocksLabel(r)}
             selected={desk.past() === r.round || isNow(r)}
-            onPress={() => desk.seePast(r.round === newest() || r.status !== 'done' ? null : r.round)}
+            onPress={() => press(r)}
             onLongPress={() => desk.openRound(r.round)}
           />
         )}
@@ -43,8 +49,8 @@ export function RoundStrip(props: { desk: Desk }) {
           line={`${count(desk.drafts().length, 'note')}, not sent`}
           blocks={desk.drafts().map(() => ({ state: 'todo' }))}
           label={`${count(desk.drafts().length, 'note')}, not sent`}
-          selected={desk.past() === null}
-          onPress={() => desk.seePast(null)}
+          selected={desk.past() === null && desk.stage() !== 'done'}
+          onPress={() => (desk.stage() === 'done' ? desk.startNote() : desk.seePast(null))}
         />
       </Show>
     </>

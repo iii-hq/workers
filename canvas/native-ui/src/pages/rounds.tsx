@@ -38,8 +38,8 @@ import {
 import { fileFor, strip, thumb } from '../model/library'
 import { closeUp, type Size } from '../model/look'
 import { momentText } from '../model/time'
-import { aboutOf, isBlank, listed, roundLine, why } from '../model/words'
-import { Asks } from '../notes'
+import { aboutOf, isBlank, listed, pinState, roundLine, why } from '../model/words'
+import { Asks, NoteLine, NoteLines } from '../notes'
 import { answer } from '../pen'
 import { clock, FN, now, read } from '../store'
 import { isWide, Notices, Shot, Waiting } from '../ui'
@@ -160,6 +160,25 @@ export const nameIn = (canvas: Drawing | null, b: Changed): string =>
 export const notesOf = (view: RoundView | null, board: string | undefined): readonly Note[] =>
   (view?.notes ?? []).filter((n) => n.board === board)
 
+/** With the ones about the whole canvas, or about a screen that the round left as it was: these are said beside any. */
+export const saidOf = (view: RoundView | null, board: string | undefined): readonly Note[] => [
+  ...notesOf(view, board),
+  ...(view?.notes ?? []).filter((n) => n.board !== board && !view?.boards.some((b) => b.board === n.board)),
+]
+
+/** Those notes, one under the other. A pin on the picture says nothing of how far its note is. */
+export const Said = (props: { notes: readonly Note[]; numbered?: boolean; onReply: (note: Note) => void }) => (
+  <NoteLines notes={props.notes}>
+    {(note) => (
+      <NoteLine
+        note={props.numbered && pinState(note()) === 'done' ? { ...note(), state: 'draft' } : note()}
+        under="none"
+        onReply={() => props.onReply(note())}
+      />
+    )}
+  </NoteLines>
+)
+
 /** The note to speak of where there is room for one: the one that asks something goes first. */
 export const told = (notes: readonly Note[]): Note | undefined => notes.find((n) => n.state === 'asked') ?? notes[0]
 
@@ -227,8 +246,9 @@ function LastRound(props: { id: string; round: number; canvas: Drawing | null })
   const boards = createMemo(() => seenIn(view.value()))
   const [picked, setPicked] = createSignal<string | null>(null)
   const of = (board: string | null | undefined) => boards().find((b) => b.board === board)
-  const one = () => of(picked()) ?? of(view.value()?.notes[0]?.board) ?? boards()[0]
-  const note = () => told(notesOf(view.value(), one()?.board))
+  /** At first the screen that something is asked about. */
+  const one = () => of(picked()) ?? of(told(view.value()?.notes ?? [])?.board) ?? boards()[0]
+  const note = () => told(saidOf(view.value(), one()?.board))
   const said = () => note()?.answer ?? note()?.words ?? view.value()?.round.summary ?? ''
   /** Where it changed: each on the side that is seen of it before the line is moved. */
   const pins = createMemo(() =>
@@ -259,11 +279,14 @@ function LastRound(props: { id: string; round: number; canvas: Drawing | null })
       <Show
         when={one()}
         fallback={
-          <Text testTag="no-change" tone="muted" padding={[20, 16]}>
-            {view.value()?.dropped
-              ? 'Its pictures were thrown away to save room.'
-              : (view.value()?.round.summary ?? 'This round changed no screen.')}
-          </Text>
+          <Column gap={8} padding={[20, 16]}>
+            <Text testTag="no-change" tone="muted">
+              {view.value()?.dropped
+                ? 'Its pictures were thrown away to save room.'
+                : (view.value()?.round.summary ?? 'This round changed no screen.')}
+            </Text>
+            <Said notes={view.value()?.notes ?? []} onReply={(note) => replyOn(props.id, note)} />
+          </Column>
         }
       >
         {(b: Accessor<Changed>) => (

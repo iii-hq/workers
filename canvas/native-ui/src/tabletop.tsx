@@ -17,12 +17,13 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import type { OpenCanvas } from './drawing'
+import { type OpenCanvas, useQuestions } from './drawing'
 import { phoneRoom, say, takes } from './fit'
 import type { BoardView } from './model/api'
+import { askingRound } from './model/asked'
 import { playable } from './model/play'
 import { count, roundWithTitle, sendWords } from './model/words'
-import { Drafts, NoteLine, NoteLines, Waits } from './notes'
+import { Drafts, NoteLine, NoteLines, Question, Waits } from './notes'
 import { answer, useNotebook } from './pen'
 import { Each } from './ui'
 
@@ -44,6 +45,7 @@ interface Given {
 export function Tabletop(props: Given) {
   const book = useNotebook(props.id, props.canvas.drawing, props.canvas.reload)
   const drawing = () => props.canvas.drawing()
+  const questions = useQuestions(props.id, drawing)
   const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
   const screens = createMemo(() => playable(drawing()?.boards ?? [], props.board))
   const beside = () => (iii.env.width || 882) >= TWO_SIDES
@@ -131,6 +133,15 @@ export function Tabletop(props: Given) {
           </Row>
         </Show>
         <Scroll weight={1}>
+          <Question
+            notes={questions()}
+            round={askingRound(drawing())}
+            lines={3}
+            onReply={(note) => answer(props.id, note)}
+          />
+          <Show when={questions().length && book.drafts().length}>
+            <Divider />
+          </Show>
           <Choose>
             <Match when={book.drafts().length}>
               <Drafts of={book} />

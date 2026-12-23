@@ -1,0 +1,23 @@
+/** What the agent asked in the last round. Nobody may lose sight of it before it is answered. */
+
+import type { Drawing, Note, Round } from './api'
+import { isBlank } from './words'
+
+/** The last round there is something to say of. */
+export const newestRound = (drawing: Drawing | null): Round | undefined => drawing?.rounds.find((r) => !isBlank(r))
+
+/** Nothing comes to it any more: it is done, or stopped where it was as another agent got the canvas. */
+export const isOver = (round: Round | undefined): boolean => round?.status === 'done' || round?.status === 'stopped'
+
+/** The round whose questions still wait: the last one, once it is over and until notes are sent again. */
+export function askingRound(drawing: Drawing | null): number | null {
+  const last = newestRound(drawing)
+  return last?.notes && isOver(last) ? last.round : null
+}
+
+/** Which questions the notes that aren't sent answer. */
+export const repliesOf = (drafts: readonly Note[]): string => drafts.flatMap((note) => note.replyTo ?? []).join(' ')
+
+/** The ones nobody answered. A note that answers one is known here before the round is read again. */
+export const questionsOf = (notes: readonly Note[], drafts: readonly Note[]): readonly Note[] =>
+  notes.filter((note) => note.state === 'asked' && note.question && !drafts.some((one) => one.replyTo === note.id))

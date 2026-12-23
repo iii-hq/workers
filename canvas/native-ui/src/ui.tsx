@@ -17,6 +17,7 @@ import {
   type JsonObject,
   onCleanup,
   Row,
+  Scroll,
   Show,
   Spinner,
   StatusPanel,
@@ -62,6 +63,16 @@ export function usePull(again: () => Promise<unknown>) {
     },
   }
 }
+
+/**
+ * As tall as what is in it, or `height` when there is more: then it scrolls. Not a Scroll without a height, which on an
+ * iPhone takes all the room there is.
+ */
+export const Upto = (props: { height: number | undefined; children: JSX.Element }) => (
+  <Show when={props.height} fallback={<Column>{props.children}</Column>}>
+    <Scroll height={props.height}>{props.children}</Scroll>
+  </Show>
+)
 
 /** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
 export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>

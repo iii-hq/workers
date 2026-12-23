@@ -24,8 +24,9 @@ import { phoneRoom, roomyIcon, say, sideRoom, takes } from './fit'
 import type { Note, OpenRound, Round } from './model/api'
 import { momentText } from './model/time'
 import { aboutOf, count, roundTitle, roundWithTitle, sendWords } from './model/words'
-import { Drafts, NoteLine, NoteLines, UnderWay, Waits, WriteNote } from './notes'
+import { Drafts, NoteLine, NoteLines, Question, UnderWay, Waits, WriteNote } from './notes'
 import { clock, now, toast } from './store'
+import { Upto } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayCount = (open: OpenRound): string => {
@@ -157,6 +158,16 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
                     : 'Pick a spot on any screen and say it in your words. Add as many as you like.'
                 }
               />
+              <Question
+                notes={desk.questions()}
+                round={desk.asking()}
+                lines={3}
+                onOpen={desk.seeAnswers}
+                onReply={desk.reply}
+              />
+              <Show when={desk.questions().length && desk.drafts().length}>
+                <Divider />
+              </Show>
               <Drafts of={desk} />
             </Match>
           </Choose>
@@ -170,15 +181,9 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
       <Divider />
       <Column padding={[6, 0, PAD, 0]} gap={6}>
         {props.agent}
-        <Column padding={[0, PAD]}>
-          <Show
-            when={desk.stage() === 'done' && !desk.drafts().length}
-            fallback={<SendButton desk={desk} room={sideRoom()} stretch />}
-          >
-            <Button testTag="good" kind="primary" alignSelf="stretch" onPress={desk.looksGood}>
-              Looks good
-            </Button>
-          </Show>
+        <Column gap={8} padding={[0, PAD]}>
+          <GoodButton desk={desk} stretch />
+          <SendButton desk={desk} room={sideRoom()} stretch />
         </Column>
       </Column>
     </>
@@ -272,15 +277,50 @@ function SendButton(props: { desk: Desk; room: number; stretch?: boolean }) {
   )
 }
 
+/** Puts the answers away. Beside the button that sends notes, that one comes first. */
+const GoodButton = (props: { desk: Desk; stretch?: boolean }) => (
+  <Button
+    testTag="good"
+    kind={props.stretch && props.desk.drafts().length ? undefined : 'primary'}
+    alignSelf={props.stretch ? 'stretch' : undefined}
+    visible={props.desk.stage() === 'done'}
+    onPress={props.desk.looksGood}
+  >
+    Looks good
+  </Button>
+)
+
+const unsent = (desk: Desk) => `${count(desk.drafts().length, 'note')}, not sent`
+
+/** The notes that wait while the answers have their place, and the way to them. */
+const UnsentLine = (props: { desk: Desk }) => (
+  <Row gap={8} testTag="unsent">
+    <Text testTag="unsent-words" role="strong" weight={1} padding={[8, 0]} onPress={props.desk.startNote}>
+      {unsent(props.desk)}
+    </Text>
+    <IconButton
+      testTag="see-unsent"
+      icon="chevron-right"
+      label={props.desk.drafts().length === 1 ? 'See it' : 'See them'}
+      onPress={props.desk.startNote}
+    />
+  </Row>
+)
+
 function DonePanel(props: { desk: Desk }) {
   const { desk } = props
-  const round = () => desk.round.value()?.round ?? desk.roundOf(desk.news()?.round ?? null)
+  const round = () => desk.round.value()?.round ?? desk.roundOf(desk.answered())
   const earlier = () => (desk.news()?.rounds ?? 1) - 1
   return (
     <Show when={round()} fallback={<Spinner />}>
       {(r: Accessor<Round>) => (
         <>
           <Head title={roundTitle(r())} line={`${doneLine(r())}.`} />
+          {/* Over the answers, however many these are. */}
+          <Show when={desk.drafts().length}>
+            <UnsentLine desk={desk} />
+            <Divider />
+          </Show>
           <Show when={aboutOf(r())}>
             <Text tone="muted">{aboutOf(r()) ?? ''}</Text>
           </Show>
@@ -322,7 +362,6 @@ function DonePanel(props: { desk: Desk }) {
               {say(sideRoom(), [`See the ${count(earlier(), 'round')} before it`, 'Earlier rounds'])}
             </Button>
           </Column>
-          <NextNotes desk={desk} />
         </>
       )}
     </Show>
@@ -448,9 +487,9 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
                     {wayCount(open())}
                   </Text>
                 </Row>
-                <Scroll height={open().notes.length > MOST_LINES ? LINES : undefined}>
+                <Upto height={open().notes.length > MOST_LINES ? LINES : undefined}>
                   <UnderWay desk={desk} open={open()} room={phoneRoom()} />
-                </Scroll>
+                </Upto>
                 <Show
                   when={desk.drafts().length}
                   fallback={
@@ -491,7 +530,6 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
 function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
   const { desk } = props
   const picked = () => desk.picked()
-  const n = () => desk.drafts().length
   const play = () => {
     const of = picked() ?? desk.boards().find((b) => b.page && b.state === 'ready')
     if (of?.page) desk.play(of.id)
@@ -522,30 +560,49 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
         />
         <Act testTag="rounds" icon="history" text="Rounds" onPress={desk.openRounds} />
       </Row>
-      <Show when={n()}>
+      <Show when={desk.questions().length}>
         <Divider />
-        <Row gap={12} padding={[4, 0, 0, 0]}>
-          <Column weight={1}>
-            <Text testTag="drafts" role="strong" onPress={desk.startNote}>
-              {`${count(n(), 'note')}, not sent`}
-            </Text>
-            <Text role="small" tone="muted">
-              {n() === 1 ? 'Send it, or add others to it' : 'They go together, as one round'}
-            </Text>
-          </Column>
-          <Button
-            testTag="send"
-            kind="primary"
-            icon="arrow-up"
-            enabled={iii.env.online}
-            loading={desk.sending()}
-            onPress={() => void desk.sendAll()}
-          >
-            Send
-          </Button>
-        </Row>
+        <Question
+          notes={desk.questions()}
+          round={desk.asking()}
+          lines={2}
+          onOpen={() => desk.openRound(desk.asking() as number, desk.questions()[0]?.board ?? undefined)}
+          onReply={desk.reply}
+        />
       </Show>
+      <Unsent desk={desk} />
     </>
+  )
+}
+
+/** The notes that wait to be sent, with the way to them and the way out. */
+function Unsent(props: { desk: Desk }) {
+  const { desk } = props
+  const n = () => desk.drafts().length
+  return (
+    <Show when={n()}>
+      <Divider />
+      <Row gap={12} padding={[4, 0, 0, 0]}>
+        <Column weight={1}>
+          <Text testTag="drafts" role="strong" onPress={desk.startNote}>
+            {unsent(desk)}
+          </Text>
+          <Text role="small" tone="muted">
+            {n() === 1 ? 'Send it, or add others to it' : 'They go together, as one round'}
+          </Text>
+        </Column>
+        <Button
+          testTag="send"
+          kind="primary"
+          icon="arrow-up"
+          enabled={iii.env.online}
+          loading={desk.sending()}
+          onPress={() => void desk.sendAll()}
+        >
+          Send
+        </Button>
+      </Row>
+    </Show>
   )
 }
 
@@ -587,9 +644,9 @@ function PhoneAim(props: { desk: Desk }) {
         </Text>
       </Row>
       <Show when={n()}>
-        <Scroll height={n() > MOST_LINES ? LINES : undefined}>
+        <Upto height={n() > MOST_LINES ? LINES : undefined}>
           <Drafts of={desk} />
-        </Scroll>
+        </Upto>
       </Show>
       <Show
         when={n()}
@@ -616,7 +673,7 @@ function PhoneAim(props: { desk: Desk }) {
 /** What came of the notes, one at a time, with its screen above. */
 function PhoneDone(props: { desk: Desk }) {
   const { desk } = props
-  const round = () => desk.round.value()?.round ?? desk.roundOf(desk.news()?.round ?? null)
+  const round = () => desk.round.value()?.round ?? desk.roundOf(desk.answered())
   const many = () => desk.notes().length
   const isLast = () => desk.at() >= many() - 1
   return (
@@ -663,11 +720,13 @@ function PhoneDone(props: { desk: Desk }) {
                 </Button>
               }
             >
-              <Button testTag="good" kind="primary" onPress={desk.looksGood}>
-                Looks good
-              </Button>
+              <GoodButton desk={desk} />
             </Show>
           </Pair>
+          <Show when={desk.drafts().length}>
+            <Divider />
+            <UnsentLine desk={desk} />
+          </Show>
         </>
       )}
     </Show>

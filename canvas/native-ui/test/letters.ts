@@ -68,6 +68,22 @@ const weight = (node: Node) => Number(node.props?.weight ?? 0)
 const wordsOf = (node: Node) => String(node.props?.text ?? '')
 const most = (all: number[]) => Math.max(0, ...all)
 
+const shownKeys = (keys: string) =>
+  keys
+    .replace('mod', 'ctrl')
+    .split('+')
+    .map((key) => key[0].toUpperCase() + key.slice(1))
+    .join('+')
+
+/** What scrolls downwards and has neither a height nor a weight: on an iPhone it takes all the height there is. */
+export function endless(node: Node): string[] {
+  const { axis, testTag } = node.props ?? {}
+  if (node.type !== 'Scroll' || axis === 'horizontal') return kids(node).flatMap(endless)
+  return weight(node) || Number(node.props?.height) > 0
+    ? []
+    : [`a Scroll with no end: ${testTag ?? kids(node)[0]?.type}`]
+}
+
 /** How wide it is when nothing holds it back. */
 function needs(node: Node): number {
   const props = node.props ?? {}
@@ -75,7 +91,9 @@ function needs(node: Node): number {
   if (props.width === -1) return Number.POSITIVE_INFINITY
   if (node.type === 'Button') {
     const icons = [props.icon ?? (props.loading ? 'spinner' : null), props.trailingIcon].filter(Boolean).length
-    return buttonWidth(wordsOf(node), letters, { small: !!props.small }) + icons * 24
+    // The desktop, whose letters never grow, draws its key too: "Ctrl+Enter" is the widest.
+    const keys = props.keys && letters === 1 ? 18 + wordsWidth(shownKeys(String(props.keys)), 11) : 0
+    return buttonWidth(wordsOf(node), letters, { small: !!props.small }) + icons * 24 + keys
   }
   if (node.type === 'Text') return textWidth(wordsOf(node), node) + sides(node)
   if (node.type in OWN) return Number(props.size ?? OWN[node.type]) + sides(node)

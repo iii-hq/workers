@@ -24,6 +24,7 @@ import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
 import { sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
+import { askingRound, isOver, newestRound, questionsOf, repliesOf } from './model/asked'
 import {
   doneLook,
   firstLook,
@@ -74,6 +75,8 @@ export function useDesk(id: string, params: JsonObject) {
   const [looking, setLooking] = createSignal(false)
   /** A round's news put aside here, before the worker says so too. */
   const [seenHere, setSeenHere] = createSignal(0)
+  /** The round whose answers were put aside, and are looked at once more. */
+  const [reopened, setReopened] = createSignal<number | null>(null)
   const finding = useFind(text, id)
   const before = usePast(id, past)
 
@@ -85,16 +88,31 @@ export function useDesk(id: string, params: JsonObject) {
     return said && said.round > seenHere() ? said : null
   }
   const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
+  const newest = () => newestRound(drawing())
+  /** The round whose answers are there to read: they stay so until the person says otherwise, or sends what comes next. */
+  const answered = createMemo((): number | null => {
+    if (underWay()) return null
+    return news()?.round ?? (reopened() === newest()?.round ? reopened() : null)
+  })
+  /** While one points or writes, the notes have the place of the answers. */
   const stage = createMemo<Stage>(() => {
     if (past() !== null) return 'past'
     if (underWay()) return 'sent'
-    return news() ? 'done' : 'draft'
+    return answered() !== null && !aiming() && !writing() ? 'done' : 'draft'
   })
+  const asking = createMemo(() => askingRound(drawing()))
   const round = useRound(
     id,
-    () => (stage() === 'done' ? (news()?.round ?? null) : null),
-    () => drawing()?.head.updatedAt,
+    () => answered() ?? asking(),
+    // Its questions change when they are answered, its screens' names with the canvas.
+    createMemo(() => (answered() === null ? repliesOf(drafts()) : drawing()?.head.updatedAt)),
   )
+  /** What the agent asked and nobody answered. */
+  const questions = createMemo((): readonly Note[] => {
+    const read = round.value()
+    if (stage() !== 'draft' || writing() || !read || read.round.round !== asking()) return []
+    return questionsOf(read.notes, drafts())
+  })
   /** The notes the stage is about. */
   const notes = createMemo((): readonly Note[] => {
     const now = stage()
@@ -334,24 +352,35 @@ export function useDesk(id: string, params: JsonObject) {
       },
     ),
   )
+  /** The answers that can be read now, whatever stands in their place for a while. */
+  const told = createMemo(() => {
+    const of = past() === null ? answered() : null
+    return of !== null && round.value()?.round.round === of ? of : null
+  })
+  /** The one whose screens were gone to. */
+  let wentTo: number | null = null
   // A round is done: to the screens it changed, unless the person is in the middle of something.
   createEffect(
-    on(
-      () => round.value()?.round.round,
-      (done) => {
-        if (done === undefined || writing() || aiming() || playing() || str(params.board)) return
+    on([told, stage], ([done, now], was) => {
+      if (done === null) wentTo = null
+      if (done === null || now !== 'done' || playing() || str(params.board)) return
+      if (wentTo !== done) {
+        wentTo = done
         setAt(0)
         const did = [...changed().values()].flatMap((c) => (c.what === 'gone' ? [] : [c.board]))
         goToDone([...boardsOf(notes().slice(0, 1)), ...did])
-      },
-    ),
+      } else if (compact() && was?.[1] === 'draft') {
+        // The answer that is read again has its screen above it.
+        goTo(boardsOf([current() ?? []].flat()), 40)
+      }
+    }),
   )
 
   // ── Notes ─────────────────────────────────────────────────────────────────
 
   /** The next tap on a screen says where. */
   const startNote = () => {
-    looksGood()
+    hold(false)
     setPast(null)
     setPlaying(null)
     setText('')
@@ -412,11 +441,13 @@ export function useDesk(id: string, params: JsonObject) {
 
   // ── The rest ──────────────────────────────────────────────────────────────
 
+  /** The person says that they read the answers. */
   function looksGood(): void {
     const said = news()
+    setReopened(null)
+    hold(false)
     if (!said) return
     setSeenHere(said.round)
-    hold(false)
     seen(id, said.round)
   }
   /** The one after it, with the surface at its screen. */
@@ -430,6 +461,13 @@ export function useDesk(id: string, params: JsonObject) {
     setPlaying(null)
     setText('')
     setPast(n)
+  }
+  /** The answers of the last round once more, and away again. New ones stay: that they were read isn't said by this. */
+  const seeAnswers = () => {
+    const open = stage() === 'done'
+    seePast(null)
+    hold(false)
+    if (!news() && isOver(newest())) setReopened(open ? null : (newest()?.round ?? null))
   }
   /** In its place on the surface; a phone has no room for that. */
   function play(of: string): void {
@@ -545,6 +583,10 @@ export function useDesk(id: string, params: JsonObject) {
     selected,
     select,
     news,
+    answered,
+    newest,
+    asking,
+    questions,
     underWay,
     round,
     drafts,
@@ -557,6 +599,7 @@ export function useDesk(id: string, params: JsonObject) {
     roundOf,
     past,
     seePast,
+    seeAnswers,
     pastError: before.error,
     pastReady: () => before.value() !== null,
     retryPast: before.retry,

@@ -31,11 +31,11 @@ import { phoneRoom, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
 import type { Changed, Note } from '../model/api'
 import { fileFor, thumb } from '../model/library'
 import type { Size } from '../model/look'
-import { count, pinState, roundTitle } from '../model/words'
-import { Asks, NoteLine, NoteLines } from '../notes'
+import { count, roundTitle } from '../model/words'
+import { Asks } from '../notes'
 import { toast } from '../store'
-import { isWide, Notices, ROW, Shot, Waiting } from '../ui'
-import { APART, nameIn, notesOf, replyOn, told, useNear } from './rounds'
+import { isWide, Notices, ROW, Shot, Upto, Waiting } from '../ui'
+import { APART, nameIn, notesOf, replyOn, Said, saidOf, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
 
@@ -51,10 +51,13 @@ export function RoundPage(props: { params: JsonObject }) {
   const [undone, setUndone] = createSignal<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = createSignal(false)
   const boards = () => view.value()?.boards ?? []
-  const one = () => boards().find((b) => b.board === picked()) ?? boards()[0]
+  const of = (board: string | null | undefined) => boards().find((b) => b.board === board)
+  /** At first the screen that something is asked about. */
+  const one = () => of(picked()) ?? of(view.value()?.notes.find((note) => note.state === 'asked')?.board) ?? boards()[0]
   const at = () => boards().findIndex((b) => b.board === one()?.board)
   const after = () => boards()[at() + 1]
-  const notes = () => notesOf(view.value(), one()?.board)
+  const notes = () => saidOf(view.value(), one()?.board)
+  const placed = () => notesOf(view.value(), one()?.board)
   const nameOf = (b: Changed) => nameIn(drawing(), b)
   const book = () => iii.env.posture === 'book' && !!iii.env.hinge
   const isNow = () => drawing()?.rounds[0]?.round === n
@@ -66,7 +69,7 @@ export function RoundPage(props: { params: JsonObject }) {
     const all = w - sideWidth() - 65
     return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 }
   })
-  const near = useNear(one, notes, room, () => 0.4)
+  const near = useNear(one, placed, room, () => 0.4)
   const files = createMemo(() => {
     const b = one()
     const width = isWide() ? 520 : 390
@@ -76,7 +79,7 @@ export function RoundPage(props: { params: JsonObject }) {
     }
   })
   const pins = createMemo(() =>
-    notes().flatMap((note): ComparePin[] =>
+    placed().flatMap((note): ComparePin[] =>
       note.x === null || note.y === null ? [] : [{ x: note.x, y: note.y, n: note.n, state: 'draft', side: 'before' }],
     ),
   )
@@ -190,9 +193,14 @@ export function RoundPage(props: { params: JsonObject }) {
             <Show
               when={one()}
               fallback={
-                <Text testTag="no-change" tone="muted" padding={24}>
-                  {view.value()?.round.summary ?? 'This round changed no screen.'}
-                </Text>
+                <Scroll weight={1}>
+                  <Column gap={8} padding={24} width={isWide() ? 560 : undefined}>
+                    <Text testTag="no-change" tone="muted">
+                      {view.value()?.round.summary ?? 'This round changed no screen.'}
+                    </Text>
+                    <Said notes={view.value()?.notes ?? []} onReply={reply} />
+                  </Column>
+                </Scroll>
               }
             >
               {(b: Accessor<Changed>) => (
@@ -214,9 +222,9 @@ export function RoundPage(props: { params: JsonObject }) {
                         <Text role="small" tone="muted" visible={only(b()) !== null}>
                           {only(b()) ?? ''}
                         </Text>
-                        <Scroll height={notes().length > 1 ? 150 : undefined}>
+                        <Upto height={notes().length > 1 ? 150 : undefined}>
                           <Said notes={notes()} onReply={reply} />
-                        </Scroll>
+                        </Upto>
                         <Row gap={10}>
                           <Button
                             testTag="turn"
@@ -384,18 +392,6 @@ const Which = (props: {
       </For>
     </Scroll>
   </Show>
-)
-
-const Said = (props: { notes: readonly Note[]; numbered?: boolean; onReply: (note: Note) => void }) => (
-  <NoteLines notes={props.notes}>
-    {(note) => (
-      <NoteLine
-        note={props.numbered && pinState(note()) === 'done' ? { ...note(), state: 'draft' } : note()}
-        under="none"
-        onReply={() => props.onReply(note())}
-      />
-    )}
-  </NoteLines>
 )
 
 function BoardRow(props: { board: Changed; notes: number; selected: boolean; onPress: () => void }) {

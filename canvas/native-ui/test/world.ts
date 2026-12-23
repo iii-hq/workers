@@ -734,6 +734,9 @@ const diff = (before: Scene, after: Scene): { board: string; what: What }[] => [
 
 const noteView = (of: Canvas, note: Note): Json => {
   const { answer, question, by, ...rest } = note
+  // One that isn't sent, or that nobody read yet, answers what the agent asked.
+  const later = [of.drafts, ...of.rounds.filter((r) => r.status === 'sent').map((r) => r.notes)].flat()
+  if (rest.state === 'asked' && later.some((one) => one.reply_to === note.id)) rest.state = 'done'
   const on = of.scene.find((b) => b.id === note.board)
   return {
     ...rest,
@@ -755,7 +758,7 @@ const roundHead = (r: Round): Json => {
     ...(r.about ? { about: r.about } : {}),
     ...(r.summary ? { summary: r.summary } : {}),
     notes: r.notes.length,
-    answered: r.notes.filter((n) => n.state === 'done').length,
+    answered: r.notes.filter((n) => n.answer || n.question).length,
     ...(r.steps ? { steps: r.steps } : {}),
     ...(changed.length ? { changed } : {}),
     changes: changed.length,
