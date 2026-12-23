@@ -3,10 +3,26 @@
 import { Button, Show, Canvas as Surface } from '@iii-dev/native-ui'
 import type { Desk } from './desk'
 import { screens } from './model/words'
+import { isPutAway } from './store'
 import { isWide } from './ui'
 
-export function DeskSurface(props: { desk: Desk; testTag?: string; inset?: { bottom: number } }) {
+export function DeskSurface(props: {
+  desk: Desk
+  testTag?: string
+  inset?: { bottom: number }
+  /** On a phone: the ways to copy the screen that is picked, and to share it. */
+  onCopy?: () => void
+}) {
   const { desk } = props
+  /**
+   * While one writes it would lie over the spot, and a press on a screen only moves the note. On a phone the panel
+   * under the screens has all this, and the bar comes in its place.
+   */
+  const hasBar = () => {
+    if (!desk.picked() || desk.past() !== null) return false
+    if (isWide()) return !desk.writing() || !!desk.playing()
+    return !!isPutAway() && !desk.aiming() && !desk.writing()
+  }
   const title = () => desk.drawing()?.head.title ?? ''
   return (
     <Surface
@@ -38,9 +54,8 @@ export function DeskSurface(props: { desk: Desk; testTag?: string; inset?: { bot
       onLink={desk.link}
       onPlay={desk.play}
       onDismiss={desk.onEscape}
-      // While one writes it would lie over the spot, and a press on a screen only moves the note.
       bar={
-        <Show when={isWide() && desk.picked() && desk.past() === null && (!desk.writing() || desk.playing())}>
+        <Show when={hasBar()}>
           <Show
             when={desk.playing()}
             fallback={
@@ -66,12 +81,16 @@ export function DeskSurface(props: { desk: Desk; testTag?: string; inset?: { bot
                 >
                   Note
                 </Button>
+                <Button testTag="bar-copy" small kind="ghost" icon="copy" visible={!isWide()} onPress={props.onCopy}>
+                  Copy
+                </Button>
                 <Button
                   testTag="bar-png"
                   small
                   kind="ghost"
                   icon="image"
                   keys="c"
+                  visible={isWide()}
                   loading={desk.copying() === 'png'}
                   onPress={() => void desk.copyAs('png')}
                 >
@@ -83,7 +102,7 @@ export function DeskSurface(props: { desk: Desk; testTag?: string; inset?: { bot
                   kind="ghost"
                   icon="code"
                   keys="shift+c"
-                  visible={!!desk.picked()?.live}
+                  visible={isWide() && !!desk.picked()?.live}
                   loading={desk.copying() === 'html'}
                   onPress={() => void desk.copyAs('html')}
                 >

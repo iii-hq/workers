@@ -143,14 +143,16 @@ export function Under(props: {
   place?: Place
   /** Of whom the words are: other ones are read from their beginning. */
   of?: string
+  /** Its first line has the button that puts it away, which has its own room above and below. */
+  closes?: boolean
   children?: JSX.Element
 }) {
-  const above = () => (props.top ? 10 : 12)
+  const above = () => (props.closes ? 2 : props.top ? 10 : 12)
   return (
     <>
       <Divider />
       <Show when={props.top}>
-        <Column testTag="under-top" gap={10} padding={[12, 16, 0, 16]}>
+        <Column testTag="under-top" gap={props.closes ? 2 : 10} padding={[props.closes ? 2 : 12, 16, 0, 16]}>
           {props.top?.()}
         </Column>
       </Show>

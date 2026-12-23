@@ -33,7 +33,7 @@ import { ZOOM_ROOM } from '../model/look'
 import { agentLine, agentName, bornLine, screens } from '../model/words'
 import { Over, PhonePanel, SidePanel } from '../panel'
 import { unsaid } from '../pen'
-import { toast } from '../store'
+import { isPutAway, toast } from '../store'
 import { RoundStrip } from '../strip'
 import { DeskSurface } from '../surface'
 import { Each, FLUSH, isRoomy, isWide, NoPicturesNotice, Notices, SideButton, Waiting } from '../ui'
@@ -263,6 +263,8 @@ function OnPhone(props: { desk: Desk }) {
   const { desk } = props
   const [copying, setCopying] = createSignal(false)
   const picked = () => desk.picked()
+  /** What one writes with is always there, for as long as one writes. */
+  const isClosed = () => !!isPutAway() && desk.surface().length > 0 && !desk.writing() && !desk.playing()
   const take = (act: () => unknown) => {
     setCopying(false)
     act()
@@ -271,10 +273,17 @@ function OnPhone(props: { desk: Desk }) {
     <>
       <Column weight={1}>
         <Show when={desk.surface().length} fallback={<NoScreens desk={desk} />}>
-          <DeskSurface desk={desk} />
+          <Box weight={1} contentAlign="bottomStart">
+            <DeskSurface desk={desk} inset={isClosed() ? ZOOM_ROOM : undefined} onCopy={() => setCopying(true)} />
+            <Show when={isClosed()}>
+              <Over desk={desk} />
+            </Show>
+          </Box>
         </Show>
       </Column>
-      <PhonePanel desk={desk} onCopy={() => setCopying(true)} />
+      <Show when={!isClosed()}>
+        <PhonePanel desk={desk} onCopy={() => setCopying(true)} />
+      </Show>
       <Sheet
         testTag="copy"
         open={copying() && !!picked()}

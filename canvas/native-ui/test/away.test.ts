@@ -4,8 +4,8 @@
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, calm, changed, DESKTOP, FOLD, words } from './fake'
-import { boxes, type Node, width } from './letters'
+import { app, calm, changed, DESKTOP, FOLD, PHONE, words } from './fake'
+import { boxes, heights, type Node, width } from './letters'
 import { type Region, Sight } from './sight'
 import { checkout, only, type Stage, type World } from './world'
 
@@ -19,7 +19,7 @@ const has = (tag: string) => host.findAll(tag).some((n) => n.props?.visible !== 
 const told = () => (has('told') ? (host.find('told-words')?.props?.text as string) : null)
 const AWAY = { side: 'away' }
 
-type Env = { width: number; height: number; windowClass: 'wide'; platform?: string }
+type Env = { width: number; height: number; windowClass: 'wide' | 'compact'; platform?: string }
 const WIDE: [string, Env][] = [
   ['a fold', FOLD],
   ['a tablet', { windowClass: 'wide', width: 1280, height: 776, platform: 'android' }],
@@ -166,7 +166,7 @@ describe('put away, the line over the canvas', () => {
       await open(env, w, { storage: AWAY, letters: times })
       for (const isAiming of [false, true]) {
         if (isAiming) await host.shortcut('n')
-        const all = boxes(host.tree() as Node, env.width, env.height - 56, times)
+        const all = boxes(host.tree() as Node, env.width, env.height, times)
         const wide = ['told', 'zoom'].map((tag) => width(host.find(tag) as unknown as Node, times))
         // The map ends 68 dp over the end of the surface: 12 over the room of the zoom.
         expect(12 + (all.get('told')?.[1] ?? 99)).toBeLessThanOrEqual(68)
@@ -201,7 +201,7 @@ describe('put away, one writes over the canvas', () => {
     await settle()
     // Where the panel would be, and at the other end for a place that is there.
     expect(['over', 'side', 'strip', 'told', 'zoom'].map(has)).toEqual([true, false, false, false, false])
-    expect(boxes(host.tree() as Node, env.width, env.height - 56, times).get('surface')?.[0]).toBe(env.width)
+    expect(boxes(host.tree() as Node, env.width, env.height, times).get('surface')?.[0]).toBe(env.width)
     if (env.platform === 'macos') same(before, sight.region)
     await host.type('words', 'Closer together')
     await press('add')
@@ -260,6 +260,30 @@ describe('put away, one writes over the canvas', () => {
     await press('put-away')
     expect(['over', 'side'].map(has)).toEqual([false, true])
     expect(host.prop('words', 'value')).toBe('Closer together')
+  })
+  it.each([
+    ['a fold', { ...FOLD, height: 826 }, 506],
+    ['a tablet', { windowClass: 'wide', width: 1280, height: 776, platform: 'android' }, 376],
+    ['a tablet upright', { windowClass: 'wide', width: 834, height: 1170, platform: 'ipados' }, 573],
+  ] as [string, Env, number][])('which is whole over the keyboard on %s, whatever is asked', async (_, env, seen) => {
+    for (const question of [
+      'Before the total?',
+      'Before the total, or only once one knows what it costs? '.repeat(12),
+    ]) {
+      const w = asking()
+      Object.assign(w.canvases[0].rounds[3].notes[1], { question })
+      await open(env, w)
+      await press('answer-it')
+      await press('put-away')
+      for (const times of [1, 1.6, 2]) {
+        const all = heights(host.tree() as Node, env.width, seen, times)
+        expect([times, all.get('cancel'), all.get('add')]).toEqual([times, 44, 44])
+        expect(all.get('over')).toBeLessThanOrEqual(seen - Math.max(56, 33.5 * times))
+      }
+      calm(host)
+      host.dispose()
+    }
+    await open(env, at('draft'))
   })
   it('scrolls on a phone that lies down', async () => {
     const lying: Env = { windowClass: 'wide', width: 851, height: 393 }
@@ -332,6 +356,7 @@ describe('the page of a round', () => {
     // As large where the height is what limits them, but for the line's own few dp.
     expect(across()).toBeGreaterThan(on === 'a fold' ? was * 1.5 : was * 0.98)
     expect(host.storage.get('side')).toBe('away')
+    expect(has('boards')).toBe(false)
     // The question and the other screens stay at hand.
     expect(told()).toBe('Before the total, or after it?')
     await host.press('which-addr')
@@ -366,5 +391,190 @@ describe('half open', () => {
       host.dispose()
     }
     await open(FOLD, at('draft'))
+  })
+})
+
+describe('under the screens of a phone', () => {
+  const PHONES: [string, number, Env][] = [
+    ['a phone', 1, PHONE],
+    ['a phone', 2, PHONE],
+    ['a narrow phone', 2, { ...PHONE, width: 360 }],
+    ['a phone that lies down in a window', 1, { ...PHONE, width: 580, height: 360 }],
+    ['a phone that lies down in a window', 2, { ...PHONE, width: 580, height: 360 }],
+  ]
+  const STAGES: [string, () => World, string][] = [
+    ['with answers to read', () => at('done'), '2 screens changed'],
+    ['with notes on their way', () => at('waiting'), 'Your notes are with Checkout redesign'],
+    ['while the agent draws', () => at('sent'), 'Drawing round 4'],
+    ['with notes to send', () => at('draft'), '2 notes, not sent'],
+    ['with a question', () => asking(), 'Before the total, or after it?'],
+    ['with nothing that waits', () => at('calm'), 'All screens'],
+    ['while it is born', () => at('born'), 'Drawing round 1'],
+  ]
+  for (const [on, times, env] of PHONES)
+    it.each(STAGES)(`on ${on}, letters ${times}, the panel closes and comes back %s`, async (_, w, says) => {
+      await open(env, w(), { letters: times })
+      const title = () => host.find('panel-title').props?.text
+      const was = title()
+      expect(host.prop('close-panel', 'label')).toBe('Close this panel')
+      expect(host.prop('close-panel', 'icon')).toBe('chevron-down')
+      expect(host.prop('close-panel', 'size')).toBeGreaterThanOrEqual(44)
+      // It has its place whatever stands beside it: the title shares what is left of the line.
+      const [line] = host.findAll({ type: 'Row' }).filter((n) => {
+        const kids = (n as unknown as Node).slots?.[''] ?? Object.values((n as unknown as Node).slots ?? {}).flat()
+        return kids.some((kid) => kid.props?.testTag === 'close-panel')
+      }) as unknown as Node[]
+      expect(
+        Object.values(line.slots ?? {})
+          .flat()
+          .map((kid) => [kid.type, kid.props?.weight ?? 0]),
+      ).toEqual([
+        ['Column', 1],
+        ['IconButton', 0],
+      ])
+      const before = sight.region
+      await press('close-panel')
+      expect(host.storage.get('side')).toBe('away')
+      expect(['panel', 'panel-title', 'close-panel'].some(has)).toBe(false)
+      expect(told()).toBe(says)
+      // All of the page is the canvas's, but for the line under what is fitted.
+      expect(boxes(host.tree() as Node, env.width, env.height, times).get('surface')).toEqual([
+        env.width,
+        env.height - Math.max(56, 33.5 * times),
+      ])
+      expect(sight.region.h * sight.region.zoom).toBeGreaterThan(before.h * before.zoom)
+      expect(sight.region.zoom).toBeGreaterThanOrEqual(before.zoom - 0.0001)
+      expect(host.prop('surface', 'inset')).toEqual({ bottom: 56 })
+      // The map is over the line, whatever this says.
+      const line2 = boxes(host.tree() as Node, env.width, env.height, times).get('told')
+      expect(12 + (line2?.[1] ?? 99)).toBeLessThanOrEqual(68)
+      expect(width(host.find('told') as unknown as Node, times)).toBeLessThanOrEqual(env.width - 24)
+      await press('told')
+      expect(title()).toBe(was)
+      expect(has('told')).toBe(false)
+      // Of a strip so low nothing is seen: there it only comes to rest.
+      if (before.h * before.zoom > 80) same(before, sight.region)
+    })
+  it('a round that is done has its screen larger', async () => {
+    await open(PHONE, at('done'))
+    const before = sight.region.zoom
+    await press('close-panel')
+    expect(sight.region.zoom).toBeGreaterThan(before * 1.3)
+  })
+  it('where the person left it, nothing moves', async () => {
+    await open(PHONE, at('draft'))
+    await sight.enlarge(1.5)
+    await sight.drag(-80, -60)
+    const before = sight.region
+    await press('close-panel')
+    same(before, sight.region)
+    await press('told')
+    same(before, sight.region)
+  })
+  it('where one stops to point, though there are answers', async () => {
+    await open(PHONE, at('done'), { storage: AWAY })
+    await sight.drag(-200, -100)
+    const before = sight.region
+    await host.shortcut('n')
+    await settle()
+    await press('stop')
+    expect(told()).toBe('2 screens changed')
+    same(before, sight.region)
+  })
+  it('a round that is done changes the words, and opens nothing', async () => {
+    const w = at('sent')
+    await open(PHONE, w, { storage: AWAY })
+    expect(told()).toBe('Drawing round 4')
+    w.canvases[0] = checkout('done')
+    await changed(host, 'checkout')
+    await settle()
+    expect([told(), has('panel')]).toEqual(['2 screens changed', false])
+  })
+  it('a screen that is chosen has what can be done with it beside it', async () => {
+    await open(PHONE, at('done'), { storage: AWAY })
+    expect(has('bar-play')).toBe(false)
+    await host.select('surface', 'pay')
+    await settle()
+    expect(['bar-play', 'bar-note', 'bar-copy', 'bar-png', 'bar-html'].map(has)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ])
+    await host.press('bar-copy')
+    expect(host.prop('copy', 'open')).toBe(true)
+    expect(['copy-png', 'copy-html', 'share'].map(has)).toEqual([true, true, true])
+    calm(host)
+    host.dispose()
+    // The open panel has them: no bar comes over the screens then.
+    await open(PHONE, at('draft'))
+    await host.select('surface', 'pay')
+    expect(['bar-play', 'play', 'note', 'copy-it'].map(has)).toEqual([false, true, true, true])
+  })
+  it('a note is written as ever, and what one writes with goes with it', async () => {
+    await open(PHONE, at('draft'), { storage: AWAY })
+    await host.select('surface', 'pay')
+    await settle()
+    await press('bar-note')
+    expect([told(), has('stop'), has('bar-note')]).toEqual(['Tap the spot', true, false])
+    await host.press('surface', 'pay', 0.5, 0.4)
+    await settle()
+    expect(['words', 'told'].map(has)).toEqual([true, false])
+    expect(sight.isSeen()).toBe(true)
+    await host.type('words', 'Smaller')
+    await press('add')
+    expect(['words', 'panel'].map(has)).toEqual([false, false])
+    await press('stop')
+    expect(told()).toBe('3 notes, not sent')
+    // Or left: from the pin of one, too.
+    await host.open('surface', checkout('draft').drafts[0].id)
+    await settle()
+    expect(has('words')).toBe(true)
+    await press('cancel')
+    expect(['words', 'panel'].map(has)).toEqual([false, false])
+    expect(host.storage.get('side')).toBe('away')
+  })
+  it('the pin of an answer brings the panel, at that answer', async () => {
+    await open(PHONE, at('done'), { storage: AWAY })
+    await host.open('surface', checkout('done').rounds[3].notes[1].id)
+    await settle()
+    expect(host.prop('which-round', 'text')).toBe('Round 4 · 2 of 3')
+  })
+  it('an older round closes too, and comes back to now', async () => {
+    await open(FOLD, at('calm'))
+    await press('round-1')
+    await host.env(PHONE as never)
+    await host.tick(300)
+    expect(['now', 'close-panel'].map(has)).toEqual([true, true])
+    await host.press('close-panel')
+    expect(told()).toBe('As it was after round 1')
+    await host.press('told')
+    await host.press('now')
+    expect(host.prop('panel-title', 'text')).toBe('All screens')
+  })
+  it('it is one choice with the panel of the wide window: a fold that opens or closes keeps it', async () => {
+    await open(PHONE, at('draft'))
+    await press('close-panel')
+    for (const env of [FOLD, PHONE, FOLD]) {
+      await host.env(env as never)
+      await host.tick(300)
+      expect(['side', 'strip', 'panel'].some(has)).toBe(false)
+      expect(told()).toBe('2 notes, not sent')
+    }
+    await host.press('put-away')
+    expect(has('side')).toBe(true)
+    await host.env(PHONE as never)
+    await host.tick(300)
+    expect(['panel', 'told'].map(has)).toEqual([true, false])
+  })
+  it('stays open while there is no screen to give the room to', async () => {
+    const w = at('draft')
+    w.canvases[0].scene = []
+    w.canvases[0].drafts = []
+    host = await app(w, { env: PHONE as never, storage: AWAY })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    expect(['no-screens', 'panel', 'close-panel'].map(has)).toEqual([true, true, false])
   })
 })

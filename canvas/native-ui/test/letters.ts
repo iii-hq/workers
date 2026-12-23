@@ -129,8 +129,10 @@ function linesOf(node: Node, room: number): number {
 const barTall = () => Math.max(56, 33.5 * letters)
 
 /** How tall it is in the `room` it has, when nothing holds it back. */
-function tall(node: Node, room: number): number {
+function tall(node: Node, most: number): number {
   const props = node.props ?? {}
+  // Of its own width it is no wider than that, and its words have more lines.
+  const room = Number(props.width) > 0 ? Math.min(most, Number(props.width)) : most
   if (Number(props.height) > 0) return Number(props.height)
   if (node.type === 'Button') return props.small ? 32 : 44
   if (node.type === 'Chip') return 32
@@ -143,7 +145,7 @@ function tall(node: Node, room: number): number {
   const all = kids(node)
   const rooms = roomsIn(node, room)
   const each = all.map((n) => tall(n, rooms.get(n) ?? room))
-  if ((node.type === 'Row' && !props.wrap) || props.axis === 'horizontal') return most(each) + ends(node)
+  if ((node.type === 'Row' && !props.wrap) || props.axis === 'horizontal') return Math.max(0, ...each) + ends(node)
   if (node.type === 'Row') {
     // What has no room beside the one before it goes under it.
     const gap = Number(props.gap ?? 0)

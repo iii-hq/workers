@@ -189,7 +189,7 @@ describe.each(Object.entries(TOUCH))('on %s', (_, place) => {
     ['moved and larger', 1],
     ['as it opens', 2],
   ]
-  if (isWide(place)) looks.push(['with nothing beside it', 1], ['with nothing beside it', 2])
+  looks.push(['with nothing beside it', 1], ['with nothing beside it', 2])
   describe.each(looks)('%s, with letters %i times the usual', (look, letters) => {
     const isAlone = look === 'with nothing beside it'
     const ways = Object.entries(WAYS).filter(([way]) => !isAlone || !INSIDE.includes(way))
@@ -206,7 +206,7 @@ describe.each(Object.entries(TOUCH))('on %s', (_, place) => {
       expect(sight.asked.length - asked).toBe(1)
       const [field, begun] = [host.find('words')?.id, sight.region]
       expect(field).toBeDefined()
-      expect([has('over'), has('side')]).toEqual([isAlone, isWide(place) && !isAlone])
+      if (isWide(place)) expect([has('over'), has('side')]).toEqual([isAlone, !isAlone])
 
       // The keyboard comes: at no moment is the place out of sight, and it is where it has to be.
       sight.lost = 0

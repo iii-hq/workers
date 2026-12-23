@@ -40,7 +40,7 @@ import {
 } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { answer, type Unfinished, useNotebook } from './pen'
-import { atHome, keep, keepAtHome, kept, OnScreen, putAway, readHome, toast } from './store'
+import { atHome, isPutAway, keep, keepAtHome, kept, OnScreen, putAway, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
 export type Stage = 'draft' | 'sent' | 'done' | 'past'
@@ -145,8 +145,8 @@ export function useDesk(id: string, params: JsonObject) {
   /** Nothing of it is done yet: its screens come one by one, and there is only them to look at. */
   const born = createMemo(() => !!drawing()?.drawing && firstRound()?.status === 'drawing')
   const quiet = () => born() && !aiming() && !writing() && !drafts().length
-  /** Neither the notes nor the rounds are beside it. */
-  const isBare = () => noSide() || quiet()
+  /** Neither the notes nor the rounds are beside it, or under it on a phone. */
+  const isBare = () => !!isPutAway() || quiet()
   const bars = () => BARS + (isBare() ? 0 : ROUNDS)
   /** Its screens in the order they were drawn. */
   const inOrder = createMemo((): readonly string[] => {
@@ -369,7 +369,8 @@ export function useDesk(id: string, params: JsonObject) {
   const room = (): Size => {
     const { width, height, windowClass } = iii.env
     if (region().w) return sizeOf(region())
-    if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
+    if (windowClass !== 'wide')
+      return { w: width || 390, h: Math.max(320, (height || 800) - (isPutAway() ? BARS : 300)) }
     return { w: (width || 1200) - sideTakes(), h: (height || 844) - bars() }
   }
   /** The keyboard is open before one writes: it came with the words to find, or on the page before this one. */
@@ -462,7 +463,7 @@ export function useDesk(id: string, params: JsonObject) {
         select(null)
         const did = [...changed().values()].flatMap((c) => (c.what === 'gone' ? [] : [c.board]))
         goToDone([...boardsOf(notes().slice(0, 1)), ...did])
-      } else if (compact() && was?.[1] === 'draft') {
+      } else if (compact() && !isPutAway() && was?.[1] === 'draft') {
         // The answer that is read again has its screen above it.
         showNote(at())
       }
@@ -619,7 +620,7 @@ export function useDesk(id: string, params: JsonObject) {
     const i = notes().findIndex((n) => n.id === pin)
     if (stage() === 'done' && i >= 0) {
       // Its answer is read in the panel.
-      if (noSide()) putAway(false)
+      if (isPutAway()) putAway(false)
       return readNote(i)
     }
     const draft = drafts().find((n) => n.id === pin)

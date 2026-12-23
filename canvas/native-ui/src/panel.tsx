@@ -65,8 +65,8 @@ import {
   WriteNote,
   wayTall,
 } from './notes'
-import { clock, now, toast } from './store'
-import { isTight, Told, Under, Upto } from './ui'
+import { clock, now, putAway, toast } from './store'
+import { isTight, isWide, Told, Under, Upto } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayHead = (desk: Desk, open: OpenRound): string =>
@@ -297,11 +297,17 @@ function WriteLow(props: { desk: Desk }) {
 /** What the zoom has at the end of the surface, with what is around it. */
 const ZOOM = 200
 
-/** With the panel put away, over the surface: what waits for the person, where to point, and what one writes with. */
+/**
+ * With the panel put away, over the surface: what waits for the person, where to point, and what one writes with. On a
+ * phone it is the only way back to the panel: with nothing to say it has the panel's title.
+ */
 export function Over(props: { desk: Desk }) {
   const { desk } = props
   const room = () =>
-    (iii.env.width || 1200) - ZOOM - 2 * MARGIN - (desk.aiming() ? 8 + takes('Stop', { small: true }) : 0)
+    (iii.env.width || 390) -
+    (isWide() ? ZOOM : 2 * MARGIN) -
+    2 * MARGIN -
+    (desk.aiming() ? 8 + takes('Stop', { small: true }) : 0)
   const said = createMemo(() => {
     const [stage, way, r] = [desk.stage(), desk.underWay(), desk.round.value()?.round]
     const isAiming = desk.aiming()
@@ -318,7 +324,10 @@ export function Over(props: { desk: Desk }) {
       stage === 'sent' && way && !isStuck ? wayHead(desk, way) : '',
       stage === 'done' && r ? roundTitle(r) : '',
     ].filter(Boolean)
-    const some = [isAiming ? [...all.slice(0, -1), `${point} that should change`] : all, all, all.slice(0, 1)]
+    if (!all.length && !isWide()) all.push(desk.picked()?.name ?? 'All screens')
+    const some = isAiming
+      ? [[...all.slice(0, -1), `${point} that should change`], all, [point]]
+      : [all, all.slice(0, 1)]
     return {
       words: say(
         room() + 20,
@@ -329,7 +338,7 @@ export function Over(props: { desk: Desk }) {
     }
   })
   return (
-    <Show when={desk.over()} fallback={<Show when={said().words && !desk.quiet()}>{told()}</Show>}>
+    <Show when={desk.over()} fallback={<Show when={said().words && !(isWide() && desk.quiet())}>{told()}</Show>}>
       <WriteOver desk={desk} />
     </Show>
   )
@@ -631,12 +640,55 @@ const Pair = (props: { first: JSX.Element; children: JSX.Element }) => (
 
 /** What each of these takes under the screens, at the most: their words, what never grows, and the margins. */
 const MARGINS = 12 + 10 + 10 + 16 + 1
-/** A title of two lines at the most, with a word beside it that goes under it when both are too wide. */
+/** The button at the end of a title. */
+const CLOSE = 44
+/**
+ * The title of the panel, in two lines at the most, and what puts the panel away at the end of the first. It is of a
+ * size that leaves most of them one line with the largest letters. A word beside it goes under it when there is no room
+ * for both.
+ */
+function PhoneHead(props: { desk: Desk; title: string; beside: string; bad?: boolean; onBeside?: () => void }) {
+  return (
+    <Row align="start">
+      <Column weight={1} padding={[10, 0, 8, 0]}>
+        <Row gap={10} align="end" justify="spaceBetween" wrap>
+          <Text testTag="panel-title" role="heading" maxLines={2} padding={[0, APART, 0, 0]}>
+            {props.title}
+          </Text>
+          <Text
+            testTag={props.onBeside ? 'which-round' : 'panel-line'}
+            role="small"
+            tone={props.bad ? 'danger' : 'muted'}
+            maxLines={2}
+            visible={!!props.beside}
+            onPress={props.onBeside}
+          >
+            {props.beside}
+          </Text>
+        </Row>
+      </Column>
+      <IconButton
+        testTag="close-panel"
+        icon="chevron-down"
+        label="Close this panel"
+        size={CLOSE}
+        visible={props.desk.surface().length > 0}
+        onPress={() => putAway(true)}
+      />
+    </Row>
+  )
+}
+/** How tall that is, less what is around it. */
 const headTall =
   (title: string, beside: string): Tall =>
   (times) => {
-    const isUnder = (wordsWidth(title, 18) + wordsWidth(beside, 12)) * times + APART + 10 > phoneRoom()
-    return linesIn(phoneRoom() - APART, title, 18, times, 1) * 24 * times + (isUnder ? 10 + 16 * times : 0)
+    const room = phoneRoom() - CLOSE
+    const isUnder = (wordsWidth(title, 16) + wordsWidth(beside, 12)) * times + APART + 10 > room
+    return Math.max(
+      CLOSE - 18,
+      linesIn(room - APART, title, 16, times, 1) * 22 * times +
+        (isUnder && beside ? 10 + linesIn(room, beside, 12, times, 1) * 16 * times : 0),
+    )
   }
 /** Two buttons: one under the other when they are too wide together. */
 const pairTall =
@@ -671,18 +723,20 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
         <PhoneAim desk={desk} />
       </Match>
       <Match when={desk.stage() === 'past'}>
-        <Under>
-          <Row gap={10}>
-            <Column weight={1}>
-              <Text role="heading">{pastTitle(desk)}</Text>
-              <Text role="small" tone={desk.pastError() ? 'danger' : 'muted'} maxLines={2}>
-                {desk.pastError() || (desk.roundOf(desk.past())?.title ?? '')}
-              </Text>
-            </Column>
-            <Button testTag="now" kind="primary" onPress={() => desk.seePast(null)}>
-              Back to now
-            </Button>
-          </Row>
+        <Under
+          closes
+          top={() => (
+            <PhoneHead
+              desk={desk}
+              title={pastTitle(desk)}
+              beside={desk.pastError() || (desk.roundOf(desk.past())?.title ?? '')}
+              bad={!!desk.pastError()}
+            />
+          )}
+        >
+          <Button testTag="now" kind="primary" alignSelf="stretch" onPress={() => desk.seePast(null)}>
+            Back to now
+          </Button>
         </Under>
       </Match>
       <Match when={desk.stage() === 'sent' && desk.underWay()}>
@@ -734,22 +788,18 @@ function PhoneSent(props: { desk: Desk; open: OpenRound }) {
   const place = createMemo(() =>
     placeOf(
       (times) => wayTall(props.open, phoneRoom(), stuck())(times) + notesTall(props.open.notes, { under: true })(times),
-      (times) => MARGINS + 2 * 22 * times + pairTall('Add a note', 'Send 12 notes')(times) + unsentTall(desk)(times),
+      (times) =>
+        MARGINS +
+        headTall(wayTitle(desk, props.open), wayCount(props.open))(times) +
+        pairTall('Add a note', 'Send 12 notes')(times) +
+        unsentTall(desk)(times),
       { cap: many() ? LINES : undefined },
     ),
   )
   return (
     <Under
-      top={() => (
-        <Row gap={10} align="end">
-          <Text testTag="panel-title" role="heading" weight={1} maxLines={2}>
-            {wayTitle(desk, props.open)}
-          </Text>
-          <Text role="small" tone="muted">
-            {wayCount(props.open)}
-          </Text>
-        </Row>
-      )}
+      closes
+      top={() => <PhoneHead desk={desk} title={wayTitle(desk, props.open)} beside={wayCount(props.open)} />}
       words={() => <UnderWay desk={desk} open={props.open} room={phoneRoom()} />}
       place={place()}
     >
@@ -787,29 +837,25 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
   }
   const ACTS: Tall = (times) => 44 + 16 * times + 4 + 10 + 1
   const question = () => desk.questions()[0]?.question
+  const title = () => picked()?.name ?? 'All screens'
+  const beside = () => {
+    const of = picked()
+    if (of?.trouble) return 'It can’t be shown. Write a note on it, and the agent sees to it'
+    return of ? `${of.w} × ${of.h}` : ''
+  }
   const place = createMemo(() =>
     placeOf(
       questionTall(askIn(question() ?? '', phoneRoom() - PIN, PHONE_LINES), PHONE_LINES),
-      (times) => MARGINS + 22 * times + ACTS(times) + unsentTall(desk)(times),
+      (times) => MARGINS + headTall(title(), beside())(times) + ACTS(times) + unsentTall(desk)(times),
     ),
   )
   return (
     <Under
+      closes
       top={() => (
         <>
-          <Row gap={10} align="end">
-            <Text testTag="panel-title" role="heading" weight={1} maxLines={1}>
-              {picked()?.name ?? 'All screens'}
-            </Text>
-            <Text role="small" tone={picked()?.trouble ? 'danger' : 'muted'} maxLines={2}>
-              {picked()?.trouble
-                ? 'It can’t be shown. Write a note on it, and the agent sees to it'
-                : picked()
-                  ? `${picked()?.w} × ${picked()?.h}`
-                  : ''}
-            </Text>
-          </Row>
-          <Row justify="spaceBetween" padding={[2, 24]}>
+          <PhoneHead desk={desk} title={title()} beside={beside()} bad={!!picked()?.trouble} />
+          <Row justify="spaceBetween" padding={[2, 24, question() ? 10 : 2, 24]}>
             <Act testTag="play" icon="circle-play" text="Play" onPress={play} />
             <Act testTag="note" icon="message-square-plus" text="Note" onPress={desk.startNote} />
             <Act
@@ -983,16 +1029,8 @@ function PhoneDone(props: { desk: Desk }) {
     >
       {(r: Accessor<Round>) => (
         <Under
-          top={() => (
-            <Row gap={10} align="end" justify="spaceBetween" wrap>
-              <Text testTag="panel-title" role="title" maxLines={2} padding={[0, APART, 0, 0]}>
-                {roundTitle(r())}
-              </Text>
-              <Text role="small" tone="muted" onPress={desk.openRounds} testTag="which-round">
-                {which(r())}
-              </Text>
-            </Row>
-          )}
+          closes
+          top={() => <PhoneHead desk={desk} title={roundTitle(r())} beside={which(r())} onBeside={desk.openRounds} />}
           words={
             desk.current() || told().length
               ? () => (
