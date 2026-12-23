@@ -22,6 +22,8 @@ use crate::moment::{
 use crate::said::{LogLevel, Said as Log, SaidGroup};
 use crate::verify::{Baseline, Sign, VerifyState, failing_at, not_read};
 
+/// iii cloud counts the requests this often, and tells them after that.
+pub(crate) const COUNTS_MINUTES: i64 = 5;
 /// Nobody waits longer than this.
 pub(crate) const MOST_MINUTES: i64 = 30;
 /// Fewer failed requests than this don't say that it is worse.
@@ -85,6 +87,8 @@ pub(crate) struct Counts {
     /// Since the change: this many failed, of that many, and when one first did.
     since: (u64, u64),
     failed_at: Option<DateTime<Utc>>,
+    /// For this long.
+    watched: Duration,
     /// The same before the problem was there.
     before: (u64, u64),
     /// Some failed while the problem was there.
@@ -93,8 +97,8 @@ pub(crate) struct Counts {
 
 impl Counts {
     /// `now`: since the change, which was made before `from`. It spreads what it counted from one time to the next
-    /// (`every`) over the minutes between them: what came before the change may be in the minutes before its first count
-    /// since then.
+    /// (`every`: `COUNTS_MINUTES`) over the minutes between them: what came before the change may be in the minutes before
+    /// its first count since then.
     pub fn of(now: &Counted, from: DateTime<Utc>, every: Duration, sign: &Sign) -> Self {
         let mut out = Self {
             as_of: now.as_of,
@@ -105,6 +109,7 @@ impl Counts {
         let Some((as_of, n)) = now.as_of.map(|t| (t, whole(t))).filter(|(_, n)| *n > 0) else {
             return out;
         };
+        out.watched = Duration::minutes(n.saturating_mul(COUNTS_MINUTES));
         let first = as_of - every * i32::try_from(n).unwrap_or(i32::MAX);
         let since = |b: &&TrafficPoint| time(&b.start) >= Some(first);
         for b in now.buckets.iter().filter(since) {
@@ -391,6 +396,7 @@ impl<'a> Proofs<'a> {
             long(took)
         );
         need(took <= Duration::minutes(MOST_MINUTES), never(short))?;
+        need(counts.watched >= took, later(NOT_COUNTED))?;
         let about = |x: &&HealthEvent| {
             names(x, &self.m.group, &None)
                 && (workers.contains(&None) || workers.contains(&x.worker))
@@ -753,6 +759,11 @@ mod tests {
             ("nobody saw which served", |r| r.changed = None, NotKnown, false, NOT_SAID),
             // 3. iii cloud has counted.
             ("07a, 18 counted before the end", |r| r.now = counted(3, &[(1, 0, 3)]), NotKnown, true, NOT_COUNTED),
+            ("counted for less long than it took", |r| r.sign.took = Some(Duration::minutes(6)), NotKnown, true, NOT_COUNTED),
+            ("counted for as long", |r| {
+                r.sign.took = Some(Duration::minutes(6));
+                r.now = counted(11, &[(5, 0, 812), (10, 0, 90)]);
+            }, Held, false, "902 requests, nothing failed."),
             ("07b never counted", |r| r.now.as_of = None, NotKnown, true, NOT_COUNTED),
             // 4. It was used.
             ("01 by nobody", |r| r.now = counted(6, &[(5, 0, 0)]), NotKnown, true, UNUSED),

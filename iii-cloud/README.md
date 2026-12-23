@@ -322,21 +322,24 @@ show, 5 to 30 minutes. It says that it `held` only when all of this was read, at
 
 1. The environment and its engine run, with the worker of the problem in it.
 2. What serves is the version that was changed.
-3. iii cloud has counted the requests until the end. It counts every 5 minutes, and is given 6 more.
+3. iii cloud has counted the requests until the end, and for as long. It counts every 5 minutes, and is given 6 more.
 4. It was used: requests came, or messages went through the queue that had failed.
 5. Nothing fails: no request, or no larger a share than before the problem (of at least 50); no
    message of that queue, none waits to be tried again, and no more wait than before.
 6. The problem isn't there: nothing restarted by itself, and the log doesn't say it, at any level.
    All of the log was read, or iii cloud was asked for the problem's own words. The log's clock is right.
+   A line that is the same but for a part that is hidden may be the problem, so it isn't told as gone.
 7. The worker's log has no error that it didn't have before the change.
 8. It was looked at for as long as the problem took to show. One that took longer than 30 minutes isn't told as gone.
 
 When the problem is there again, or the environment is worse than before the change, it
 `came_back`. For everything else it isn't known, and `note` says what is missing: `Nobody
 used it in that time, so nobody knows.` A problem that a schedule caused isn't known: iii
-cloud doesn't say whether a schedule ran. Two things it can't see: a problem written by one
-machine whose clock is more than 2 hours behind, while the others are right; and a new
-error that iii cloud keeps as an ordinary line, in a log too long to read all of it.
+cloud doesn't say whether a schedule ran. Three things it can't see: requests that failed
+in the first minutes after the change, before iii cloud counted again, for it counts them
+with those from before; a problem written by one machine whose clock is more than 2 hours
+behind, while the others are right; and a new error that iii cloud keeps as an ordinary
+line, in a log too long to read all of it.
 
 A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
 `draft: false`, on the model of your newest chat. Without it the caller opens the chat,

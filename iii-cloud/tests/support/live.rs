@@ -570,10 +570,7 @@ pub async fn setup() -> Setup {
         )
         .mount(&server)
         .await;
-    h.fake.on("engine::workers::info", |r| {
-        let name = r["name"].as_str().unwrap();
-        Ok(connection("w", name, &handlers(name)))
-    });
+    each_is_a_screen(&h.fake);
     use_project(
         &h.ctx,
         UseRequest {
@@ -770,6 +767,14 @@ pub fn handlers(name: &str) -> Vec<String> {
             ]
         }
     }
+}
+
+/// Each connection hosts what the screen of its name does.
+pub fn each_is_a_screen(fake: &super::Fake) {
+    fake.on("engine::workers::info", |r| {
+        let name = r["name"].as_str().unwrap();
+        Ok(connection("w", name, &handlers(name)))
+    });
 }
 
 /// The engine's answer about a connection that hosts these.

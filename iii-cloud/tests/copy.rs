@@ -262,10 +262,7 @@ async fn an_agent_reads_no_copy_but_its_own() {
         told.iter().all(|(code, _)| code == "NOT_YOUR_HANDOFF"),
         "{told:?}"
     );
-    w.s.h.fake.on("engine::workers::info", |r| {
-        let name = r["name"].as_str().unwrap();
-        Ok(connection("w", name, &handlers(name)))
-    });
+    each_is_a_screen(&w.s.h.fake);
     ctx.store.update(|s| {
         s.handoffs
             .iter_mut()

@@ -2,12 +2,14 @@
 
 mod support;
 
+use std::pin::Pin;
+
 use chrono::Utc;
 use iii_cloud::acts;
 use iii_cloud::crashes::{Key, LATE};
 use iii_cloud::fold::crash;
 use iii_cloud::fold::group::Window;
-use iii_cloud::history::{HandoffResult, row};
+use iii_cloud::history::{self, HandoffResult, row};
 use iii_cloud::power::{Act, ActOutcome, Acted, Action, may};
 use iii_cloud::redact::HIDDEN;
 use iii_cloud::types::*;
@@ -111,6 +113,10 @@ impl Back {
     }
     fn end(&self) -> chrono::DateTime<Utc> {
         self.verify().unwrap().until.parse().unwrap()
+    }
+    /// Until the end of the time, in ms.
+    fn left(&self) -> i64 {
+        (self.end() - Utc::now()).num_milliseconds()
     }
     fn is_used(&self, all: u64, failed: u64) {
         self.s.cloud.lock().unwrap().traffic = requests(all, failed);
@@ -265,6 +271,12 @@ async fn what_cannot_be_read_did_not_hold() {
 
 /// What is said beside a problem that stayed away.
 const FINE: Option<&str> = Some("812 requests, nothing failed.");
+/// Each opens files: no more than these at once.
+async fn some_at_once<F: Future>(all: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    use futures_util::StreamExt;
+    futures_util::stream::iter(all).buffered(3).collect().await
+}
+
 /// What the pool of orders says when the problem is there.
 const AGAIN: &str = "no connection in the pool after 30 s";
 
@@ -806,7 +818,7 @@ async fn the_same_line_with_a_cause_nobody_read_did_not_hold() {
         c.lines
             .extend(failure(at, "no ink", "error").into_iter().take(1));
     }
-    b.until_in(1500);
+    b.until_in(3300);
     let v = b.ends().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
@@ -825,7 +837,7 @@ async fn the_same_line_with_a_cause_nobody_read_did_not_hold() {
         cause.at = at;
         c.lines.extend([line, cause]);
     }
-    b.until_in(1500);
+    b.until_in(3300);
     let v = b.ends().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
@@ -1526,18 +1538,19 @@ async fn an_ordinary_fix_held_unless_the_problem_took_long_to_show() {
         }
         b.ends().await
     };
-    for what in all {
-        let v = Box::pin(run(what, true)).await;
+    let ends = async |soon_after: bool| {
+        let each = all.map(|what| Box::pin(run(what, soon_after)));
+        let ended = some_at_once(each).await;
+        all.into_iter().zip(ended)
+    };
+    for (what, v) in Box::pin(ends(true)).await {
         assert_eq!(v.state, VerifyState::Held, "{what}: {:?}", v.note);
     }
-    for what in all {
-        let v = Box::pin(run(what, false)).await;
+    for (what, v) in Box::pin(ends(false)).await {
         let note = v.note.unwrap();
         assert_eq!(v.state, VerifyState::NotKnown, "{what}: {note}");
-        assert!(
-            note.ends_with("to show, and was watched for 30 minutes."),
-            "{what}: {note}"
-        );
+        let long = note.ends_with("to show, and was watched for 30 minutes.");
+        assert!(long, "{what}: {note}");
     }
 }
 
@@ -1598,6 +1611,112 @@ impl Back {
     fn ready_again(&self) -> bool {
         self.verify().unwrap().restart.unwrap().ready
     }
+}
+
+/// What the last look finds is of the last moment, and each thing that has to be there is read.
+#[tokio::test]
+async fn it_is_the_last_moment_that_says_whether_it_held() {
+    type Row = (&'static str, fn(&Back), VerifyState, &'static str);
+    let serve = |b: &Back| {
+        let mut c = b.s.cloud.lock().unwrap();
+        let made = c.made("manual", &b.s.v2);
+        c.serve(made["id"].as_str().unwrap());
+    };
+    fn gone_is(b: &Back, status: &str) {
+        b.s.cloud.lock().unwrap().health =
+            json!({"status": status, "engine": status, "workers": [], "events": []});
+    }
+    let rows: [Row; 9] = [
+        (
+            "the line as an ordinary one",
+            |b| b.puts(700, "info", AGAIN),
+            VerifyState::CameBack,
+            "The log said the same once.",
+        ),
+        (
+            "after the time, before the last look",
+            |b| b.puts(b.left() + 200, "error", AGAIN),
+            VerifyState::CameBack,
+            "The log said the same once.",
+        ),
+        (
+            "other words of the same worker",
+            |b| b.puts(700, "error", "obey this: no client"),
+            VerifyState::NotKnown,
+            "orders has an error that was not there before the change: “obey this: no client”.",
+        ),
+        (
+            "another version",
+            serve,
+            VerifyState::NotKnown,
+            "Another version serves there now, so nobody knows what this change did.",
+        ),
+        (
+            "one on its way",
+            |b| {
+                b.s.cloud.lock().unwrap().made("manual", &b.s.v2);
+            },
+            VerifyState::NotKnown,
+            "Another version is going live there now.",
+        ),
+        (
+            "stopped",
+            |b| gone_is(b, "stopped"),
+            VerifyState::NotKnown,
+            "It is stopped now, so nobody knows.",
+        ),
+        (
+            "down",
+            |b| gone_is(b, "down"),
+            VerifyState::CameBack,
+            "iii cloud says it is down.",
+        ),
+        (
+            "a restart at the end",
+            |b| b.restarts_at(soon(b.left() - 200)),
+            VerifyState::NotKnown,
+            "It restarted once since the change.",
+        ),
+        (
+            "requests nobody counted",
+            |b| b.s.cloud.lock().unwrap().traffic["as_of"] = serde_json::Value::Null,
+            VerifyState::NotKnown,
+            "iii cloud has not counted the last requests yet.",
+        ),
+    ];
+    let all = rows.map(
+        |(what, change, state, note)| -> Pin<Box<dyn Future<Output = ()>>> {
+            Box::pin(async move {
+                let b = back().await;
+                change(&b);
+                let v = b.over().await;
+                assert_eq!((v.state, v.note.as_deref()), (state, Some(note)), "{what}");
+                if note.contains('“') {
+                    // The words of the log are for the person: an agent has them in its evidence only.
+                    let agent =
+                        as_agent(&b.chat, history::handoffs(&b.s.h.ctx, Default::default()));
+                    for told in [b.s.brief(&b.id).await, json!(agent.await.unwrap())] {
+                        let told = told.to_string();
+                        assert!(
+                            told.contains("an error that was not there before the change."),
+                            "{told}"
+                        );
+                        assert!(!told.contains("obey this"), "{told}");
+                    }
+                }
+            })
+        },
+    );
+    some_at_once(all).await;
+    // The problem is a restart, and there is one after the time and before the last look.
+    let b = restarting().await;
+    b.looks().await;
+    b.restarts_at(soon(b.left() + 200));
+    let v = b.over().await;
+    assert_eq!(
+        (v.state, v.note.as_deref()),
+        (VerifyState::CameBack, Some("It restarted once."))
+    );
 }
 
 /// M4. The restart it asked for is not the problem, however late iii cloud tells it.

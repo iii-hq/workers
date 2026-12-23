@@ -7,7 +7,7 @@ use std::sync::Arc;
 use iii_cloud::options::environments;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
-use support::live::{as_person, connection, handlers};
+use support::live::{as_person, each_is_a_screen};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -26,10 +26,7 @@ async fn signed_in(server: &MockServer, teams: Vec<TeamRole>) -> Harness {
     let h = harness(&server.uri(), Arc::new(Fake::default()));
     let kept = ("IIICLOUD_SESSION".to_string(), "iiia_tok".to_string());
     h.fake.secrets.lock().unwrap().extend([kept]);
-    h.fake.on("engine::workers::info", |r| {
-        let name = r["name"].as_str().unwrap();
-        Ok(connection("w", name, &handlers(name)))
-    });
+    each_is_a_screen(&h.fake);
     let mut conn = h.ctx.conn().await;
     conn.status = ConnStatus::Connected;
     conn.method = Some(Method::Browser);

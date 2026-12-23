@@ -13,8 +13,8 @@ use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
 use crate::fold::crash;
 use crate::held::{
-    Counts, Fact, MOST_MINUTES, Missing, Proofs, Queue, Times, Verdict, WORSE, are, later, names,
-    never, new_error, unread, verdict, without_words,
+    COUNTS_MINUTES, Counts, Fact, MOST_MINUTES, Missing, Proofs, Queue, Times, Verdict, WORSE, are,
+    later, names, never, new_error, unread, verdict, without_words,
 };
 use crate::moment::{self, Evidence, Moment, stamp, time};
 use crate::redact::HIDDEN;
@@ -31,10 +31,8 @@ const REQUESTS_MINUTES: i64 = 15;
 /// What the version before still says while it goes, and what the log is late by.
 const SETTLE_SECONDS: u64 = 30;
 const EVERY_SECONDS: u64 = 30;
-/// iii cloud counts the requests this often, and tells them after that.
-const COUNTS_SECONDS: u64 = 300;
 /// After the time is over, how long iii cloud is given to answer and to count, and a worker to be ready.
-const GIVE_UP_SECONDS: u64 = COUNTS_SECONDS + 60;
+const GIVE_UP_SECONDS: u64 = COUNTS_MINUTES as u64 * 60 + 60;
 /// iii cloud says "scheduled" to a restart. One nothing shows after this long is taken for done.
 const RESTART_SECONDS: u64 = 180;
 /// And one that is not ready again after this long did not go well.
@@ -378,14 +376,17 @@ impl Sign {
         }
     }
 
-    /// As long as it took to show, from 5 to 30 minutes. 30 when that is not known.
+    /// As long as it took to show, in the steps iii cloud counts in, from 5 to 30 minutes. 30 when that is not known.
     fn minutes(&self) -> i64 {
         let least = match self.said.is_empty() && self.restarted.is_none() {
             true => REQUESTS_MINUTES,
             false => LEAST_MINUTES,
         };
         self.took
-            .map_or(MOST_MINUTES, |d| (d.num_seconds() + 59) / 60)
+            .map_or(MOST_MINUTES, |d| {
+                let step = COUNTS_MINUTES * 60;
+                (d.num_seconds() + step - 1) / step * COUNTS_MINUTES
+            })
             .clamp(least, MOST_MINUTES)
     }
 }
@@ -871,7 +872,7 @@ impl Proofs<'_> {
     }
 
     async fn counts(&self, ctx: &Ctx, base: &str, window: Span, last: bool) -> Res<Counts> {
-        let every = Duration::from_std(ctx.secs(COUNTS_SECONDS)).unwrap_or_default();
+        let every = Duration::from_std(ctx.secs(COUNTS_MINUTES as u64 * 60)).unwrap_or_default();
         let now = moment::counted(ctx, base, window.0, window.1).await?;
         let mut out = Counts::of(&now, window.0, every, self.sign);
         if let (true, Some(first)) = (last, self.sign.first) {
@@ -1378,7 +1379,7 @@ mod tests {
         let s = Sign::of(&moment(), &e);
         assert_eq!(s.said, [known("no connection")]);
         assert!(!s.quiet && !s.unseen);
-        assert_eq!(s.minutes(), 13);
+        assert_eq!(s.minutes(), 15);
         // Only noise: that, rather than nothing.
         e.written_by_others.said.remove(1);
         assert_eq!(Sign::of(&moment(), &e).said, [known("old noise")]);
