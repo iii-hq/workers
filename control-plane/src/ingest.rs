@@ -16,7 +16,7 @@
 //! the commit, and only the ones somebody observes.
 
 use iii_activity::{
-    ActivityRecord, AttentionRecord, EventOp, ProviderEvent, SnapshotPage, SnapshotResponse,
+    ActivityRecord, AttentionRecord, EventOp, Health, ProviderEvent, SnapshotPage, SnapshotResponse,
 };
 use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
@@ -112,6 +112,21 @@ pub fn upsert(
     {
         return Ok(false);
     }
+    // The provider does not know that a command was not carried out: what it says
+    // of the health takes that back only when it ended, or nobody waits on it.
+    let marked;
+    let record = if stored.as_ref().is_some_and(|s| s.health == "degraded")
+        && !is_terminal(&enum_str(&record.observed_state))
+        && crate::attention::diverges(conn, &record.id)?
+    {
+        marked = ActivityRecord {
+            health: Health::Degraded,
+            ..record.clone()
+        };
+        &marked
+    } else {
+        record
+    };
     let derived = graph::derive(record, &|id| rows::parent_info(conn, id));
     crate::resources::usage::record(conn, record, derived.project_id.as_deref(), now)?;
     let rev = rows::next_rev(conn)?;
@@ -1195,6 +1210,50 @@ mod tests {
                 ("state".to_string(), Some("completed".to_string()))
             ]
         );
+    }
+
+    /// D-116: the provider does not know that a stop did not happen. Its next event, or the read
+    /// that another command asked for, comes right after and does not take it back.
+    #[test]
+    fn what_did_not_stop_stays_degraded_until_it_is_dismissed_or_ends() {
+        use crate::attention::{close_in, diverged_in};
+        let store = store_with_provider();
+        let id = job("a").id;
+        let health = |seq: u64, record: ActivityRecord, snapshot: bool| -> String {
+            let mut event = event("i1", 10, seq, record);
+            if snapshot {
+                let record = event.activity.take().unwrap();
+                let read =
+                    |c: &Connection| upsert(c, &record, 10, 1, Some(seq), &mut Applied::default());
+                assert!(store.with_tx(read).unwrap());
+            } else {
+                apply_event(&store, "default", "shell", &event, 1).unwrap();
+            }
+            store
+                .with_conn(|c| Ok(rows::meta(c, &id)?.unwrap().health))
+                .unwrap()
+        };
+        let healthy = || {
+            let mut record = job("a");
+            record.health = Health::Healthy;
+            record
+        };
+        assert_eq!(health(1, job("a"), false), "unknown");
+        let raised = store.with_tx(|c| diverged_in(c, &id, "stop", "cmd_1"));
+        let item = raised.unwrap().unwrap().item_id;
+        assert_eq!(health(2, job("a"), true), "degraded", "a read");
+        assert_eq!(health(3, healthy(), false), "degraded", "an event");
+        store
+            .with_tx(|c| close_in(c, &item, &json!("person"), "dismissed"))
+            .unwrap();
+        assert_eq!(health(4, healthy(), false), "healthy", "dismissed");
+
+        store
+            .with_tx(|c| diverged_in(c, &id, "stop", "cmd_2"))
+            .unwrap();
+        let mut ended = job("a");
+        ended.observed_state = ObservedState::Stopped;
+        assert_eq!(health(5, ended, false), "unknown", "it stopped after all");
     }
 
     /// What a fix did with no approval is a line of its own: nobody approved it.

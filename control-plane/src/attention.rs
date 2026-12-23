@@ -658,28 +658,53 @@ pub async fn admission_approval(
 
 /// An activity that did not reach the state a command asked for.
 pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id: &str) {
-    let now = now_ms();
-    let name = ctx
+    let raised = ctx
         .store
-        .with_tx(|conn| {
-            let name: String = conn
-                .query_row("SELECT COALESCE(name,'') FROM activities WHERE id = ?1", [activity_id], |r| r.get(0))
-                .unwrap_or_default();
-            let rev = rows::next_rev(conn)?;
-            conn.execute(
-                "UPDATE activities SET health = 'degraded', cp_rev = ?2, updated_at = ?3 WHERE id = ?1",
-                params![activity_id, rev, now],
-            )?;
-            rows::history(conn, activity_id, now, "health", None, Some("degraded"), Some("did_not_settle"))?;
-            Ok(name)
-        })
+        .with_tx(|conn| diverged_in(conn, activity_id, what, command_id));
+    match raised {
+        Ok(event) => tell(ctx, event).await,
+        Err(error) => tracing::warn!(%error, "could not say that a command was not carried out"),
+    }
+}
+
+/// The mark and its item go together: the mark stays while the item is open
+/// ([`diverges`]), and a read of the provider may come right after.
+pub(crate) fn diverged_in(
+    conn: &Connection,
+    activity_id: &str,
+    what: &str,
+    command_id: &str,
+) -> rusqlite::Result<Option<AttentionEvent>> {
+    let now = now_ms();
+    let name: String = conn
+        .query_row(
+            "SELECT COALESCE(name,'') FROM activities WHERE id = ?1",
+            [activity_id],
+            |r| r.get(0),
+        )
+        .optional()?
         .unwrap_or_default();
+    let rev = rows::next_rev(conn)?;
+    conn.execute(
+        "UPDATE activities SET health = 'degraded', cp_rev = ?2, updated_at = ?3 WHERE id = ?1",
+        params![activity_id, rev, now],
+    )?;
+    let why = Some("did_not_settle");
+    rows::history(
+        conn,
+        activity_id,
+        now,
+        "health",
+        None,
+        Some("degraded"),
+        why,
+    )?;
     let title = match what {
         "stop" | "close" => format!("{name} did not stop"),
         other => format!("{name} did not {other}"),
     };
     let record = item(
-        format!("control-plane:failure:{activity_id}:{command_id}"),
+        format!("{FAILURE_PREFIX}{activity_id}:{command_id}"),
         Some(activity_id.to_owned()),
         "failure",
         AttentionSeverity::Warning,
@@ -687,7 +712,25 @@ pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id:
         "The command was sent and the activity did not reach the state asked for. Nothing is retried on its own.".into(),
         vec![action("dismiss", "Dismiss", None)],
     );
-    let _ = raise(ctx, record).await;
+    raise_in(conn, &record)
+}
+
+/// Whether an open item says that `activity_id` did not do what a command
+/// asked. One that says it ended in the failed state (`scan`) is another.
+pub(crate) fn diverges(conn: &Connection, activity_id: &str) -> rusqlite::Result<bool> {
+    let mut statement = conn.prepare_cached(
+        "SELECT id FROM attention WHERE activity_id = ?1 AND kind = 'failure' AND state = 'open'",
+    )?;
+    let ids = statement.query_map([activity_id], |r| r.get::<_, String>(0))?;
+    let prefix = format!("{FAILURE_PREFIX}{activity_id}:");
+    for id in ids {
+        let id = id?;
+        let of = id.strip_prefix(&prefix);
+        if of.is_some_and(|of| !of.starts_with("failed:")) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Closes an open item, in the transaction of what closes it; [`tell`] it after.
