@@ -64,6 +64,15 @@ export interface Changed {
 const STATES = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done', 'stopped'] as const
 const KINDS = ['live_fix', 'deploy_fix', 'ready', 'auto', 'ask', 'import', 'pull_request'] as const
 
+/** The screen that let it act on production, and when. */
+export interface Let {
+  at: number
+  /** `on Android`; null: it isn't said. */
+  on: string | null
+  /** It connected after this was handed over, so it may not be the person's. */
+  stranger: boolean
+}
+
 export interface Hand {
   handoff: string
   kind: (typeof KINDS)[number]
@@ -82,6 +91,8 @@ export interface Hand {
   reachNote: string | null
   /** When the person last said how far it goes: its count begins there. */
   givenAt: number
+  /** Who last let it act on production. */
+  let: Let | null
   acts: readonly Acted[]
   changed: Changed | null
   measure: Measure | null
@@ -164,12 +175,27 @@ const NAMELESS: Record<Hand['kind'], string> = {
 }
 
 /** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
+const SCREENS: Record<string, string> = {
+  android: 'on Android',
+  apple: 'on iPhone or iPad',
+  desktop: 'on a computer',
+  browser: 'in a browser',
+}
+/** A screen by its kind, or by the name it connects as: `ide-android-…`, `iii-desktop-…`, `browser:…`. */
+const screenOf = (g: Json): string | null =>
+  SCREENS[/^(?:ide-|iii-)?(android|apple|desktop|browser)\b/.exec(str(g.screen) ?? str(g.by) ?? '')?.[1] ?? ''] ?? null
+
 export function readHand(h: Json): Hand | null {
   const handoff = str(h.id) ?? str(h.handoff_id)
   if (!handoff) return null
   const kind = among(h.kind, KINDS) ?? 'live_fix'
   const startedAt = time(h.started_at)
-  const given = each(h.given, (g) => ({ at: time(g.at) ?? 0 }))
+  const given = each(Array.isArray(h.given) ? h.given : [h.given], (g) => ({
+    at: time(g.at) ?? 0,
+    reach: among(g.reach, REACHES) ?? 'production',
+    on: screenOf(g),
+    stranger: g.new_connection === true,
+  }))
   return {
     handoff,
     kind,
@@ -185,6 +211,7 @@ export function readHand(h: Json): Hand | null {
     reach: among(h.reach, REACHES) ?? 'look',
     reachNote: line(h.reach_note),
     givenAt: given[given.length - 1]?.at ?? 0,
+    let: given.filter((g) => g.reach === 'production' && g.at).pop() ?? null,
     acts: each(h.acts, readAct).sort((a, b) => b.at - a.at),
     changed: readChanged(obj(h.changed)),
     measure: readMeasure(obj(h.measure)),
@@ -295,6 +322,8 @@ export const deploysOf = (h: Hand): number =>
       a.at >= h.givenAt && a.production && a.outcome !== 'not_sent' && (a.action === 'deploy' || a.action === 'retry'),
   ).length
 export const isOpen = (h: Hand): boolean => h.state !== 'done' && h.state !== 'stopped'
+/** Whether it may act on production now: never without saying so. */
+export const isLoose = (h: Hand): boolean => h.production && h.reach === 'production' && isOpen(h)
 /** Whether it does nothing in an environment, whatever the person says. */
 export const onlyReads = (h: Hand): boolean => h.kind === 'ask' || h.kind === 'import' || h.kind === 'pull_request'
 

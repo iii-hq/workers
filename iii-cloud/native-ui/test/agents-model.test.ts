@@ -270,3 +270,27 @@ describe('giving it production', () => {
     }
   })
 })
+
+describe('who let it act on production', () => {
+  const letOf = (given: unknown) => readHand(hand({ given }) as Json)?.let
+  const at = '2026-12-23T18:12:30.000Z'
+  it.each([
+    ['ide-android-4f2a9c1e7b30-0a1b2c3d', 'on Android'],
+    ['ide-apple-4F2A9C1E7B30-0a1b2c3d', 'on iPhone or iPad'],
+    ['iii-desktop-0a1b2c3d', 'on a computer'],
+    ['browser:0a1b2c3d', 'in a browser'],
+    ['my-worker', null],
+  ])('knows the screen of %s', (by, on) => {
+    expect(letOf([{ at, by, reach: 'production' }])).toMatchObject({ at: Date.parse(at), on, stranger: false })
+  })
+  it('is the last that gave production, and nobody when nothing says so', () => {
+    const later = '2026-12-23T18:20:00.000Z'
+    const all = [
+      { at, by: 'browser:0a1b2c3d', reach: 'production' },
+      { at: later, by: 'iii-desktop-0a1b2c3d', reach: 'production', new_connection: true },
+      { at: later, by: 'cron', reach: 'prepare' },
+    ]
+    expect(letOf(all)).toMatchObject({ at: Date.parse(later), on: 'on a computer', stranger: true })
+    expect([letOf([all[2]]), letOf([]), letOf(null)]).toEqual([null, null, null])
+  })
+})

@@ -30,6 +30,7 @@ import {
   type Feed,
   type Given,
   type Hand,
+  isLoose,
   isOpen,
   type Numbered,
   onlyReads,
@@ -60,7 +61,7 @@ import {
   vitalsAsk,
   type World,
 } from '../store'
-import { Acts, Ask, Measured, Reins, StageMark, Stretch, ToChat, toneOfVerify } from '../ui/agent'
+import { Acts, Ask, hourOf, Loose, Measured, Reins, StageMark, Stretch, ToChat, toneOfVerify } from '../ui/agent'
 import { along } from '../ui/along'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
@@ -125,7 +126,12 @@ export function AgentPage(props: { params: JsonObject }) {
           tree={false}
           actions={
             <Show when={room() === 'desk' && world.env(hand().environmentId)}>
-              {(e) => <Reins of={hand()} env={e()} world={world} numbered={numbered} small />}
+              {(e) => (
+                <Row gap={14} align="center">
+                  <Loose of={hand()} />
+                  <Reins of={hand()} env={e()} world={world} numbered={numbered} small />
+                </Row>
+              )}
             </Show>
           }
         >
@@ -169,6 +175,8 @@ function Work(props: Shared) {
       {(m) => <Measured of={m()} hue={props.hue()} picked={picked()} height={desk() ? 240 : undefined} />}
     </Show>
   )
+  /** A desk has a third part for what it changed and measured, once there is any. */
+  const third = () => desk() && !!(h().changed || h().measure)
   const After = () => (
     <>
       <Its {...props} />
@@ -215,12 +223,12 @@ function Work(props: Shared) {
             </Show>
           </Side>
           <Divider vertical />
-          <Side part={desk() ? 0.31 : 0.5}>
+          <Side part={third() ? 0.31 : 0.5}>
             <Asks />
             <Did />
             <Then />
           </Side>
-          <Show when={desk()}>
+          <Show when={third()}>
             <Divider vertical />
             <Side part={0.31}>
               <After />
@@ -258,12 +266,7 @@ function Head(props: Shared) {
         <Text role="small" tone="muted" maxLines={1}>
           {h().mine ? 'An agent, for you, since' : 'Another person’s agent, since'}
         </Text>
-        <Timestamp
-          at={h().startedAt}
-          style={now() - (h().startedAt ?? 0) < 20 * HOUR ? 'time' : 'short'}
-          role="small"
-          tone="muted"
-        />
+        <Timestamp at={h().startedAt} style={hourOf(h().startedAt)} role="small" tone="muted" />
       </How>
       <Row gap={16} align="start">
         <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} weight={1} testTag="sentence">
@@ -522,7 +525,8 @@ function Got(props: { given: Given | null; all: readonly Deployment[] }) {
 function Foot(props: Shared & { given: Given | null }) {
   const h = () => props.of()
   const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
-  const reins = () => isOpen(h()) && h().mine && room() !== 'desk'
+  const small = () => room() !== 'desk'
+  const reins = () => isOpen(h()) && h().mine && small()
   const problem = (g: Given): Problem => ({
     from: g.from,
     // It went on since: what is handed over again is all of it.
@@ -532,9 +536,12 @@ function Foot(props: Shared & { given: Given | null }) {
     worker: g.worker,
   })
   return (
-    <Show when={reins() || again()}>
+    <Show when={reins() || again() || (isLoose(h()) && small())}>
       <Divider />
-      <Row align="center" padding={[12, 16]} testTag="foot">
+      <Column padding={[12, 16, reins() ? 0 : 12, 16]} visible={isLoose(h()) && small()}>
+        <Loose of={h()} />
+      </Column>
+      <Row align="center" padding={[12, 16]} visible={reins() || again()} testTag="foot">
         <Show
           when={again() && props.given}
           fallback={<Reins of={h()} env={props.env()} world={props.world} numbered={props.numbered} />}

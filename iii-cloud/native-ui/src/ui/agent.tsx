@@ -26,6 +26,7 @@ import {
   Show,
   Spacer,
   Spinner,
+  StatusDot,
   Text,
   TextField,
   Timestamp,
@@ -51,6 +52,7 @@ import {
   deploysOf,
   type Feed,
   type Hand,
+  isLoose,
   isOpen,
   type Measure,
   type Numbered,
@@ -65,12 +67,12 @@ import {
 import type { Deployment, Env } from '../model/api'
 import { oneLine } from '../model/text'
 import { fraction } from '../model/versions'
-import { called, grouped, why } from '../model/words'
-import { FN, feedAsk, useRead, type World } from '../store'
+import { called, grouped, HOUR, why } from '../model/words'
+import { FN, feedAsk, now, useRead, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Heading, HoldButton, Small } from './parts'
+import { Each, Heading, HoldButton, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -113,6 +115,95 @@ const REACH: Record<Reach, { squares: string; word: string; says: string }> = {
 const reachOf = (h: Hand) => REACH[h.reach === 'prepare' && !h.production ? 'production' : h.reach]
 /** `■■□ Prepares` */
 export const reachText = (h: Hand): string => `${reachOf(h).squares} ${reachOf(h).word}`
+/** Stops it with one press, whatever it is at. */
+function StopIt(props: { of: Hand; world: World; numbered: Numbered; small?: boolean; weight?: number }) {
+  return (
+    <Show when={props.of.mine && props.world.can(FN.stop)}>
+      <Button
+        testTag="stop"
+        kind="outline"
+        icon="circle-stop"
+        small={props.small}
+        weight={props.weight}
+        loading={isBusy(stopKey(props.of))}
+        onPress={() => void stopAgent(props.of, props.numbered)}
+      >
+        Stop it
+      </Button>
+    </Show>
+  )
+}
+
+/** The hour, and the day of what isn't today's. */
+export const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
+
+/** One that may act on production is never silent about it: which screen let it, and when. Stop stands beside this. */
+export function Loose(props: { of: Hand; onPress?: () => void }) {
+  return (
+    <Show when={isLoose(props.of)}>
+      <Column gap={2} testTag="loose">
+        <Text role="small" onPress={props.onPress}>
+          It may deploy to production.
+        </Text>
+        <Show when={props.of.let}>
+          {(l) => (
+            <Row gap={4} align="center" wrap>
+              <Small>{l().stranger || !l().on ? 'Given at' : `Given ${l().on} at`}</Small>
+              <Timestamp at={l().at} style={hourOf(l().at)} role="small" tone="muted" />
+              <Show when={l().stranger}>
+                <Text role="small" tone="attention">
+                  by a screen that connected after this began.
+                </Text>
+                <Text role="small" tone="attention" visible={props.of.mine}>
+                  Not you? Stop it.
+                </Text>
+              </Show>
+            </Row>
+          )}
+        </Show>
+      </Column>
+    </Show>
+  )
+}
+
+/** The first thing of the first page: each agent that may act on production, whichever screen let it, with Stop. */
+export function LooseCards(props: { world: World; hue: (projectId: string) => Hue }) {
+  const all = createMemo(() => props.world.agents().filter(isLoose))
+  return (
+    <Show when={all().length}>
+      <Column gap={8} testTag="loose-ones">
+        <Each of={all()} id={(h) => h.handoff}>
+          {(h) => (
+            <Card
+              padding={[12, 14]}
+              width={room() === 'desk' ? 420 : undefined}
+              tone={h().let?.stranger ? 'attention' : undefined}
+            >
+              <Row gap={12} align="center">
+                <Column weight={1} gap={6}>
+                  <Show when={props.world.env(h().environmentId)}>
+                    {(e) => (
+                      <Row gap={8} align="center">
+                        <StageMark of={h()} />
+                        <StatusDot hue={props.hue(e().projectId)} />
+                        <Text role="small" maxLines={1} onPress={() => openAgent(h().handoff)}>
+                          {`An agent on ${e().project}`}
+                        </Text>
+                      </Row>
+                    )}
+                  </Show>
+                  <Loose of={h()} onPress={() => openAgent(h().handoff)} />
+                </Column>
+                <StopIt of={h()} world={props.world} numbered={() => null} small />
+              </Row>
+            </Card>
+          )}
+        </Each>
+      </Column>
+    </Show>
+  )
+}
+
 /** How far it may go, and Stop: always in sight while it works, and never on somebody else's. */
 export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbered; small?: boolean }) {
   const h = () => props.of
@@ -165,19 +256,7 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
         >
           {reachText(h())}
         </Button>
-        <Show when={props.world.can(FN.stop)}>
-          <Button
-            testTag="stop"
-            kind="outline"
-            icon="circle-stop"
-            small={props.small}
-            weight={props.small ? undefined : 1}
-            loading={isBusy(stopKey(h()))}
-            onPress={() => void stopAgent(h(), props.numbered)}
-          >
-            Stop it
-          </Button>
-        </Show>
+        <StopIt {...props} weight={props.small ? undefined : 1} />
       </Row>
       <Sheet open={open()} title="How far it may go" onDismiss={close}>
         <Column gap={12} testTag="reach-sheet">

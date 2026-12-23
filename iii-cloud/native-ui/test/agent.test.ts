@@ -302,6 +302,68 @@ describe('how far it goes', () => {
     await host.tick(100)
     expect(read(host, 'reach-note')).toEqual([note])
   })
+  const LET = [
+    { at: '2026-12-23T18:12:30.000Z', reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d' },
+    { at: '2026-12-23T18:13:00.000Z', reach: 'prepare', by: 'cron' },
+  ]
+  /** The first page, once it knows who is at work. */
+  const first = async (rows: Json[], options?: Options) => {
+    host.dispose()
+    await open(
+      'root',
+      {},
+      withHands(worker(world()), () => rows),
+      options,
+    )
+    await host.tick(200)
+  }
+  it.each([
+    ['a phone', undefined],
+    ['a fold', FOLD],
+    ['a desk', DESK],
+  ])('is never silent about production: who let it, and Stop beside it, on %s', async (_, env) => {
+    await agent(hand({ given: LET }), { env }, mended(false))
+    expect(read(host, 'loose')).toEqual(['It may deploy to production.', 'Given on Android at'])
+    expect(tagged(host, 'stop')).toHaveLength(1)
+    await first([hand({ given: LET }), asking({ id: 'b', reach: 'prepare' })], { env })
+    expect(read(host, 'loose-ones')).toEqual([
+      'An agent on courier',
+      'It may deploy to production.',
+      'Given on Android at',
+      'Stop it',
+    ])
+    await host.press('stop')
+    expect(called(host, 'iii-cloud::handoff::stop')).toEqual([{ id: ID }])
+  })
+  it('says when the screen that let it may not be the person’s', async () => {
+    const given = [{ ...LET[0], by: 'browser:0a1b2c3d', new_connection: true }]
+    const says = [
+      'It may deploy to production.',
+      'Given at',
+      'by a screen that connected after this began.',
+      'Not you? Stop it.',
+    ]
+    await agent(hand({ given }))
+    expect(read(host, 'loose')).toEqual(says)
+    await first([hand({ given })])
+    expect(read(host, 'loose-ones')).toEqual(['An agent on courier', ...says, 'Stop it'])
+    host.dispose()
+    // Somebody else’s is said as well, with nothing to press.
+    await agent(hand({ given, own: false }))
+    expect([read(host, 'loose'), there('stop')]).toEqual([says.slice(0, 3), false])
+  })
+  it('says nothing of it when it only prepares, is over, or works where nothing is production', async () => {
+    for (const more of [
+      { reach: 'prepare' },
+      { state: 'done', open: false, result: 'changed' },
+      { production: false, environment: 'staging', environment_id: 'cour-stg' },
+    ]) {
+      await agent(hand({ given: LET, ...more }))
+      expect([more, there('loose')]).toEqual([more, false])
+    }
+    await first([hand({ given: LET, reach: 'prepare' })])
+    expect(there('loose-ones')).toBe(false)
+  })
   it('has no step into production where nothing is', async () => {
     await agent(hand({ environment_id: 'cour-stg', environment: 'staging', production: false, reach: 'prepare' }))
     // There it deploys by itself, and says so.
@@ -331,7 +393,7 @@ describe('how far it goes', () => {
   })
   it('is somebody else’s to say when it is theirs', async () => {
     await agent(asking({ own: false }), {}, mended(false))
-    for (const tag of ['reach', 'stop', 'undo', 'send-answer', 'to-chat', 'foot'])
+    for (const tag of ['reach', 'stop', 'undo', 'send-answer', 'to-chat'])
       expect([tag, there(tag)]).toEqual([tag, false])
     expect(read(host, 'head')).toContain('Another person’s agent, since')
     expect(read(host, 'ask')).toContain('How long should a route stay in memory?')
