@@ -74,7 +74,7 @@ impl Asked {
                 .expect("a level of iii cloud's")
         });
         for text in ["q", "worker"].iter().filter_map(|k| q.get(*k)) {
-            assert!((1..=255).contains(&text.len()), "422");
+            assert!((1..=255).contains(&text.chars().count()), "422");
         }
         Asked {
             since: time("since").max(until - KEPT),
@@ -864,6 +864,20 @@ async fn the_filters_reach_iii_cloud_and_an_id_is_never_a_path() {
             .unwrap_err();
         assert_eq!(e.code, "INVALID_REQUEST", "{bad}");
     }
+    for (text, right) in [
+        ("é".repeat(255), true),
+        ("é".repeat(256), false),
+        ("a\nb".into(), false),
+    ] {
+        for field in [
+            |r: &mut SaidRequest, t| r.search = t,
+            |r: &mut SaidRequest, t| r.worker = t,
+        ] {
+            let e = ask(&|r| field(r, Some(text.clone()))).await.err();
+            assert_eq!(e.is_none(), right, "{e:?}");
+            assert!(e.is_none_or(|e| e.code == "INVALID_REQUEST"));
+        }
+    }
     for (from, to) in [
         ("yesterday", "2026-12-23T10:00:00Z"),
         ("2026-12-23T10:00:00Z", "2026-12-23T10:00:00Z"),
@@ -1193,6 +1207,91 @@ async fn a_failure_with_another_status_or_cause_is_new() {
             said.groups.iter().map(|g| &g.say).collect::<Vec<_>>()
         );
     }
+}
+
+/// A failure that counts, or that says which part it was, is the same one before and since: only
+/// what is really new is `new`, and a name that was never there is told in its place.
+#[tokio::test]
+async fn the_same_failure_with_other_values_is_the_same_and_says_which_are_new() {
+    type Text = fn(usize) -> String;
+    let counts: [Text; 5] = [
+        |n| {
+            format!(
+                r#"{{"level":"error","msg":"stock short","wanted":{},"left":{}}}"#,
+                n * 3 + 1,
+                n % 7
+            )
+        },
+        |n| {
+            format!(
+                r#"{{"level":"error","msg":"box too heavy","grams":"{}"}}"#,
+                n * 3 + 1
+            )
+        },
+        |n| {
+            format!(
+                r#"{{"level":"error","msg":"count differs","expected":{},"actual":{}}}"#,
+                n + 5,
+                n * 2
+            )
+        },
+        |n| format!("stock short: wanted {} left {}", n + 440, n % 7),
+        |n| {
+            format!(
+                r#"{{"level":"error","msg":"label refused","attemptsMade":{},"warehouse":{n}}}"#,
+                n % 3
+            )
+        },
+    ];
+    let mut lines = Vec::new();
+    for n in 0..40 {
+        for text in counts {
+            lines.push(by(10.0 + n as f64, "courier", "error", &text(n)));
+            lines.push(L {
+                deployment: OLD,
+                ..by(3700.0 + n as f64, "courier", "error", &text(n + 40))
+            });
+        }
+        for (since, before) in [
+            (
+                r#"{"level":"error","msg":"connection lost","host":"db"}"#,
+                r#"{"level":"error","msg":"connection lost","host":"cache"}"#,
+            ),
+            ("key=LABEL_KEY missing", "key=FEATURE_X missing"),
+        ] {
+            lines.push(by(100.0 + n as f64, "courier", "error", since));
+            lines.push(L {
+                deployment: OLD,
+                ..by(3800.0 + n as f64, "courier", "error", before)
+            });
+        }
+    }
+    lines.push(by(5.0, "courier", "error", "The van is gone"));
+    let w = world(3600.0, 50, lines).await;
+    let said = w.said(3600.0, 0.0).await;
+    let states: Vec<_> = said.groups.iter().map(|g| (g.state, g.count)).collect();
+    let mut want = vec![(SaidState::New, 1)];
+    want.extend(vec![(SaidState::Same, 40); 7]);
+    assert_eq!(
+        states,
+        want,
+        "{:?}",
+        said.groups.iter().map(|g| &g.say).collect::<Vec<_>>()
+    );
+    // Those that name something new come right after the new ones.
+    let new = |g: &SaidGroup| -> Vec<(String, u64)> {
+        let new = g.holes.iter().flat_map(|h| &h.new);
+        new.map(|v| (v.value.clone(), v.count)).collect()
+    };
+    let mut told: Vec<_> = said.groups[1..3].iter().map(new).collect();
+    told.sort();
+    assert_eq!(
+        told,
+        [[("LABEL_KEY".to_string(), 40)], [("db".to_string(), 40)]]
+    );
+    assert!(said.groups[3..].iter().all(|g| new(g).is_empty()));
+    let json = serde_json::to_value(&said.groups[3]).unwrap();
+    assert!(json["holes"][0].get("new").is_none(), "{json}");
 }
 
 /// Lines of another time that iii cloud answers are neither told nor counted.

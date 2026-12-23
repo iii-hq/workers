@@ -47,6 +47,8 @@ const LINES: usize = 100;
 const SOUGHT: usize = 20_000;
 /// iii cloud keeps a line this long.
 const KEPT_DAYS: i64 = 7;
+/// Values looked through, in one answer, for those never seen before the deployment.
+const LOOKED: u64 = 100_000;
 /// A sentence said this many times more often is said `more`.
 const MORE: i128 = 3;
 const SECOND: i64 = 1_000_000_000;
@@ -123,7 +125,8 @@ pub struct Said {
     pub capped: Option<Capped>,
     /// What `state` compares with; null when no deployment serves the environment.
     pub compared: Option<Compared>,
-    /// The new ones first, then the gravest and the commonest; the gone ones last.
+    /// The new ones first, then those with a new value in a hole; of each the gravest and the commonest first; the gone
+    /// ones last.
     pub groups: Vec<SaidGroup>,
     /// Set when there are more sentences than an answer holds: the ones left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,6 +256,11 @@ pub struct Hole {
     pub min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// Where a part or a thing is named (`host=`, `key=`, `url`): the values that were never there before the
+    /// deployment, with how often they were since. The sentence is not new, what it is about is. Told when they are
+    /// five or fewer and all of the sentence's level was read on both sides.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<HoleValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1112,9 +1120,10 @@ fn asked(
     let mut query = Vec::new();
     for (name, value) in [("worker", worker), ("q", search)] {
         if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
-            if value.len() > 500 {
+            // What iii cloud takes.
+            if value.chars().count() > 255 || value.chars().any(char::is_control) {
                 return Err(CloudError::invalid(
-                    "worker and search take 500 characters at most",
+                    "worker and search take 255 characters at most, on one line",
                 ));
             }
             query.push((name.to_string(), value.to_string()));
@@ -1589,15 +1598,37 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             buckets: g.map_or_else(|| vec![0; BUCKETS], |g| g.buckets.to_vec()),
         })
     };
+    let mut looked = 0;
+    // The names it had not before, in each of its places: for sure only when all was read.
+    let mut news = |kind: usize, g: &Group, then: Option<&Group>| -> Vec<Vec<(String, u64)>> {
+        let whole = old.as_ref().is_some_and(|old| old.cover[kind].whole())
+            && (told.cover[kind].whole() || live <= window.from);
+        let Some(then) = then.filter(|_| whole) else {
+            return Vec::new();
+        };
+        let mut names = |n: usize| {
+            looked += g.places[n].distinct + then.places.get(n).map_or(0, |p| p.distinct);
+            match looked <= LOOKED {
+                true => g.new_names(n, then),
+                false => Vec::new(),
+            }
+        };
+        (0..g.places.len()).map(&mut names).collect()
+    };
     let mut groups: Vec<SaidGroup> = Vec::new();
     for part in &mut told.parts {
         for g in std::mem::take(&mut part.groups) {
             let earlier = before.remove(&g.id).map(|(_, g)| g);
             let kind = kind(g.level);
+            let new = news(kind, &g, earlier.as_ref());
             let state = state(kind, g.since, earlier.as_ref().map_or(0, |e| e.count));
             let then = then(kind, earlier.as_ref());
             let bars = told.cover[kind].bars(window, &g.buckets);
-            groups.push(shown(g, &part.entries, &part.lines, state, bars, then));
+            let mut g = shown(g, &part.entries, &part.lines, state, bars, then);
+            for (hole, new) in g.holes.iter_mut().zip(new) {
+                hole.new = values(new);
+            }
+            groups.push(g);
         }
     }
     // What was said before and isn't any more.
@@ -1617,8 +1648,9 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
     let rank = |g: &SaidGroup| {
         let state = match g.state {
             SaidState::New => 0,
-            SaidState::More | SaidState::Same | SaidState::Unknown => 1,
-            SaidState::Gone => 2,
+            SaidState::Gone => 3,
+            _ if g.holes.iter().any(|h| !h.new.is_empty()) => 1,
+            SaidState::More | SaidState::Same | SaidState::Unknown => 2,
         };
         let level = match g.level {
             LogLevel::Error => 0,
@@ -1691,9 +1723,16 @@ fn weight(g: &SaidGroup) -> usize {
     let values: usize = g
         .holes
         .iter()
-        .flat_map(|h| h.values.iter().map(|v| v.value.len() + 24))
+        .flat_map(|h| h.values.iter().chain(&h.new))
+        .map(|v| v.value.len() + 24)
         .sum();
     400 + g.say.len() + values + g.sample.text.len() + g.sample.body.as_ref().map_or(0, String::len)
+}
+
+fn values(values: Vec<(String, u64)>) -> Vec<HoleValue> {
+    let told = values.into_iter();
+    told.map(|(value, count)| HoleValue { value, count })
+        .collect()
 }
 
 fn shown(
@@ -1714,14 +1753,11 @@ fn shown(
             .into_iter()
             .map(|p| Hole {
                 kind: p.kind.into(),
-                values: p
-                    .values
-                    .into_iter()
-                    .map(|(value, count)| HoleValue { value, count })
-                    .collect(),
+                values: values(p.values),
                 distinct: p.distinct,
                 min: p.min,
                 max: p.max,
+                new: Vec::new(),
             })
             .collect(),
         worker: g.worker,

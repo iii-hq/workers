@@ -297,19 +297,17 @@ Webhook to https://hooks.acme.test/T0A1B2C3D4 delivered
 Webhook to https://hooks.acme.test/a8Kx3mQpL0vRt6Yw delivered
 
 # ── HTTP ────────────────────────────────────────────────────────────────────────────────
-= {0} - - [{1}] "GET /orders/{2} HTTP/1.1" 200 {3} "-" "{4}"
+= {0} - {1} [{2}] "GET /orders/{3} HTTP/1.1" 200 {4} "-" "{5}"
 10.0.0.7 - - [23/Dec/2026:10:05:03 +0000] "GET /orders/57 HTTP/1.1" 200 5316 "-" "Mozilla/5.0 (X11; Linux x86_64)"
 10.0.0.9 - - [23/Dec/2026:10:05:09 +0000] "GET /orders/98213 HTTP/1.1" 200 312 "-" "curl/8.5.0"
-
-= {0} - - [{1}] "GET /orders/{2} HTTP/1.1" 404 {3} "-" "{4}"
-10.0.0.7 - - [23/Dec/2026:10:06:03 +0000] "GET /orders/57 HTTP/1.1" 404 19 "-" "Mozilla/5.0 (X11; Linux x86_64)"
-
-= {0} - - [{1}] "GET /orders/{2} HTTP/1.1" 500 {3} "-" "{4}"
-10.0.0.7 - - [23/Dec/2026:10:06:03 +0000] "GET /orders/57 HTTP/1.1" 500 19 "-" "curl/8.5.0"
-
-= {0} - {1} [{2}] "GET /orders/{3} HTTP/1.1" 200 {4} "-" "{5}"
 10.0.0.7 - ana [23/Dec/2026:10:06:03 +0000] "GET /orders/57 HTTP/1.1" 200 19 "-" "curl/8.5.0"
 10.0.0.9 - leo [23/Dec/2026:10:06:03 +0000] "GET /orders/58 HTTP/1.1" 200 612 "-" "curl/8.5.0"
+
+= {0} - {1} [{2}] "GET /orders/{3} HTTP/1.1" 404 {4} "-" "{5}"
+10.0.0.7 - - [23/Dec/2026:10:06:03 +0000] "GET /orders/57 HTTP/1.1" 404 19 "-" "Mozilla/5.0 (X11; Linux x86_64)"
+
+= {0} - {1} [{2}] "GET /orders/{3} HTTP/1.1" 500 {4} "-" "{5}"
+10.0.0.7 - - [23/Dec/2026:10:06:03 +0000] "GET /orders/57 HTTP/1.1" 500 19 "-" "curl/8.5.0"
 
 = GET /orders/{0} 200 {1}
 GET /orders/57 200 12ms
@@ -2181,10 +2179,8 @@ next run 2026-12-24T11:30:12Z
 = pack failed error_class=DeadlockError
 {"level":"error","msg":"pack failed","error_class":"DeadlockError"}
 
-= pack failed gate=12
+= pack failed gate={0}
 {"level":50,"msg":"pack failed","gate":12}
-
-= pack failed gate=9
 {"level":50,"msg":"pack failed","gate":9}
 
 = pack failed kind=timeout

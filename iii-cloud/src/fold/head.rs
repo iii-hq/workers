@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
-use super::keys::{About, about};
+use super::keys::{About, about, answers};
 use super::sentence::{Kind, Said, clean, kind_of};
 use super::words;
 
@@ -91,8 +91,9 @@ fn loud(line: &Map<String, Value>) -> bool {
 }
 
 /// A JSON line being read as a sentence: its message, the request it is about, the error, and the
-/// fields that say what happened. A field that only says which one, who, when or how much is left
-/// out: its value is in the line itself. One whose key isn't known is never left out.
+/// fields that say what happened and to which part. A field that only says which one of many, who,
+/// when or how much is left out: its value is in the line itself. One whose key isn't known is never
+/// left out.
 struct Spoken<'v> {
     failing: bool,
     /// The line has no message: its fields are all it says.
@@ -111,6 +112,8 @@ impl<'v> Spoken<'v> {
         if let Some(inner) = object(line, &["fields"]) {
             let mut flat = line.clone();
             flat.remove("fields");
+            // The module it was written in.
+            flat.remove("target");
             for (key, value) in inner {
                 flat.entry(key).or_insert_with(|| value.clone());
             }
@@ -322,16 +325,15 @@ impl<'v> Spoken<'v> {
         match value {
             Value::Bool(is) => match about {
                 About::Why => Some(Said::Code(is.to_string())),
-                _ if self.failing && about != About::Which => Some(Said::Code(is.to_string())),
+                About::What | About::Unknown if self.failing => Some(Said::Code(is.to_string())),
                 _ => hole(is.to_string(), Kind::Text, None),
             },
             Value::Number(n) => {
                 let whole = n.as_i64();
                 let code = match about {
                     About::Why => whole.is_some_and(|n| n.abs() < 1_000_000_000),
-                    About::Unknown | About::What => whole.is_some_and(|n| {
-                        self.failing && n.abs() < 100_000 || (400..=599).contains(&n)
-                    }),
+                    // A key nobody knows counts something.
+                    About::Unknown => whole.is_some_and(|n| self.answers(n)),
                     _ => false,
                 };
                 if code {
@@ -343,6 +345,12 @@ impl<'v> Spoken<'v> {
             Value::String(text) => self.text(text.trim(), about),
             _ => None,
         }
+    }
+
+    /// An HTTP status by its key (`upstream: 302`), or a failure's by its shape: `x: 503`.
+    fn answers(&self, n: i64) -> bool {
+        words::failed_status(n)
+            || (100..=599).contains(&n) && self.path.last().is_some_and(|key| answers(key))
     }
 
     fn text(&self, text: &str, about: About) -> Option<Said> {
@@ -375,20 +383,18 @@ impl<'v> Spoken<'v> {
                     || words::loud_code(text)
                     || words::camel(text)
                     || words::errorish(text)
-                    || number
-                        && status(&Value::from(text)).is_some_and(|n| (400..=599).contains(&n));
+                    || number && text.parse().is_ok_and(|n| self.answers(n));
                 if says && word {
                     Some(Said::Code(text.to_string()))
-                } else if says || self.failing {
-                    match number {
-                        true => Some(Said::Code(text.to_string())),
-                        false => Some(Said::Text(text.to_string())),
-                    }
+                } else if says || self.failing && !number {
+                    Some(Said::Text(text.to_string()))
                 } else {
                     hole()
                 }
             }
-            About::Which => hole(),
+            // `database: up` says how it is.
+            About::Named if word && words::state(text) => Some(Said::Code(text.to_string())),
+            About::Named | About::Which => hole(),
             About::Nothing => None,
         }
     }
