@@ -754,9 +754,17 @@ the `openai` backend with an empty `api_key`.
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
 
 An agent may call `voice::choices::list`, `voice::voices::list` and
-`voice::doctor` freely. `voice::choices::check` and `voice::voices::sample` can
-spend from the person's account and are refused to it; the rest asks the person,
-as any function does ([iii-permissions.yaml](./iii-permissions.yaml)).
+`voice::doctor` freely. The rest waits for the person's yes, as any function
+does. `voice::choices::check` and `voice::voices::sample` can spend from their
+account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
+them to an agent; the engine does not read that file by itself, and without its
+rules they wait for a yes too.
+
+A step of `fp::pipe` or `fp::batch` runs as `fp` and not as the agent, so a yes
+to the pipe would cover the choice as well. `fp` refuses `voice::choices::set`,
+`remove`, `check` and `voice::voices::sample` as steps in every version after
+0.4.15. Update it with this worker, and do not answer "Always allow" to
+`fp::batch` or `fp::pipe` of an older one.
 
 ## What the clean-up may change
 
@@ -765,24 +773,25 @@ change. So each difference between the reply and what was said needs a reason,
 or the dictation goes as it was said:
 
 - **What may go:** fillers, repeats, articles and prepositions, and what you
-  took back ("Tuesday, no, Wednesday"). Besides those, one word, and one more
-  for each eight said.
+  took back ("Tuesday, no, Wednesday"), which is near the correction unless you
+  start again ("actually, let me do it"). Besides those, one word for each eight
+  said.
 - **What may come:** a word written right, an article or a preposition, a name
-  or term from `hints`, digits for a number you said. Otherwise one new word for
-  each twenty said, so none in a shorter dictation.
-- **What must stay:** every number, path, flag and identifier, a "no" that you
-  did not take back, and the question when it was one. No "no" may appear that
-  you did not say, and the reply starts with a word of yours, so "Here is the
-  text:" and an answer are refused.
+  or term from `hints`, and digits and signs for what you said: "R$ 250", "10%",
+  "12:30", "1,5 GB", "23/12". No other new word.
+- **What must stay:** every number, path, flag and identifier, the order of the
+  words, and the question when it was one. So must a "no" that you did not take
+  back, "nobody", "never", "without" and their opposites, and none of them may
+  appear that you did not say: "nobody approved it" does not become "somebody
+  approved it", nor "disable" "enable", nor Friday another day.
 - **Fewer than four words are not cleaned at all.** There is nothing to compare
   a rewrite of "delete it" with.
 
 It compares words and does not understand them. It can miss a name in place of
-one that looks like it, one new word in a text of twenty or more, a sentence
-whose order changed its meaning, or something lost before a correction, all of
-which may have been taken back. The words it reasons with are Portuguese,
-English and Spanish; in other languages a good reply is refused more often. A
-reply cut by the model's limit is refused whole.
+one that looks like it, a few words left out of a long dictation, or something
+lost near a correction, all of which may have been taken back. The words it
+reasons with are Portuguese, English and Spanish; in other languages a good
+reply is refused more often. A reply cut by the model's limit is refused whole.
 
 ## What the traces keep
 
@@ -881,10 +890,13 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
 - Without live words (every language but English) the volume tells one sentence
   from the next. In loud, constant noise sentences a few seconds apart arrive
   as one, once the noise ends or after `stt.max_utterance_secs`.
-- Whisper makes up a sentence for a hiss ("Thank you for watching."). What the
-  built-in one holds to be no speech is left out, and a dictation or a call
-  leaves out the sounds it names too ("[Music]"). Speech fainter than the noise
-  around it is written wrong, by any model.
+- Whisper makes up a sentence for a hiss ("Thank you for watching."). A steady
+  noise of three seconds or more is not given to it, what the built-in one holds
+  to be no speech is left out, and a dictation or a call leaves out the sounds it
+  names too ("[Music]"). Speech fainter than the noise around it is written
+  wrong, by any model.
+- In a file, a voice far from the microphone is written also when another is
+  near. The segments of a far voice may hold more than one sentence.
 - A call works in side chats of the harness only, needs harness and
   session-manager up to date, and relies on the app for echo cancellation:
   without it the agent hears itself.

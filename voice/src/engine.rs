@@ -31,7 +31,7 @@ use crate::language_choice;
 use crate::memory::{self, Kept};
 use crate::models::{self, ModelKind, ModelSpec, ProgressSink};
 use crate::problem::{Problem, Side};
-use crate::utterance::{Detector, Span};
+use crate::utterance::{Detector, Span, stands_out};
 
 /// Samples fed ahead of the first real audio of every stream. A streaming
 /// zipformer needs a second or so of context before its first words come out
@@ -46,11 +46,12 @@ const FILE_CHUNK: usize = 1_600;
 /// Audio kept around an utterance for the second pass, in samples: a little
 /// before the first token and after the last so clipped consonants survive.
 const REFINE_PAD_SAMPLES: usize = 4_000;
-/// Loudest 20 ms a recording needs for its audio to be written when the
-/// volume never opened an utterance: a quiet microphone, not an open one.
+/// Loudest 20 ms a stretch needs for its audio to be written when the volume
+/// never opened an utterance in it: a quiet microphone, not an open one.
 pub(crate) const FAINT_SPEECH: f32 = 0.0015;
-/// What the second pass reads at once of such a recording.
+/// What the second pass reads at once of such a stretch, and the shortest one.
 const FAINT_CHUNK: usize = TARGET_SAMPLE_RATE as usize * 30;
+const FAINT_SHORTEST: usize = TARGET_SAMPLE_RATE as usize / 2;
 
 /// One committed stretch of speech.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -255,14 +256,11 @@ impl FinalLoaded {
         let mut detector = Detector::new(cfg);
         let mut spans = detector.feed(samples);
         spans.extend(detector.finish());
-        if spans.is_empty() && !samples.is_empty() && detector.loudest() >= FAINT_SPEECH {
-            // Too faint to tell its sentences apart, all of it is heard.
-            let whole = |start| Span {
-                start,
-                end: (start + FAINT_CHUNK).min(samples.len()),
-            };
-            spans.extend((0..samples.len()).step_by(FAINT_CHUNK).map(whole));
-        }
+        let spans = if spans.is_empty() && detector.loudest() >= FAINT_SPEECH {
+            in_chunks(0, samples.len()).collect()
+        } else {
+            with_faint(spans, samples)
+        };
         let mut segments = Vec::with_capacity(spans.len());
         for span in spans {
             let start = span.start.saturating_sub(REFINE_PAD_SAMPLES);
@@ -286,6 +284,34 @@ impl FinalLoaded {
             detected_language: None,
         })
     }
+}
+
+/// Too faint to tell its sentences apart, so all of it is heard.
+fn in_chunks(from: usize, to: usize) -> impl Iterator<Item = Span> {
+    let chunk = move |start| Span {
+        start,
+        end: (start + FAINT_CHUNK).min(to),
+    };
+    (from..to).step_by(FAINT_CHUNK).map(chunk)
+}
+
+/// The sentences the volume found, and between them what somebody far from the
+/// microphone may have said.
+fn with_faint(found: Vec<Span>, samples: &[f32]) -> Vec<Span> {
+    let mut spans = Vec::with_capacity(found.len());
+    let mut from = 0;
+    let gap = |from: usize, to: usize| {
+        let heard = to >= from + FAINT_SHORTEST && stands_out(&samples[from..to], FAINT_SPEECH);
+        in_chunks(from, if heard { to } else { from })
+    };
+    for span in found {
+        // What is heard with the next sentence is not heard twice.
+        spans.extend(gap(from, span.start.saturating_sub(REFINE_PAD_SAMPLES)));
+        from = span.end.min(samples.len());
+        spans.push(span);
+    }
+    spans.extend(gap(from, samples.len()));
+    spans
 }
 
 fn online_config(spec: &ModelSpec, dir: &Path, key: &LoadKey) -> OnlineRecognizerConfig {
@@ -1184,6 +1210,63 @@ fn parse_remote_transcript(body: &str, duration_secs: f32) -> Result<Transcript,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_far_voice_between_two_near_ones_is_heard_and_nothing_twice() {
+        use crate::session::tests::spoken;
+        let far = |secs: f32| spoken(secs, 1.3).into_iter().map(|s| s * 0.03);
+        let secs = |found: &[Span]| {
+            let secs = found.iter().map(|span| span.secs());
+            secs.map(|(from, to)| (from.round(), to.round()))
+                .collect::<Vec<_>>()
+        };
+        let heard = |samples: &[f32]| {
+            let mut detector = Detector::new(&WorkerConfig::default());
+            let mut found = detector.feed(samples);
+            found.extend(detector.finish());
+            let all = with_faint(found.clone(), samples);
+            (secs(&found), secs(&all), all)
+        };
+
+        let quiet = spoken(0.0, 1.0);
+        let mut samples = [quiet, spoken(2.0, 1.3)].concat();
+        samples.extend(far(3.0));
+        samples.extend(spoken(2.0, 1.3));
+        samples.extend(far(3.0));
+        let (found, all, spans) = heard(&samples);
+        assert_eq!(found, [(1.0, 4.0), (9.0, 11.0)]);
+        assert_eq!(all, [(1.0, 4.0), (4.0, 8.0), (9.0, 11.0), (11.0, 16.0)]);
+        // The second near one is heard from a little before it on.
+        assert!(spans[1].end <= spans[2].start - REFINE_PAD_SAMPLES);
+
+        // Nobody far away: only the sentences, also with a fan on.
+        let mut near = [spoken(2.0, 3.0), spoken(2.0, 3.0)].concat();
+        for _ in 0..2 {
+            let (found, all, _) = heard(&near);
+            assert_eq!((found.len(), &all), (2, &found));
+            for (at, sample) in near.iter_mut().enumerate() {
+                *sample += if at % 2 == 0 { 0.004 } else { -0.004 };
+            }
+        }
+        let all: Vec<_> = in_chunks(0, 70 * TARGET_SAMPLE_RATE as usize).collect();
+        assert_eq!(secs(&all), [(0.0, 30.0), (30.0, 60.0), (60.0, 70.0)]);
+    }
+
+    /// The page asks every few seconds, and a model may leave all the same.
+    #[tokio::test(start_paused = true)]
+    async fn asking_what_is_in_memory_is_no_use_of_it() {
+        let engine = Engine::new();
+        let cfg = WorkerConfig::default();
+        let minute = Duration::from_secs(60);
+        tokio::time::sleep(minute).await;
+        engine.look(&cfg).await;
+        engine.look_final(&cfg).await;
+        engine.final_state(&cfg).await;
+        engine.live_key().await;
+        assert!(engine.kept.is_idle(minute));
+        engine.loaded_for(&cfg).await;
+        assert!(!engine.kept.is_idle(minute));
+    }
 
     #[test]
     fn normalize_gives_sentence_case_to_shouting_models() {

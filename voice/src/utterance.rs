@@ -230,6 +230,20 @@ pub fn began_again(audio: &[f32], silence: usize) -> Option<usize> {
     (start >= audio.len().saturating_sub(silence)).then_some(start)
 }
 
+/// How far above the quiet moments of a stretch its loudest one is when
+/// somebody speaks in it. A steady noise stays under 1.12, a voice as loud as
+/// the noise over it reaches 2, and one at half of its level 1.35.
+const OVER_THE_NOISE: f32 = 1.3;
+
+/// Whether anything in `audio` reaches `least` and is more than a steady noise.
+pub fn stands_out(audio: &[f32], least: f32) -> bool {
+    let mut levels: Vec<f32> = audio.chunks_exact(FRAME).map(level).collect();
+    levels.sort_by(f32::total_cmp);
+    let noise = levels.get(levels.len() / 4).copied().unwrap_or(0.0);
+    let loudest = levels.last().copied().unwrap_or(0.0);
+    loudest >= least && loudest >= noise * OVER_THE_NOISE
+}
+
 fn level(frame: &[f32]) -> f32 {
     (frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32).sqrt()
 }
@@ -239,6 +253,30 @@ mod tests {
     use super::*;
 
     const RATE: usize = TARGET_SAMPLE_RATE as usize;
+
+    #[test]
+    fn a_voice_stands_out_and_a_steady_noise_does_not() {
+        // Noise that repeats itself nowhere, of the same power everywhere.
+        let mut seed = 1_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            0.1 * (seed as f32 / 0x7fff_ffff as f32 - 0.5)
+        };
+        let hiss: Vec<f32> = (0..10 * RATE).map(|_| noise()).collect();
+        assert!(!stands_out(&hiss, 0.0));
+        // Also with a little quiet around it, as an utterance is cut.
+        let quiet = vec![0.0; RATE / 2];
+        let around = [&quiet[..], &hiss, &quiet].concat();
+        assert!(!stands_out(&around, 0.0));
+        // One word in it, as loud as it.
+        let voice = crate::session::tests::spoken(0.6, 0.0);
+        let mut said = hiss.clone();
+        for (sample, voice) in said[RATE..].iter_mut().zip(voice) {
+            *sample += voice * 0.6;
+        }
+        assert!(stands_out(&said, 0.0));
+        assert!(!stands_out(&said, 0.5), "fainter than asked for");
+    }
 
     fn detector() -> Detector {
         Detector::new(&WorkerConfig::default())

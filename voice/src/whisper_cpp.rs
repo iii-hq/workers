@@ -20,6 +20,7 @@ use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
 use crate::memory::Clock;
 use crate::models::{self, ModelKind};
+use crate::utterance::stands_out;
 
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
 // Vulkan registration mutates ggml's process-wide backend registry.
@@ -566,10 +567,28 @@ pub(crate) fn check_embedded_cpu() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Over this, Whisper itself holds that nobody speaks there, and what it wrote
-/// is made up ("Thank you for watching."). Speech under a louder hiss gives
-/// 0.58 at most, the hiss alone 0.65 at least.
-const NOBODY_SPEAKS: f32 = 0.6;
+/// A noise this long is steady or it isn't; a word alone may be.
+const LONG_NOISE: usize = TARGET_SAMPLE_RATE as usize * 3;
+
+/// What Whisper heard where nobody spoke: a steady noise, for which it makes a
+/// sentence up ("Thank you for watching!").
+fn nothing_said(samples: &[f32]) -> Option<Transcript> {
+    let is_noise = samples.len() >= LONG_NOISE && !stands_out(samples, 0.0);
+    is_noise.then(|| Transcript {
+        text: String::new(),
+        segments: Vec::new(),
+        duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+        detected_language: None,
+    })
+}
+
+/// Whether somebody said `text`, by how sure Whisper itself is that nobody
+/// spoke there. Speech under a louder hiss gives 0.58 at most, and the hiss
+/// alone 0.65 at least. With a language named whisper.cpp does not know and
+/// gives 0.
+fn is_said(text: &str, nobody_speaks: f32) -> bool {
+    !text.trim().is_empty() && nobody_speaks <= 0.6
+}
 
 /// The words of a transcript, without what Whisper writes of a sound that is
 /// none: "[BLANK_AUDIO]", "[Music]", "(door closes)".
@@ -622,19 +641,19 @@ fn transcribe_embedded(
     if cancellation.should_abort() {
         return Err("Whisper inference cancelled".to_string());
     }
+    if let Some(nothing) = nothing_said(samples) {
+        return Ok(nothing);
+    }
     state
         .full(params, samples)
         .map_err(|e| format!("run Whisper inference: {e}"))?;
     let mut segments = Vec::new();
     for segment in state.as_iter() {
-        if segment.no_speech_probability() > NOBODY_SPEAKS {
-            continue;
-        }
         let text = segment
             .to_str_lossy()
             .map_err(|e| format!("read Whisper segment: {e}"))?;
         let text = text.trim();
-        if !text.is_empty() {
+        if is_said(text, segment.no_speech_probability()) {
             segments.push(Segment {
                 segment: segments.len() as u32,
                 text: text.to_owned(),
@@ -700,6 +719,9 @@ async fn transcribe_cli(
     command: &Path,
     model: &Path,
 ) -> Result<Transcript, String> {
+    if let Some(nothing) = nothing_said(samples) {
+        return Ok(nothing);
+    }
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
     let duration_secs = samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
     let temp = tempfile::Builder::new()
@@ -803,6 +825,13 @@ fn parse_output(body: &str, duration_secs: f32) -> Result<Transcript, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_may_say_that_nobody_said_its_sentence() {
+        assert!(is_said("Thank you for watching.", 0.58));
+        assert!(!is_said("Thank you for watching.", 0.65));
+        assert!(!is_said(" ", 0.0));
+    }
 
     #[test]
     fn catalog_model_resolves_under_configured_models_directory() {

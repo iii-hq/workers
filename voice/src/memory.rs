@@ -108,6 +108,11 @@ impl<L, F> Kept<L, F> {
         (live.take(), last.take())
     }
 
+    #[cfg(test)]
+    pub fn is_idle(&self, after: Duration) -> bool {
+        self.clock.idle(after)
+    }
+
     /// The next use loads them again.
     pub async fn drop_both(&self) {
         *self.live.lock().await = None;
