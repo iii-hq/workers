@@ -985,6 +985,13 @@ function unansweredText(error: unknown): string {
     : 'Nothing was decided: the machine did not respond. Try again.'
 }
 
+/** What the person reads when another decision came first, by the one the gate says stands. */
+const DECIDED_BEFORE: Record<string, string> = {
+  approved: 'It was already approved.',
+  ran: 'It was already approved, and it ran.',
+  denied: 'It was already denied.',
+}
+
 async function realResolveApproval(
   sessionId: string,
   functionCallId: string,
@@ -997,23 +1004,31 @@ async function realResolveApproval(
 ): Promise<void> {
   const client = await getIiiClient()
   const answer = await client
-    .call<{ resolved?: boolean } | null>('approval::resolve', {
-      session_id: sessionId,
-      function_call_id: functionCallId,
-      decision,
-      // Only ride `access_duration` on filesystem_access resolutions.
-      ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
-      ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
-      // The hold the person read: the gate settles no other.
-      ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
-    })
+    .call<{ resolved?: boolean; standing?: string } | null>(
+      'approval::resolve',
+      {
+        session_id: sessionId,
+        function_call_id: functionCallId,
+        decision,
+        // Only ride `access_duration` on filesystem_access resolutions.
+        ...(opts?.accessDuration
+          ? { access_duration: opts.accessDuration }
+          : {}),
+        ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
+        // The hold the person read: the gate settles no other.
+        ...(opts?.pendingAt !== undefined
+          ? { pending_at: opts.pendingAt }
+          : {}),
+      },
+    )
     .catch((error: unknown) => {
       console.error('[approval] resolve failed', error)
       throw new Error(unansweredText(error))
     })
   if (answer?.resolved === false) {
     throw new Error(
-      'Nothing was decided: this request was already answered, or changed since you read it.',
+      DECIDED_BEFORE[answer.standing ?? ''] ??
+        'Nothing was decided: this request was already answered, or changed since you read it.',
     )
   }
 }

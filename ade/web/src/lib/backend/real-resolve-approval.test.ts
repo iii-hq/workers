@@ -37,6 +37,18 @@ describe('approval::resolve request', () => {
   })
 
   it.each([
+    ['approved', 'It was already approved.'],
+    ['ran', 'It was already approved, and it ran.'],
+    ['denied', 'It was already denied.'],
+    ['of a newer gate', 'Nothing was decided: '],
+  ])('says the decision that came first: %s', async (standing, said) => {
+    call.mockResolvedValue({ resolved: false, standing })
+    await expect(
+      resolve('s', 'c', 'deny', { pendingAt: 1_700 }),
+    ).rejects.toThrow(said)
+  })
+
+  it.each([
     [{ code: 'function_not_found', message: 'approval::resolve' }, 'Nothing'],
     [
       {
