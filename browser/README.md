@@ -518,7 +518,10 @@ only `data:` and `blob:` addresses load: pictures and media as either, fonts as
 `data:`, scripts and workers as `blob:`. Styles go in `<style>` or in `style`
 attributes. Downloads, permissions, pop-ups, dialogs, `file:` and links to other
 programs (`mailto:`) are refused. This is Chromium's own doing, not an
-operating-system sandbox. Put what the page shows inside it.
+operating-system sandbox. Where the machine lets a downloaded Chromium have no
+sandbox of its own either, it draws without one, as the tabs do: a page that
+broke Chromium itself would have the worker's access there. Put what the page
+shows inside it.
 
 **One page can't hold the others.** Two are drawn at a time, each in its own
 Chromium; the others wait their turn. A page has `timeout_ms` from its turn on
