@@ -296,6 +296,8 @@ describe('giving a secret', () => {
     await hold(host, 'send-again')
     await host.tick(300)
     expect(w.cloud.writes.map((x) => x.path)).toEqual(['/teams/team-acme/environments/supp-prod/deployments'])
+    // It goes up as another one, and there it is.
+    expect(host.deck.at(-1)).toMatchObject({ name: 'deploy', params: { env: 'supp-prod', id: 'dep-supp-prod-89' } })
   })
 })
 

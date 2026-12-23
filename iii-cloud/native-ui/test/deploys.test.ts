@@ -421,7 +421,7 @@ describe('one that failed', () => {
     expect(writes(w)).toEqual([])
     await hold('retry')
     expect(writes(w)).toEqual(['POST shop-prod/deployments/dep-shop-prod-209/retry'])
-    expect(said().slice(-1)).toEqual(['shop production gets #209’s commit again'])
+    expect(said().slice(-1)).toEqual(['shop production gets #209’s commit again. It goes up as #210'])
   })
   it('has no button for it where the worker can’t write', async () => {
     const w = alone()

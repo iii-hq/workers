@@ -5,10 +5,12 @@ import {
   Button,
   CodeView,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Divider,
   type Hue,
+  iii,
   type JSX,
   type JsonObject,
   Match,
@@ -20,11 +22,12 @@ import {
   Text,
   Timestamp,
   untrack,
+  usePage,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { isBusy, type Problem, sendAgain, sendKey } from '../actions'
 import type { Changes, Deployment, Env, FileSide, Line } from '../model/api'
-import { around, clock, type Spot, spotIn, stepsOf, turnsOf } from '../model/deploys'
+import { around, clock, nextOf, type Spot, spotIn, stepsOf, turnsOf } from '../model/deploys'
 import { beforeIt, isGoing } from '../model/versions'
 import { failedTitle, reasonOf, stageName, titleOf } from '../model/words'
 import {
@@ -70,6 +73,23 @@ function Version(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
     () => (isGoing(d()) ? props.env() : undefined),
     () => props.id,
   )
+  /**
+   * What a person sends from here is a new version, and this page is that one
+   * from then on: by its id, or as the one that comes to take this one's
+   * place, where iii cloud didn't say which it is.
+   */
+  const me = usePage()
+  const [sent, setSent] = createSignal(false)
+  const goOn = (id: string) => void iii.nav.replace(me, 'deploy', { env: props.env().id, id })
+  const onSent = (as: { id: string | null }) => (as.id ? goOn(as.id) : setSent(true))
+  const newer = () => {
+    const v = d()
+    return v ? (nextOf(v, h.all())?.d ?? h.all().find((x) => x.number > v.number)) : null
+  }
+  createEffect(() => {
+    const id = sent() && newer()?.id
+    if (id) goOn(id)
+  })
   return (
     <Show
       when={d()}
@@ -89,10 +109,10 @@ function Version(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
             <Going history={h} d={v()} hue={props.hue()} />
           </Match>
           <Match when={v().status === 'failed'}>
-            <Failed history={h} d={v()} hue={props.hue()} />
+            <Failed history={h} d={v()} hue={props.hue()} onSent={onSent} />
           </Match>
           <Match when={true}>
-            <Over history={h} d={v()} hue={props.hue()} />
+            <Over history={h} d={v()} hue={props.hue()} onSent={onSent} />
           </Match>
         </Choose>
       )}
@@ -186,8 +206,9 @@ function Going(props: { history: History; d: Deployment; hue: Hue }) {
   )
 }
 
+type OnSent = (as: { id: string | null }) => void
 /** One that is over and didn't fail, or waits for an answer. */
-function Over(props: { history: History; d: Deployment; hue: Hue }) {
+function Over(props: { history: History; d: Deployment; hue: Hue; onSent: OnSent }) {
   const h = () => props.history
   const env = () => h().env()
   const turn = createMemo(
@@ -205,13 +226,15 @@ function Over(props: { history: History; d: Deployment; hue: Hue }) {
     const n = `#${props.d.number}`
     if (waits()) return waitTitle(asked)
     if (props.d.current) return `${n} is live`
-    return props.d.status === 'ready' ? `${n} served before` : `${n} never went live`
+    if (props.d.status === 'ready') return `${n} served before`
+    const next = turn().next
+    return next?.same ? `${n} went up as #${next.d.number}` : `${n} never went live`
   }
   const Detail = () => <VersionDetail history={h()} turn={turn()} most={12} bare />
   /** On a desk what is in it stands beside what it waits for. */
   const beside = () => waits() && room() === 'desk'
   return (
-    <Frame footed={waits()} foot={<LetGo of={asked} />} aside={beside() ? <Detail /> : undefined}>
+    <Frame footed={waits()} foot={<LetGo of={asked} onSent={props.onSent} />} aside={beside() ? <Detail /> : undefined}>
       <How env={env()} hue={props.hue} world={h().world} />
       <Column gap={4}>
         <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="version-title">
@@ -235,7 +258,7 @@ function Over(props: { history: History; d: Deployment; hue: Hue }) {
   )
 }
 
-function Failed(props: { history: History; d: Deployment; hue: Hue }) {
+function Failed(props: { history: History; d: Deployment; hue: Hue; onSent: OnSent }) {
   const h = () => props.history
   const env = () => h().env()
   const d = () => props.d
@@ -271,6 +294,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
     ...(changes().value?.files.length ? [`what #${d().number} changed`] : []),
   ]
   const can = useCanWrite()
+  const again = () => void sendAgain(env(), d()).then((as) => as && props.onSent(as))
   const canRetry = () => can() && newest() && env().status === 'active'
   const Far = () => (
     <Column gap={8} testTag="how-far">
@@ -330,7 +354,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
                     kind="outline"
                     weight={share()}
                     loading={isBusy(sendKey(env()))}
-                    onPress={() => void sendAgain(env(), d())}
+                    onPress={again}
                   >
                     Try it again
                   </Button>
@@ -342,7 +366,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
                   kind="outline"
                   weight={share()}
                   loading={isBusy(sendKey(env()))}
-                  onHeld={() => void sendAgain(env(), d())}
+                  onHeld={again}
                 >
                   Try it again
                 </HoldButton>

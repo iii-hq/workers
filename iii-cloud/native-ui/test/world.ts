@@ -481,6 +481,8 @@ export interface World {
   calm: number | null
   /** Refuses a route whose path ends so: a status and the body of its error. */
   refused: Record<string, { status: number; code: string; message: string }>
+  /** It makes the version it was asked for, and doesn’t say which one it is. */
+  mute?: boolean
   /** What was asked to change, oldest first. */
   writes: { method: string; path: string; key: unknown; body: unknown }[]
 }
@@ -709,6 +711,7 @@ export function answer(w: World, method: string, path: string, query: Json = {},
   if (refused) return { status: refused.status, body: { error: { code: refused.code, message: refused.message } } }
   if (method !== 'GET') {
     const change = { method, path, key, body: sent ?? null }
+    let made: Json = {}
     // As iii cloud: the same key is the same change.
     if (!w.writes.some((x) => x.key === key)) {
       w.writes.push(change)
@@ -718,19 +721,19 @@ export function answer(w: World, method: string, path: string, query: Json = {},
         const all = w.deployments[env]
         const { commit: sha } = sent as { commit: string }
         const same = all.find((d) => (d.commit as Json).sha === sha) as Json
-        if (same.status === 'needs_action') same.status = 'replaced'
-        all.unshift(
-          deployment({
-            n: Math.max(...all.map((d) => Number(d.number))) + 1,
-            env,
-            asked: NOW,
-            by: 'Ana',
-            sha,
-            message: String((same.commit as Json).message).split('\n')[0],
-            status: 'in_progress',
-            stage: 1,
-          }),
-        )
+        made = deployment({
+          n: Math.max(...all.map((d) => Number(d.number))) + 1,
+          env,
+          asked: NOW,
+          by: 'Ana',
+          sha,
+          message: String((same.commit as Json).message).split('\n')[0],
+          status: 'in_progress',
+          stage: 1,
+        })
+        if (same.status === 'needs_action')
+          Object.assign(same, { status: 'replaced', replaced_by: w.mute ? null : made.id })
+        all.unshift(made)
       }
       const back = /\/environments\/([^/]+)\/deployments\/([^/]+)\/rollback$/.exec(path)
       if (back) {
@@ -765,19 +768,18 @@ export function answer(w: World, method: string, path: string, query: Json = {},
         const all = w.deployments[retry[1]]
         const same = all.find((d) => d.id === retry[2]) as Json
         const commit = same.commit as Json
-        all.unshift(
-          deployment({
-            n: Math.max(...all.map((d) => Number(d.number))) + 1,
-            env: retry[1],
-            asked: NOW,
-            by: 'Ana',
-            sha: String(commit.sha),
-            message: String(commit.message).split('\n')[0],
-            status: 'in_progress',
-            stage: 0,
-            more: { type: 'retry' },
-          }),
-        )
+        made = deployment({
+          n: Math.max(...all.map((d) => Number(d.number))) + 1,
+          env: retry[1],
+          asked: NOW,
+          by: 'Ana',
+          sha: String(commit.sha),
+          message: String(commit.message).split('\n')[0],
+          status: 'in_progress',
+          stage: 0,
+          more: { type: 'retry' },
+        })
+        all.unshift(made)
       }
       const start = /\/environments\/([^/]+)\/machines\/start$/.exec(path)
       const env = start && flatten(w).find((x) => x.env.id === start[1])?.env
@@ -786,7 +788,7 @@ export function answer(w: World, method: string, path: string, query: Json = {},
         env.health = 'healthy'
       }
     }
-    return { status: 202, body: {} }
+    return { status: 202, body: w.mute ? {} : made }
   }
   const said = body(w, path, query)
   return said === undefined

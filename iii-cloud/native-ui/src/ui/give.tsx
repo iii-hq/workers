@@ -39,6 +39,7 @@ import { and, lasting, notFromHere } from '../model/words'
 import { FN, now, type World } from '../store'
 import { EnvTag, Heading, HoldButton, room } from './parts'
 import { Release } from './release'
+import { openDeploy } from './version'
 
 export interface Worth {
   env: Env
@@ -398,7 +399,7 @@ export function GiveIt(props: {
               testTag="send-again"
               production={w().env.production}
               loading={isBusy(sendKey(w().env))}
-              onHeld={() => void sendAgain(w().env, d())}
+              onHeld={() => void sendAgain(w().env, d()).then((as) => as?.id && openDeploy(w().env, as.id))}
             >
               {`Hold to send #${d().number} again`}
             </HoldButton>

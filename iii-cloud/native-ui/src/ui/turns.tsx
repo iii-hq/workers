@@ -50,6 +50,7 @@ const saysOf = (t: Turn): string => {
   const n = `#${t.d.number}`
   if (t.went === 'coming') return `${n}, on its way`
   if (t.went === 'failed') return `${n}, didn’t go live`
+  if (t.next?.same) return `${n}, went up as #${t.next.d.number}`
   if (t.went === 'never') return `${n}, never went live`
   return `${n}${t.took === null ? '' : `, ${clock(t.took)} to go live`}`
 }

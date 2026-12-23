@@ -7,6 +7,7 @@ import {
   Column,
   createMemo,
   For,
+  Icon,
   iii,
   type JSX,
   Meter,
@@ -24,6 +25,7 @@ import {
   countOf,
   cutOf,
   lastWords,
+  nextSays,
   patchOf,
   type Step,
   servedFor,
@@ -451,9 +453,29 @@ export function VersionDetail(props: {
         </Text>
       </Show>
       <Show when={t().went === 'never'}>
-        <Text tone="secondary" maxLines={3} testTag="never-live">
-          {neverSays(t(), h().all())}
-        </Text>
+        <Show
+          when={t().next}
+          fallback={
+            <Text tone="secondary" maxLines={3} testTag="never-live">
+              {neverSays(t())}
+            </Text>
+          }
+        >
+          {(next) => (
+            <Row gap={8} align="center" testTag="never-live">
+              <Text
+                role="strong"
+                maxLines={3}
+                padding={[12, 0]}
+                testTag="see-next"
+                onPress={() => openDeploy(h().env(), next().d.id)}
+              >
+                {nextSays(d(), next())}
+              </Text>
+              <Icon name="chevron-right" size={16} tone="muted" />
+            </Row>
+          )}
+        </Show>
       </Show>
       <Row gap={16} align="start">
         <Show when={t().took}>
@@ -523,10 +545,8 @@ export function VersionDetail(props: {
   )
 }
 
-/** Why a version never went live, when it didn't fail. */
-export const neverSays = (t: Turn, all: readonly Deployment[]): string => {
-  const next = all.find((x) => x.id === t.d.replacedBy)
-  if (next) return `#${next.number} took its place before it went live.`
+/** Why a version never went live, when it didn't fail and nothing here took its place. */
+const neverSays = (t: Turn): string => {
   if (t.d.status === 'replaced') return 'A newer version took its place before it went live.'
   const at = t.d.stages.find((s) => s.status === 'canceled')
   return `It was canceled${at ? ` at ${stageName(at.name)}` : ''}. Nothing changed for its visitors.`

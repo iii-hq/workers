@@ -6,7 +6,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, inject, it } from 'vitest'
 import { ENV, giveBegin, put } from './begin'
-import { app, aside, DESK, FOLD, greedy, nameless, tight, type Worker, worker } from './fake'
+import { app, aside, DESK, FOLD, greedy, nameless, TURNED, tight, type Worker, worker } from './fake'
 import { asked, asking, feed, mended, watching, withHands } from './hands'
 import { type Json, status, world } from './world'
 
@@ -128,6 +128,16 @@ describe('the way out', () => {
           if (!last) host.dispose()
         }
       })
+
+  it('is as well laid out on a phone on its side', async () => {
+    for (const [i, [page, params]] of PAGES.entries()) {
+      host = await app(SCENES.everything(), { env: TURNED })
+      await host.mount(page, params as never)
+      await host.tick(300)
+      expect([...greedy(host), ...nameless(host), ...aside(host)], `${page} ${JSON.stringify(params)}`).toEqual([])
+      if (i < PAGES.length - 1) host.dispose()
+    }
+  })
 
   it('is only the sign-in’s page while a code waits', async () => {
     host = await app(SCENES['a code to type']())

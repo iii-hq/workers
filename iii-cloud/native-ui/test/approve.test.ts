@@ -52,6 +52,81 @@ const there = (tag: string) => host.findAll(tag).length > 0
 const said = () => host.toasts.map((t) => t.text)
 const title = () => read(host, 'version-title')[0]
 
+describe('after the yes', () => {
+  const page = () => host.deck.map((c) => [c.name, (c.params as Json)?.id])
+  it('the page is the version that comes of it, on its way, and says that the person approved it', async () => {
+    await open({ of: has(inside()), w: waitsOnly(worker(world())) })
+    await hold(host, SEND)
+    await host.tick(500)
+    expect(said()).toEqual(['You approved it. It goes up as #89'])
+    // In its place: the one before it is gone, and back leads to where the person came from.
+    expect(page()).toEqual([['deploy', 'dep-supp-prod-89']])
+    expect(read(host, 'going')[0]).toBe('#89 is going live')
+    expect(tagged(host, 'step:').length).toBeGreaterThan(3)
+  })
+  it('it is that one too where iii cloud doesn’t say which one it made', async () => {
+    const w = waitsOnly(worker(world()))
+    w.cloud.mute = true
+    await open({ of: has(inside()), w })
+    await hold(host, SEND)
+    await host.tick(500)
+    expect(said()).toEqual(['You approved it. It goes up as a new version'])
+    expect(page()).toEqual([['deploy', 'dep-supp-prod-89']])
+  })
+  it('with a value given on it, the page goes on to that one as well', async () => {
+    await open({ plan: plain })
+    await hold(host, `copy:${NAME}`)
+    await host.tick(400)
+    await hold(host, SEND)
+    await host.tick(500)
+    expect(said().at(-1)).toBe('It has what it waited for. It goes up as #89')
+    expect(page()).toEqual([['deploy', 'dep-supp-prod-89']])
+  })
+  it('the page stays where nothing was sent', async () => {
+    const w = waitsOnly(worker(world()))
+    await open({ of: has(inside()), w })
+    w.cloud.refused['/supp-prod/deployments'] = { status: 409, code: 'CONFLICT', message: 'The plan changed.' }
+    await hold(host, SEND)
+    await host.tick(500)
+    expect(page()).toEqual([['deploy', 'dep-supp-prod-88']])
+  })
+
+  /** #88 as it is once #89 took its place. */
+  const later = async (more: Json, next: Json = {}) => {
+    const w = worker(world())
+    const [d] = w.cloud.deployments['supp-prod']
+    Object.assign(d, { status: 'replaced', replaced_by: 'dep-supp-prod-89', ...more })
+    w.cloud.deployments['supp-prod'].unshift({
+      ...structuredClone(d),
+      id: 'dep-supp-prod-89',
+      number: 89,
+      status: 'in_progress',
+      replaced_by: null,
+      plan_issues: [],
+      ...next,
+    })
+    await open({ w })
+  }
+  it('who opens it later reads what came of it, one press away', async () => {
+    await later({})
+    expect([title(), read(host, 'never-live')]).toEqual(['#88 went up as #89', ['It was approved and goes up as #89']])
+    await host.press('see-next')
+    expect(page().at(-1)).toEqual(['deploy', 'dep-supp-prod-89'])
+    host.dispose()
+    await later({ replaced_by: null }, { status: 'ready', current: true })
+    expect(read(host, 'never-live')).toEqual(['It was approved and went up as #89'])
+    host.dispose()
+    // Another commit in its place is no yes to this one.
+    await later({}, { commit: { sha: 'aaaaaaa', branch: 'main', message: 'Another' } })
+    expect([title(), read(host, 'never-live')]).toEqual([
+      '#88 never went live',
+      ['#89 took its place before it went live'],
+    ])
+    await host.press('see-next')
+    expect(page().at(-1)).toEqual(['deploy', 'dep-supp-prod-89'])
+  })
+})
+
 describe('a version that waits', () => {
   it('says what it needs, and each part of it from the address down to the code', async () => {
     await open()

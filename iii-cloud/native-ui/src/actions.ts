@@ -22,7 +22,7 @@ import {
 } from './model/api'
 import { canCancel } from './model/deploys'
 import { giveProduction } from './model/reach'
-import { type Review, yesTo } from './model/up'
+import { asksYes, type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, cloneWhy, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -204,8 +204,10 @@ const planMoved = (e: unknown): boolean => (e as { code?: unknown } | null)?.cod
  * The same code again: a version that waited, now that it has what it waited
  * for (iii cloud never takes one up by itself), or one that never went live.
  * `review`: what was said of it on the screen, and the yes is to that only.
+ * It is a new version: its id, `null` where iii cloud didn't say it, and
+ * nothing at all where none was sent.
  */
-export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): Promise<boolean | null> =>
+export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): Promise<{ id: string | null } | null> =>
   once(sendKey(env), async () => {
     const held = seen.status === 'needs_action'
     let sent = false
@@ -218,21 +220,28 @@ export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): P
             : `#${newest?.number} is newer than #${seen.number}. Nothing was sent.`,
           'error',
         )
-        return false
+        return null
       }
       sent = true
       const path = `${envPath(env)}/deployments`
-      await (held
-        ? write(
-            `send ${seen.id}`,
-            path,
-            { commit: seen.sha, ...yesTo(review ?? null) },
-            'POST',
-            review?.mark ?? undefined,
-          )
-        : write(`send ${seen.id}`, `${path}/${seen.id}/retry`))
-      toast(`${called(env)} gets #${seen.number}’s ${seen.uploaded ? 'code' : 'commit'} again`, 'success')
-      return true
+      const made = readDeployment(
+        await (held
+          ? write(
+              `send ${seen.id}`,
+              path,
+              { commit: seen.sha, ...yesTo(review ?? null) },
+              'POST',
+              review?.mark ?? undefined,
+            )
+          : write(`send ${seen.id}`, `${path}/${seen.id}/retry`)),
+      )
+      const what = !held
+        ? `${called(env)} gets #${seen.number}’s ${seen.uploaded ? 'code' : 'commit'} again`
+        : asksYes(review ?? null).length || seen.asks.some((a) => a.code !== 'SECRET_MISSING')
+          ? 'You approved it'
+          : 'It has what it waited for'
+      toast(`${what}. It goes up as ${made ? `#${made.number}` : 'a new version'}`, 'success')
+      return { id: made?.id ?? null }
     } catch (e) {
       toast(
         planMoved(e) && review
@@ -242,7 +251,7 @@ export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): P
             : `Couldn’t send #${seen.number} again: ${why(e)}`,
         'error',
       )
-      return false
+      return null
     } finally {
       againEnv(env.id)
     }

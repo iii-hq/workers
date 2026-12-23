@@ -62,6 +62,27 @@ export interface Turn {
   until: number | null
   /** The first one after a failure that went live. */
   fixedBy: Deployment | null
+  /** What came of one that never served: the version in its place, and whether it is this one, let go on. */
+  next: { d: Deployment; same: boolean } | null
+}
+
+/**
+ * A yes to a version that waits, or a value for it, makes a new version of
+ * the same commit: this one is over then without ever going live, and what
+ * the person did is in that one.
+ */
+export function nextOf(d: Deployment, all: readonly Deployment[]): Turn['next'] {
+  if (d.status !== 'replaced') return null
+  const after = all.filter((x) => x.number > d.number).sort((a, b) => a.number - b.number)
+  const next =
+    after.find((x) => x.id === d.replacedBy) ?? after.find((x) => !!d.sha && x.sha === d.sha) ?? after[0] ?? null
+  return next && { d: next, same: !!d.sha && next.sha === d.sha }
+}
+/** `It was approved and went up as #89`. */
+export function nextSays(d: Deployment, next: NonNullable<Turn['next']>): string {
+  const n = `#${next.d.number}`
+  if (!next.same) return `${n} took its place before it went live`
+  return `It was ${d.asks.length ? 'approved' : 'sent again'} and ${isGoing(next.d) ? 'goes' : 'went'} up as ${n}`
 }
 
 /** Every version, newest first, with what the ones around it say of it. */
@@ -78,6 +99,7 @@ export function turnsOf(all: readonly Deployment[]): Turn[] {
       until: after?.finishedAt ?? null,
       fixedBy:
         d.status === 'failed' ? (all.filter((x) => x.number > d.number && x.status === 'ready').pop() ?? null) : null,
+      next: nextOf(d, all),
     }
   })
 }

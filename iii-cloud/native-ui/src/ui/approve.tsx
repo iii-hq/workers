@@ -198,7 +198,7 @@ export function Approve(props: { of: Waiting }) {
 }
 
 /** One hold for all of it, or what comes before that. */
-export function LetGo(props: { of: Waiting }) {
+export function LetGo(props: { of: Waiting; onSent: (as: { id: string | null }) => void }) {
   const { env, d, world, plan } = props.of
   const canWrite = useCanWrite()
   const n = () => props.of.lacks().length
@@ -241,7 +241,7 @@ export function LetGo(props: { of: Waiting }) {
               weight={1}
               enabled={iii.env.online}
               loading={isBusy(sendKey(env()))}
-              onHeld={() => void sendAgain(env(), d(), plan().value ?? null)}
+              onHeld={() => void sendAgain(env(), d(), plan().value ?? null).then((as) => as && props.onSent(as))}
             >
               {`Hold to let #${d().number} go on`}
             </HoldButton>
