@@ -980,6 +980,54 @@ pub(crate) fn not_yours() -> CloudError {
     )
 }
 
+/// Who reads what is one hand-off's: the person, on a screen of theirs (`None`), or an agent, by its chat. A call that
+/// doesn't say who asked may be for any agent, and reads none.
+pub(crate) async fn reader(ctx: &Ctx) -> Res<Option<String>> {
+    let caller = Caller::asking(ctx).await;
+    let person = match &caller {
+        Caller::Agent(Some(session)) => return Ok(Some(session.clone())),
+        // Not something else that took a screen's name.
+        Caller::Screen(_) => persons_call(ctx, crate::functions::HANDOFF_ID, &caller).await,
+        _ => Err(not_yours()),
+    };
+    person.map(|()| None).map_err(|_| {
+        CloudError::new(
+            "NOT_YOUR_HANDOFF",
+            "This call does not say which chat it is from, and it is from no screen of the person's: only the agent of a hand-off and the person read this.",
+        )
+    })
+}
+
+/// The hand-off, for whoever may read its copy of the code: its own agent, and the person when it is of a team of
+/// theirs. An agent hears the same of one that is another's and of one that is not there: no id can be tried.
+pub(crate) async fn readable(ctx: &Ctx, id: &str) -> Res<Handoff> {
+    let agent = reader(ctx).await?;
+    ctx.store
+        .read(|s| {
+            let conn = s.connection.as_ref();
+            let of_theirs = |h: &Handoff| {
+                conn.is_some_and(|c| {
+                    let key = c.api_key.as_ref().map(|k| &k.team_id);
+                    let teams = c.teams.iter().map(|t| &t.id).chain(key);
+                    teams.into_iter().any(|t| *t == h.team_id)
+                })
+            };
+            let h = s.handoffs.iter().find(|h| h.is(id))?;
+            let may = match &agent {
+                Some(session) => h.live.chat.as_ref() == Some(session),
+                None => of_theirs(h),
+            };
+            may.then(|| h.clone())
+        })
+        .ok_or_else(|| match agent {
+            Some(_) => CloudError::new(
+                "NOT_YOUR_HANDOFF",
+                "This is no hand-off of this chat: an agent reads only the copy of its own.",
+            ),
+            None => CloudError::invalid("no such hand-off"),
+        })
+}
+
 /// The hand-off, and its environment as iii cloud has it at this moment.
 pub(crate) struct Standing {
     pub handoff: Handoff,

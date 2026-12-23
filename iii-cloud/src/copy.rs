@@ -78,10 +78,7 @@ fn gone() -> CloudError {
 }
 
 async fn copy(ctx: &Ctx, id: &str) -> Res<Copy> {
-    let handoff = ctx
-        .store
-        .read(|s| s.handoffs.iter().find(|h| h.is(id)).cloned())
-        .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    let handoff = crate::power::readable(ctx, id).await?;
     let folder = PathBuf::from(&handoff.workspace_path);
     let base = handoff.live.base.clone().ok_or_else(gone)?;
     if handoff.workspace_path.is_empty() || handoff.branch.is_empty() || !folder.is_dir() {
@@ -165,9 +162,9 @@ pub async fn changes(ctx: &Ctx, request: HandoffChangesRequest) -> Res<HandoffCh
 
 /// `iii-cloud::handoff::file`: one file as the copy started with it, and as it is in the last commit.
 pub async fn file(ctx: &Ctx, request: HandoffFileRequest) -> Res<VersionFileTexts> {
+    let copy = copy(ctx, &request.handoff_id).await?;
     if let Some(closed) = closed(&request.path)? {
         return Ok(closed);
     }
-    let copy = copy(ctx, &request.handoff_id).await?;
     file_of(pair(ctx, &copy), &request.path).await
 }

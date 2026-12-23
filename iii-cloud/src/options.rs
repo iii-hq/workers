@@ -1,5 +1,6 @@
 //! `iii-cloud::environments::options`: what a widget's form offers as environments. The app calls it by itself when the
-//! form opens, so it only reads, and whatever goes wrong is an empty list: the form has to open.
+//! form opens, so it only reads, and whatever goes wrong is an empty list: the form has to open. An agent has no form to
+//! fill: it reads the environment of its own hand-off, and none of the others.
 
 use std::time::{Duration, Instant};
 
@@ -46,8 +47,14 @@ pub struct Kept(Option<(Instant, Connection, Vec<EnvironmentOption>)>);
 /// `iii-cloud::environments::options`.
 pub async fn environments(ctx: &Ctx) -> Res<EnvironmentOptions> {
     let conn = ctx.conn().await;
-    if conn.status != ConnStatus::Connected {
+    let reader = crate::power::reader(ctx).await;
+    let (true, Ok(reader)) = (conn.status == ConnStatus::Connected, reader) else {
         return Ok(EnvironmentOptions { options: vec![] });
+    };
+    if let Some(session) = reader {
+        return Ok(EnvironmentOptions {
+            options: of_agent(ctx, &conn, &session),
+        });
     }
     if conn.api_key.is_some() {
         return Ok(EnvironmentOptions {
@@ -126,6 +133,33 @@ async fn of_team(ctx: &Ctx, team: &TeamRole, teams: &[TeamRole]) -> Option<Vec<F
         }
     }
     Some(out)
+}
+
+/// The environments of the hand-offs this chat was given.
+fn of_agent(ctx: &Ctx, conn: &Connection, session: &str) -> Vec<EnvironmentOption> {
+    let mut out: Vec<EnvironmentOption> = vec![];
+    let own: Vec<_> = ctx.store.read(|s| {
+        let is = |h: &&crate::types::Handoff| h.live.chat.as_deref() == Some(session);
+        let own = s.handoffs.iter().filter(is);
+        own.map(|h| (h.team_id.clone(), crate::history::row(h)))
+            .collect()
+    });
+    for (team, row) in own {
+        if out.iter().any(|o| o.value == row.environment_id) {
+            continue;
+        }
+        let names = [row.project, row.environment];
+        out.push(EnvironmentOption {
+            value: row.environment_id,
+            label: names.into_iter().flatten().collect::<Vec<_>>().join(" "),
+            detail: conn
+                .teams
+                .iter()
+                .find(|t| t.id == team)
+                .map(|t| t.name.clone()),
+        });
+    }
+    out
 }
 
 /// An API key reaches one environment and can't list others: it is the one of the project in use.
