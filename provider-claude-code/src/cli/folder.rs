@@ -1742,12 +1742,18 @@ esac
             !ran.contains(&format!("{team_env} attach ab12cd34")),
             "{ran:?}"
         );
+        // On the settings that name the conversation (`settings.rs`), as
+        // where it was.
+        let settings = w.config.conversation_settings_file("c1");
+        let start = format!("- --bg --resume u1 --settings {} ", settings.display());
         assert!(
             ran.iter()
-                .any(|c| c.starts_with("- --bg --resume u1 ")
-                    && c.contains("--model claude-opus-5-5")),
+                .any(|c| c.starts_with(&start) && c.contains("--model claude-opus-5-5")),
             "{ran:?}"
         );
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(settings["env"]["III_SESSION_ID"], "c1");
         assert!(ran.iter().any(|c| c == "- attach ef56ab78"), "{ran:?}");
         let (folder, bg, launched_in) = w
             .with("c1", |s| {
