@@ -16,7 +16,6 @@ import {
   IconButton,
   iii,
   Row,
-  Scroll,
   Show,
   Text,
   Timestamp,
@@ -24,6 +23,7 @@ import {
 import { copy, isBusy, openUrl, signIn } from '../actions'
 import { codeSize, LETTER_GAP, rowsOf } from '../model/begin'
 import type { World } from '../store'
+import { Footed } from './footed'
 import { room, Small } from './parts'
 
 type Code = { code: string; url: string; until: number | null }
@@ -45,7 +45,7 @@ function Typed(props: { of: Accessor<Code> }) {
   }
   const start = () => (phone() ? 'start' : 'center')
   const Go = () => (
-    <Column gap={8} align={phone() ? undefined : 'center'}>
+    <Column gap={8} weight={phone() ? 1 : undefined} align={phone() ? undefined : 'center'}>
       <Row>
         <Button
           testTag="open-browser"
@@ -61,71 +61,62 @@ function Typed(props: { of: Accessor<Code> }) {
     </Column>
   )
   return (
-    <Column weight={1} testTag="code">
-      <Scroll weight={1}>
-        <Column
-          gap={phone() ? 28 : 36}
-          padding={phone() ? [24, 24] : [Math.max(40, Math.round((iii.env.height - 520) / 2)), 40, 40, 40]}
-          align={start()}
-        >
-          <Column gap={8} align={start()}>
-            <Text role="display">{there() ? 'Waiting for you there' : 'Type this at iii cloud'}</Text>
-            <Text role="large" tone="secondary">
-              {there()
-                ? 'This page goes on by itself as soon as you let your iii in.'
-                : 'So your iii can show your projects and work on them for you.'}
-            </Text>
-          </Column>
-          <Column gap={16} testTag="user-code" a11yLabel={`Your code is ${letters().join(' ')}`}>
-            <For each={rowsOf(c().code, big().across)}>
-              {(row) => (
-                <Row gap={LETTER_GAP}>
-                  <For each={row}>
-                    {(letter) => (
-                      <Column width={big().cell} gap={4}>
-                        <Text role="code" size={big().size} align="center" maxLines={1} overflow="clip">
-                          {letter}
-                        </Text>
-                        <Divider />
-                      </Column>
-                    )}
-                  </For>
-                </Row>
-              )}
-            </For>
-          </Column>
-          <Row gap={12} align="center">
-            <Text role="codeSmall" selectable testTag="address">
-              {addressOf(c().url)}
-            </Text>
-            <Show when={c().until}>
-              {(at) => (
-                <Row gap={4} align="center">
-                  <Small>good until</Small>
-                  <Timestamp at={at()} style="time" role="small" tone="muted" testTag="until" />
-                </Row>
-              )}
-            </Show>
-            <IconButton
-              testTag="another-code"
-              icon="refresh-cw"
-              label="Another code"
-              enabled={iii.env.online && !isBusy('sign in')}
-              onPress={() => void signIn()}
-            />
-          </Row>
-          <Show when={!phone()}>
-            <Go />
-          </Show>
-        </Column>
-      </Scroll>
-      <Show when={phone()}>
-        <Divider />
-        <Column padding={[12, 16]}>
-          <Go />
-        </Column>
-      </Show>
-    </Column>
+    <Footed
+      testTag="code"
+      footed
+      foot={<Go />}
+      after={!phone()}
+      align={start()}
+      gap={phone() ? 28 : 36}
+      padding={phone() ? [24, 24] : [Math.max(40, Math.round((iii.env.height - 520) / 2)), 40, 40, 40]}
+    >
+      <Column gap={8} align={start()}>
+        <Text role="display">{there() ? 'Waiting for you there' : 'Type this at iii cloud'}</Text>
+        <Text role="large" tone="secondary">
+          {there()
+            ? 'This page goes on by itself as soon as you let your iii in.'
+            : 'So your iii can show your projects and work on them for you.'}
+        </Text>
+      </Column>
+      <Column gap={16} testTag="user-code" a11yLabel={`Your code is ${letters().join(' ')}`}>
+        <For each={rowsOf(c().code, big().across)}>
+          {(row) => (
+            <Row gap={LETTER_GAP}>
+              <For each={row}>
+                {(letter) => (
+                  <Column width={big().cell} gap={4}>
+                    <Text role="code" size={big().size} align="center" maxLines={1} overflow="clip">
+                      {letter}
+                    </Text>
+                    <Divider />
+                  </Column>
+                )}
+              </For>
+            </Row>
+          )}
+        </For>
+      </Column>
+      <Row gap={12} align="center">
+        <Text role="codeSmall" selectable testTag="address">
+          {addressOf(c().url)}
+        </Text>
+        <Show when={c().until}>
+          {(at) => (
+            <Row gap={4} align="center">
+              <Small>good until</Small>
+              <Timestamp at={at()} style="time" role="small" tone="muted" testTag="until" />
+            </Row>
+          )}
+        </Show>
+        <IconButton
+          testTag="another-code"
+          icon="refresh-cw"
+          label="Another code"
+          enabled={iii.env.online && !isBusy('sign in')}
+          onPress={() => void signIn()}
+        />
+      </Row>
+    </Footed>
   )
 }
 

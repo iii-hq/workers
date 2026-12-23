@@ -50,6 +50,7 @@ import { and, many, why } from '../model/words'
 import { commitsAsk, FN, planAsk, useCanWrite, useRead, useReads, useWorld, type World } from '../store'
 import { Brick, bricksIn, Hatch, ROW, Shell } from '../ui/bricks'
 import { EnvFrame } from '../ui/envframe'
+import { Footed } from '../ui/footed'
 import { Lack } from '../ui/lack'
 import { EnvTag, Heading, HoldButton, room, Small } from '../ui/parts'
 
@@ -281,20 +282,12 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
         <Show
           when={room() !== 'phone'}
           fallback={
-            <Column weight={1}>
-              <Scroll weight={1}>
-                <Column gap={20} padding={[12, 16, 24, 16]}>
-                  <Head />
-                  <Table />
-                  <Side />
-                  <Others />
-                </Column>
-              </Scroll>
-              <Divider />
-              <Column padding={[12, 16]}>
-                <Foot />
-              </Column>
-            </Column>
+            <Footed footed foot={<Foot />} gap={20} padding={[12, 16, 24, 16]}>
+              <Head />
+              <Table />
+              <Side />
+              <Others />
+            </Footed>
           }
         >
           <Row weight={1} align="stretch">
@@ -606,7 +599,7 @@ function Send(props: {
   }
   const github = () => pullRequest(props.way)
   return (
-    <Column gap={8} testTag="send">
+    <Column gap={8} weight={room() === 'phone' ? 1 : undefined} testTag="send">
       <Show when={failed()}>
         {(text) => (
           <Text role="small" tone="danger" maxLines={4} testTag="send-failed">

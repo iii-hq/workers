@@ -86,7 +86,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { HandButton } from '../ui/hand'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { Heading, How, room, Small, TONE } from '../ui/parts'
+import { Heading, How, low, room, Small, TONE } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
@@ -242,6 +242,9 @@ function Work(props: Shared) {
             <Column gap={22} padding={[16, 16, 24, 16]}>
               <Head {...props} />
               <Asks />
+              <Show when={low()}>
+                <Foot {...props} given={given()} />
+              </Show>
               <Trial {...props} given={given()} />
               <Did />
               <After />
@@ -277,7 +280,9 @@ function Work(props: Shared) {
           </Show>
         </Row>
       </Show>
-      <Foot {...props} given={given()} />
+      <Show when={!low()}>
+        <Foot {...props} given={given()} />
+      </Show>
     </Column>
   )
 }
@@ -650,7 +655,7 @@ const mayNow = (h: Hand, world: World) => {
   return one?.now ? one : null
 }
 
-/** Always in reach: how far it goes and Stop while it works, and another go once it is over. */
+/** Always in reach: how far it goes and Stop while it works, and another go once it is over. On a phone on its side it stands after the question, with what scrolls. */
 function Foot(props: Shared & { given: Given | null }) {
   const h = () => props.of()
   const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
@@ -667,11 +672,13 @@ function Foot(props: Shared & { given: Given | null }) {
   })
   return (
     <Show when={reins() || again() || free()}>
-      <Divider />
-      <Column padding={[12, 16, reins() ? 0 : 12, 16]} visible={!!free()}>
+      <Show when={!low()}>
+        <Divider />
+      </Show>
+      <Column padding={low() ? 0 : [12, 16, reins() ? 0 : 12, 16]} visible={!!free()}>
         <Loose of={free()} />
       </Column>
-      <Row align="center" padding={[12, 16]} visible={reins() || again()} testTag="foot">
+      <Row align="center" padding={low() ? 0 : [12, 16]} visible={reins() || again()} testTag="foot">
         <Show
           when={again() && props.given}
           fallback={<Reins of={h()} env={props.env()} world={props.world} numbered={props.numbered} />}

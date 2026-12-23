@@ -1,7 +1,7 @@
 /** The agent at work, on its page and in the lists: what it is at, how far it goes, its question, and what it did. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, confirms, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
+import { app, called, confirms, DESK, FOLD, hold as press, read, TURNED, tagged, type Worker, worker } from './fake'
 import {
   act,
   asked,
@@ -47,6 +47,11 @@ const question = (more: Json = {}, ask: Json = {}, options?: Options) =>
 const there = (tag: string) => tagged(host, tag).length > 0
 const hold = (tag: string, ms?: number) => press(host, tag, ms)
 const said = () => host.toasts.map((t) => t.text)
+/** The options that look chosen. */
+const chosen = () =>
+  [0, 1, 2, 3, 4, 5].flatMap((k) =>
+    host.prop(`choice:0:${k}`, 'selected') ? [host.prop(`choice:0:${k}`, 'text')] : [],
+  )
 const last = () => host.deck[host.deck.length - 1]
 
 describe('what it is at', () => {
@@ -214,13 +219,14 @@ describe('its question', () => {
     expect(read(host, 'ask')).toEqual([
       'Memory of tracker, run here for 20 minutes',
       '437 MiB at most, of 1,024 MiB',
+      ...['6 h', '12 h', '1 day', '2 days', '3 days', '7 days'],
       '806 of the 812 routes people opened today are there.',
       'Answer 1 day',
       'Then it deploys',
     ])
-    expect(host.prop('dial', 'selected')).toBe(2)
+    expect(chosen()).toEqual(['1 day'])
     expect(read(host, 'choice-said')).toEqual(['806 of the 812 routes people opened today are there.'])
-    await host.select('dial', 5)
+    await host.press('choice:0:5')
     expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
     // Nothing was said of that one.
     expect(there('choice-said')).toBe(false)
@@ -232,6 +238,27 @@ describe('its question', () => {
     ])
     expect(said()).toEqual(['It has your answer'])
   })
+  it('shows no option as chosen once it is answered in one’s own words', async () => {
+    await question()
+    expect(chosen()).toEqual(['1 day'])
+    await host.type('own:0', 'Keep them for two days')
+    expect(chosen()).toEqual([])
+    expect(read(host, 'send-answer')).toEqual(['Answer in your words'])
+    await host.press('choice:0:1')
+    expect([chosen().length, host.prop('own:0', 'value')]).toEqual([1, ''])
+  })
+  it('stands before everything else on a phone on its side, where nothing is pinned', async () => {
+    await question({}, {}, { env: TURNED })
+    const order = JSON.stringify(host.tree())
+    const at = (tag: string) => order.indexOf(`"${tag}"`)
+    for (const [a, b] of [
+      ['question', 'ask'],
+      ['ask', 'foot'],
+      ['foot', 'trial'],
+      ['trial', 'acts'],
+    ])
+      expect([a, b, at(a) > 0 && at(a) < at(b)]).toEqual([a, b, true])
+  })
   it('has those lines beside it on a desk, moving with the option there too', async () => {
     await question({}, {}, { env: DESK })
     expect([tagged(host, 'measure').length, read(host, 'ask').includes('437 MiB at most, of 1,024 MiB')]).toEqual([
@@ -239,9 +266,9 @@ describe('its question', () => {
       false,
     ])
     expect(read(host, 'at-most')).toEqual(['437 MiB at most, of 1,024 MiB'])
-    await host.select('dial', 5)
+    await host.press('choice:0:5')
     expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
-    await host.select('dial', 0)
+    await host.press('choice:0:0')
     expect(read(host, 'at-most')).toEqual(['381 MiB at most, of 1,024 MiB'])
   })
   it('has the log of those hours under its graphs on a desk, each thing once, and not twice', async () => {

@@ -10,6 +10,7 @@ import {
   Card,
   Chart,
   Checkbox,
+  Chip,
   Column,
   createEffect,
   createMemo,
@@ -22,7 +23,6 @@ import {
   Meter,
   onCleanup,
   Row,
-  Segmented,
   Sheet,
   Show,
   Spacer,
@@ -57,6 +57,7 @@ import {
   type Measure,
   type Numbered,
   onlyReads,
+  placeIn,
   type Question,
   type Reach,
   SHORT,
@@ -69,7 +70,6 @@ import {
 } from '../model/agents'
 import type { Deployment, Env } from '../model/api'
 import { oneLine } from '../model/text'
-import { fraction } from '../model/versions'
 import { called, grouped, HOUR, why } from '../model/words'
 import { FN, feedAsk, now, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
@@ -471,13 +471,21 @@ function Questions(props: {
                     <Show when={!props.brief && !props.onPicked}>
                       <Measured of={m()} hue={props.hue} picked={mine()[0]} />
                     </Show>
-                    <Segmented
-                      testTag="dial"
-                      width={-1}
-                      options={q.choices.map((c) => oneLine(c.label, SHORT))}
-                      selected={q.choices.findIndex((c) => c.label === mine()[0])}
-                      onSelect={(k: number) => toggle(i(), q.choices[k].label, true)}
-                    />
+                    {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
+                    <Row gap={8} wrap testTag="dial">
+                      <For each={q.choices}>
+                        {(c, k) => (
+                          <Chip
+                            testTag={`choice:${i()}:${k()}`}
+                            selected={mine()[0] === c.label}
+                            icon={mine()[0] === c.label ? 'check' : undefined}
+                            onPress={() => toggle(i(), c.label, true)}
+                          >
+                            {oneLine(c.label, SHORT)}
+                          </Chip>
+                        )}
+                      </For>
+                    </Row>
                     <Text tone="secondary" visible={!!said()} testTag="choice-said">
                       {said() ?? ''}
                     </Text>
@@ -682,24 +690,21 @@ export function Acts(props: {
 
 /** A stretch of the clock as a bar at its own place: how much of it is gone, and what is left. */
 export function Stretch(props: { span: Span; from: number; to: number; done: number; tone: Tone; label: string }) {
-  const [a, b] = [
-    () => fraction(Math.max(props.from, props.span.from), props.span.from, props.span.to) ?? 0,
-    () => fraction(Math.min(props.to, props.span.to), props.span.from, props.span.to) ?? 1,
-  ]
+  const at = () => placeIn(props.span, props.from, props.to)
   const none = 0.0001
   return (
     <Row width={-1} height={6} testTag="stretch">
       {along([
-        <Spacer weight={Math.max(none, a())} />,
+        <Spacer weight={Math.max(none, at().before)} />,
         <Meter
-          weight={Math.max(0.012, b() - a())}
+          weight={at().wide}
           thickness={6}
           max={1}
           values={[Math.min(1, Math.max(0, props.done))]}
           tones={[props.tone]}
           a11yLabel={props.label}
         />,
-        <Spacer weight={Math.max(none, 1 - b())} />,
+        <Spacer weight={Math.max(none, 1 - at().before - at().wide)} />,
       ])}
     </Row>
   )

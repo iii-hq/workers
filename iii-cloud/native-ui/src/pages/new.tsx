@@ -12,7 +12,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  Divider,
   EmptyState,
   For,
   iii,
@@ -20,7 +19,6 @@ import {
   ListRow,
   Page,
   Row,
-  Scroll,
   Sentence,
   Show,
   Spinner,
@@ -51,6 +49,7 @@ import { and, many, why } from '../model/words'
 import { again, FN, reposAsk, useReads, useWorld, type World } from '../store'
 import { mayBegin, teamsOf } from '../ui/begin'
 import { FirstFoot, FirstView, useFirst } from '../ui/first'
+import { Footed } from '../ui/footed'
 import { column, FrameView } from '../ui/frame'
 import { Gate } from '../ui/gate'
 import { Each, room, Small } from '../ui/parts'
@@ -292,39 +291,18 @@ const Say = (props: { parts: ReturnType<typeof sentenceOf>; slot?: Slot | null; 
 )
 
 /** What is read, and the one thing to do: always in reach under it on a phone, right after it in the middle of a wider page. */
-function Frame(props: { children: JSX.Element; foot: JSX.Element; footed: boolean }) {
-  return (
-    <Show
-      when={room() === 'phone'}
-      fallback={
-        <Scroll weight={1}>
-          <Column align="center" padding={[40, 32]}>
-            <Column gap={32} width={column()}>
-              {props.children}
-              <Row visible={props.footed} testTag="foot">
-                {props.foot}
-              </Row>
-            </Column>
-          </Column>
-        </Scroll>
-      }
-    >
-      <Column weight={1}>
-        <Scroll weight={1}>
-          <Column gap={24} padding={[16, 16, 24, 16]}>
-            {props.children}
-          </Column>
-        </Scroll>
-        <Show when={props.footed}>
-          <Divider />
-          <Row padding={[12, 16]} testTag="foot">
-            {props.foot}
-          </Row>
-        </Show>
-      </Column>
-    </Show>
-  )
-}
+const Frame = (props: { children: JSX.Element; foot: JSX.Element; footed: boolean }) => (
+  <Footed
+    foot={props.foot}
+    footed={props.footed}
+    after={room() !== 'phone'}
+    width={column()}
+    gap={room() === 'phone' ? 24 : 32}
+    padding={room() === 'phone' ? [16, 16, 24, 16] : [40, 32]}
+  >
+    {props.children}
+  </Footed>
+)
 
 /** From here on it is a project: its parts, what it waits for, and the hold. */
 function Made(props: { world: World; id: string; parts: ReturnType<typeof sentenceOf> }) {

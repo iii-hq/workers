@@ -670,6 +670,18 @@ export function stretchOf(given: Given, verify: Verify | null, now: number, day:
   const end = Math.max(given.to, verify ? watchedTo(verify, now) + day.every : 0, isLate(given, now) ? 0 : now)
   return { from: Math.max(day.from, from), to: down(end) + day.every }
 }
+/** The least of a day that is still seen as a bar. */
+const LEAST = 0.012
+/** Where a bar stands in a day, in parts of it: what began after its last bar is at its end, and what was over before its first at the beginning. */
+export function placeIn(
+  span: { from: number; to: number },
+  from: number,
+  to: number,
+): { before: number; wide: number } {
+  const at = (t: number) => Math.min(1, Math.max(0, (t - span.from) / Math.max(1, span.to - span.from)))
+  const before = Math.min(at(from), 1 - LEAST)
+  return { before, wide: Math.max(LEAST, at(to) - before) }
+}
 /** Where its watching ends: what is over ended by now, whatever was planned. */
 export const watchedTo = (v: Verify, now: number): number =>
   v.state === 'came_back' && v.backAt

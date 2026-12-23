@@ -11,6 +11,7 @@ import {
   type Hand,
   headlineOf,
   inTurn,
+  placeIn,
   proofOf,
   readFeed,
   readFree,
@@ -377,4 +378,14 @@ describe('who let it act on production', () => {
     expect(freeOne(read(hand({ production: false })), [])).toBeNull()
     expect(freeOne(read(hand({ given: [], reach: 'prepare' })), [])).toBeNull()
   })
+})
+
+it('puts the bar of one that began after the last hour at the end of the day, never over all of it', () => {
+  const day = { from: 0, to: 100 }
+  expect(placeIn(day, 25, 75)).toEqual({ before: 0.25, wide: 0.5 })
+  const late = placeIn(day, 104, 110)
+  expect([late.before > 0.98, late.wide < 0.02]).toEqual([true, true])
+  expect(placeIn(day, 104, 90).wide).toBeLessThan(0.02)
+  expect(placeIn(day, -50, -10)).toEqual({ before: 0, wide: 0.012 })
+  expect(placeIn(day, -50, 40)).toEqual({ before: 0, wide: 0.4 })
 })
