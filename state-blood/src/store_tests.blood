@@ -105,34 +105,23 @@ test "a snapshot is the file text" {
     assert s.snapshot("s") is .None
 }
 
-test "flush writes changed scopes and deletes empty ones" {
-    provide { std.sys.MemFs } {
-        let s = new_store()
-        let _ = s.set("s", "b", kept("1")?)
-        let _ = s.set("s", "a", kept("2")?)
-        assert s.is_dirty()
-        assert s.flush("/d") == 0
-        assert !s.is_dirty()
-        let back = store.Store.from_loaded(disk.load("/d")?)
-        assert back.keys("s") == ["b", "a"] && !back.is_dirty()
-        let _ = s.remove("s", "nope")
-        assert !s.is_dirty()
-        let _ = s.remove("s", "a")
-        let _ = s.remove("s", "b")
-        assert s.flush("/d") == 0
-        assert !std.sys.Fs.exists("/d/s.bin")?
-    }
+test "drain_dirty takes each changed scope once" {
+    let s = store.Store.from_loaded(disk.Loaded { scopes: [("old", json("{\"k\":1}")?)], skipped: [] })
+    assert !s.is_dirty() && s.drain_dirty().is_empty()
+    for scope in ["b", "a", "b"] { let _ = s.set(scope, "k", kept("1")?) }
+    let _ = s.remove("old", "nope")
+    assert s.drain_dirty() == ["b", "a"]
+    assert !s.is_dirty() && s.drain_dirty().is_empty()
+    let _ = s.remove("old", "k")
+    assert s.drain_dirty() == ["old"]
 }
 
-test "a failed flush is retried" {
+test "a scope can be marked again" {
     let s = new_store()
     let _ = s.set("s", "k", kept("1")?)
-    provide { std.sys.Fs.Empty } {
-        assert s.flush("/d") == 1
-        assert s.is_dirty()
-    }
-    provide { std.sys.MemFs } {
-        assert s.flush("/d") == 0
-        assert std.sys.Fs.exists("/d/s.bin")?
-    }
+    let _ = s.drain_dirty()
+    s.mark("s")
+    s.mark("s")
+    assert s.drain_dirty() == ["s"]
+    assert text_of(s.get("s", "k")) == "1"
 }

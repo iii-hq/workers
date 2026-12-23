@@ -122,24 +122,24 @@ pub fn Store.is_dirty(s: Store) -> bool {
     false
 }
 
-/// Writes every changed scope and returns how many failed. Those stay marked for the next call.
-pub fn Store.flush(mut s: Store, dir: str) -> u64 needs { std.sys.Fs }
-    ensures { failed => (failed > 0) == s.is_dirty() }
+/// The changed scopes, which count as saved from now on. A save that fails marks its scope again.
+pub fn Store.drain_dirty(mut s: Store) -> Vec<str>
+    ensures { _ => !s.is_dirty() }
 {
-    let failed: u64 = 0
-    for i in 0..s.scopes.len() {
-        if !s.scopes[i].dirty { continue }
-        try {
-            match s.snapshot(s.scopes[i].name) {
-                .Some(file) => state_blood.disk.save(dir, s.scopes[i].name, file.text)?,
-                .None => state_blood.disk.delete(dir, s.scopes[i].name)?,
-            }
-            s.scopes[i].dirty = false
-        } catch {
-            _ => failed += 1,
-        }
+    let out: Vec<str> = []
+    for scope in mut s.scopes {
+        if !scope.dirty { continue }
+        scope.dirty = false
+        out.push(scope.name.clone())
     }
-    failed
+    out
+}
+
+/// Marks a scope that drain_dirty gave. Any other name would become an empty scope.
+pub fn Store.mark(mut s: Store, scope: str)
+    ensures { _ => s.is_dirty() }
+{
+    let _ = s.open(scope)
 }
 
 priv fn Store.find(s: Store, scope: str) -> Option<u64> { s.index.get_cloned(scope) }

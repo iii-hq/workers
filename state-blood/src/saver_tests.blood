@@ -1,0 +1,145 @@
+namespace state_blood
+
+/// What next sends: "scope json", "scope absent" for a delete, or "nothing".
+priv fn sent(mut v: saver.Saver, mut s: store.Store) -> str {
+    match v.next(mut s) {
+        .Some(job) => "${job.scope} ${text_of(job.json)}",
+        .None => "nothing",
+    }
+}
+
+priv fn wrote(mut v: saver.Saver, mut s: store.Store, scope: str, ok: bool) {
+    v.finished(mut s, saver.Done { scope: scope.clone(), ok })
+}
+
+/// The failures and the tickets of the save that ended.
+priv fn ended(mut v: saver.Saver) -> str {
+    match v.take_batch() {
+        .Some(b) => "failed ${b.failed}, tickets ${b.tickets}",
+        .None => "none",
+    }
+}
+
+test "saves one scope at a time and takes the state at that moment" {
+    let s = new_store()
+    let v = saver.Saver.new()
+    let _ = s.set("a", "k", kept("1")?)
+    let _ = s.set("b", "k", kept("1")?)
+    assert sent(mut v, mut s) == "nothing" && !v.busy()
+    v.request(.None)
+    assert v.busy()
+    assert sent(mut v, mut s) == r#"a {"k":1}"#
+    assert !s.is_dirty()
+    let _ = s.set("b", "k", kept("2")?)
+    assert sent(mut v, mut s) == "nothing"
+    wrote(mut v, mut s, "a", true)
+    assert sent(mut v, mut s) == r#"b {"k":2}"#
+    assert ended(mut v) == "none"
+    wrote(mut v, mut s, "b", true)
+    assert ended(mut v) == "failed 0, tickets []" && ended(mut v) == "none"
+    assert !v.busy() && s.is_dirty()
+    assert sent(mut v, mut s) == "nothing"
+}
+
+test "a failed scope is marked again and a newer write wins" {
+    let s = new_store()
+    let v = saver.Saver.new()
+    for scope in ["a", "b"] { let _ = s.set(scope, "k", kept("1")?) }
+    v.request(.None)
+    assert sent(mut v, mut s) == r#"a {"k":1}"#
+    let _ = s.set("a", "k", kept("2")?)
+    wrote(mut v, mut s, "a", false)
+    assert sent(mut v, mut s) == r#"b {"k":1}"#
+    wrote(mut v, mut s, "b", false)
+    assert ended(mut v) == "failed 2, tickets []"
+    assert !v.busy() && s.is_dirty()
+    v.request(.None)
+    assert sent(mut v, mut s) == r#"a {"k":2}"#
+    wrote(mut v, mut s, "a", true)
+    assert sent(mut v, mut s) == r#"b {"k":1}"#
+    wrote(mut v, mut s, "b", true)
+    assert ended(mut v) == "failed 0, tickets []"
+    assert !s.is_dirty()
+}
+
+test "a ticket waits for a batch that starts after it" {
+    let s = new_store()
+    let v = saver.Saver.new()
+    let _ = s.set("a", "k", kept("1")?)
+    v.request(.None)
+    assert sent(mut v, mut s) == r#"a {"k":1}"#
+    let _ = s.set("a", "k", kept("2")?)
+    v.request(.Some(7))
+    v.request(.None)
+    v.request(.Some(8))
+    wrote(mut v, mut s, "a", true)
+    assert ended(mut v) == "failed 0, tickets []"
+    assert v.busy()
+    assert sent(mut v, mut s) == r#"a {"k":2}"#
+    wrote(mut v, mut s, "a", false)
+    assert ended(mut v) == "failed 1, tickets [7, 8]"
+    assert !v.busy()
+}
+
+test "a ticket with nothing to save finishes at once" {
+    let s = new_store()
+    let v = saver.Saver.new()
+    v.request(.Some(7))
+    assert sent(mut v, mut s) == "nothing"
+    v.request(.Some(8))
+    assert sent(mut v, mut s) == "nothing"
+    assert !v.busy()
+    assert ended(mut v) == "failed 0, tickets [7]"
+    assert ended(mut v) == "failed 0, tickets [8]"
+}
+
+test "a scope that became empty is a delete" {
+    let s = new_store()
+    let v = saver.Saver.new()
+    let _ = s.set("a", "k", kept("1")?)
+    v.request(.None)
+    let _ = s.remove("a", "k")
+    assert sent(mut v, mut s) == "a absent"
+}
+
+/// Saves everything that changed, with the writer in this same task, and says how it ended.
+priv fn save_all(mut s: store.Store) -> str needs { std.sys.Fs } {
+    let v = saver.Saver.new()
+    v.request(.None)
+    while v.next(mut s) is .Some(job) {
+        let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
+        let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
+        let _ = jobs.try_send(move job)
+        std.sync.Channel.close(jobs)
+        saver.run(jobs, dones, "/d")
+        if dones.try_recv() is .Ok(d) { v.finished(mut s, d) }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move dones)
+    }
+    ended(mut v)
+}
+
+test "the writer saves changed scopes and deletes empty ones" {
+    provide { std.sys.MemFs } {
+        let s = new_store()
+        let _ = s.set("s", "b", kept("1")?)
+        let _ = s.set("s", "a", kept("2")?)
+        assert save_all(mut s) == "failed 0, tickets []"
+        let back = store.Store.from_loaded(disk.load("/d")?)
+        assert back.keys("s") == ["b", "a"]
+        let _ = s.remove("s", "a")
+        let _ = s.remove("s", "b")
+        assert save_all(mut s) == "failed 0, tickets []"
+        assert !std.sys.Fs.exists("/d/s.bin")?
+    }
+}
+
+test "the writer reports a failure and goes on" {
+    let s = new_store()
+    for scope in ["a", "b"] { let _ = s.set(scope, "k", kept("1")?) }
+    provide { std.sys.Fs.Empty } { assert save_all(mut s) == "failed 2, tickets []" }
+    provide { std.sys.MemFs } {
+        assert save_all(mut s) == "failed 0, tickets []"
+        assert std.sys.Fs.exists("/d/a.bin")? && std.sys.Fs.exists("/d/b.bin")?
+    }
+}

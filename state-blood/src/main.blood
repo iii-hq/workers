@@ -1,4 +1,4 @@
-/// The worker: one loop that answers calls, writes changed scopes to disk and watches for signals.
+/// The worker: one loop that answers calls, tells the writer thread what to save and watches for signals.
 namespace state_blood
 
 @derive(cli.Command)
@@ -15,6 +15,8 @@ priv struct Args {
 
 priv const MIN_SAVE_MS: u64 = 100
 priv const TURN_MS: u64 = 250
+/// The same while a save runs: the writer cannot wake the loop.
+priv const SAVING_TURN_MS: u64 = 1
 priv const RETRY_MS: u64 = 2_000
 
 /// save_at and retry_at are the clock readings of the next save and the next connection attempt.
@@ -25,13 +27,17 @@ priv struct Worker {
     save_at: u64
     retry_at: u64
     store: store.Store
+    saver: saver.Saver
 }
+
+/// The way to the thread that writes the files, and back.
+priv struct Writer { jobs: view std.sync.Channel<saver.Job>, dones: view std.sync.Channel<saver.Done> }
 
 /// Why serving ended: a signal, or the engine refused the worker.
 priv enum End { Stopped, Refused }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { http.DnsLookup } {
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
         let args: Args = try { cli.try_parse_env_as<Args>("state-blood", "0.1.0")? } catch { u => return cli.report(u) }
         let ns: Option<str> = std.sys.Env.var_non_empty("III_NAMESPACE")
         if args.r#namespace.len() > 0 { ns = .Some(args.r#namespace.clone()) }
@@ -45,7 +51,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std.sys.Host, http.HostLookup }
+priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8
+    needs { std.sys.Host, http.HostLookup, std.tasks.Tasks }
     requires save_ms >= MIN_SAVE_MS
 {
     // A log that nobody reads must not end the worker.
@@ -57,6 +64,7 @@ priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std
         },
     }
     for file in loaded.skipped { note("skipped a file it cannot read: $dir/$file") }
+    // Before the first fork: a thread that started earlier would let a signal end the process.
     let signals = try { std.sys.Signals.open([.Term, .Int])? } catch {
         e => {
             note("cannot watch for signals: $e")
@@ -70,23 +78,38 @@ priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std
         save_at: after(save_ms),
         retry_at: 0,
         store: store.Store.from_loaded(move loaded),
+        saver: saver.Saver.new(),
     }
-    let end = serve(mut w, signals)
-    // The connection is closed, so no call can change the store after this save. The signals stay
-    // ours until it ends: a second Ctrl+C must not cut it.
-    let failed = w.store.flush(dir)
+    let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
+    let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
+    let (end, failed) = scope {
+        let writing = fork { saver.run(jobs, dones, dir) }
+        let writer = Writer { jobs, dones }
+        let end = serve(mut w, signals, writer)
+        // The connection is closed, so no call can change the store after this save. The signals stay
+        // ours until it ends: a second Ctrl+C must not cut it.
+        let failed = save_rest(mut w, writer)
+        // The thread waits for a job, and only this ends the wait.
+        std.sync.Channel.close(jobs)
+        writing.join_ok()
+        (end, failed)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move dones)
     try { std.sys.Signals.close(move signals)? } catch { _ => {} }
     if failed > 0 { note("left with $failed scope(s) not saved to $dir") }
     if failed > 0 || end is .Refused { 1 } else { 0 }
 }
 
-priv fn serve(mut w: Worker, signals: std.sys.SignalWatcher) -> End needs { std.sys.Host, http.HostLookup } {
+priv fn serve(mut w: Worker, signals: std.sys.SignalWatcher, writer: Writer) -> End
+    needs { std.sys.Host, http.HostLookup }
+{
     let functions = handlers.functions()
     let id = session.Identity { worker_id: .None, reattach_token: .None }
     loop {
-        let .Some(link) = connect(mut w, id, functions, signals) else { return End.Stopped }
+        let .Some(link) = connect(mut w, id, functions, signals, writer) else { return End.Stopped }
         note("connected to ${w.cfg.url}")
-        let end = talk(mut w, mut link, mut id, signals)
+        let end = talk(mut w, mut link, mut id, signals, writer)
         session.Session.close(move link)
         if end is .Some(e) { return e }
     }
@@ -98,6 +121,7 @@ priv fn connect(
     id: session.Identity,
     functions: [handlers.FunctionSpec],
     signals: std.sys.SignalWatcher,
+    writer: Writer,
 ) -> Option<session.Session> needs { std.sys.Host, http.HostLookup } {
     loop {
         if std.sys.Clock.now() >= w.retry_at {
@@ -106,7 +130,8 @@ priv fn connect(
                 e => note("cannot connect to ${w.cfg.url}: ${e.why}"),
             }
         }
-        if turn(mut w, signals, TURN_MS) { return .None }
+        save(mut w, writer)
+        if stopped(signals, turn_ms(w)) { return .None }
     }
 }
 
@@ -116,10 +141,12 @@ priv fn talk(
     mut link: session.Session,
     mut id: session.Identity,
     signals: std.sys.SignalWatcher,
+    writer: Writer,
 ) -> Option<End> needs { std.sys.Host } {
     loop {
-        if turn(mut w, signals, 0) { return .Some(End.Stopped) }
-        match link.next(mut id, TURN_MS) {
+        save(mut w, writer)
+        if stopped(signals, 0) { return .Some(End.Stopped) }
+        match link.next(mut id, turn_ms(w)) {
             .Call { invocation_id, function_id, data } => {
                 let reply = answer(mut w.store, invocation_id ?? "", function_id, data)
                 if invocation_id is .Some(_) && !link.send(reply) {
@@ -148,13 +175,44 @@ priv fn answer(mut store: store.Store, invocation_id: str, function_id: str, dat
     }
 }
 
-/// The work between events: saves when it is time, then waits up to wait_ms for a signal to stop.
-priv fn turn(mut w: Worker, signals: std.sys.SignalWatcher, wait_ms: u64) -> bool needs { std.sys.Host } {
+/// Moves the saving on and never waits for the disk.
+priv fn save(mut w: Worker, writer: Writer) needs { std.sys.Host } {
     if std.sys.Clock.now() >= w.save_at {
-        let failed = w.store.flush(w.dir)
-        if failed > 0 { note("could not save $failed scope(s) to ${w.dir}; next try in ${w.save_ms} ms") }
+        w.saver.request(.None)
         w.save_at = after(w.save_ms)
     }
+    if writer.dones.try_recv() is .Ok(d) { w.saver.finished(mut w.store, d) }
+    let failed = send_next(mut w, writer) ?? 0
+    if failed > 0 { note("could not save $failed scope(s) to ${w.dir}; next try within ${w.save_ms} ms") }
+}
+
+/// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed.
+priv fn save_rest(mut w: Worker, writer: Writer) -> u64 {
+    w.saver.request(.None)
+    loop {
+        let failed = send_next(mut w, writer)
+        if !w.saver.busy() { return failed ?? 0 }
+        let .Ok(d) = try writer.dones.recv() else { return 1 }
+        w.saver.finished(mut w.store, d)
+    }
+}
+
+/// Gives the writer its next job, if it is free. When a save ended: how many of its scopes failed.
+priv fn send_next(mut w: Worker, writer: Writer) -> Option<u64> {
+    if w.saver.next(mut w.store) is .Some(job) {
+        let sent = writer.jobs.try_send(move job)
+        // The writer had no job, so there was room.
+        assert sent is .Ok(_)
+    }
+    let failed: Option<u64> = .None
+    while w.saver.take_batch() is .Some(b) { failed = .Some(b.failed) }
+    failed
+}
+
+priv fn turn_ms(w: Worker) -> u64 { if w.saver.busy() { SAVING_TURN_MS } else { TURN_MS } }
+
+/// Waits up to wait_ms for a signal to stop.
+priv fn stopped(signals: std.sys.SignalWatcher, wait_ms: u64) -> bool needs { std.sys.Host } {
     try { std.sys.Signals.wait(signals, .Some(wait_ms * 1_000_000))? is .Some(_) } catch { _ => false }
 }
 

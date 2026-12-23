@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { client, ready, sleep, startBlood, startEngine, startRelay, tempDir, waitFor } from './lib.mjs'
@@ -154,6 +154,94 @@ test('answers while it saves many scopes', async () => {
     // Another user must be able to read the files, as with the Rust worker.
     assert.equal(statSync(join(dataDir, 's1.bin')).mode & 0o777, 0o666 & ~process.umask())
     assert.deepEqual(readdirSync(dataDir).filter((file) => !file.endsWith('.bin')), [])
+  })
+})
+
+test('goes on saving when no call comes', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir }, async () => {
+    for (let i = 0; i < 100; i++) await call('set', { scope: 's' + i, key: 'k', value: i })
+    await waitFor(() => readdirSync(dataDir).filter((file) => file.endsWith('.bin')).length === 100, 3000)
+  })
+})
+
+/** The file of a scope with this JSON, longer than 8 bytes, as src/rkyv.blood describes it. */
+function scopeFile(json) {
+  const text = Buffer.from(json)
+  const start = text.length + (-text.length & 3)
+  const file = Buffer.alloc(start + 8)
+  text.copy(file)
+  file.writeUInt32LE((text.length & 0x3f) + 0x80 + (text.length >>> 6) * 256, start)
+  file.writeInt32LE(-start, start + 4)
+  return file
+}
+
+test('answers while it saves a large scope', async (t) => {
+  const record = (id) => ({ active: true, id, name: 'ana', note: 'x'.repeat(50) })
+  const shapes = [
+    ['30 values of 1 MB', 30, () => 'y'.repeat(1_000_000)],
+    ['300,000 records of 110 bytes', 300_000, record],
+  ]
+  for (const [shape, count, value] of shapes) {
+    const dataDir = join(tempDir(), 'data')
+    const path = join(dataDir, 'large.bin')
+    mkdirSync(dataDir)
+    writeFileSync(path, scopeFile(JSON.stringify(Object.fromEntries(Array.from({ length: count }, (_, i) => ['k' + i, value(i)])))))
+    const rounds = []
+    const saves = []
+    let last = 0
+    await withWorker({ dataDir }, async () => {
+      await call('set', { scope: 'small', key: 'k', value: 1 })
+      for (let round = 0; round < 3; round++) {
+        const start = Date.now()
+        const writes = []
+        let worst = 0
+        let saved = 0
+        let seen = statSync(path).mtimeMs
+        while (Date.now() < start + 10_000) {
+          if (Date.now() >= start + 500 * writes.length) writes.push(call('set', { scope: 'large', key: 'last', value: ++last }))
+          const from = performance.now()
+          await call('get', { scope: 'small', key: 'k' })
+          worst = Math.max(worst, performance.now() - from)
+          const { mtimeMs } = statSync(path)
+          if (mtimeMs !== seen) saved++
+          seen = mtimeMs
+        }
+        await Promise.all(writes)
+        rounds.push(Math.round(worst))
+        saves.push(saved)
+      }
+    })
+    const result = `${shape}: the slowest get of each round took ${rounds} ms, with ${saves} saves`
+    t.diagnostic(result)
+    assert.ok(rounds.toSorted((a, b) => a - b)[1] < 60 && Math.max(...saves) > 0, result)
+    await withWorker({ dataDir }, async () => {
+      assert.equal(await call('get', { scope: 'large', key: 'last' }), last)
+      assert.equal((await call('list_keys', { scope: 'large' })).keys.length, count + 1)
+      assert.deepEqual(await call('get', { scope: 'large', key: 'k7' }), value(7))
+    })
+  }
+})
+
+test('saves what changed during a save that a stop finds running', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir }, async (worker) => {
+    for (let i = 0; i < 30; i++) await call('set', { scope: 's', key: 'k' + i, value: 'x'.repeat(1_000_000) })
+    while (!existsSync(join(dataDir, 's.bin.tmp'))) await call('set', { scope: 's', key: 'last', value: 1 })
+    await call('set', { scope: 's', key: 'last', value: 2 })
+    assert.deepEqual(await worker.stop('SIGTERM'), { code: 0, signal: null })
+  })
+  assert.deepEqual(readdirSync(dataDir), ['s.bin'])
+  await withWorker({ dataDir }, async () => assert.equal(await call('get', { scope: 's', key: 'last' }), 2))
+})
+
+test('exits with 1 when the last save fails', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir, saveMs: 60000 }, async (worker) => {
+    writeFileSync(dataDir, 'not a directory')
+    await call('set', { scope: 's', key: 'k', value: 1 })
+    assert.deepEqual(await worker.stop('SIGTERM'), { code: 1, signal: null })
+    assert.match(worker.logs, /left with 1 scope/)
   })
 })
 
