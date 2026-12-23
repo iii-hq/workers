@@ -6,5 +6,6 @@ pub mod entry;
 pub mod group;
 pub mod head;
 pub mod keys;
+pub mod level;
 pub mod sentence;
 pub mod words;

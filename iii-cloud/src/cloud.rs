@@ -757,8 +757,9 @@ impl Ctx {
         None
     }
 
-    /// Closes the socket of the credential that went.
+    /// Closes the socket of the credential that went, and forgets what was read with it.
     pub fn unlink(&self) {
+        lock(&self.crashes).forget();
         if let Some(old) = lock(&self.link).take() {
             old.close();
         }

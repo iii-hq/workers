@@ -107,7 +107,7 @@
       "Capped": {
         "properties": {
           "at": {
-            "description": "RFC 3339. Every line asked for since then was read, not all of those before; null when the only ones missing are below a warning, and they are missing all over the window.",
+            "description": "RFC 3339. Every line asked for since then was read, not all of those before; null when the only ones missing are those that iii cloud marks below a warning, and they are missing all over the window.",
             "type": [
               "string",
               "null"

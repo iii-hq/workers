@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
+use crate::fold::crash;
 use crate::moment::{self, Evidence, Moment, stamp, time};
 use crate::said::{
-    CapReason, LogLevel, Said as Log, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of,
+    CapReason, Crashed, LogLevel, Said as Log, SaidGroup, SaidRequest, SaidState, said_apart,
+    sentence_of,
 };
 use crate::types::*;
 
@@ -155,6 +157,8 @@ struct Sought {
     piece: Option<String>,
     last: Option<DateTime<Utc>>,
     marked: bool,
+    /// A crash that says no level: it is found where all of those were looked for.
+    crash: bool,
 }
 
 impl Sought {
@@ -166,12 +170,19 @@ impl Sought {
             head,
             last: time(&s.last),
             marked: s.marked(),
+            crash: s.raised && crash::asked_for(&s.sample),
         }
     }
 
     /// The same line, whatever caused it.
     fn is_like(&self, g: &SaidGroup) -> bool {
         g.worker == self.worker && moment::same_words(&self.head, &sentence_of(&g.sample.text))
+    }
+
+    /// The line is there, and what caused it that time may be in one that was not read.
+    fn is_open(&self, told: &Log) -> bool {
+        let open = |g: &SaidGroup| g.open || !told.crashes;
+        told.groups.iter().any(|g| open(g) && self.is_like(g))
     }
 }
 
@@ -816,6 +827,15 @@ impl Unsure {
         }
     }
 
+    /// The line is there again, and `told` doesn't say what caused it: it may, once all the crashes were looked for.
+    fn same_line(told: &Log) -> Self {
+        let why = "The log says the same line again, and the log is too long to tell whether for the same cause. Look at it yourself.";
+        Self {
+            why: why.into(),
+            stays: !told.crashes_again,
+        }
+    }
+
     /// `told` doesn't have the sign. It stayed away only when every line that could have said it was read and told.
     fn of(sign: &Sign, told: &Log) -> Option<Self> {
         if !read_whole(sign, told) {
@@ -859,7 +879,8 @@ enum Alone {
 /// The sentences of the sign that may have been said in what was not read of a busy log, each looked for by its own
 /// words: iii cloud finds those among all its lines.
 async fn alone(ctx: &Ctx, environment: &str, sign: &Sign, told: &Log, now: Span) -> Alone {
-    let gone = |s: &&Sought| all_read(s.marked, told) && !left_out(s.marked, told);
+    let gone =
+        |s: &&Sought| all_read(s.marked, told) && !left_out(s.marked, told) && !s.is_open(told);
     let doubts: Vec<&Sought> = sign.sought.iter().filter(|s| !gone(s)).collect();
     if let (true, Some(unsure)) = (doubts.len() > ALONE_MAX, Unsure::of(sign, told)) {
         return Alone::Unsure(unsure);
@@ -877,7 +898,7 @@ async fn alone(ctx: &Ctx, environment: &str, sign: &Sign, told: &Log, now: Span)
                 search: Some(piece.clone()),
                 ..Default::default()
             };
-            let told = said_apart(ctx, request, moment::READ_LOG_FOR, false).await;
+            let told = said_apart(ctx, request, moment::READ_LOG_FOR, false, Crashed::Kept).await;
             told.map_err(|e| Unsure {
                 why: unread(&e),
                 stays: false,
@@ -889,30 +910,32 @@ async fn alone(ctx: &Ctx, environment: &str, sign: &Sign, told: &Log, now: Span)
             Ok(then) => then,
             Err(unsure) => return Alone::Unsure(unsure),
         };
-        if !then.groups.iter().any(|g| s.is_like(g)) {
+        let Some(found) = then.groups.iter().find(|g| s.is_like(g)) else {
             return Alone::Unsure(match Unsure::of(sign, &then) {
                 Some(unsure) if !unsure.stays => unsure,
                 _ => Unsure::stays(NOT_ALONE),
             });
+        };
+        // Looking for crashes finds it too, and that was done already.
+        if found.sought && told.crashes && !left_out(true, told) && !s.is_open(told) {
+            continue;
         }
-        let told = match read(now.0, now.1).await {
-            Ok(told) => told,
+        let own = match read(now.0, now.1).await {
+            Ok(own) => own,
             Err(unsure) => return Alone::Unsure(unsure),
         };
-        if let Some((times, first)) = times(&again(sign, &told), all_read(false, &told)) {
+        if let Some((times, first)) = times(&again(sign, &own), all_read(false, &own)) {
             return Alone::Back { times, first };
         }
         // What caused it may be on a line without those words.
-        if told.groups.iter().any(|g| s.is_like(g)) {
-            return Alone::Unsure(Unsure::stays(
-                "The log says the same line again, and the log is too long to tell whether for the same cause. Look at it yourself.",
-            ));
+        if own.groups.iter().any(|g| s.is_like(g)) {
+            return Alone::Unsure(Unsure::same_line(told));
         }
         let every = Sign {
             quiet: true,
             ..Sign::default()
         };
-        if let Some(unsure) = Unsure::of(&every, &told) {
+        if let Some(unsure) = Unsure::of(&every, &own) {
             return Alone::Unsure(unsure);
         }
     }
@@ -935,6 +958,12 @@ struct Lag {
     /// of them afterwards came after the change, whatever time they say. None: not known.
     long_before: Option<u64>,
     around: Option<u64>,
+    /// The last look is made again while iii cloud's counts are awaited. What makes iii cloud go through all of a
+    /// window is asked once: the crashes; what was looked for by its own words, and is gone; and the clock, right for an
+    /// app that wrote nothing, or for one that did.
+    crashes: bool,
+    gone: bool,
+    right: Option<bool>,
 }
 
 impl Lag {
@@ -1027,10 +1056,24 @@ fn asked(h: &Handoff, sign: &Sign, window: Span) -> SaidRequest {
     }
 }
 
-/// How often the sign is in `window`. None: not all of that could be read.
+/// How often the sign is in `window`. None: not all that could say it was read.
 async fn times_said(ctx: &Ctx, h: &Handoff, sign: &Sign, window: Span) -> Option<u64> {
-    let told = said_apart(ctx, asked(h, sign, window), moment::READ_LOG_FOR, false).await;
-    let told = told.ok().filter(|told| Unsure::of(sign, told).is_none())?;
+    let told = said_apart(
+        ctx,
+        asked(h, sign, window),
+        moment::READ_LOG_FOR,
+        false,
+        Crashed::Anew,
+    )
+    .await;
+    let told = told.ok()?;
+    let found = |s: &Sought| {
+        let read = all_read(s.marked, &told) || s.crash && told.crashes;
+        read && !left_out(s.marked || s.crash, &told) && !s.is_open(&told)
+    };
+    if !sign.sought.iter().all(found) {
+        return None;
+    }
     Some(again(sign, &told).iter().map(|g| g.count).sum())
 }
 
@@ -1102,9 +1145,6 @@ async fn astray(
             "Nothing at all was written in the log since the change, not even that it started, so the log can't show that the problem is gone. Look at it yourself.",
         )));
     };
-    if behind <= near && !silent {
-        return Ok(None);
-    }
     let from = window.0;
     let more = |then: Option<u64>, now: Option<u64>| then.zip(now).map(|(then, now)| now > then);
     let long_before = times_said(ctx, h, sign, long_before(ctx, from)).await;
@@ -1123,7 +1163,7 @@ async fn astray(
     }
     // What was said right after the change may be written as from before it.
     let before = asked(h, sign, (from - behind, from));
-    let told = said_apart(ctx, before, moment::READ_LOG_FOR, false).await?;
+    let told = said_apart(ctx, before, moment::READ_LOG_FOR, false, Crashed::Anew).await?;
     if again(sign, &told).is_empty() {
         return Ok(Unsure::of(sign, &told));
     }
@@ -1227,8 +1267,16 @@ async fn look(
     // What said the problem says nothing now: well, or because nothing asked it to.
     let mut silent = false;
     if !sign.said.is_empty() {
-        match said_apart(ctx, asked(h, sign, now), moment::READ_LOG_FOR, false).await {
+        // The last look takes no crash from memory: those of the last minutes may not have been looked for, and a line may
+        // have come later than the time it says.
+        let crashes = match over && !lag.crashes {
+            true => Crashed::Anew,
+            false => Crashed::Kept,
+        };
+        let request = asked(h, sign, now);
+        match said_apart(ctx, request, moment::READ_LOG_FOR, false, crashes).await {
             Ok(told) => {
+                lag.crashes |= over && !told.crashes_again;
                 lag.least = least(lag.least, told.newest, now.1);
                 // The first look, and nothing says yet that the clock is right.
                 if lag.around.is_none()
@@ -1240,21 +1288,28 @@ async fn look(
                 }
                 match times(&again(sign, &told), read_whole(sign, &told)) {
                     Some((times, first)) => (seen.back, seen.first) = (Some(times), first),
+                    None if sign.sought.iter().any(|s| s.is_open(&told)) => {
+                        (seen.unsure, lag.gone) = (Some(Unsure::same_line(&told)), false);
+                    }
                     None => seen.unsure = Unsure::of(sign, &told),
                 }
-                // Each of these makes iii cloud look through all of the window: once, at the end.
-                if over && seen.unsure.is_some() && !sign.unseen {
+                if over && lag.gone {
+                    seen.unsure = None;
+                } else if over && seen.unsure.is_some() && !sign.unseen {
                     match alone(ctx, &h.environment_id, sign, &told, now).await {
                         Alone::Back { times, first } => {
                             (seen.back, seen.first) = (Some(times), first);
                         }
-                        Alone::Gone => seen.unsure = None,
+                        Alone::Gone => (seen.unsure, lag.gone) = (None, true),
                         Alone::Unsure(unsure) => seen.unsure = Some(unsure),
                     }
                 }
                 if over && seen.back.is_none() && seen.unsure.is_none() {
                     silent = !spoke(ctx, &base, &sign.workers(m), now).await?;
-                    seen.unsure = astray(ctx, h, v, now, sign, lag, silent).await?;
+                    if lag.right != Some(silent) {
+                        seen.unsure = astray(ctx, h, v, now, sign, lag, silent).await?;
+                        lag.right = seen.unsure.is_none().then_some(silent);
+                    }
                 }
             }
             // Something else may tell that it is back.
@@ -1716,6 +1771,8 @@ mod tests {
             source: "worker".into(),
             level: last,
             raised: false,
+            sought: false,
+            open: false,
             count: 1,
             first: t(1),
             last: t(1),
@@ -1742,6 +1799,9 @@ mod tests {
             }),
             unhidden: None,
             newest: None,
+            crashes: true,
+            crashes_again: false,
+            crashes_until: None,
         }
     }
 

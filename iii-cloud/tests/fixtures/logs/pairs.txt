@@ -462,3 +462,14 @@ D Task abcdef done ¦ Task 123456 done
 D GET /u/ana/profile 200 5ms ¦ GET /u/leo/profile 200 5ms
 D Customer Ana Souza updated the address ¦ Customer Leo Lima updated the address
 D Lock held by pod courier-5d9c7b8f6-abcde ¦ Lock held by pod courier-6f7c8d9b5-zzxxq
+
+# Names of failures after what they are of: from the third review.
+D ! Failed: err_NotFound ¦ ! Failed: err_LockTimeout
+D ! Failed: auth_InvalidToken ¦ ! Failed: auth_ExpiredToken
+D ! rpc_DeadlineExceeded from bank ¦ ! rpc_PermissionDenied from bank
+D ! pg_UniqueViolation on insert ¦ ! pg_ForeignKeyViolation on insert
+D ! io_BrokenPipe ¦ ! io_ConnectionReset
+D ! Failed: err_NoSuchKey ¦ ! Failed: err_NoSuchBucket
+D {"level":"error","msg":"lost","oserror":28} ¦ {"level":"error","msg":"lost","oserror":13}
+D {"level":"error","msg":"lost","sig":9} ¦ {"level":"error","msg":"lost","sig":15}
+S session sess_OjCEFBWX opened ¦ session sess_KqXmPrZt opened

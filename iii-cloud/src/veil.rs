@@ -399,26 +399,38 @@ pub fn plain_address(value: &str) -> bool {
 fn token(word: &str) -> bool {
     const KINDS: &[&str] = &[
         "AGE-SECRET-KEY-1",
+        "AIza",
         "AKIA",
         "ASIA",
-        "AIza",
         "GOCSPX-",
-        "ghp_",
+        "dckr_pat_",
+        "dop_v1_",
         "gho_",
+        "ghp_",
         "ghr_",
         "ghs_",
         "ghu_",
         "github_pat_",
         "glpat-",
+        "hf_",
         "npm_",
+        "pypi-",
         "rk_live_",
+        "shpat_",
         "sk-",
         "sk_live_",
         "sk_test_",
+        "tskey-",
         "whsec_",
+        "xapp-",
         "xoxb-",
         "xoxp-",
     ];
+    // iii cloud's own: `iii_<16 hex>_<64 hex>` of an environment, `iiia_<64 hex>` of a person. Not `iii_config_v2`.
+    if word.starts_with("iii_") || word.starts_with("iiia_") {
+        let last = word.rsplit('_').next().unwrap_or("");
+        return last.len() >= 20 && random(last);
+    }
     let Some(kind) = KINDS.iter().find(|k| word.starts_with(**k)) else {
         return false;
     };
@@ -579,6 +591,7 @@ fn spans(how: How, text: &str) -> Vec<Span> {
         list: None,
         named: false,
         block: None,
+        next: None,
         // Set again for each document of the file.
         secret: false,
         data: None,
@@ -607,6 +620,47 @@ fn spans(how: How, text: &str) -> Vec<Span> {
     apart
 }
 
+/// Where in `text`, which comes right after what a key begins with, the key is: it goes on with a line break (or
+/// `\n`), then Base64 or a header. A program that only knows how one begins has something else there.
+fn key(text: &str) -> Option<Span> {
+    let broken = text.trim_start_matches([' ', '\r']);
+    if !broken.starts_with('\n') && !broken.starts_with("\\n") && !broken.starts_with("\\r") {
+        return None;
+    }
+    let mut found: Option<Span> = None;
+    // A line of it: Base64, in the quotes and the joins of a program.
+    for line in text.split_inclusive('\n') {
+        for part in line.split("\\n") {
+            let part = part.trim_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '"' | '\'' | '`' | '+' | ',' | '\\' | '|' | '>' | '#' | '*'
+                    )
+            });
+            let part = part.strip_suffix("\\r").unwrap_or(part);
+            let part = part.strip_prefix("// ").unwrap_or(part);
+            let base64 = |c: u8| c.is_ascii_alphanumeric() || b"+/=".contains(&c);
+            let header = part.split_once(": ").is_some_and(|(name, _)| {
+                matches!(
+                    name,
+                    "Proc-Type" | "DEK-Info" | "Version" | "Comment" | "Charset" | "Hash"
+                )
+            });
+            let written = part.bytes().all(base64)
+                && (part.len() >= 24 || part.bytes().any(|c| !c.is_ascii_lowercase()));
+            if !part.is_empty() && !header && !written {
+                return found;
+            }
+            if !part.is_empty() {
+                let start = part.as_ptr() as usize - text.as_ptr() as usize;
+                found = Some((found.map_or(start, |f| f.0), start + part.len()));
+            }
+        }
+    }
+    found
+}
+
 /// The private keys written in a text: between their two lines, which stay.
 fn keys(text: &str) -> Vec<Span> {
     let mut found = Vec::new();
@@ -622,22 +676,29 @@ fn keys(text: &str) -> Vec<Span> {
             continue;
         }
         let start = start + name + 5;
-        // One that is cut goes on to the end.
-        let end = text[start..]
-            .find("-----END ")
-            .map_or(text.len(), |n| start + n);
-        // Its line breaks may be written `\n`: not a part of it.
-        let inner = text[start..end]
-            .trim_start_matches(['\n', '\r'])
-            .trim_start_matches("\\n");
-        let start = end - inner.len();
-        let inner = inner.trim_end_matches(['\n', '\r']);
-        let inner = inner.strip_suffix("\\n").unwrap_or(inner);
-        found.push((start, start + inner.trim_end().len()));
-        from = end;
+        let rest = &text[start..];
+        let Some((first, last)) = key(rest) else {
+            continue;
+        };
+        // What isn't told as a key's before its last line is hidden too; one that is cut has no last line.
+        let joins =
+            |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '+' | ',' | '\\' | 'n');
+        let next = rest.find("-----BEGIN ").unwrap_or(rest.len());
+        let end = rest[..next].find("-----END ").unwrap_or(last);
+        let end = rest[..end].trim_end_matches(joins).len().max(last);
+        found.push((start + first, start + end));
+        from = start + end;
     }
-    if let Some(at) = text.find("Private-Lines:") {
-        found.push((at + 14, text.len()));
+    // PuTTY's: how many lines there are, and the lines.
+    for (at, name) in text.match_indices("Private-Lines:") {
+        let start = at + name.len();
+        let count = text[start..]
+            .trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit())
+            .as_ptr() as usize
+            - text.as_ptr() as usize;
+        if let Some((first, last)) = key(&text[count..]).filter(|_| count > start) {
+            found.push((count + first, count + last));
+        }
     }
     found
 }
@@ -671,6 +732,9 @@ struct Veil {
     named: bool,
     /// The lines deeper than this are a secret's: `password: |`.
     block: Option<usize>,
+    /// The last line ended with a name and its separator, so its value is on this one: what the name says, the
+    /// name, and how deep it is.
+    next: Option<(Says, String, usize)>,
     /// How deep the name of a list of secrets is, and what it says: `tokens:`, then `- natal`.
     list: Option<(usize, Says)>,
     /// The document is a Kubernetes `Secret`, and how deep its `data:` is while in it.
@@ -732,9 +796,45 @@ impl Veil {
                 return;
             }
         }
+        if let Some((says, name, above)) = self.next.take()
+            && self.under(at, line, deep, says, &name, above)
+        {
+            return;
+        }
         self.addresses(at, line);
         self.words(at, line);
         self.pairs(at, line, deep);
+    }
+
+    /// The value of a name on the line before: `const apiKey =`, then `"natal57";`. Whether it was one.
+    fn under(
+        &mut self,
+        at: usize,
+        line: &str,
+        deep: usize,
+        says: Says,
+        name: &str,
+        above: usize,
+    ) -> bool {
+        let bare = line.trim();
+        let quote = |c: char| matches!(c, '"' | '\'' | '`');
+        let (value, quoted) = match bare.strip_prefix(quote) {
+            Some(rest) => (rest.split(quote).next().unwrap_or(""), true),
+            // YAML's own, deeper than its name.
+            None => (bare, false),
+        };
+        let one = quoted && !matches!(bare[value.len() + 1..].get(1..2), Some(":"))
+            || self.kind == Kind::Settings
+                && deep > above
+                && !bare.starts_with(['-', '{', '[', '#', '|', '>'])
+                && !bare.ends_with(':')
+                && !bare.contains(": ");
+        let found = one && self.is_one(says, value, quoted) && !same(name, value);
+        if found {
+            let start = at + deep + usize::from(quoted);
+            self.hide(start, start + value.len());
+        }
+        found
     }
 
     /// An item of a list is one: `secrets: [db_password]` only names them.
@@ -897,6 +997,18 @@ impl Veil {
             let name = name.split('"').next().unwrap_or("");
             self.named = name.len() <= NAME && says(name) == Says::Secret;
         }
+        // Gradle's and a recipe's own: `storePassword "natal57"`.
+        if self.quotes
+            && let Some((name, value)) = line.trim().split_once(' ')
+            && says(name) == Says::Secret
+            && let value = value.split_once("?: ").map_or(value, |(_, value)| value)
+            && let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\''))
+            && let Some((value, "" | " do")) = value[1..].split_once(quote)
+            && self.is_one(Says::Secret, value, true)
+        {
+            let start = at + (value.as_ptr() as usize - line.as_ptr() as usize);
+            return self.hide(start, start + value.len());
+        }
         while i < b.len() {
             let c = b[i];
             if matches!(c, b'"' | b'\'' | b'`') && (i == 0 || b[i - 1] != b'\\') {
@@ -935,6 +1047,45 @@ impl Veil {
         }
     }
 
+    /// The name in what comes before a `=`, when something stands between them: a type (`API_KEY: &str`,
+    /// `const apiKey string`), or brackets (`config["SECRET_KEY"]`, `password[64]`).
+    fn before<'a>(&self, before: &'a str) -> &'a str {
+        let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '$');
+        if let Some((name, inner)) = before.strip_suffix(']').and_then(|b| b.rsplit_once('[')) {
+            let quote = |c| matches!(c, '"' | '\'' | '`');
+            let key = inner.trim_start_matches(':');
+            return match key.strip_prefix(quote).and_then(|k| k.strip_suffix(quote)) {
+                Some(key) => key,
+                None if inner.bytes().all(|c| c.is_ascii_digit()) => name,
+                None => before,
+            };
+        }
+        if self.kind == Kind::Settings {
+            return before;
+        }
+        if let Some((name, kind)) = before
+            .rsplit_once(": ")
+            .filter(|(name, _)| !name.ends_with(':'))
+        {
+            let typed = |c: char| {
+                c.is_ascii_alphanumeric()
+                    || matches!(
+                        c,
+                        '_' | '.' | '<' | '>' | '&' | '?' | '\'' | ' ' | '|' | '[' | ']' | '!'
+                    )
+            };
+            return match kind.len() <= NAME && kind.chars().all(typed) {
+                true => name.trim_end_matches(['?', '!', ' ']),
+                false => before,
+            };
+        }
+        // Go's.
+        match before.rsplit_once(' ') {
+            Some((name, "string" | "[]byte")) if name.ends_with(named) => name,
+            _ => before,
+        }
+    }
+
     /// The name before the separator at `i`, and where the value after it begins.
     fn pair<'a>(&self, line: &'a str, i: usize) -> Option<(Pair<'a>, usize)> {
         let b = line.as_bytes();
@@ -958,7 +1109,10 @@ impl Veil {
         }
         let back = to - to.min(NAME + 8);
         let back = line.ceil_char_boundary(back);
-        let before = line[back..to].trim_end_matches([' ', '\t']);
+        let mut before = line[back..to].trim_end_matches([' ', '\t']);
+        if b[i] == b'=' {
+            before = self.before(before);
+        }
         let quoted = before.ends_with(['"', '\'', '`']);
         let before = if quoted {
             &before[..before.len() - 1]
@@ -1060,6 +1214,9 @@ impl Veil {
         // The items of a list, here or on the lines after.
         if !quoted && inside.is_none() {
             let rest = &line[start..line.floor_char_boundary(start + VALUE)];
+            if matches!(rest.trim_end(), "" | "(") && b[from - 1] != b',' {
+                self.next = Some((says, name.to_owned(), deep));
+            }
             if rest.trim_end().is_empty() && self.kind == Kind::Settings {
                 let holds = !matches!(name, "secrets" | "Secrets");
                 self.list = Some((deep, if holds { says } else { Says::Perhaps }));
@@ -1112,7 +1269,7 @@ impl Veil {
         }
         // `process.env.SECRET || "natal57"`.
         let rest = &line[start..line.floor_char_boundary(start + 200)];
-        for or in ["|| ", "?? ", " or "] {
+        for or in ["|| ", "?? ", "?: ", " or "] {
             let Some(n) = rest.find(or) else { continue };
             let from = start + n + or.len();
             let Some(quote) = b.get(from).copied().filter(|c| matches!(c, b'"' | b'\'')) else {
@@ -1271,6 +1428,11 @@ mod tests {
             "a@",
             "-----BEGIN ",
             "-----BEGIN PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nMIIE\n",
+            "Private-Lines: 1\nMIIE\n",
+            "token: a = ",
+            "token[\"a",
+            "token =\n",
             "name:",
             "{password:(",
             "-u a:",

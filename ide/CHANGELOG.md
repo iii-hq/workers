@@ -280,6 +280,14 @@
   engine dropped the worker and every `shell::*` and `coder::*` call failed
   with `function_not_found`. Those reads now run on the blocking pool, so
   only the call that needs the folder waits.
+- **`compose::*` calls reach the ide's own project (MOT-6288).**
+  `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
+  called Compose in the ide's own namespace, and the scaffold did not say
+  which project it meant. With a daemon in another namespace the worker was
+  written but not started, and the check said nothing; with a daemon that
+  holds several projects, the worker could be added to another one. These
+  calls now go to the daemon and the compose file that started the ide
+  (`III_COMPOSE_NAMESPACE`, `III_COMPOSE_FILE`).
 - **A command no longer inherits the engine the worker was started for.**
   With `env.inherit: true` (the shipped config), a `shell::exec` or
   `shell::exec_bg` command got the `III_URL`, `III_COMPOSE_NAMESPACE`,

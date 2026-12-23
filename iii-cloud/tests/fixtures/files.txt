@@ -370,3 +370,116 @@
 @ config/shop.yaml
  token: /var/run/courier/token
  secret: http://auth:3000/login
+@ src/typed.rs
+-const API_KEY: &str = "natal57";
++const API_KEY: &str = "X";
+-static DB_PASSWORD: &'static str = "natal57";
++static DB_PASSWORD: &'static str = "X";
+ const TOKEN_KIND: &str = "bearer";
+ let secret: &str = "";
+@ src/typed.ts
+-const apiKey: string = "natal57"
++const apiKey: string = "X"
+-export const clientSecret: string | undefined = 'natal57'
++export const clientSecret: string | undefined = 'X'
+ const kinds: Record<string, string> = { a: "natal57" }
+@ src/Typed.kt
+-val API_KEY: String = "natal57"
++val API_KEY: String = "X"
+-private const val PASSWORD: String? = "natal57"
++private const val PASSWORD: String? = "X"
+@ shop/typed.py
+-SECRET_KEY: str = "natal57"
++SECRET_KEY: str = "X"
+-def login(user: str = "ana", password: str = "natal57") -> None: ...
++def login(user: str = "ana", password: str = "X") -> None: ...
+@ shop/typed.go
+-const apiKey string = "natal57"
++const apiKey string = "X"
+ var city string = "natal57"
+@ shop/typed.c
+-char password[] = "natal57";
++char password[] = "X";
+@ shop/keyed.py
+-app.config["SECRET_KEY"] = "natal57"
++app.config["SECRET_KEY"] = "X"
+-os.environ["DB_PASSWORD"] = "natal57"
++os.environ["DB_PASSWORD"] = "X"
+ app.config["CITY"] = "natal57"
+ app.config["SECRET_KEY"] = os.environ["SECRET_KEY"]
+@ shop/keyed.rb
+-ENV['TOKEN'] = 'natal57'
++ENV['TOKEN'] = 'X'
+@ android/app/build.gradle
+ storeFile file("shop.jks")
+-storePassword "natal57"
++storePassword "X"
+-keyPassword 'natal57'
++keyPassword 'X'
+ keyAlias "shop"
+-storePassword System.getenv("P") ?: "natal57"
++storePassword System.getenv("P") ?: "X"
+-def token = System.getenv("P") ?: "natal57"
++def token = System.getenv("P") ?: "X"
+@ src/below.ts
+ const apiKey =
+-  "natal57";
++  "X";
+ const password =
+   process.env.PASSWORD;
+ const city =
+   "natal57";
+ const token = (
+-  'natal57'
++  'X'
+ );
+@ config/below.json
+ {"password":
+-  "natal57",
++  "X",
+  "secret":
+   {"city": "natal57"}
+ }
+@ config/below.yaml
+ password:
+-  natal57
++  X
+ token:
+-  "natal57"
++  "X"
+ secrets:
+   city: natal
+ apiKey:
+ city: natal57
+@ src/tokens2.ts
+-a("iii_0123456789abcdef_8f14e45fceea167a5a36dedd4bea25438f14e45fceea167a5a36dedd4bea2543");
++a("X");
+-a("iiia_8f14e45fceea167a5a36dedd4bea25438f14e45fceea167a5a36dedd4bea2543");
++a("X");
+ const name = "iii_engine_functions_register_v2_of_57";
+-a("hf_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2v");
++a("X");
+@ src/key.tsx
+ <Field placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
+ const isKey = (s: string) => s.startsWith("-----BEGIN PRIVATE KEY-----\n");
+ const city = "Natal";
+ const end = "-----END PRIVATE KEY-----";
+@ docs/key.md
+ It begins with
+ -----BEGIN PRIVATE KEY-----
+ and then has many lines.
+ `Private-Lines:` says how many.
+ City: Natal
+@ src/key.js
+ const key = "-----BEGIN PRIVATE KEY-----\n" +
+-  "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n" +
+-  "BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\n" +
++  "X\n" +
+   "-----END PRIVATE KEY-----\n";
+ const city = "Natal";
+@ putty.txt
+ PuTTY-User-Key-File-3: ssh-ed25519
+ Private-Lines: 1
+-AAAAIHcXJ1bnRoZXdvcmxkaXNtYWRlb2ZzdG9uZQ==
++X
+ Private-MAC: 57

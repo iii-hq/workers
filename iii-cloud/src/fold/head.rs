@@ -5,7 +5,9 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+use super::entry::Level;
 use super::keys::{About, about, answers};
+use super::level;
 use super::sentence::{Kind, Said, clean, kind_of};
 use super::words;
 
@@ -23,6 +25,8 @@ pub struct Head<'a> {
     pub stack: Option<String>,
     /// A JSON line says itself whether it is about a failure.
     pub failing: Option<bool>,
+    /// The level a JSON line gives itself.
+    pub level: Option<Level>,
 }
 
 /// The words of `message`. `loud`: iii cloud says it is a warning or worse.
@@ -40,6 +44,7 @@ pub fn head(message: &str, loud: bool) -> Head<'_> {
         fields: Vec::new(),
         stack: None,
         failing: None,
+        level: None,
     }
 }
 
@@ -70,24 +75,6 @@ fn sqlstate(text: &str) -> bool {
         && text
             .bytes()
             .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-}
-
-/// The level a line gives itself: a warning or worse. pino's are numbers.
-fn loud(line: &Map<String, Value>) -> bool {
-    ["level", "severity", "levelname", "lvl", "loglevel", "@l"]
-        .iter()
-        .filter_map(|n| line.get(*n))
-        .any(|v| match v {
-            Value::String(s) => {
-                let s = s.to_lowercase();
-                [
-                    "warn", "err", "fatal", "crit", "alert", "emerg", "panic", "severe",
-                ]
-                .iter()
-                .any(|w| s.starts_with(w))
-            }
-            other => other.as_u64().is_some_and(|n| (40..=60).contains(&n)),
-        })
 }
 
 /// A JSON line being read as a sentence: its message, the request it is about, the error, and the
@@ -212,8 +199,9 @@ impl<'v> Spoken<'v> {
             }
             text.push_str(failure);
         }
+        let level = level::of_json(line);
         spoken.failing = louder
-            || loud(line)
+            || level >= Some(Level::Warn)
             || error.is_some()
             || failure.is_some()
             || stack.is_some()
@@ -229,6 +217,7 @@ impl<'v> Spoken<'v> {
             fields: spoken.fields,
             stack: stack.map(str::to_owned),
             failing: Some(spoken.failing),
+            level,
         })
     }
 

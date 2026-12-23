@@ -195,6 +195,10 @@ pub struct Ctx {
     pub alerts: Mutex<crate::alerts::AlertBook>,
     /// Logs being read (`said.rs`): two at a time in the whole worker.
     pub readings: tokio::sync::Semaphore,
+    /// Searches of iii cloud's log for a word: two at a time in the whole worker, whatever calls for them.
+    pub searches: tokio::sync::Semaphore,
+    /// The crashes found in them.
+    pub crashes: Mutex<crate::crashes::Book>,
     /// The vigil: one environment events stream per watched environment, by environment id.
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
     /// What a screen has to send back before an agent may act on production (`screen.rs`).
@@ -247,6 +251,8 @@ impl Ctx {
             )),
             store,
             readings: tokio::sync::Semaphore::new(2),
+            searches: tokio::sync::Semaphore::new(2),
+            crashes: Mutex::default(),
             follows: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
             confirms: Default::default(),

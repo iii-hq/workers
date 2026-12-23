@@ -40,14 +40,18 @@ impl Work {
     }
     async fn changes(&self) -> Res<HandoffChanges> {
         let handoff_id = self.id.clone();
-        as_person(changes(&self.s.h.ctx, HandoffChangesRequest { handoff_id })).await
+        as_person(Box::pin(changes(
+            &self.s.h.ctx,
+            HandoffChangesRequest { handoff_id },
+        )))
+        .await
     }
     async fn file(&self, path: &str) -> Res<VersionFileTexts> {
         let request = HandoffFileRequest {
             handoff_id: self.id.clone(),
             path: path.into(),
         };
-        as_person(file(&self.s.h.ctx, request)).await
+        as_person(Box::pin(file(&self.s.h.ctx, request))).await
     }
 }
 
@@ -174,12 +178,12 @@ async fn an_agent_reads_no_copy_but_its_own() {
     let ctx = &w.s.h.ctx;
     let read = async |id: &str| {
         let handoff_id = id.to_string();
-        let told = changes(ctx, HandoffChangesRequest { handoff_id }).await;
+        let told = Box::pin(changes(ctx, HandoffChangesRequest { handoff_id })).await;
         let paths = ["orders.js", ".env"].map(|path| HandoffFileRequest {
             handoff_id: id.into(),
             path: path.into(),
         });
-        let [one, closed] = paths.map(|request| file(ctx, request));
+        let [one, closed] = paths.map(|request| Box::pin(file(ctx, request)));
         [
             told.map(|c| c.handoff_id),
             one.await.map(|f| f.path),

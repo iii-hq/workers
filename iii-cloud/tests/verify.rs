@@ -4,6 +4,9 @@ mod support;
 
 use chrono::Utc;
 use iii_cloud::acts;
+use iii_cloud::crashes::{Key, LATE};
+use iii_cloud::fold::crash;
+use iii_cloud::fold::group::Window;
 use iii_cloud::history::{HandoffResult, row};
 use iii_cloud::power::{Act, ActOutcome, Acted, Action, may};
 use iii_cloud::types::*;
@@ -110,6 +113,18 @@ impl Back {
             level,
             message: "the van is late".into(),
         }));
+    }
+    /// The time that is looked at ends this soon: a problem that took longer to show is looked for as long.
+    fn until_in(&self, ms: i64) {
+        self.s.h.ctx.store.update(|st| {
+            let v = st.handoffs[0].live.verify.as_mut().unwrap();
+            v.until = soon(ms);
+        });
+    }
+    /// How many readings of the log were such ones: since when, and the text it was searched for.
+    fn asked(&self, is: impl Fn(chrono::DateTime<Utc>, &Option<String>) -> bool) -> usize {
+        let all = &self.s.cloud.lock().unwrap().asked;
+        all.iter().filter(|(from, q)| is(*from, q)).count()
     }
     async fn ends(&self) -> Verify {
         // Longer than two waits for the log's turn.
@@ -302,7 +317,8 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
         assert!(note.starts_with(says), "{note}");
     }
 
-    // The clocks agree, and the app has little to say: what was said right before the change is from before it.
+    // The clocks agree, and the app has little to say: what was said right before the change is from before it, though
+    // the log has it a little later (20 s here).
     let b = back().await;
     let before = b
         .verify()
@@ -310,7 +326,7 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
         .since
         .parse::<chrono::DateTime<Utc>>()
         .unwrap()
-        - ms(500);
+        - ms(200);
     b.s.cloud
         .lock()
         .unwrap()
@@ -453,10 +469,7 @@ async fn an_app_with_nothing_to_say_that_nobody_used_is_not_known() {
     let made = s.start(request).await;
     let b = served_in_silence(s, made.id, made.session_id.unwrap()).await;
     // Fifteen minutes at least, which is 9 s here.
-    b.s.h.ctx.store.update(|st| {
-        let v = st.handoffs[0].live.verify.as_mut().unwrap();
-        v.until = soon(1000);
-    });
+    b.until_in(1000);
     let v = b.ends().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
@@ -671,7 +684,7 @@ async fn a_line_that_is_no_warning_held_only_when_every_line_was_read() {
 /// then looked for by its own words.
 #[tokio::test]
 async fn an_error_kept_as_an_ordinary_line_never_held_because_it_was_not_read() {
-    const LINE: &str = r#"{"level":50,"msg":"no label for order 57"}"#;
+    const LINE: &str = OWN_LEVEL;
     let started = async || {
         let s = setup().await;
         {
@@ -749,33 +762,185 @@ async fn the_same_line_with_a_cause_nobody_read_did_not_hold() {
         c.lines
             .extend(failure(at, "no ink", "error").into_iter().take(1));
     }
+    b.until_in(1500);
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.contains("the same line again"), "{note}");
+
+    // iii cloud marks the line, so it is read. What caused it says no level, and is lost among other such lines.
+    let b = about(None).await;
+    b.says_more_than_is_read("info");
+    for _ in 0..3 {
+        hidden_among_them(&b, "java.lang.Exception: the van is late");
+    }
+    {
+        let mut c = b.s.cloud.lock().unwrap();
+        let at = c.lines.last().unwrap().at;
+        let [line, mut cause] = failure(at, "no label", "info");
+        cause.at = at;
+        c.lines.extend([line, cause]);
+    }
+    b.until_in(1500);
     let v = b.ends().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
     let note = v.note.unwrap();
     assert!(note.contains("the same line again"), "{note}");
 }
 
+const CRASH: &str = "TypeError: Cannot read properties of undefined (reading 'weight')";
+/// An error by its own word, that iii cloud keeps as an ordinary line.
+const OWN_LEVEL: &str = r#"{"level":50,"msg":"no label for order 57"}"#;
+
+/// A live fix about this line of orders, kept as an ordinary one, in an app where `busy` writes more than is read.
+async fn kept_as_ordinary(line: &str, busy: &'static str) -> Back {
+    let s = setup().await;
+    {
+        let mut c = s.cloud.lock().unwrap();
+        c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+        for l in c.lines.iter_mut().filter(|l| l.message.contains("pool")) {
+            (l.level, l.message) = ("info", line.into());
+        }
+    }
+    let mut asked = fix_production();
+    let moment = asked.moment.as_mut().unwrap();
+    moment.line.as_mut().unwrap().text = line.into();
+    moment.worker = None;
+    let made = s.start(asked).await;
+    s.cloud.lock().unwrap().page = 2;
+    let b = served_in_silence(s, made.id, made.session_id.unwrap()).await;
+    b.says_more_than_is_read("info");
+    for l in b.s.cloud.lock().unwrap().lines.iter_mut().rev().take(3) {
+        l.worker = busy;
+    }
+    b
+}
+
+/// Of the same moment as more lines than a page holds, and the last of them: only a search finds it.
+fn hidden_among_them(b: &Back, line: &str) {
+    let mut c = b.s.cloud.lock().unwrap();
+    let at = c.lines.last().unwrap().at;
+    c.lines.push(Line {
+        level: "info",
+        ..said(at, line)
+    });
+}
+
+/// Crashes are looked for once in a while only, and what was found is kept. A line may come after that: the last look
+/// asks for all of them again.
+#[tokio::test]
+async fn a_crash_that_came_after_the_last_search_never_held() {
+    // Also where it is one worker's log that is looked at, and all of it was searched before.
+    for (back, worker) in [(true, None), (true, Some("orders")), (false, None)] {
+        let b = kept_as_ordinary(CRASH, "orders").await;
+        b.s.h.ctx.store.update(|st| {
+            let moment = st.handoffs[0].live.moment.as_mut().unwrap();
+            moment.worker = worker.map(str::to_owned);
+        });
+        let v = b.verify().unwrap();
+        let of = |t: &str, more: i64| {
+            let t = t.parse::<chrono::DateTime<Utc>>().unwrap() + chrono::Duration::seconds(more);
+            t.timestamp_nanos_opt().unwrap()
+        };
+        // All of the time looked at was searched, and nothing was there.
+        for word in crash::WORDS {
+            let key = Key {
+                environment: COURIER.into(),
+                worker: None,
+                word,
+            };
+            let window = Window {
+                from: of(&v.since, -1),
+                to: of(&v.until, 1),
+            };
+            let mut book = b.s.h.ctx.crashes.lock().unwrap();
+            book.note(&key, window, vec![], &[], None, window.to + LATE);
+        }
+        if back {
+            hidden_among_them(&b, CRASH);
+        }
+        let v = b.over().await;
+        let state = match back {
+            true => VerifyState::CameBack,
+            false => VerifyState::Held,
+        };
+        assert_eq!(v.state, state, "{:?}", v.note);
+        // The searches for crashes find it: it isn't looked for by its own words too, but where it was.
+        let since = v.since.parse::<chrono::DateTime<Utc>>().unwrap();
+        let words = |q: &String| crash::WORDS.contains(&q.as_str());
+        let own = |from, q: &Option<String>| from >= since && !q.as_ref().is_none_or(words);
+        assert_eq!(b.asked(own), 0);
+    }
+}
+
+/// What writes it has a clock that is behind, in an app that writes too much to read all of it: it is looked for before
+/// the change too, when that lands and at the end.
+#[tokio::test]
+async fn a_crash_with_a_time_from_before_the_change_never_held() {
+    let b = kept_as_ordinary(CRASH, "orders").await;
+    b.begun().await;
+    {
+        let at = at(40);
+        let van = "the van is late";
+        let lines = [van, van, van, CRASH].map(|text| Line {
+            level: "info",
+            ..said(at, text)
+        });
+        b.s.cloud.lock().unwrap().lines.extend(lines);
+    }
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("The log has the problem again"), "{note}");
+}
+
+/// iii cloud goes through all of a window for each search: two at a time in this worker, whatever they are for.
+#[tokio::test]
+async fn a_line_looked_for_by_its_own_words_waits_for_the_other_searches() {
+    let b = kept_as_ordinary(OWN_LEVEL, "orders").await;
+    let turns = b.s.h.ctx.searches.acquire_many(2).await.unwrap();
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    assert_eq!(b.asked(|_, q| looks_for(q, "no label")), 0);
+    drop(turns);
+}
+
+/// iii cloud's counts are awaited for minutes: what was looked for in the log is not looked for again meanwhile.
+#[tokio::test]
+async fn the_last_look_searches_once() {
+    let b = kept_as_ordinary(OWN_LEVEL, "mail").await;
+    let since = b.verify().unwrap().since;
+    let since = since.parse::<chrono::DateTime<Utc>>().unwrap();
+    // The line by its own words, and how often it was said long before the change.
+    let own = || b.asked(|from, q| from >= since && looks_for(q, "no label"));
+    let before = || b.asked(|from, _| from < since - chrono::Duration::minutes(90));
+    while own() == 0 {
+        assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // That look is done by then, and there are more.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let once = (own(), before());
+    assert!(once.1 > 0);
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("Nobody used it"), "{note}");
+    assert_eq!((own(), before()), once);
+}
+
+fn looks_for(q: &Option<String>, text: &str) -> bool {
+    q.as_ref().is_some_and(|q| q.contains(text))
+}
+
 /// A crash that says no level is an error, though iii cloud keeps it as an ordinary line: it is looked for by itself, so
 /// a log too long to read all of it says whether it stayed away.
 #[tokio::test]
 async fn a_crash_without_a_level_is_looked_for_as_an_error() {
-    let crash = |b: &str| format!("TypeError: Cannot read properties of undefined (reading '{b}')");
     for back in [true, false] {
-        let s = setup().await;
-        {
-            let mut c = s.cloud.lock().unwrap();
-            c.deployments[1]["finished_at"] = json!(text_of(at(24)));
-            for l in c.lines.iter_mut().filter(|l| l.message.contains("pool")) {
-                (l.level, l.message) = ("info", crash("weight"));
-            }
-        }
-        let mut asked = fix_production();
-        asked.moment.as_mut().unwrap().line.as_mut().unwrap().text = crash("weight");
-        let made = s.start(asked).await;
-        let b = served(s, made.id, made.session_id.unwrap()).await;
-        b.says_more_than_is_read("info");
+        let b = kept_as_ordinary(CRASH, "orders").await;
         if back {
-            b.says("orders", &crash("weight"));
+            b.says("orders", CRASH);
             b.s.cloud.lock().unwrap().lines.last_mut().unwrap().level = "info";
         }
         let v = b.over().await;
@@ -785,6 +950,14 @@ async fn a_crash_without_a_level_is_looked_for_as_an_error() {
         };
         assert_eq!(v.state, state, "{:?}", v.note);
     }
+    // More crashes than are read: it is looked for by its own words then.
+    let b = kept_as_ordinary(CRASH, "orders").await;
+    for _ in 0..3 {
+        hidden_among_them(&b, "RangeError: the van is late");
+    }
+    hidden_among_them(&b, CRASH);
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
 }
 
 /// It was found in what was read. How often is not known.

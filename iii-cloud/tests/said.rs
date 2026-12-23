@@ -15,7 +15,7 @@ use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::Harness;
 use support::repo::*;
-use wiremock::matchers::{method, path, path_regex};
+use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const LIVE: &str = "77777777-7777-4777-8777-777777777777";
@@ -47,6 +47,17 @@ const PAGE: usize = 1_000;
 /// How long it keeps them.
 const KEPT: i64 = 7 * 86_400 * 1_000_000_000;
 const LEVELS: [&str; 4] = ["debug", "info", "warn", "error"];
+/// What the log is searched for to find the crashes that say no level.
+const WORDS: [&str; 8] = [
+    "Error",
+    "Exception",
+    "panic",
+    "Killed",
+    "egmentation fault",
+    "FATAL",
+    "nhandled",
+    "Traceback",
+];
 
 fn nanos(at: DateTime<Utc>) -> i64 {
     at.timestamp_nanos_opt().unwrap()
@@ -101,6 +112,19 @@ struct Search {
     /// How a search for a text ends, when it isn't as the others: with this status, after this long, and only
     /// for a time that ends this many seconds ago.
     texts: Mutex<Option<(u16, Duration, f64)>>,
+    searches: Mutex<Vec<Ask>>,
+    /// When workers left, as iii cloud tells it; None: it doesn't.
+    exits: Mutex<Option<Vec<(f64, &'static str)>>>,
+}
+
+/// A search of the log for a crash: iii cloud goes through every line from `from` to `to` (seconds before now).
+#[derive(Clone, Debug)]
+struct Ask {
+    word: String,
+    from: f64,
+    to: f64,
+    at: Instant,
+    took: Duration,
 }
 
 impl Search {
@@ -110,6 +134,22 @@ impl Search {
 
     fn time(&self, ago: f64) -> String {
         self.at(ago).to_rfc3339_opts(SecondsFormat::Nanos, true)
+    }
+
+    /// The searches for crashes since the last time this was asked.
+    fn searches(&self) -> Vec<Ask> {
+        std::mem::take(&mut *self.searches.lock().unwrap())
+    }
+
+    /// Of them, the words looked for before `live` and since then, each as often as it was.
+    fn words(&self, live: f64) -> [Vec<String>; 2] {
+        let asks = self.searches();
+        let (before, since): (Vec<Ask>, Vec<Ask>) = asks.into_iter().partition(|a| a.to >= live);
+        [before, since].map(|asks| {
+            let mut words: Vec<String> = asks.into_iter().map(|a| a.word).collect();
+            words.sort();
+            words
+        })
     }
 }
 
@@ -121,10 +161,9 @@ impl Answers {
     fn found(&self, asked: &Asked) -> Vec<(DateTime<Utc>, L)> {
         let anytime = self.0.anytime.load(Ordering::SeqCst);
         let lines = self.0.lines.lock().unwrap();
-        let at = |l: &L| (self.0.at(l.ago), l.clone());
-        let mut found: Vec<(DateTime<Utc>, L)> = lines
+        let mut found: Vec<(DateTime<Utc>, &L)> = lines
             .iter()
-            .map(at)
+            .map(|l| (self.0.at(l.ago), l))
             .filter(|(at, l)| {
                 anytime
                     || (asked.since..asked.until).contains(&nanos(*at))
@@ -134,12 +173,25 @@ impl Answers {
             })
             .collect();
         found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        found
+        let found = found.into_iter().map(|(at, l)| (at, l.clone()));
+        found.collect()
     }
 }
 
 impl Respond for Answers {
     fn respond(&self, request: &Request) -> ResponseTemplate {
+        if request.url.path().ends_with("/health") {
+            let exits = self.0.exits.lock().unwrap();
+            let Some(exits) = exits.as_ref() else {
+                return ResponseTemplate::new(503)
+                    .set_body_json(json!({"code": "UNAVAILABLE", "message": "no"}));
+            };
+            let events = exits.iter().map(|(ago, worker)| {
+                json!({"at": self.0.time(*ago), "type": "restart", "detail": "it left", "group": "g1", "worker": worker})
+            });
+            return ResponseTemplate::new(200)
+                .set_body_json(json!({"events": events.collect::<Vec<Value>>()}));
+        }
         let asked = Asked::of(request);
         if request.url.path().ends_with("/facets") {
             return match self.0.person.load(Ordering::SeqCst) {
@@ -157,10 +209,20 @@ impl Respond for Answers {
                 .set_body_json(json!({"code": "UNAVAILABLE", "message": "no"}));
         }
         let mut delay = self.0.delay;
-        if asked.q.contains_key("q")
-            && let Some((status, long, ago)) = *self.0.texts.lock().unwrap()
-            && asked.until <= nanos(self.0.at(ago))
-        {
+        let word = asked.q.get("q").filter(|q| WORDS.contains(&q.as_str()));
+        let texts = *self.0.texts.lock().unwrap();
+        let texts = texts.filter(|(_, _, ago)| asked.until <= nanos(self.0.at(*ago)));
+        if let Some(word) = word {
+            let ago = |at: i64| (nanos(self.0.now) - at) as f64 / 1e9;
+            self.0.searches.lock().unwrap().push(Ask {
+                word: word.clone(),
+                from: ago(asked.since),
+                to: ago(asked.until),
+                at: Instant::now(),
+                took: texts.map_or(delay, |(_, long, _)| long),
+            });
+        }
+        if let Some((status, long, _)) = texts.filter(|_| word.is_some()) {
             if status != 200 {
                 return ResponseTemplate::new(status)
                     .set_body_json(json!({"code": "UNAVAILABLE", "message": "no"}));
@@ -214,9 +276,11 @@ async fn world_with(
         anytime: Default::default(),
         person: Default::default(),
         texts: Default::default(),
+        searches: Default::default(),
+        exits: Mutex::new(Some(vec![])),
     });
     Mock::given(method("GET"))
-        .and(path_regex("/logs(/facets)?$"))
+        .and(path_regex("/(logs|logs/facets|health)$"))
         .respond_with(Answers(search.clone()))
         .mount(&server)
         .await;
@@ -526,14 +590,14 @@ async fn what_went_wrong_is_told_for_sure_in_a_log_too_long_to_be_read() {
             .partly
             .as_ref()
             .unwrap()
-            .starts_with("Every warning and error")
+            .starts_with("Every line that iii cloud marks as a warning or an error was read")
     );
     let capped = said.capped.as_ref().unwrap();
     assert_eq!((capped.reason, &capped.at), (CapReason::Lines, &None));
     assert!(
         capped
             .message
-            .starts_with("Every warning and error was read")
+            .starts_with("Every line iii cloud marks as a warning or an error was read")
     );
     // An API key isn't told how many there are.
     assert_eq!(said.total, None);
@@ -1745,14 +1809,26 @@ async fn an_ordinary_log_of_the_largest_size_is_told_whole() {
 }
 
 /// A busy app: 200 lines a second, one of each hundred a warning or an error, for as long as anybody asks.
+#[derive(Default)]
 struct Busy {
     live: i64,
     delay: Duration,
-    asked: AtomicUsize,
-    /// Of those pages, the ones of a search for a text.
-    texts: AtomicUsize,
     /// Lines with no level of their own, the newest first: each between two others.
     crashes: Vec<(i64, String)>,
+    /// When workers left.
+    exits: Vec<i64>,
+    scans: Mutex<Scans>,
+}
+
+/// What iii cloud was asked for, and how many of its lines it went through for that.
+#[derive(Clone, Copy, Default, Debug)]
+struct Scans {
+    pages: usize,
+    texts: usize,
+    counts: usize,
+    page_lines: i64,
+    text_lines: i64,
+    count_lines: i64,
 }
 
 impl Busy {
@@ -1793,6 +1869,14 @@ impl Busy {
 
 impl Respond for Busy {
     fn respond(&self, request: &Request) -> ResponseTemplate {
+        if request.url.path().ends_with("/health") {
+            let events = self.exits.iter().map(|at| {
+                let at = DateTime::from_timestamp_nanos(*at).to_rfc3339();
+                json!({"at": at, "type": "restart", "detail": "it left", "group": "g1", "worker": "courier"})
+            });
+            return ResponseTemplate::new(200)
+                .set_body_json(json!({"events": events.collect::<Vec<Value>>()}));
+        }
         let asked = Asked::of(request);
         let step = if asked.floor >= 2 {
             Self::LOUD
@@ -1802,14 +1886,15 @@ impl Respond for Busy {
         let mut at = (asked.until - 1).div_euclid(step) * step;
         if request.url.path().ends_with("/facets") {
             let lines = at.div_euclid(step) - (asked.since - 1).div_euclid(step);
+            let mut scans = self.scans.lock().unwrap();
+            scans.counts += 1;
+            // Two histograms and the last errors, each through all of it.
+            scans.count_lines += 3 * lines;
             return ResponseTemplate::new(200)
                 .set_delay(self.delay)
                 .set_body_json(json!({"total": lines}));
         }
-        self.asked.fetch_add(1, Ordering::SeqCst);
         let text = asked.q.get("q");
-        self.texts
-            .fetch_add(usize::from(text.is_some()), Ordering::SeqCst);
         // No line that is neither loud nor a crash has one of the texts looked for in it.
         let step = if text.is_some() { Self::LOUD } else { step };
         at = at.div_euclid(step) * step;
@@ -1842,6 +1927,19 @@ impl Respond for Busy {
             }));
         }
         let next = (lines.len() == PAGE).then(|| last.to_string());
+        let end = if next.is_some() { last } else { asked.since };
+        let read = (asked.until - end) / if text.is_some() { Self::STEP } else { step };
+        let mut scans = self.scans.lock().unwrap();
+        let (pages, through) = match text {
+            Some(_) => (&mut scans.texts, 1),
+            None => (&mut scans.pages, 0),
+        };
+        *pages += 1;
+        match through {
+            1 => scans.text_lines += read,
+            _ => scans.page_lines += read,
+        }
+        drop(scans);
         ResponseTemplate::new(200)
             .set_delay(self.delay)
             .set_body_json(json!({"lines": lines, "next_cursor": next}))
@@ -1849,15 +1947,17 @@ impl Respond for Busy {
 }
 
 /// What the function is for: "what is new since #57", in an app that writes 200 lines a second, over
-/// three hours. Two million lines on each side; a page of the log search takes a tenth of a second.
+/// three hours. Two million lines on each side; a page of the log search takes a tenth of a second. It is opened,
+/// opened again within a minute, and an hour later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
+    const HOUR: i64 = 3_600_000_000_000;
     let hours = 3;
     let server = MockServer::start().await;
     let h = connected(&server, "worker-compose.yaml").await;
-    // A round time: each line is at one of its own.
-    let now = nanos(Utc::now()) / 1_000_000_000 * 1_000_000_000;
-    let live = now - hours * 3_600_000_000_000;
+    // A round time: each line is at one of its own. It is opened first an hour and some minutes ago.
+    let now = nanos(Utc::now()) / 1_000_000_000 * 1_000_000_000 - HOUR - 300_000_000_000;
+    let live = now - hours * HOUR;
     let time =
         |at: i64| DateTime::from_timestamp_nanos(at).to_rfc3339_opts(SecondsFormat::AutoSi, true);
     // One of each since the version, and one that is said on both sides.
@@ -1867,10 +1967,12 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
             "RangeError: van 3 has no room".into(),
         ),
         (now - 57_000_000_001, "RangeError: van 5 has no room".into()),
+        // In the hour after.
+        (now + HOUR / 2 + 1, "KeyError: 'box'".into()),
     ];
+    let at = |n: usize| live + 600_000_000_000 * (n as i64 + 1) + 1;
     for (n, (lines, _)) in CRASHES.iter().enumerate() {
-        let at = live + 600_000_000_000 * (n as i64 + 1) + 1;
-        let lines = lines.iter().zip(at..);
+        let lines = lines.iter().zip(at(n)..);
         crashes.extend(lines.map(|(text, at)| (at, text.to_string())));
     }
     crashes.push((now - 1, "Retrying after TypeError: no van".into()));
@@ -1878,9 +1980,9 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
     let busy = Arc::new(Busy {
         live,
         delay: Duration::from_millis(100),
-        asked: AtomicUsize::new(0),
-        texts: AtomicUsize::new(0),
         crashes,
+        exits: ENDS.map(|n| at(n) + 1_000_000_000).to_vec(),
+        ..Busy::default()
     });
     struct Shared(Arc<Busy>);
     impl Respond for Shared {
@@ -1889,37 +1991,53 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
         }
     }
     Mock::given(method("GET"))
-        .and(path_regex("/logs(/facets)?$"))
+        .and(path_regex("/(logs|logs/facets|health)$"))
         .respond_with(Shared(busy.clone()))
         .mount(&server)
         .await;
     deployments(&server, &time(live), 57, true).await;
-    let request = SaidRequest {
-        environment_id: ENV.into(),
-        from: time(live),
-        to: time(now),
-        ..Default::default()
+    // What it takes is mostly this worker's own part, many times slower when it isn't optimized.
+    let limit = Duration::from_secs(if cfg!(debug_assertions) { 16 } else { 8 });
+    let open = async |to: i64| {
+        let request = SaidRequest {
+            environment_id: ENV.into(),
+            from: time(live),
+            to: time(to),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let said = said_within(&h.ctx, request, limit).await.unwrap();
+        let took = started.elapsed();
+        assert!(took < limit, "{took:?}");
+        let scans = std::mem::take(&mut *busy.scans.lock().unwrap());
+        // As much as the first window there is.
+        let windows = |lines: i64| lines as f64 / (200 * 3_600 * hours) as f64;
+        println!(
+            "{:?} lines, {} and {} read in {took:?}; {} pages went through {:.2} windows, {} searches through {:.2}, \
+             {} counts through {:.2}",
+            said.total,
+            said.read,
+            said.compared.as_ref().unwrap().read,
+            scans.pages,
+            windows(scans.page_lines),
+            scans.texts,
+            windows(scans.text_lines),
+            scans.counts,
+            windows(scans.count_lines),
+        );
+        (said, scans, windows(scans.text_lines))
     };
-    let limit = Duration::from_secs(8);
-    let started = Instant::now();
-    let said = said_within(&h.ctx, request, limit).await.unwrap();
-    let took = started.elapsed();
-    let pages = busy.asked.load(Ordering::SeqCst);
+    let (said, scans, through) = open(now).await;
+    // Three words since the version, and before it the two that found the most: it was sixteen windows once.
+    assert!(through <= 5.2 && scans.texts <= 20, "{through} {scans:?}");
     let compared = said.compared.as_ref().unwrap();
-    println!(
-        "{:?} lines, {} and {} read on {pages} pages in {took:?}, {} of them for the crashes",
-        said.total,
-        said.read,
-        compared.read,
-        busy.texts.load(Ordering::SeqCst)
-    );
-    assert!(took < limit, "{took:?}");
     let part = Whole {
         problems: true,
         others: false,
     };
     assert_eq!((said.whole, compared.whole), (part, Some(part)), "{said:?}");
     assert_eq!(said.total, Some(200 * 3_600 * hours as u64));
+    assert_eq!(said.crashes_until, None);
     // Every one of the 21,600 that say something went wrong, and the crashes that say no level.
     let loud = |g: &&SaidGroup| g.level >= LogLevel::Warn;
     assert_eq!(
@@ -1931,7 +2049,13 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
         21_600 + CRASHES.len() as u64 + 1
     );
     for (_, say) in CRASHES {
-        assert_eq!(state(&said, say), (SaidState::New, 1), "{say}");
+        let known = say.contains("Error") || say.contains("Exception");
+        let is = if known {
+            SaidState::New
+        } else {
+            SaidState::Unknown
+        };
+        assert_eq!(state(&said, say), (is, 1), "{say}");
     }
     for (say, is) in [
         ("RangeError: van {0} has no room", (SaidState::Same, 1)),
@@ -1961,7 +2085,7 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
             g.buckets
         );
     }
-    // Its line is found among two million, without reading them.
+    // Its line is found among two million, without reading them, and with no search.
     let crash = said.groups.iter().find(|g| g.say == CRASHES[1].1).unwrap();
     assert_eq!(crash.level, LogLevel::Error);
     let mut ask = SaidLinesRequest {
@@ -1993,6 +2117,37 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
     let found: Vec<&str> = found.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(found, [crash.sample.text.as_str()]);
     assert!(calls <= 3, "{calls}");
+    assert_eq!(std::mem::take(&mut *busy.scans.lock().unwrap()).texts, 0);
+
+    // Within a minute: nothing is looked for, nor counted, again. The crashes are told as they were.
+    let (again, scans, _) = open(now + 40_000_000_000).await;
+    assert_eq!((scans.texts, scans.counts), (0, 0));
+    // The newest page has the last five seconds of it; the rest is told as not looked through.
+    assert_eq!(again.crashes_until, Some(time(now)));
+    assert_eq!((again.whole, again.total), (part, said.total));
+    let crashes = |said: &Said| -> Vec<(String, SaidState, u64)> {
+        let crashes = CRASHES.iter().map(|(_, say)| {
+            let (state, count) = state(said, say);
+            (say.to_string(), state, count)
+        });
+        crashes.collect()
+    };
+    assert_eq!(crashes(&again), crashes(&said));
+
+    // An hour later: only that hour, and as much of the time before the version. A word that waited is looked for.
+    let (later, scans, through) = open(now + HOUR).await;
+    assert!(through <= 3.2, "{through}");
+    assert_eq!(scans.count_lines, 3 * 200 * 3_600);
+    assert_eq!(later.total, Some(200 * 3_600 * (hours as u64 + 1)));
+    assert_eq!((later.crashes_until.as_ref(), later.whole), (None, part));
+    assert_eq!(state(&later, "KeyError: 'box'"), (SaidState::New, 1));
+    let told = crashes(&later);
+    let new = |told: &[(String, SaidState, u64)]| {
+        let new = told.iter().filter(|(_, state, _)| *state == SaidState::New);
+        new.count()
+    };
+    assert!(new(&told) > new(&crashes(&said)), "{told:?}");
+    assert!(told.iter().all(|(_, _, count)| *count == 1));
 }
 
 /// Crashes as iii cloud keeps them, with no level: the lines of each, and the sentence it is told as.
@@ -2105,7 +2260,8 @@ async fn the_lines_of_a_failure_are_found_by_the_id_it_was_told_with() {
         }
         ids.push(g.id.clone());
     }
-    assert_ne!(ids[0], ids[1]);
+    // In a log too long to be read the seconds after the error were: its cause is told too.
+    assert_eq!(ids[0], ids[1]);
 }
 
 /// Two logs are read at a time in the whole worker, each with as much of a stranger's text as is kept.
@@ -2161,6 +2317,21 @@ async fn two_logs_are_read_at_a_time_and_the_others_wait() {
     assert_eq!(w.said(3600.0, 0.0).await, a);
 }
 
+/// Those of `CRASHES` that end a worker, and that nothing but its end leads to: when it left, a second after.
+const ENDS: [usize; 5] = [2, 5, 6, 7, 8];
+
+fn exits(ago: impl Fn(usize) -> f64) -> Vec<(f64, &'static str)> {
+    ENDS.map(|n| (ago(n) - 1.0, "courier")).to_vec()
+}
+
+/// Those before the version are of the one that served then.
+fn of_two_versions(live: f64, mut lines: Vec<L>) -> Vec<L> {
+    for line in lines.iter_mut().filter(|l| l.ago > live) {
+        line.deployment = OLD;
+    }
+    lines
+}
+
 /// The lines of one crash, as `CRASHES` has it: each a moment after the one before.
 fn crash(ago: f64, lines: &[&str]) -> Vec<L> {
     let at = |n: usize| ago - n as f64 * 0.000_001;
@@ -2186,9 +2357,17 @@ async fn a_crash_that_says_no_level_is_an_error_however_long_the_log_is() {
     for lines in [few, many] {
         let whole = lines.len() < 1_000;
         let w = world(3500.0, PAGE, lines).await;
+        *w.search.exits.lock().unwrap() = Some(exits(|n| 100.0 * (n as f64 + 1.0)));
         let said = w.said(3000.0, 0.0).await;
         assert_eq!((said.whole.problems, said.whole.others), (true, whole));
         let mut ids = Vec::new();
+        // Three words are looked for, and none in the window before: a page is all of it.
+        let words: &[&str] = if whole {
+            &[]
+        } else {
+            &["Error", "Exception", "panic"]
+        };
+        assert_eq!(w.search.words(3500.0), [&[], words]);
         for (lines, say) in CRASHES {
             let g = said
                 .groups
@@ -2285,14 +2464,29 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         .collect();
     lines.push(by(10.0, "courier", "error", "pay failed: no key"));
     lines.push(l(11.0, "TypeError: no van"));
-    for line in lines.iter_mut().filter(|l| l.ago > 3_000.0) {
-        line.deployment = OLD;
-    }
-    let w = world(3_000.0, PAGE, lines).await;
+    let w = world(3_000.0, PAGE, of_two_versions(3_000.0, lines)).await;
+    let crashes = |capped: &Option<Capped>| {
+        let capped = capped.as_ref().unwrap();
+        assert!(
+            capped.message.contains("A crash that says no level"),
+            "{}",
+            capped.message
+        );
+        assert!(
+            capped.message.contains("Try again in a minute"),
+            "{}",
+            capped.message
+        );
+        capped.reason
+    };
     for (status, long, reason) in [
         (503, Duration::ZERO, CapReason::Failed),
+        (429, Duration::ZERO, CapReason::Failed),
         (200, Duration::from_secs(60), CapReason::Time),
+        // It answers, slowly.
+        (200, Duration::from_secs(2), CapReason::Time),
     ] {
+        w.h.ctx.unlink();
         *w.search.texts.lock().unwrap() = Some((status, long, 0.0));
         let limit = Duration::from_secs(12);
         let started = Instant::now();
@@ -2300,22 +2494,29 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
             .await
             .unwrap();
         assert!(started.elapsed() < limit);
-        assert_eq!((said.whole.problems, said.whole.others), (false, false));
-        assert!(!said.compared.as_ref().unwrap().whole.unwrap().problems);
+        // The first one that is refused or slow is the last: the one asked for beside it isn't followed by another.
+        let asked = w.search.searches();
+        assert!(
+            (1..=2).contains(&asked.len()),
+            "{status} {long:?}: {asked:?}"
+        );
+        let marked = Whole {
+            problems: true,
+            others: false,
+        };
+        let compared = said.compared.as_ref().unwrap();
+        assert_eq!((said.whole, compared.whole), (marked, Some(marked)));
         assert_eq!(state(&said, "pay failed: no key"), (SaidState::New, 1));
-        // Errors alone, and none of them before the version.
+        assert_eq!(crashes(&said.capped), reason);
+        // The other lines had their time.
+        assert!(said.read > 20_000, "{}", said.read);
+        // Errors alone, and none of them before the version. iii cloud is left alone meanwhile.
         let mut request = w.request(3000.0, 0.0);
         request.level = Some(LogLevel::Error);
         let errors = said_within(&w.h.ctx, request, limit).await.unwrap();
         assert_eq!(state(&errors, "pay failed: no key"), (SaidState::New, 1));
-        assert!(!errors.whole.problems && errors.total.is_none());
-        let capped = said.capped.as_ref().unwrap();
-        assert_eq!(capped.reason, reason);
-        if reason == CapReason::Time {
-            assert!(capped.message.contains("crash"), "{}", capped.message);
-        }
-        // The other lines had their time.
-        assert!(said.read > 20_000, "{}", said.read);
+        assert!(errors.whole.problems && errors.total.is_none());
+        crashes(&errors.capped);
         // Nothing was found, and it doesn't say there is nothing.
         let mut ask = ask_lines(&w, "0123456789abcdef", 3000.0, None);
         ask.level = Some(LogLevel::Error);
@@ -2323,18 +2524,43 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
             .await
             .unwrap();
         assert_eq!((page.lines.len(), page.cursor.is_some()), (0, true));
-        assert_eq!(page.capped.unwrap().reason, reason);
+        assert!(page.capped.is_some());
+        assert_eq!(w.search.searches().len(), 0);
     }
     // Only those before the version: a crash is found, and isn't told as new.
+    w.h.ctx.unlink();
     *w.search.texts.lock().unwrap() = Some((503, Duration::ZERO, 3_000.0));
     let said = w.said(3000.0, 0.0).await;
-    let before = said.compared.as_ref().unwrap().whole.unwrap();
-    assert_eq!((said.whole.problems, before.problems), (true, false));
+    assert_eq!(
+        w.search.words(3_000.0),
+        [&["Error"][..], &["Error", "Exception", "panic"]]
+    );
     assert_eq!(state(&said, "TypeError: no van"), (SaidState::Unknown, 1));
     assert_eq!(state(&said, "pay failed: no key"), (SaidState::New, 1));
+    let partly = said.compared.unwrap().partly.unwrap();
+    assert!(partly.contains("may have been said before"), "{partly}");
+    w.h.ctx.unlink();
     *w.search.texts.lock().unwrap() = None;
     let said = w.said(3000.0, 0.0).await;
     assert_eq!(state(&said, "TypeError: no van"), (SaidState::New, 1));
+    // One is refused while another is on its way: that one isn't waited for.
+    w.h.ctx.unlink();
+    *w.search.texts.lock().unwrap() = Some((200, Duration::from_secs(60), 0.0));
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/logs"
+        )))
+        .and(query_param("q", "Error"))
+        .respond_with(ResponseTemplate::new(429).set_delay(Duration::from_millis(300)))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    w.search.searches();
+    let started = Instant::now();
+    let said = errors(&w, 3_000.0, 0.0).await;
+    assert!(started.elapsed() < Duration::from_secs(6));
+    assert_eq!(crashes(&said.capped), CapReason::Failed);
+    assert_eq!(w.search.words(3_000.0), [vec![], vec!["Exception"]]);
 }
 
 /// A worker that stops again and again: why is a line of its own, read after the newest of them. The others
@@ -2351,8 +2577,9 @@ async fn a_crash_said_too_often_to_be_read_in_whole_is_told_as_one_failure() {
     // Said once, long before: it isn't lost with the others.
     lines.extend(crash(2_600.0, CRASHES[2].0));
     let w = world(3500.0, PAGE, lines).await;
+    *w.search.exits.lock().unwrap() = Some(vec![(2_499.0, "courier"), (2_599.0, "courier")]);
     let said = w.said(3000.0, 0.0).await;
-    assert!(!said.whole.problems);
+    assert!(said.whole.problems);
     let errors: Vec<(&str, u64)> = said
         .groups
         .iter()
@@ -2361,15 +2588,19 @@ async fn a_crash_said_too_often_to_be_read_in_whole_is_told_as_one_failure() {
         .collect();
     assert_eq!(errors.len(), 3, "{errors:?}");
     let count = |say: &str| errors.iter().find(|(s, _)| s.contains(say)).unwrap().1;
-    assert_eq!((count("the van has no driver"), count("Killed")), (40, 1));
-    assert_eq!(count("Traceback"), 1);
-    assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
+    // Twenty of them, and those on the pages that were read anyway.
+    assert!((20..100).contains(&count("the van has no driver")));
+    assert_eq!(count("Killed"), 1);
+    assert_eq!(count("the box has no label"), 1);
+    let capped = said.capped.unwrap();
+    assert_eq!(capped.reason, CapReason::Lines);
+    assert!(capped.message.contains("too much to look through"));
     // iii cloud counts the lines that have the level: a crash is none of them.
     w.search.person.store(true, Ordering::SeqCst);
     let mut request = w.request(3000.0, 0.0);
     request.level = Some(LogLevel::Error);
     let errors = said_within(&w.h.ctx, request, LONG).await.unwrap();
-    assert_eq!((errors.read > 40, errors.total), (true, Some(errors.read)));
+    assert_eq!((errors.read > 20, errors.total), (true, Some(errors.read)));
 }
 
 /// Crashes are read inside the ceilings of the call: the oldest of the other errors make room for them.
@@ -2395,5 +2626,502 @@ async fn crashes_have_their_room_among_more_errors_than_are_read() {
         let errors: u64 = said.groups.iter().map(|g| g.count).sum();
         assert!(errors <= 40_000 && errors > 38_000, "{errors}");
         assert!(!said.whole.problems);
+    }
+}
+
+/// A log of ten lines a second, from `ago` seconds ago until now, too long to be read whole at once, with these in it.
+async fn steady(live: f64, ago: usize, more: Vec<L>) -> World {
+    let mut lines: Vec<L> = (0..10 * ago)
+        .map(|i| l(i as f64 * 0.1 + 0.02, format!("Label {i} printed")))
+        .collect();
+    lines.extend(more);
+    world(live, PAGE, of_two_versions(live, lines)).await
+}
+
+/// What went wrong in it: a few pages are read, and the crashes looked for.
+async fn errors(w: &World, from: f64, to: f64) -> Said {
+    let mut request = w.request(from, to);
+    request.level = Some(LogLevel::Error);
+    said_within(&w.h.ctx, request, LONG).await.unwrap()
+}
+
+/// iii cloud goes through every line of a window for each word it is asked for: a word that found nothing since the
+/// version isn't looked for before it, and what was looked through once isn't again.
+#[tokio::test]
+async fn no_part_of_a_log_is_looked_through_twice() {
+    let crashes = vec![
+        l(4_990.0, "TypeError: no van"),
+        l(1_010.0, "RangeError: no ink"),
+        // Before the version: one that is said since, one that isn't, and one of a word that found nothing since.
+        l(8_010.0, "TypeError: no van"),
+        l(8_020.0, "KeyError: 'box'"),
+        l(8_030.0, "panic: no driver"),
+    ];
+    let w = steady(7_000.0, 14_400, crashes).await;
+    let said = errors(&w, 7_000.0, 3_600.0).await;
+    let words = |found: [Vec<String>; 2]| found.map(|words| words.join(" "));
+    assert_eq!(
+        words(w.search.words(7_000.0)),
+        ["Error", "Error Exception panic"]
+    );
+    assert_eq!(state(&said, "TypeError: no van"), (SaidState::Same, 1));
+    assert_eq!(state(&said, "KeyError: 'box'"), (SaidState::Gone, 0));
+    assert_eq!(said.groups.len(), 2);
+
+    // The same again, a moment later, one worker of it, every level: from memory.
+    assert_eq!(errors(&w, 7_000.0, 3_600.0).await, said);
+    errors(&w, 7_000.0, 3_550.0).await;
+    let mut request = w.request(7_000.0, 3_600.0);
+    let all = said_within(&w.h.ctx, request.clone(), LONG).await.unwrap();
+    assert_eq!(state(&all, "TypeError: no van"), (SaidState::Same, 1));
+    request.level = Some(LogLevel::Error);
+    request.worker = Some("courier".into());
+    let one = said_within(&w.h.ctx, request.clone(), LONG).await.unwrap();
+    assert_eq!(state(&one, "TypeError: no van"), (SaidState::Same, 1));
+    request.worker = Some("support".into());
+    let other = said_within(&w.h.ctx, request, LONG).await.unwrap();
+    assert_eq!((other.groups.len(), other.capped), (0, None));
+    assert_eq!(w.search.searches().len(), 0);
+
+    // An hour later: what came since, and as much of the time before the version.
+    let said = errors(&w, 7_000.0, 0.0).await;
+    assert_eq!(state(&said, "TypeError: no van"), (SaidState::Same, 1));
+    assert_eq!(state(&said, "RangeError: no ink"), (SaidState::New, 1));
+    let asks = w.search.searches();
+    let long = |a: &Ask| a.from - a.to;
+    let (before, since): (Vec<&Ask>, Vec<&Ask>) = asks.iter().partition(|a| a.to >= 7_000.0);
+    assert_eq!((before.len(), since.len()), (1, 3), "{asks:?}");
+    assert!(since.iter().all(|a| a.from <= 3_610.0), "{asks:?}");
+    let part = |a: &&Ask| long(a) <= 3_900.0 && a.to > 10_600.0;
+    assert!(before.iter().all(part), "{asks:?}");
+}
+
+/// A log of few lines is read whole: that costs less than one search, and nothing is looked for in it.
+#[tokio::test]
+async fn a_short_log_is_read_whole_and_nothing_is_looked_for() {
+    let mut lines: Vec<L> = (0..24_000)
+        .map(|i| l(f64::from(i) * 0.25 + 0.02, format!("Label {i} printed")))
+        .collect();
+    lines.extend(crash(2_000.0, CRASHES[1].0));
+    lines.extend(crash(2_100.0, CRASHES[6].0));
+    lines.push(l(2_200.0, r#"{"level":50,"msg":"pay failed"}"#));
+    lines.push(l(5_000.0, "TypeError: no van"));
+    // An ordinary line for iii cloud, and what caused it.
+    lines.push(l(1_900.0, "org.acme.NoLabel: the box has none"));
+    lines.push(l(1_899.999, "Caused by: java.io.IOException: disk full"));
+    let w = world(3_000.0, PAGE, of_two_versions(3_000.0, lines)).await;
+    // iii cloud doesn't say when workers left: it isn't needed.
+    *w.search.exits.lock().unwrap() = None;
+    for level in [None, Some(LogLevel::Error)] {
+        let mut request = w.request(3_000.0, 0.0);
+        request.level = level;
+        let said = said_within(&w.h.ctx, request, LONG).await.unwrap();
+        let all = Whole {
+            problems: true,
+            others: true,
+        };
+        assert_eq!((said.whole, said.capped.as_ref()), (all, None), "{level:?}");
+        assert_eq!(state(&said, CRASHES[1].1), (SaidState::New, 1));
+        assert_eq!(state(&said, "Killed"), (SaidState::New, 1));
+        assert_eq!(state(&said, "TypeError: no van"), (SaidState::Gone, 0));
+        let own = said.groups.iter().find(|g| g.say.contains("pay failed"));
+        let own = own.map(|g| (g.level, g.state));
+        assert_eq!(own, Some((LogLevel::Error, SaidState::New)));
+        assert!(!said.groups.iter().any(|g| g.say.starts_with("Caused by")));
+    }
+    assert_eq!(w.search.searches().len(), 0);
+}
+
+/// What was read whole when the log was short isn't looked through when it is long.
+#[tokio::test]
+async fn what_a_short_log_told_is_not_looked_for_later() {
+    let lines = [4_990.0, 8_010.0].map(|ago| l(ago, "TypeError: no van"));
+    let w = steady(7_000.0, 14_400, lines.into()).await;
+    let said = errors(&w, 7_000.0, 4_600.0).await;
+    assert_eq!(state(&said, "TypeError: no van"), (SaidState::Same, 1));
+    assert_eq!(w.search.searches().len(), 0);
+
+    let said = errors(&w, 7_000.0, 3_600.0).await;
+    assert_eq!(state(&said, "TypeError: no van"), (SaidState::Same, 1));
+    let asks = w.search.searches();
+    let (before, since): (Vec<&Ask>, Vec<&Ask>) = asks.iter().partition(|a| a.to >= 7_000.0);
+    assert_eq!((before.len(), since.len()), (1, 3), "{asks:?}");
+    assert!(since.iter().all(|a| a.from <= 4_610.0), "{asks:?}");
+    assert!(before.iter().all(|a| a.to >= 9_390.0), "{asks:?}");
+}
+
+/// What was found is a person's own: a secret that is known since is hidden in it, and it goes when they sign out.
+#[tokio::test]
+async fn what_is_kept_of_a_log_shows_no_secret_and_goes_with_the_sign_in() {
+    let mut lines: Vec<L> = (0..60_000)
+        .map(|i| l(f64::from(i) * 0.05 + 0.02, format!("Label {i} printed")))
+        .collect();
+    lines.push(l(1_990.0, "TypeError: no van for quiet-heron-57"));
+    let w = world(3_500.0, PAGE, lines).await;
+    let shown = |said: &Said| {
+        let crash = said.groups.iter().find(|g| g.level == LogLevel::Error);
+        crash.map(|g| g.sample.text.clone())
+    };
+    let said = w.said(3_000.0, 0.0).await;
+    assert_eq!(
+        shown(&said).unwrap(),
+        "TypeError: no van for quiet-heron-57"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".env"), "PHRASE_KEY=quiet-heron-57\n").unwrap();
+    used(&w, dir.path(), ENV);
+    w.search.searches();
+    // iii cloud has it no more: it is told from memory.
+    let crash = |l: &L| l.text.contains("TypeError");
+    w.search.lines.lock().unwrap().retain(|l| !crash(l));
+    let said = w.said(3_000.0, 0.0).await;
+    assert_eq!(shown(&said).unwrap(), "TypeError: no van for [redacted]");
+    assert_eq!(w.search.searches().len(), 0);
+    w.h.ctx.unlink();
+    assert_eq!(shown(&w.said(3_000.0, 0.0).await), None);
+    assert_eq!(w.search.searches().len(), 3);
+}
+
+/// Two searches at once for everybody who uses this worker, in one environment or in several.
+#[tokio::test]
+async fn two_searches_for_crashes_are_made_at_once_and_no_more() {
+    const OTHER: &str = "55555555-5555-4555-8555-555555555555";
+    let lines = vec![
+        l(4_990.0, "TypeError: no van"),
+        l(8_010.0, "TypeError: no van"),
+    ];
+    let w = steady(7_000.0, 14_000, lines).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{OTHER}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"id": OTHER, "name": "staging", "project_id": "p", "production": false, "branch": "next"}),
+        ))
+        .mount(&w.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{OTHER}/deployments"
+        )))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"deployments": [], "next_cursor": null})),
+        )
+        .mount(&w.server)
+        .await;
+    *w.search.texts.lock().unwrap() = Some((200, Duration::from_millis(600), 0.0));
+    let mut request = w.request(7_000.0, 0.0);
+    request.level = Some(LogLevel::Error);
+    let other = SaidRequest {
+        environment_id: OTHER.into(),
+        ..request.clone()
+    };
+    let (one, two) = tokio::join!(
+        said_within(&w.h.ctx, request, LONG),
+        said_within(&w.h.ctx, other, LONG),
+    );
+    assert_eq!(
+        state(&one.unwrap(), "TypeError: no van"),
+        (SaidState::Same, 1)
+    );
+    assert_eq!(
+        state(&two.unwrap(), "TypeError: no van"),
+        (SaidState::Unknown, 1)
+    );
+    let asks = w.search.searches();
+    assert_eq!(asks.len(), 7);
+    let beside = |a: &Ask| {
+        let open = |b: &&Ask| b.at <= a.at && a.at < b.at + b.took;
+        asks.iter().filter(open).count()
+    };
+    assert_eq!(asks.iter().map(beside).max(), Some(2), "{asks:?}");
+}
+
+/// In an app that goes well a crash is looked for once in a quarter of an hour, not each time somebody opens its log.
+#[tokio::test]
+async fn an_app_that_goes_well_is_looked_through_seldom() {
+    let failed = |n: usize| -> Vec<L> {
+        let ago = |i: usize| 3_300.0 + 10.0 * i as f64;
+        let line = |i| by(ago(i), "courier", "error", "pay failed: no key");
+        (0..n).map(line).collect()
+    };
+    let java = by(
+        3_300.0,
+        "courier",
+        "error",
+        "ERROR org.acme.NestedException: no label\n\tat org.acme.Web.run(Web.java:57)",
+    );
+    let left = |worker| Some(vec![(3_300.0, worker)]);
+    let calm = Some(vec![]);
+    // What is in the ten minutes after the first time, when workers left, and whether crashes are looked for then.
+    for (name, more, exits, asked) in [
+        ("nothing", vec![], calm.clone(), false),
+        ("a few errors", failed(4), calm.clone(), false),
+        ("many errors", failed(5), calm.clone(), true),
+        (
+            "one whose cause may be in another line",
+            vec![java],
+            calm.clone(),
+            true,
+        ),
+        ("the worker left", vec![], left("courier"), true),
+        ("another left", vec![], left("support"), false),
+        ("it isn't known", vec![], None, true),
+        (
+            "a crash before",
+            vec![l(5_000.0, "TypeError: no van")],
+            calm,
+            true,
+        ),
+    ] {
+        let w = steady(7_000.0, 7_000, more).await;
+        *w.search.exits.lock().unwrap() = exits;
+        let open = async |to: f64| {
+            let mut request = w.request(7_000.0, to);
+            request.worker = Some("courier".into());
+            request.level = Some(LogLevel::Error);
+            let said = said_within(&w.h.ctx, request, LONG).await.unwrap();
+            let asks = w.search.searches();
+            let since: Vec<Ask> = asks.into_iter().filter(|a| a.to < 7_000.0).collect();
+            (said, since)
+        };
+        assert_eq!(open(3_600.0).await.1.len(), 3, "{name}");
+        // Ten minutes later, and after a quarter of an hour.
+        let (said, asks) = open(3_000.0).await;
+        let words = asks
+            .iter()
+            .map(|a| a.word.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(words.len(), if asked { 3 } else { 0 }, "{name}: {asks:?}");
+        let until = said.crashes_until.as_ref().map(|at| back(&w, at).round());
+        assert_eq!(until, (!asked).then_some(3_600.0), "{name}");
+        let (_, asks) = open(1_900.0).await;
+        assert_eq!(asks.len(), 3, "{name}: {asks:?}");
+        let from = if asked { 3_010.0 } else { 3_610.0 };
+        assert!(asks.iter().all(|a| a.from <= from), "{name}: {asks:?}");
+    }
+}
+
+/// A `Caused by:` is a line of its own for iii cloud, with no level: it is read with the error before it, or the
+/// sentence isn't told as one that was there before.
+#[tokio::test]
+async fn a_new_cause_under_an_old_failure_is_never_the_same() {
+    let failure = |ago: f64, cause: &str| {
+        let wrapper = "ERROR org.acme.NestedException: Request processing failed\n\tat org.acme.Web.run(Web.java:57)";
+        let cause = format!("Caused by: {cause}\n\tat org.acme.Disk.put(Disk.java:5)");
+        [
+            by(ago, "courier", "error", wrapper),
+            by(ago - 0.001, "courier", "info", &cause),
+        ]
+    };
+    let disk = "java.io.IOException: disk full";
+    let refused = "java.net.ConnectException: Connection refused";
+    // Its name says neither error nor exception: no search finds it.
+    let odd = "org.acme.NoLabel: the box has none";
+    for new in [refused, odd] {
+        let mut lines: Vec<L> = (0..120_000)
+            .map(|i| l(f64::from(i) * 0.05 + 0.02, format!("Label {i} printed")))
+            .collect();
+        for n in 0..5 {
+            let at = 200.0 + 500.0 * f64::from(n);
+            lines.extend(failure(at + 0.013, disk));
+            lines.extend(failure(at + 50.013, new));
+            lines.extend(failure(at + 3_000.013, disk));
+        }
+        // No failure began so before.
+        lines.push(by(
+            300.0,
+            "courier",
+            "error",
+            "ERROR org.acme.InkException: no ink\n\tat org.acme.Web.run(Web.java:61)",
+        ));
+        let w = world(3_000.0, PAGE, of_two_versions(3_000.0, lines)).await;
+        for level in [None, Some(LogLevel::Error)] {
+            w.h.ctx.unlink();
+            *w.search.texts.lock().unwrap() = None;
+            let mut request = w.request(3_000.0, 0.0);
+            request.level = level;
+            let said = said_within(&w.h.ctx, request.clone(), LONG).await.unwrap();
+            assert!(!said.whole.others || level.is_some());
+            let failures = |said: &Said| -> Vec<(String, SaidState)> {
+                let failed = said
+                    .groups
+                    .iter()
+                    .filter(|g| g.say.contains("NestedException"));
+                failed.map(|g| (g.say.clone(), g.state)).collect()
+            };
+            let told = failures(&said);
+            let of = |cause: &str| {
+                let one = told.iter().find(|(say, _)| say.contains(cause));
+                one.map(|(_, state)| *state)
+            };
+            match new == refused {
+                true => assert_eq!(of(new), Some(SaidState::New), "{level:?} {told:#?}"),
+                // It is told only where its line was read for another reason.
+                false => assert!(
+                    matches!(of(new), None | Some(SaidState::Unknown)),
+                    "{told:#?}"
+                ),
+            }
+            assert_eq!(
+                of("disk full"),
+                Some(SaidState::Same),
+                "{level:?} {told:#?}"
+            );
+            // Those whose cause no search finds.
+            let without = told.iter().filter(|(say, _)| !say.contains("Caused by"));
+            let states: Vec<SaidState> = without.map(|(_, state)| *state).collect();
+            let unknown: &[SaidState] = if new == odd {
+                &[SaidState::Unknown]
+            } else {
+                &[]
+            };
+            assert_eq!(states, unknown, "{level:?} {told:#?}");
+            // No search is answered: of the failure nothing is known but that it was said.
+            w.h.ctx.unlink();
+            *w.search.texts.lock().unwrap() = Some((503, Duration::ZERO, 0.0));
+            let said = said_within(&w.h.ctx, request, LONG).await.unwrap();
+            let told = failures(&said);
+            assert!(!told.is_empty());
+            let known = |(say, state): &(String, SaidState)| {
+                say.contains("Caused by") || *state == SaidState::Unknown
+            };
+            assert!(told.iter().all(known), "{level:?} {told:#?}");
+            assert_eq!(
+                state(&said, "ERROR org.acme.InkException: no ink"),
+                (SaidState::New, 1)
+            );
+        }
+    }
+}
+
+/// iii cloud reads a level only where it is a word at the beginning of a line, or JSON that says one: the others are
+/// `info` to it. A line that writes its own is told with that, and no more than was read is promised.
+#[tokio::test]
+async fn a_line_is_told_with_the_level_it_writes_itself() {
+    let own = [
+        (
+            r#"{"level":50,"time":1766480000000,"msg":"pay failed"}"#,
+            "pay failed",
+            LogLevel::Error,
+        ),
+        (
+            r#"{"level":40,"time":1766480000000,"msg":"stock is short"}"#,
+            "stock is short",
+            LogLevel::Warn,
+        ),
+        (
+            "2026-12-23 10:00:00,123 ERROR shop no label for it",
+            "ERROR shop no label for it",
+            LogLevel::Error,
+        ),
+        (
+            "2026/12/23 10:05:03 [error] 57#57: upstream is gone",
+            "upstream is gone",
+            LogLevel::Error,
+        ),
+        (
+            r#"{"levelname":"ERROR","message":"the van is full"}"#,
+            "the van is full",
+            LogLevel::Error,
+        ),
+    ];
+    let lines = |n: u32| -> Vec<L> {
+        let lines = (0..n).map(|i| l(f64::from(i) * 0.05 + 0.02, format!("Label {i} printed")));
+        let own = own.iter().enumerate();
+        lines
+            .chain(own.map(|(n, (text, _, _))| l(3.0 + n as f64, *text)))
+            .collect()
+    };
+    for n in [200, 60_000] {
+        let w = world(3_500.0, PAGE, lines(n)).await;
+        let said = w.said(3_000.0, 0.0).await;
+        assert_eq!(said.whole.others, n == 200);
+        for (text, say, level) in &own {
+            let g = said.groups.iter().find(|g| g.say.contains(say));
+            let g = g.unwrap_or_else(|| panic!("no {say}: {:?}", told(&said)));
+            assert_eq!(
+                (g.level, g.sample.text.contains(say)),
+                (*level, true),
+                "{text}"
+            );
+        }
+        // Asked for alone: those on the newest page, and nothing says that they are all.
+        let mut request = w.request(3_000.0, 0.0);
+        request.level = Some(LogLevel::Error);
+        let errors = said_within(&w.h.ctx, request, LONG).await.unwrap();
+        let mut levels: Vec<LogLevel> = errors.groups.iter().map(|g| g.level).collect();
+        levels.dedup();
+        assert_eq!(
+            (levels, errors.groups.len()),
+            (vec![LogLevel::Error], 4),
+            "{:?}",
+            told(&errors)
+        );
+        // They have the same id, and their lines are found by it.
+        for g in &errors.groups {
+            assert!(said.groups.iter().any(|s| s.id == g.id), "{}", g.say);
+            let page = lines_within(&w.h.ctx, ask_lines(&w, &g.id, 3_000.0, None), LONG);
+            let page = page.await.unwrap();
+            assert_eq!(
+                (page.lines.len(), page.lines[0].level),
+                (1, g.level),
+                "{}",
+                g.say
+            );
+        }
+    }
+}
+
+/// A piece of a long log may begin between a trace and its cause: that is no sentence of its own.
+#[tokio::test]
+async fn a_cause_cut_from_its_beginning_is_not_told() {
+    let trace = |ago: f64| {
+        [
+            l(
+                ago,
+                "org.acme.NoLabel: the box has none\n\tat org.acme.Web.run(Web.java:57)",
+            ),
+            l(
+                ago - 0.000_1,
+                "Caused by: org.acme.NoInk: it is dry\n\tat org.acme.Ink.dip(Ink.java:5)",
+            ),
+        ]
+    };
+    let mut lines: Vec<L> = (0..54_000)
+        .map(|i| l(f64::from(i) * 0.05 + 0.02, format!("Label {i} printed")))
+        .collect();
+    lines.extend((0..6_000).flat_map(|i| trace(f64::from(i) * 0.45 + 0.031)));
+    // Before the version: a few lines, all of them read.
+    lines.extend((0..20).flat_map(|i| trace(3_000.0 + f64::from(i) * 10.0)));
+    let w = world(2_900.0, PAGE, of_two_versions(2_900.0, lines)).await;
+    let said = w.said(2_800.0, 0.0).await;
+    let compared = said.compared.as_ref().unwrap();
+    assert!(!said.whole.others && compared.whole.unwrap().others);
+    let says = said.groups.iter().map(|g| g.say.as_str());
+    let causes: Vec<&str> = says.filter(|s| s.contains("NoInk")).collect();
+    assert!(!causes.is_empty(), "{:?}", told(&said));
+    assert!(causes.iter().all(|s| s.contains("NoLabel")), "{causes:?}");
+}
+
+/// A name that wasn't found before the version is new only when every line of its kind was read there.
+#[tokio::test]
+async fn a_new_name_is_told_only_when_all_was_read_before() {
+    let called = |ago: f64, host: &str| l(ago, format!("Called host={host} in 57ms"));
+    for (before, whole) in [(500, true), (60_000, false)] {
+        let mut lines: Vec<L> = (0..before)
+            .map(|i| called(1_000.02 + f64::from(i) * 0.016, "api.shop.test"))
+            .collect();
+        lines.extend((0..20).map(|i| called(f64::from(i) + 0.5, "print.shop.test")));
+        let w = world(1_000.0, PAGE, of_two_versions(1_000.0, lines)).await;
+        let said = w.said(1_000.0, 0.0).await;
+        let g = &said.groups[0];
+        let new = g.holes.iter().flat_map(|h| &h.new).count();
+        let compared = said.compared.as_ref().unwrap();
+        assert_eq!(compared.whole.unwrap().others, whole);
+        assert_eq!(
+            (g.state != SaidState::New, new),
+            (true, usize::from(whole)),
+            "{g:?}"
+        );
     }
 }

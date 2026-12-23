@@ -150,12 +150,12 @@ this version of the worker has for a screen.
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone`. Warnings and errors are read first, and with them the crashes that say no level (`TypeError: ...`, `panicked at`, `Killed`), which are told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
+| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone`. The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
 | `iii-cloud::logs::lines` | `environment_id`, `group`, `from`, `to`, the same filters, `cursor?` | The lines of one group, newest first, a page at a time. An agent may call it. |
 | `iii-cloud::environments::options` | `{}` | `{ options: [{ value, label, detail }] }`: for the form of a widget, the one that needs a look (`any`), then the active environments of your projects, production first, then by project. `detail` is the team. At most 64, read again after a minute. Only `any` when iii cloud doesn't answer, and empty when nobody is signed in. An agent gets the environment of its own hand-off, and no other. |
 | `iii-cloud::api` | `path`, `query?` | Reads any iii cloud route as you. What a resource holds (its rows, values, messages and files) and the link to download its export are refused with `PERSONS_DATA`, and the signature of a link in any answer is hidden. An agent reads an environment's variables and configuration without the secrets somebody saved as ordinary values (`postgres://ana:[redacted]@db/shop`), and `hidden` counts them. An agent may call it. `iii-cloud::api::write` is yours only: it changes, and with `GET` it gives that link. |
 | `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh`. `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
-| `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret is hidden in its line and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` file of the project (`.env.local` and `.env.production` too) couldn't be read, so a value of it may be shown. An agent may call it. |
+| `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret it can tell by its name, its place or its look is hidden in its line, and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` file of the project (`.env.local` and `.env.production` too) couldn't be read, so a value of it may be shown. An agent may call it. |
 | `iii-cloud::handoff::changes` | `handoff_id` | What an agent changed in its own copy, before it is a version: the commits, files and compose settings as in `version::changes`, from the commit it started from (`base`) to the last one of its branch (`commit`), and how many files it is still at (`uncommitted`). `NO_COPY` when its copy isn't on this machine. Your screens read those of your teams; an agent, only its own (`NOT_YOUR_HANDOFF`). |
 | `iii-cloud::handoff::file` | `handoff_id`, `path` | One file of that copy, as the agent started with it and as it last committed it, hidden like `version::file`: also what only the copy's own `.env` tells is a secret. Read by whom `handoff::changes` is. |
 | `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE` or `BRANCH_MOVED`. Yours only. |
@@ -170,28 +170,51 @@ this version of the worker has for a screen.
 
 What the log, the versions and the files can't tell, so that nobody takes them for more than they are:
 
-- **A busy log is not read to the end.** One call reads 40,000 lines of the window and 40,000 from before the
-  version, for at most 8 seconds. Warnings, errors and crashes come first. The ordinary lines are then a sample from
-  the whole window: their counts are "at least", and one that was said only a few times may not be there. More
-  than 40,000 warnings and errors are read from the newest back, and `capped.at` says how far.
-- **iii cloud decides what is an error by a word at the beginning of the line.** A line with a date, a time and
-  then `ERROR` gets no level there, so it is counted as an ordinary line. Print the level first, or JSON with a `level`.
-- **A crash that says no level is found by its words**: `Traceback`, `panic`, `Unhandled`, `Exception`, `Error`,
-  `FATAL`, `Killed` and `Segmentation fault`, each a search of its own. One that is written in another way
-  (`terminate called after throwing`, `segfault`) is an ordinary line. The searches have half of the call's time.
-  In an app of 200 lines a second, over three hours, that was enough for all of them with up to 0.3 seconds each.
-  Slower than that they are stopped, `whole.problems` is false and `capped` says that a crash may be missing.
-- **A panic or a Python traceback says why on the next line.** That line is read for the newest 40 of them. Older ones
-  of the same kind are then left out of the count, and `whole.problems` is false.
+- **A busy log is not read to the end.** One call reads 40,000 lines of the window and 40,000 from before the version,
+  for at most 8 seconds. Warnings, errors and crashes come first. The ordinary lines are then a sample from the whole
+  window: their counts are "at least", and one that was said only a few times may not be there. More than 40,000
+  warnings and errors are read from the newest back, and `capped.at` says how far.
+- **iii cloud decides what is a warning or an error**, and only those are sure to be read (`whole.problems`). It
+  understands a level that is a word: first in the line or after one more word (`ERROR no van`, `shop ERROR no van`),
+  as `level=error`, or in JSON with a `level` or a `severity` that is a word. The others are ordinary lines to it: a
+  number, as pino and bunyan write (`"level":50`), a word after a date and a time (Python, log4j2), `[error]` after
+  them (nginx), `levelname`. Such a line is told with the level it writes itself when it is read, but in a busy log it
+  may not be. Print the level as iii cloud understands it.
+- **A crash that says no level is looked for by three words**: `Error`, `Exception` and `panic`. Each makes iii cloud
+  go through the whole time, in the one store it has for everybody's logs. So: none where the log has about 30,000
+  lines or fewer, which are read instead; at most two at once; in the time before the version only the words that
+  found something since, and not more than twice through it; no part of a log twice. What was found is kept in this
+  worker's memory until it ends or you sign out. If iii cloud is slow or refuses, the searches stop for a minute,
+  everything else is still told, and `capped` says that a crash may be missing.
+- **It isn't looked for each time the log is opened.** What was written since the last time waits for a minute. It
+  waits for 15 minutes when no worker left, no crash was found and fewer than 5 errors were written. `crashes_until`
+  says since when nothing was looked for.
+- **`Killed`, `Segmentation fault`, `FATAL`, `Unhandled` and `Traceback` aren't looked for in a busy log.** They are
+  found in the last 10 seconds of a worker that left, which iii cloud tells for its newest 50 events, and on the pages
+  that are read anyway. An exception with an odd name (`shop.NoLabel: ...`) that doesn't end the worker may be missing
+  from a busy log, and so may a crash written in another way (`terminate called after throwing`). A line that only
+  begins as a crash does (`OnError: continue`) is told as one.
+- **A crash that was said before the version and isn't any more** is told as `gone` only when its word was looked for
+  before the version too. A failure that has a level is told as `gone` for sure.
+- **A panic says why on the next line, and Java writes `Caused by:` on a line of its own.** Those lines are read for
+  20 failures on each side of the version, the newest of each kind first. Older panics of a kind are left out of the
+  count. A Java failure whose cause may not have been read is `unknown`, never `same`. A cause with neither `Error`
+  nor `Exception` in its name is seen only where its line was read.
+- **A moment with more lines than a page (1,000) is not read to its end**, and what is counted beside it may look like
+  `more`.
+- **A number from 400 to 599 beside `ERROR` is read as a status**, so an app whose ids are that small has more groups
+  than it should.
 - **iii cloud keeps the log for 7 days.** A version that went live before that can't be compared with what came before
   it. With an API key there is no `total`: iii cloud tells it only to a person.
 - **What is hidden is what this machine knows, and what looks like a secret.** The values come from the `.env` files
-  (`.env.local`, `.env.production`, `prod.env`, not `.env.example`) in the project's folder, in the folders right inside
-  it and where the environment runs. A file deeper than that isn't read, and neither is a value that was only
-  typed in iii cloud: such a value is hidden only when its name or its look tells. A value with an ordinary name
-  and look (`COLOR=blue`) is shown, or it would hide that word everywhere.
-- **In a file, a secret with nothing to tell it by is shown**: a password in the values of an SQL `INSERT` or in a table
-  of a document, one of letters only in a sentence or in a program's text, a short one in a list.
+  (`.env.local`, `.env.production`, `prod.env`, not `.env.example`) in the project's folder, in the folders right
+  inside it and where the environment runs. A file deeper than that isn't read, and neither is a value that was only
+  typed in iii cloud: such a value is hidden only when its name or its look tells. A value with an ordinary name and
+  look (`COLOR=blue`) is shown, or it would hide that word everywhere.
+- **In a file, each secret it can tell by its name, its place or its look is hidden, and no other**. Shown are: a
+  password in the values of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters
+  only and a short one; the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token
+  whose beginning it doesn't know.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 
 ## Automatic mode
@@ -275,8 +298,9 @@ serves, the worker looks for the same problem for as long as it took to show, 5 
 many requests fail: when that is worse than before, or can't be read, it does not
 say that it held. In a log too long to read all of it, it asks iii cloud at the end for
 the problem's own words, which finds also an error that iii cloud keeps as an ordinary
-line. When that can't tell either, or iii cloud doesn't answer, it isn't known, and it
-says why.
+line. A crash that says no level is looked for only now and then meanwhile; at the end
+all of them are asked for again, once, for one may have come late. When that can't tell
+either, or iii cloud doesn't answer, it isn't known, and it says why.
 The log is written by the environment's clock, and it says that it doesn't know when that
 clock and iii cloud's are too far apart to tell what came after the change.
 Many apps write only when something fails. For one that wrote nothing since, it held when
