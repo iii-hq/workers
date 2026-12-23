@@ -326,7 +326,9 @@ its value; `scroll` takes `delta_y` down and `delta_x` sideways), `browser::eval
 highlight matches, step next/previous), `browser::zoom` (page zoom
 50-200 %), `browser::pdf` (print the page to a PDF), `browser::render-pdf-page`
 (draw one page of a PDF given as bytes, with no session; see
-[Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), `browser::downloads::list`
+[Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), `browser::render-html`
+(draw an HTML document given as text, sealed from everything; see
+[Drawing an HTML document](#drawing-an-html-document)), `browser::downloads::list`
 / `browser::download` / `browser::download::remove` (files the tab
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
@@ -452,6 +454,97 @@ same content separately.
 - It needs the `chromium` engine, which has a PDF viewer. When no tab is open,
   the worker waits 15 seconds after the last render before closing an idle
   browser. Another render restarts the wait.
+
+## Drawing an HTML document
+
+`browser::render-html` draws a document the caller passes as text and returns
+the picture as base64. It needs no session, and the document may be anybody's:
+its scripts run, and nothing in it gets out.
+
+```json
+{
+  "html": "<!DOCTYPE html><style>…</style><main>…</main>",
+  "width": 390, "height": 844, "scale": 2,
+  "measure": "document.querySelector('main').getBoundingClientRect().height"
+}
+```
+
+```json
+{
+  "data": "iVBORw0KGgo…", "mime": "image/png", "width": 780, "height": 1688,
+  "page": { "width": 390, "height": 1210 },
+  "measured": 1178,
+  "errors": [
+    { "kind": "script", "text": "ReferenceError: cart is not defined", "line": 41 },
+    { "kind": "refused", "text": "https://fonts.acme.test/css2?family=Inter" }
+  ]
+}
+```
+
+- `width` and `height` are the window, 200 to 3840 CSS px each; `scale` is
+  0.25 to 3. The picture is the window. With `full_page` it is the whole
+  height, with `clip` (`{ x, y, w, h }`, CSS px from the page's corner) a
+  piece, cut at the page's edges. `page` always says how big the whole page is.
+- A picture has at most 40 megapixels; a window or a clip over that is refused
+  before anything is drawn. A whole page is cut there, or at the longest side
+  the format takes (16,383 px in WebP, 65,500 in PNG and JPEG): compare
+  `page.height` with `height / scale`.
+- `format` is `png` (the default), `jpeg` or `webp`; `dark` asks for the
+  page's dark colours.
+- The picture is taken when the page has loaded, its fonts are ready, its
+  pictures (those that wait for a scroll too) are decoded and two frames have
+  passed, then `wait_ms` more. An animation that has an end is taken to it. One
+  that repeats for ever, is paused or follows the scroll stays where it is.
+- `measure` is a script of the caller's, not the page's. It runs in a world of
+  its own: it sees the document, and the page can neither see it nor change
+  what it calls. Its value, or what its promise resolves to, comes back as
+  JSON in `measured`, up to 1 MiB.
+- `errors` has what the page's own scripts threw and the addresses it asked
+  for and didn't get, 50 at most.
+- The document goes up to 16 MiB and the picture up to 60 MiB of base64, since
+  a message carries 64 MiB.
+
+**No way out.** Pages are drawn in a Chromium of their own, not the tabs',
+that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
+has no route. The document comes with the Content-Security-Policy of the iii
+app's sealed page (`media.sealed` in
+[`packages/native-ui/catalog.json`](../packages/native-ui/catalog.json)), so
+only `data:` and `blob:` addresses load. Downloads, permissions, pop-ups,
+dialogs, `file:` and links to other programs (`mailto:`) are refused. This is
+Chromium's own doing, not an operating-system sandbox. Put what the page shows
+inside it.
+
+**One page can't hold the others.** Two are drawn at a time, each in its own
+Chromium; the others wait their turn. A page has `timeout_ms` from its turn on
+(30 s at most, and by default). One that never ends, or takes over 2 GiB (looked
+at on Linux only), is ended with its processes, and the next one is drawn in a
+new Chromium. A Chromium with nothing to draw closes after 30 s. The tabs are
+not involved.
+
+A call can wait up to 90 s for its turn, some seconds for Chromium to start and
+30 s for its page, so give it a `timeout_ms` on the bus of 150 s. An error starts
+with a code:
+
+| code | what happened |
+| --- | --- |
+| `bad_request:` | a number out of its bounds, or a clip outside the page |
+| `too_big:` | the picture, the document, `measure` or its answer is over its bound |
+| `timeout:` | the page wasn't drawn in time |
+| `too_much_memory:` | the page took over 2 GiB |
+| `crashed:` | Chromium, or the page's process, went |
+| `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
+| `measure_failed:` | `measure` threw, and what |
+| `busy:` | no turn in 90 s |
+| `chromium_missing:` | no Chromium on the machine; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
+
+Any other text is Chromium that didn't start or didn't answer. It draws with
+Chromium whatever engine the tabs run on.
+
+The function is registered with `observable: false`, so no observer sees a
+document or a picture and the engine's log doesn't show them. The SDK's traces
+are another matter: they record payloads for a whole worker or for none, as
+told for [PDFs](#rendering-a-pdf-from-bytes). Set `III_DISABLE_TRACE_PAYLOADS=1`
+in this worker's environment, and in the caller's, to keep them out.
 
 ## Scraping and HTML parsing (`browser::*`)
 

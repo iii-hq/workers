@@ -291,8 +291,9 @@ pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and retu
      another page, so what it shows must be inside it as data: addresses. measure runs a script \
      beside the page's and returns what it found; errors tells what the page's script threw and \
      the addresses it didn't get. An error starts with a code: bad_request, too_big, timeout, \
-     too_much_memory, crashed, left, measure_failed, busy or chromium_missing. SDK traces may \
-     include the document and the picture unless III_DISABLE_TRACE_PAYLOADS=1 is set.";
+     too_much_memory, crashed, left, measure_failed, busy or chromium_missing. The function is not \
+     observable; SDK traces may include the document and the picture unless \
+     III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
@@ -2841,6 +2842,8 @@ fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(RENDER_HTML_DESC)
+        // The document and its picture are somebody's work in progress.
+        .observable(false)
         // What the iii app and the registry show a person.
         .metadata(json!({ "title": "Draw a page as a picture" })),
     );

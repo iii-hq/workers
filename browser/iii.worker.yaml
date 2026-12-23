@@ -11,6 +11,7 @@ description: A browser on the iii bus - shared Chromium with persistent, restora
 
 # Browser compatibility validation budgets for five concurrent Chromium
 # processes inside this production envelope. Runtime session caps still apply.
+# browser::render-html starts up to two more while it draws, each ended at 2 GiB.
 resources:
   memory: 4096
   cpus: 2

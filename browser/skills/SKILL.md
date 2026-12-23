@@ -137,6 +137,12 @@ on navigation; re-snapshot before acting after any page change.
   drawn without a session or file URL. The context blocks direct HTTP(S).
   `page` starts at 1. Past the end you get the last page again. A viewer
   load failure returns an error.
+- `browser::render-html` — a picture of an HTML document you hold as text, at
+  the width, height and scale you ask for, without a session. Its scripts run
+  but nothing loads from the network: put pictures and fonts in it as `data:`.
+  `measure` runs your script beside the page and returns what it found, and
+  `errors` lists what the page's scripts threw and the addresses it was
+  refused. Read it before you trust the picture.
 - `browser::evaluate` — run a JavaScript expression in the page and get the
   completion value.
 - `browser::execute` — run a multi-step async script in the page: top-level
