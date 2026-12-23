@@ -32,22 +32,29 @@ function chunk(name: string, data: readonly number[]): number[] {
 }
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+/** In pieces: a long text that grows letter by letter is copied at each. */
 export function base64(bytes: readonly number[]): string {
-  let out = ''
+  const out: string[] = []
   for (let i = 0; i < bytes.length; i += 3) {
     const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    out += LETTERS[n >>> 18] + LETTERS[(n >>> 12) & 63]
-    out += i + 1 < bytes.length ? LETTERS[(n >>> 6) & 63] : '='
-    out += i + 2 < bytes.length ? LETTERS[n & 63] : '='
+    out.push(
+      LETTERS[n >>> 18],
+      LETTERS[(n >>> 12) & 63],
+      i + 1 < bytes.length ? LETTERS[(n >>> 6) & 63] : '=',
+      i + 2 < bytes.length ? LETTERS[n & 63] : '=',
+    )
   }
-  return out
+  return out.join('')
 }
 
-/** Whether the boxes cover a pixel. */
-const covers = (r: Rect, x: number, y: number): boolean => {
-  if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) return false
-  if (!r.edge) return true
-  return x < r.x + r.edge || y < r.y + r.edge || x >= r.x + r.w - r.edge || y >= r.y + r.h - r.edge
+/** The pixels from `a` to `b` of a row, eight in a byte after the first one. */
+function ink(row: number[], a: number, b: number): void {
+  const end = Math.min(b, (row.length - 1) * 8)
+  for (let x = Math.max(0, a); x < end; ) {
+    const whole = x % 8 === 0 && end - x >= 8
+    row[1 + (x >> 3)] |= whole ? 255 : 128 >> (x % 8)
+    x += whole ? 8 : 1
+  }
 }
 
 /** `rects` in one color (`#EDEDED`) on nothing, `w` by `h` dp. */
@@ -66,11 +73,15 @@ export function picture(w: number, h: number, rects: readonly Rect[], color: str
   let row: number[] = []
   for (let y = 0; y < tall; y++) {
     if (y === 0 || breaks.has(y)) {
-      row = [0]
-      for (let x = 0; x < wide; x += 8) {
-        let byte = 0
-        for (let b = 0; b < 8; b++) if (x + b < wide && px.some((r) => covers(r, x + b, y))) byte |= 128 >> b
-        row.push(byte)
+      row = new Array(1 + Math.ceil(wide / 8)).fill(0)
+      for (const r of px) {
+        if (y < r.y || y >= r.y + r.h) continue
+        const [from, to] = [r.x, Math.min(wide, r.x + r.w)]
+        if (!r.edge || y < r.y + r.edge || y >= r.y + r.h - r.edge) ink(row, from, to)
+        else {
+          ink(row, from, Math.min(to, from + r.edge))
+          ink(row, Math.max(from, r.x + r.w - r.edge), to)
+        }
       }
     }
     for (const b of row) raw.push(b)

@@ -8,7 +8,6 @@ import {
   createMemo,
   createSignal,
   Divider,
-  EmptyState,
   type Hue,
   iii,
   type JsonObject,
@@ -25,7 +24,7 @@ import { talksOf } from '../model/machines'
 import { why } from '../model/words'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
-import { Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
+import { Bare, Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
 import { EnvTag, room, Small } from '../ui/parts'
@@ -51,6 +50,7 @@ export function MachinesPage(props: { params: JsonObject }) {
 /** Until the machines are read, or why they aren't. */
 function Read(props: { house: House; children: Element }) {
   const kept = () => props.house.machines()
+  const at = () => ({ env: props.house.place.env(), hue: props.house.place.hue(), world: props.house.place.world })
   return (
     <Show
       when={kept().value}
@@ -64,11 +64,12 @@ function Read(props: { house: House; children: Element }) {
           }
         >
           {(e) => (
-            <EmptyState
-              testTag="machines-failed"
+            <Bare
+              {...at()}
+              tag="machines-failed"
               icon="server"
               title="Couldn’t read its machines"
-              description={`${why(e())}.`}
+              text={`${why(e())}.`}
             />
           )}
         </Show>
@@ -77,11 +78,12 @@ function Read(props: { house: House; children: Element }) {
       <Show
         when={props.house.groups().length}
         fallback={
-          <EmptyState
-            testTag="no-machines"
+          <Bare
+            {...at()}
+            tag="no-machines"
             icon="server"
             title="No worker in here"
-            description="It has no memory to fill. A group shows here once a deploy has a worker."
+            text="It has no memory to fill. A group shows here once a deploy has a worker."
           />
         }
       >
@@ -131,7 +133,10 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
         }}
         onWorker={pick}
       />
-      <Cellar house={house} />
+      <Cellar
+        house={house}
+        onStore={(s) => void iii.nav.push(phone() ? 'store' : 'data', { id: props.env().id, store: s.id })}
+      />
       <Show when={running()}>
         <SpeedButton place={place} />
       </Show>

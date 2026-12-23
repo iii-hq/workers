@@ -195,7 +195,7 @@ describe('who talks to whom', () => {
 
 describe('what is kept', () => {
   it('says what was read, and nothing where it wasn’t', () => {
-    const all = readStores({ resources: kept('2026-12-03T18:10:00Z') }) ?? []
+    const all = readStores({ resources: kept('2026-12-03T18:10:00Z') }, 'cour-prod') ?? []
     expect(all[0]).toMatchObject({
       kind: 'database',
       usedBy: ['api', 'database'],
@@ -204,7 +204,7 @@ describe('what is kept', () => {
     expect(all[1]).toMatchObject({ kind: 'state', read: null, memory: 128 * MIB })
     expect(all.map((s) => storeName(s, all))).toEqual(['Postgres', 'Redis'])
     expect(storeName(all[0], [all[0], { ...all[0], alias: 'reports' }])).toBe('Postgres main')
-    expect(readStores({})).toBe(null)
+    expect(readStores({}, 'cour-prod')).toBe(null)
   })
 })
 const HOUR = 60 * MIN

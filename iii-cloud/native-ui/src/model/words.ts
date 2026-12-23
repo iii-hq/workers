@@ -124,7 +124,7 @@ export function reasonOf(d: Deployment): string | null {
   if (!said.length) return null
   // A worker may be called `billing`: its name says nothing of what is paid.
   const unnamed = (x: string) => (d.failure?.worker ? x.split(d.failure.worker).join('') : x)
-  if (OWNERS.test(d.failure?.code ?? '') || said.some((x) => speaksOfMoney(unnamed(x)))) return `${OWNER}.`
+  if (OWNERS.test(d.failure?.code ?? '') || said.some((x) => speaksOfMoney(unnamed(x)))) return `${OWNER_ASKED}.`
   return said.flatMap((x) => (here(x) ? `${here(x).replace(/\.$/, '')}.` : [])).join(' ') || null
 }
 
@@ -154,7 +154,7 @@ export class Refusal extends Error {
   }
 }
 
-const OWNER = 'Ask an owner of the team'
+export const OWNER_ASKED = 'Ask an owner of the team'
 /** Codes about what the team pays for: the reason is the owner's, not this screen's. */
 const OWNERS = /BILL|INCLUDED_USE|TRIAL|PAYMENT|SUBSCRIPTION|PLAN_LIMIT|QUOTA|SPEND|BUDGET|CREDIT/
 /** The same in a sentence of iii cloud's. */
@@ -189,7 +189,7 @@ export function why(error: unknown): string {
   const e = error as { code?: unknown; message?: unknown; status?: unknown } | null
   const code = typeof e?.code === 'string' ? e.code : ''
   const message = typeof e?.message === 'string' && e.message ? e.message : String(error)
-  if (OWNERS.test(code) || e?.status === 402 || speaksOfMoney(message)) return OWNER
+  if (OWNERS.test(code) || e?.status === 402 || speaksOfMoney(message)) return OWNER_ASKED
   const known = CODES[code]
   if (known) return known
   if (typeof e?.status === 'number' && e.status >= 500) return 'iii cloud has a problem of its own'

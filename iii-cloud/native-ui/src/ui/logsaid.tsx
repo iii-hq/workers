@@ -36,19 +36,23 @@ import { copy } from '../actions'
 import type { Level } from '../model/api'
 import {
   ALL,
+  atLeast,
   type Capped,
   clean,
   drawnText,
+  freshText,
   type Hole,
   headline,
   isFar,
   isNarrow,
   manyOf,
+  nameOf,
   newsLine,
   oneLine,
   type SaidLine,
   type Section,
   type Sentence,
+  saidText,
   sayParts,
   sayText,
   seconds,
@@ -91,10 +95,12 @@ interface SaidRow {
   word: string
   at: number | null
   style: 'time' | 'dateTime'
-  series: number[][]
+  series: (number | null)[][]
   tones: (Tone | null)[]
   hues: Hue[]
   max: number
+  /** Where not all was read, none is drawn: nothing there is not none. */
+  zeros: boolean
   selected: boolean
 }
 
@@ -110,6 +116,7 @@ const BLANK: Omit<SaidRow, 'key' | 'title' | 'kind'> = {
   tones: [null],
   hues: ['blue'],
   max: 1,
+  zeros: false,
   selected: false,
 }
 
@@ -125,10 +132,11 @@ function rowOf(p: LogPlace, s: Sentence, open: string | null): SaidRow {
     title: drawnText(s),
     who: [
       s.who,
+      freshText(s) ? `never before: ${freshText(s)}` : null,
       wrong(s.level) ? LEVEL[s.level] : null,
       gone
         ? `${timesText(s.before ?? 0)} before`
-        : `${timesText(s.count)}${s.state === 'same' && room() === 'desk' ? `, ${grouped(s.before ?? 0)} before` : ''}`,
+        : `${saidText(p.said().value, s)}${s.state === 'same' && s.before !== null && room() === 'desk' ? `, ${grouped(s.before)} before` : ''}`,
     ]
       .filter((x) => x)
       .join(' · '),
@@ -140,7 +148,8 @@ function rowOf(p: LogPlace, s: Sentence, open: string | null): SaidRow {
     series: [[...bars]],
     tones: [wrong(s.level) ? TONE[s.level] : null],
     hues: [hue === 'none' ? 'blue' : hue],
-    max: Math.max(1, ...bars),
+    max: Math.max(1, ...bars.map((n) => n ?? 0)),
+    zeros: bars.includes(null),
     selected: s.id === open,
   }
 }
@@ -222,6 +231,7 @@ export function SaidList(props: {
                     tones={row.tones}
                     hues={row.hues}
                     max={row.max}
+                    zeros={row.zeros}
                     a11yLabel={row.title}
                   />
                 </Box>
@@ -277,8 +287,11 @@ export function Caveats(props: { place: LogPlace }) {
   const log = () => p().said().value
   const error = () => (log() ? p().said().error : null)
   return (
-    <Column gap={6} visible={!!(log()?.capped || error() || log()?.rest)}>
+    <Column gap={6} visible={!!(log()?.capped || error() || log()?.rest || log()?.compared?.partly)}>
       <Show when={log()?.capped}>{(c: Accessor<Capped>) => <CappedLine capped={c()} />}</Show>
+      <Text role="small" tone="muted" visible={!!log()?.compared?.partly} testTag="partly">
+        {oneLine(log()?.compared?.partly ?? '', 300)}
+      </Text>
       <Show when={error()}>
         {(e) => (
           <Row gap={4} wrap testTag="old">
@@ -301,9 +314,9 @@ export function Caveats(props: { place: LogPlace }) {
 }
 export const CappedLine = (props: { capped: Capped }) => (
   <Column gap={2} testTag="capped">
-    <Row gap={4} wrap align="center">
+    <Row gap={4} wrap align="center" visible={props.capped.at !== null}>
       <Text role="small" tone="warning">
-        Read back to
+        Read whole back to
       </Text>
       <Timestamp
         at={props.capped.at}
@@ -311,9 +324,6 @@ export const CappedLine = (props: { capped: Capped }) => (
         role="codeSmall"
         tone="warning"
       />
-      <Text role="small" tone="warning">
-        only
-      </Text>
     </Row>
     <Text role="small" tone="muted">
       {oneLine(props.capped.message, 300)}
@@ -644,6 +654,9 @@ export function SentenceView(props: {
           <Show when={hole() !== null && s().holes[hole() as number]}>
             {(h: Accessor<Hole>) => <Values hole={h()} />}
           </Show>
+          <Text role="small" visible={!!freshText(s())} testTag="fresh">
+            {`Never there before ${nameOf(c())}: ${freshText(s()) ?? ''}.`}
+          </Text>
           <When place={p()} sentence={s()} />
           <Text role="small" tone="muted" visible={!!thenAndNow(s())} testTag="then-now">
             {thenAndNow(s()) ?? ''}
@@ -733,9 +746,9 @@ function When(props: { place: LogPlace; sentence: Sentence }) {
         <Text tone="secondary">
           {s().state === 'gone'
             ? 'Said last at'
-            : s().count === 1
+            : s().count === 1 && !(log() && atLeast(log() as never, s()))
               ? 'Said once, at'
-              : `${timesText(s().count)}, first at`}
+              : `${saidText(log() ?? null, s()).replace(/^a/, 'A')}, first at`}
         </Text>
         <Timestamp
           at={s().state === 'gone' ? s().last : s().first}

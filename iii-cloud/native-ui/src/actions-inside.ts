@@ -4,11 +4,22 @@
  * to a message, a key or a log, whatever comes of it.
  */
 
-import { iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { isLost, once, write } from './actions'
-import { type Env, list, obj, str, time } from './model/api'
+import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
+import { isLost, once, openUrl, write } from './actions'
+import { type Deployment, type Env, list, obj, readDeployments, str, time } from './model/api'
 import { type Config, draftMark, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
+import {
+  bodyOf,
+  DOMAIN,
+  type Domain,
+  readDomain,
+  readSettings,
+  type Settings,
+  type Word,
+  worthOf,
+} from './model/settings'
+import { type Login, linkOf, readStores, type Store } from './model/stores'
 import { and, called, Refusal, why } from './model/words'
 import { again, againEnv, cloud, envPath, toast, type World } from './store'
 
@@ -221,5 +232,221 @@ export const applyConfig = (env: Env, seen: Config, back: number | null): Promis
         'error',
       )
       return false
+    }
+  })
+
+// ── What it keeps ───────────────────────────────────────────────────────────
+
+const storePath = (env: Env, s: Store): string => `${envPath(env)}/resources/${s.id}`
+const againStore = (id: string): void => again((k) => k.includes(id))
+/** An owner or an admin, in any environment: a file with everything in it, or a new password, is theirs. */
+export function isAdmin(world: World, env: Pick<Env, 'teamId'>): boolean {
+  const role = world.look().value?.teams.find((t) => t.id === env.teamId)?.role
+  return !role || role === 'owner' || role === 'admin'
+}
+
+export const passwordKey = (s: Store, l: Login): string => `password ${s.id} ${l.id}`
+/** Another password, when the one that was on the screen is still the one. */
+export const changePassword = (env: Env, name: string, seen: Store, l: Login): Promise<boolean | null> =>
+  once(passwordKey(seen, l), async () => {
+    let sent = false
+    try {
+      const all = readStores(await cloud(`${envPath(env)}/resources`), env.id)
+      const now = all?.find((s) => s.id === seen.id)?.logins.find((x) => x.alias === l.alias)
+      if (!now || now.id !== l.id || now.changed !== l.changed || now.turn) {
+        toast(`Somebody changed ${name}’s password meanwhile. Nothing was sent.`, 'error')
+        return false
+      }
+      sent = true
+      await write(
+        `password ${env.id} ${seen.id} ${l.id} ${l.changed}`,
+        `${storePath(env, seen)}/rotate-credentials`,
+        l.id ? { credential_id: l.id } : undefined,
+      )
+      toast(`${name} gets a new password. The old one works until everybody has it.`, 'success')
+      return true
+    } catch (e) {
+      toast(
+        sent && isLost(e)
+          ? `No answer about ${name}’s password. Look at when it was changed before you try again.`
+          : `${name}’s password stays: ${why(e)}`,
+        'error',
+      )
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
+/** One thing at a time about a store's file or copy. */
+export const fileKey = (s: Store): string => `file ${s.id}`
+const about = (s: Store, act: () => Promise<void>, failed: string): Promise<boolean | null> =>
+  once(fileKey(s), async () => {
+    try {
+      await act()
+      return true
+    } catch (e) {
+      toast(`${failed}: ${isLost(e) ? 'nobody answered in time' : why(e)}`, 'error')
+      return false
+    } finally {
+      againStore(s.id)
+    }
+  })
+export const askExport = (env: Env, s: Store, name: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      await write(`export ${env.id} ${s.id}`, `${storePath(env, s)}/exports`)
+      toast(`${name} is being written to a file`, 'success')
+    },
+    `${name} isn’t exported`,
+  )
+export const dropExport = (env: Env, s: Store, id: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      await write(`drop ${id}`, `${storePath(env, s)}/exports/${id}`, undefined, 'DELETE')
+      toast('The file is gone', 'success')
+    },
+    'The file is still there',
+  )
+/** Opens the file. Its link opens everything the database has: it goes to the system and nowhere else. */
+export const download = (env: Env, s: Store, id: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      const url = linkOf(await cloud(`${storePath(env, s)}/exports/${id}/download`))
+      if (!url) throw new Refusal('UNREADABLE', 'iii cloud gave no link to it')
+      openUrl(url)
+    },
+    'The file can’t be opened',
+  )
+export const copyNow = (env: Env, s: Store, name: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      await write(`copy ${env.id} ${s.id}`, `${storePath(env, s)}/backup`)
+      toast(`${name} is being copied`, 'success')
+    },
+    `${name} isn’t copied`,
+  )
+
+// ── How it is set ───────────────────────────────────────────────────────────
+
+/** Its settings change one at a time, and it is stopped or sent again while none does. */
+export const settingsKey = (env: Pick<Env, 'id'>): string => `settings ${env.id}`
+/** Sends what `act` sends once `moved` finds that nothing changed since the screen was drawn. */
+const careful = (
+  env: Env,
+  moved: () => Promise<string | null>,
+  act: () => Promise<unknown>,
+  said: { done: string; lost: string; failed: string },
+): Promise<boolean | null> =>
+  once(settingsKey(env), async () => {
+    let sent = false
+    try {
+      const why = await moved()
+      if (why) {
+        toast(`${why}. Nothing was sent.`, 'error')
+        return false
+      }
+      sent = true
+      await act()
+      toast(said.done, 'success')
+      return true
+    } catch (e) {
+      toast(sent && isLost(e) ? said.lost : `${said.failed}: ${why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
+/** The last thing changed from this screen, and all of it before: iii cloud doesn't keep what it was. */
+const [last, setLast] = createSignal<{ id: string; word: Word; before: Settings } | null>(null)
+export const lastChange = (env: Pick<Env, 'id'>) => (last()?.id === env.id ? last() : null)
+/** `as`: with what goes with the word as it was then, when it is put back. */
+export const saveSetting = async (
+  env: Env,
+  seen: Settings,
+  word: Word,
+  to: string | null,
+  workers: readonly string[],
+  as = seen,
+): Promise<boolean | null> => {
+  const body = bodyOf(as, word, to, workers)
+  const done = await careful(
+    env,
+    async () => {
+      const now = readSettings(await cloud(envPath(env)))
+      const same =
+        now && JSON.stringify(bodyOf(now, word, to, workers)) === JSON.stringify(bodyOf(seen, word, to, workers))
+      return same && worthOf(now, word) === worthOf(seen, word) ? null : 'Somebody changed it meanwhile'
+    },
+    () => write(`setting ${env.id} ${JSON.stringify([worthOf(seen, word), body])}`, envPath(env), body, 'PATCH'),
+    {
+      done: word === 'name' ? 'It has another name now' : 'Saved. It counts from the next deploy on.',
+      lost: 'No answer. Look at the sentence before you try again.',
+      failed: 'It stays as it was',
+    },
+  )
+  if (done) setLast(as === seen ? { id: env.id, word, before: seen } : null)
+  return done
+}
+/** The code that serves once more, with what was set since. */
+export const deployAgain = (env: Env, serves: Deployment): Promise<boolean | null> =>
+  careful(
+    env,
+    async () => {
+      const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      return newest?.id === serves.id ? null : `#${newest?.number ?? 0} is newer than #${serves.number}`
+    },
+    () => write(`deploy ${env.id} ${serves.id}`, `${envPath(env)}/deployments`, { commit: serves.sha }),
+    {
+      done: `${called(env)} gets #${serves.number}’s commit again, with what was changed`,
+      lost: 'No answer. Look at the newest version before you try again.',
+      failed: `Couldn’t deploy to ${called(env)}`,
+    },
+  )
+export const stop = (env: Env): Promise<boolean | null> =>
+  careful(
+    env,
+    async () => {
+      const now = readSettings(await cloud(envPath(env)))
+      return now?.status === 'active' ? null : 'It doesn’t run any more'
+    },
+    () => write(`stop ${env.id} ${env.current?.id}`, `${envPath(env)}/machines/stop`),
+    {
+      done: `${called(env)} is stopping`,
+      lost: 'No answer. Look at whether it runs before you try again.',
+      failed: `${called(env)} goes on running`,
+    },
+  )
+
+export const domainKey = (env: Pick<Env, 'id'>, host: string): string => `domain ${env.id} ${host}`
+export const addDomain = (env: Env, host: string): Promise<boolean | null> =>
+  once(domainKey(env, ''), async () => {
+    try {
+      await write(`domain ${env.id} ${host}`, `${envPath(env)}/domains`, { hostname: host })
+      toast(`${host} waits for its records`, 'success')
+      return true
+    } catch (e) {
+      toast(`${host} wasn’t added: ${isLost(e) ? 'nobody answered in time' : why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+export const checkDomain = (env: Env, d: Domain): Promise<boolean | null> =>
+  once(domainKey(env, d.host), async () => {
+    try {
+      const now = readDomain(await write(`check ${d.id} ${Date.now()}`, `${envPath(env)}/domains/${d.id}/check`))
+      if (now) toast(`${d.host}: ${DOMAIN[now.status][0].toLowerCase()}`, now.status === 'failed' ? 'error' : 'info')
+      return true
+    } catch (e) {
+      toast(`${d.host} couldn’t be checked: ${why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
     }
   })

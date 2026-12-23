@@ -109,13 +109,12 @@ describe('what it says', () => {
     await open(speaking())
     await host.select('hours', 1)
     await host.tick(1000)
-    expect(read(host, 'headline')).toEqual(['20,000 lines say 18 things'])
+    expect(read(host, 'headline')).toEqual(['20,000 of its lines say 18 things'])
     expect(read(host, 'news')[0]).toBe(
       'What is new can’t be told. The log before this version is too long to read all of it.',
     )
     expect(read(host, 'capped')).toEqual([
-      'Read back to',
-      'only',
+      'Read whole back to',
       'This is as much of the log as is read at once (20000 lines at most). Pick a shorter time to see it all.',
     ])
     expect(titles()[0]).toBe('WHAT WENT WRONG')

@@ -70,7 +70,7 @@ export async function write(
   change: string,
   path: string,
   body?: JsonObject,
-  method: 'POST' | 'PATCH' = 'POST',
+  method: 'POST' | 'PATCH' | 'DELETE' = 'POST',
   /** What was on the screen: iii cloud refuses it when that changed since. */
   match?: string | null,
 ): Promise<unknown> {
@@ -154,6 +154,10 @@ export const start = (env: Env): Promise<boolean | null> =>
 /** The names that got their value here, by the version that waited for them: names only. */
 const [had, setHad] = createSignal<ReadonlyMap<string, ReadonlySet<string>>>(new Map())
 const NONE: ReadonlySet<string> = new Set()
+/** It has what it waited for: iii cloud says that it waits until it is sent again. */
+export const nowHas = (d: Deployment, name: string): void => {
+  setHad((all) => new Map(all).set(d.id, new Set([...(all.get(d.id) ?? []), name])))
+}
 export const given = (d: Deployment): ReadonlySet<string> => had().get(d.id) ?? NONE
 
 export const giveKey = (d: Deployment, name: string): string => `give ${d.id} ${name}`
@@ -171,7 +175,7 @@ export const giveValue = (env: Env, d: Deployment, name: string, value: string):
         )
         return false
       }
-      setHad((all) => new Map(all).set(d.id, new Set([...(all.get(d.id) ?? []), name])))
+      nowHas(d, name)
       toast(
         said?.local === 'no_folder'
           ? `${called(env)} has ${name} now. Only iii cloud: the project has no folder here`
@@ -552,7 +556,7 @@ export const signIn = (): Promise<boolean | null> =>
     }
   })
 
-/** Opens an address: GitHub's, or the page where a sign-in's code is typed. Never another one of iii cloud's. */
+/** Opens an address: GitHub's, the page where a sign-in's code is typed, or a file asked for. Never another one of iii cloud's. */
 export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)
 
 /** One tap, and it is copied: as it reads, with nothing hidden in it. */
