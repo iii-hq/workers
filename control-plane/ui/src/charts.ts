@@ -176,6 +176,8 @@ export interface TimelineCommand {
   origin: string
   /** The channel it came from, when it did. */
   channel?: string | null
+  /** Who answered there. */
+  person?: string | null
   status: string
   activity_id: string | null
   project_id: string | null

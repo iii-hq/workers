@@ -332,6 +332,7 @@ describe('the result of a resolved message', () => {
     expect(other('approval', by('cloud_user', 'cloud'))).toBe('Approved by you · iii cloud')
     expect(other('approval', by('user', 'local'), 'dismissed')).toBe('Denied by you')
     expect(other('approval', by('user', 'channel', 'slack'))).toBe('Approved in Slack')
+    expect(other('approval', { origin: 'channel', actor: { type: 'user', id: 'slack' }, account: '@bob' }, 'dismissed')).toBe('Denied by @bob · Slack')
     expect(other('approval', by('cloud', 'cloud'))).toBe('Approved by iii cloud')
     expect(other('approval', by('new_type', 'local'))).toBe('Approved by someone')
     expect(other('question', by('agent', 'local'))).toBe('Answered by an agent')

@@ -185,7 +185,7 @@ const HISTORY_LIMIT = 200
 interface CommandJson {
   command_id: string
   origin?: string | null
-  authority?: { actor?: { id?: string | null } | null } | null
+  authority?: { actor?: { id?: string | null; person?: string | null } | null } | null
   action?: string | null
   status?: string | null
   target?: { activity_id?: string; project_id?: string; root_id?: string; id?: string; closed?: { who: string }[] } | null
@@ -213,6 +213,7 @@ export function commandOf(c: CommandJson): TimelineCommand | null {
     ...(c.action === 'channel.disconnect' && disconnected(c.target ?? {})),
     origin: c.origin ?? 'local',
     channel: c.origin === 'channel' ? c.authority?.actor?.id : null,
+    person: c.origin === 'channel' ? c.authority?.actor?.person : null,
     status: c.status ?? 'working',
     activity_id: c.target?.activity_id ?? c.target?.root_id ?? null,
     project_id: c.target?.project_id ?? null,
@@ -258,9 +259,12 @@ export const ORIGINS = [
 export type OriginFilter = (typeof ORIGINS)[number]['value']
 
 /** Who did a command, and from where: the same words as what was resolved in Attention. */
-export function byWord({ origin, channel }: Pick<TimelineCommand, 'origin' | 'channel'>): string {
+export function byWord({ origin, channel, person }: Pick<TimelineCommand, 'origin' | 'channel' | 'person'>): string {
   if (origin === 'cloud') return 'by you · iii cloud'
-  if (origin === 'channel') return `in ${channel ? channelWord(channel) : 'the channel'}`
+  if (origin === 'channel') {
+    const place = channel ? channelWord(channel) : 'the channel'
+    return person ? `by ${person} · ${place}` : `in ${place}`
+  }
   return `by ${origin === 'local' ? 'you' : origin === 'agent' ? 'an agent' : origin === 'policy' ? 'a policy' : origin}`
 }
 

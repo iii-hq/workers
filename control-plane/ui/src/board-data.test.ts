@@ -18,12 +18,13 @@ it('History says what the person disconnected and who was waiting there, not tha
 })
 
 it('History says who answered and from where, as Attention does (D-141)', () => {
-  const by = (origin: string, id?: string) => {
-    const command = commandOf({ command_id: 'c', action: 'approve', status: 'completed', created_at: 1, origin, authority: { actor: { id } } })
+  const by = (origin: string, id?: string, person?: string) => {
+    const command = commandOf({ command_id: 'c', action: 'approve', status: 'completed', created_at: 1, origin, authority: { actor: { id, person } } })
     return command && byWord(command)
   }
   expect(by('local', 'local')).toBe('by you')
   expect(by('cloud', 'u1')).toBe('by you · iii cloud')
   expect(by('channel', 'slack')).toBe('in Slack')
+  expect(by('channel', 'slack', '@bob')).toBe('by @bob · Slack')
   expect(by('agent')).toBe('by an agent')
 })

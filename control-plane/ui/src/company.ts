@@ -740,7 +740,12 @@ export const KIND_CHIPS: { id: string; label: string }[] = [
   { id: 'orphan', label: 'Orphans' },
 ]
 
-export const LEAVES = ['Who', 'Project', 'Function name']
+const LEAVES: { label: string; kind?: string }[] = [
+  { label: 'Who' },
+  { label: 'Project' },
+  { label: 'Function name', kind: 'approval' },
+  { label: 'Question and choices', kind: 'question' },
+]
 export const NEVER_LEAVES = ['Arguments', 'Commands', 'Prompts', 'Code', 'Logs', 'Paths', 'Outputs']
 
 export function kindsLine(kinds: readonly string[]): string {
@@ -800,8 +805,8 @@ export function channelSwitchEnabled(state: ChannelState): boolean {
 }
 
 /** Every question leaves with its text and choices; what never leaves stays the same for every channel. */
-export function leavesFor(label: string): { who: string[]; question: { label: string; on: boolean }; never: string[]; title: string } {
-  return { who: LEAVES, question: { label: 'Question and choices', on: true }, never: NEVER_LEAVES, title: `What leaves for ${label}` }
+export function leavesFor(label: string, kinds: readonly string[]): { sent: string[]; title: string } {
+  return { sent: LEAVES.filter((l) => !l.kind || kinds.includes(l.kind)).map((l) => l.label), title: `What leaves for ${label}` }
 }
 
 /** How each channel learns where to send (its worker says it; nobody types a code). */

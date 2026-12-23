@@ -102,7 +102,9 @@ export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activit
   const verb = (askingOf(item) ? ['Accepted', 'Refused'] : (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed']))[dismissed ? 1 : 0]
   if (by.origin === 'channel') {
     const channel = by.actor?.id ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
-    return `${verb} in ${isMessageChannel(channel) ? channelWord(channel) : 'the channel'}`
+    const place = isMessageChannel(channel) ? channelWord(channel) : 'the channel'
+    // Anybody there can answer what an agent asks, so it says who did. In a conversation it was the person.
+    return !message && by.account ? `${verb} by ${by.account} · ${place}` : `${verb} in ${place}`
   }
   const who = message && type === 'agent' ? 'the agent, as you' : (RESULT_WHO[type] ?? 'someone')
   // Where the person was when they answered, never the channel of the conversation.
