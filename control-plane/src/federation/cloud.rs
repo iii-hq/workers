@@ -1312,6 +1312,7 @@ mod tests {
                 SharedProject {
                     name: "x".into(),
                     since_seq: 0,
+                    since_at: None,
                 },
             )])
         };

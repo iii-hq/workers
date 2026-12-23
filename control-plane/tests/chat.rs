@@ -2118,8 +2118,7 @@ impl Rig {
             set["rev"].as_i64().unwrap(),
             set["parts"].as_array().unwrap(),
         );
-        let mut maps =
-            json!({ "names": {}, "items": {}, "ends": {}, "places": {}, "made": {}, "fixes": {} });
+        let mut maps = json!({ "names": {}, "items": {}, "ends": {}, "places": {}, "made": {}, "fixes": {}, "decided": {} });
         for (i, part) in parts.iter().enumerate() {
             let opened = open_auth(
                 &browser.secret,
@@ -2844,6 +2843,18 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
         kept = have(&view);
     }
 
+    // Once it was answered, what was decided says the request as it was asked.
+    w.share(chat(true)).await;
+    let approve = json!({ "item_id": id, "action_id": "approve" });
+    let done = call(&w.person, "control-plane::attention::respond", approve).await;
+    assert_eq!(done.unwrap()["status"], "completed");
+    until(10, || async {
+        let set = w.open_set(&a, &w.names(json!([])).await)?;
+        (set["items"][&id].is_null() && set["decided"][&id]["what"] == told).then_some(())
+    })
+    .await
+    .expect("what was approved, with why and what it deletes");
+
     // What the agent said is sealed on the way, and is not on this disk.
     w.plane.kill();
     let log = std::fs::read_to_string(&w.log).unwrap_or_default();
@@ -2856,6 +2867,132 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
             assert!(!contains(&kept, secret), "{} has it", file.display());
         }
     }
+}
+
+/// What was decided, by whom and from which browser, goes sealed; what the person wrote is on no disk of
+/// this machine, and comes back from the harness after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_decided_says_the_answer_and_where_it_came_from_even_after_a_restart() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    w.put(session("s1", Some("p1"))).await;
+    let conversation = session_id("s1");
+    let words = |line: &str| AttentionSubject {
+        kind: "function_id".into(),
+        value: "shell::exec".into(),
+        words: Some(line.into()),
+        words_cut: false,
+    };
+    let id = |name: &str| format!("default:{PROVIDER}:attention:{name}");
+    let (push, run, ask) = (id("approval-push"), id("approval-run"), id("ask:s1:q1"));
+    for (item, line) in [(&push, "Push to main"), (&run, "Run `make all`")] {
+        let mut record = attention(item, "s1", "approval", &["approve", "deny"]);
+        record.subject = Some(words(line));
+        w.raise(record).await;
+    }
+    let mut question = attention(&ask, "s1", "question", &["answer", "dismiss"]);
+    question.description = "Show the notice to everyone?".into();
+    let actions = question.actions.clone();
+    w.raise(question).await;
+    until(10, || async {
+        let (_, items) = w.open_names(&a, &w.names(json!([])).await)?;
+        (items.as_object()?.len() == 3).then_some(())
+    })
+    .await
+    .expect("the three wait");
+
+    // One from the browser, one at the machine, and the question in the person's own words, which the
+    // harness still writes when its item closes.
+    let own = sentinel("only the new ones");
+    let key = format!("ghp_{}", "a1B2c3D4e5".repeat(4).get(..36).unwrap());
+    let written = format!("{own}, with {key}");
+    let respond = |item: &str, action: &str| json!({ "item_id": item, "action_id": action });
+    let (_, answer) = w.chat("respond", respond(&push, "approve")).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let denied = call(
+        &w.person,
+        "control-plane::attention::respond",
+        respond(&run, "deny"),
+    );
+    assert_eq!(denied.await.unwrap()["status"], "completed");
+    let entry = |state: &str| {
+        json!({ "entries": [{ "session_id": "s1", "question_id": "q1", "state": state,
+                              "answers": [{ "header": "H", "other": written }] }] })
+    };
+    *w.asks.lock().unwrap() = entry("answering");
+    w.runtime.emit_question_answered(&ask, false).await;
+
+    let options: Vec<String> = actions[0].input.as_ref().unwrap().options.clone();
+    let of = |kind: &str, action: &str, what: Value, by: Value| json!({ "activity_id": conversation, "project": "My-App", "kind": kind, "action": action, "what": what, "by": by });
+    let line = |line: &str| json!({ "words": line, "undo": "unknown" });
+    let browser =
+        json!({ "place": "cloud", "key_id": a.id, "label": format!("Browser {}", &a.id[..4]) });
+    let what = json!({ "question": { "text": "Show the notice to everyone?", "options": options, "multiple": false } });
+    let whole = json!({
+        push.clone(): of("approval", "approve", line("Push to main"), browser),
+        run.clone(): of("approval", "deny", line("Run `make all`"), json!({ "place": "console" })),
+        ask.clone(): of("question", "answer", what, json!({ "place": "console" })),
+    });
+    let told = |view: &Value| {
+        let mut decided = w.open_set(&a, view)?["decided"].clone();
+        for (_, one) in decided.as_object_mut()? {
+            let at = one.as_object_mut()?.remove("at")?.as_i64()?;
+            assert!((0..60_000).contains(&(iii_activity::now_ms() - at)));
+        }
+        Some(decided)
+    };
+    let says = async |wanted: &Value| {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            let view = w.names(json!([])).await;
+            last = told(&view).unwrap_or_default();
+            if last == *wanted {
+                return view;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("{last:#}\n is not {wanted:#}");
+    };
+    says(&whole).await;
+    let count = w.announcements();
+    let before = quiet(&count).await;
+    assert_eq!(told(&w.names(json!([])).await), Some(whole.clone()));
+    // The harness has it now: it is read once the set is, and iii cloud hears that there is another.
+    *w.asks.lock().unwrap() = entry("answered");
+    w.names(json!([])).await;
+    one_more(&count, before, "the answer").await;
+    let mut answered = whole.clone();
+    answered[&ask]["answer"] = json!(format!("{own}, with [redacted]"));
+    let view = says(&answered).await;
+    assert!(!view.to_string().contains(&own));
+
+    // What was asked and answered in the conversation leaves only with the chat.
+    let chat = |on: bool| json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": on });
+    w.share(chat(false)).await;
+    let mut quiet = whole.clone();
+    quiet[&ask].as_object_mut().unwrap().remove("what");
+    says(&quiet).await;
+    w.share(chat(true)).await;
+    says(&answered).await;
+
+    // It is on no disk, and is told again after a restart.
+    w.items.lock().unwrap().clear();
+    w.plane.kill();
+    for file in std::fs::read_dir(w.root.path().join("data")).unwrap() {
+        let file = file.unwrap().path();
+        let kept = std::fs::read(&file).unwrap_or_default();
+        assert!(!contains(&kept, &own), "{} has it", file.display());
+    }
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    assert!(!log.contains(&own), "the log has it");
+    w.start_again().await;
+    let told = |view: &Value| Some(w.open_set(&a, view)?["decided"][&ask]["answer"].clone());
+    until(20, || async {
+        (told(&w.names(json!([])).await)? == answered[&ask]["answer"]).then_some(())
+    })
+    .await
+    .expect("the answer, read again");
 }
 
 // --- what iii cloud runs of a project ------------------------------------------------------------------
@@ -4117,6 +4254,23 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
     assert_eq!(sent["handoff_id"], "h2", "{sent}");
     assert_eq!(w.fix_waits("the other").await["id"], next["id"]);
+    // It is among what the person decided, in the words of its item.
+    let decided = w.open_set(&w.a, &w.names(json!([])).await).unwrap()["decided"].clone();
+    let one = &decided[commits["id"].as_str().unwrap()];
+    assert_eq!(
+        (
+            &one["kind"],
+            &one["action"],
+            &one["by"],
+            &one["what"]["words"]
+        ),
+        (
+            &json!("fix"),
+            &json!("deploy_fix"),
+            &json!({ "place": "console" }),
+            &commits["title"]
+        )
+    );
     // Pressed again, what went up does not go twice, nor does the other in its place.
     assert_eq!(press(Some("h2")).await.1["status"], "completed");
     assert!(linked.deploy.lock().unwrap().asked.is_empty());

@@ -146,6 +146,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));
     tasks.push(tokio::spawn(crate::federation::run(ctx.clone())));
     tasks.push(tokio::spawn(crate::federation::cloud::run(ctx.clone())));
+    tasks.push(tokio::spawn(crate::federation::decided::run(ctx.clone())));
     tasks.push(tokio::spawn(crate::channels::run(ctx.clone())));
     tasks.push(tokio::spawn(crate::federation::chat::run(ctx.clone())));
     ctx.federation.kick();

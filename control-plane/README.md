@@ -412,7 +412,7 @@ the work was left undone, and, only with the chat on, `line`, the last sentence 
 approval does and to what (`items[id].words`, with `cut: true` when the call has more to it than the line). That
 line may carry a command or a path; what a person wrote and the whole arguments of a call are never in a set. An
 approval or a question also says the fields of the next paragraph. **What was said in a conversation goes only with the
-chat on:** `ends[id].line`, `why`, `question` and a fix's `changes[].what`; the Console of the machine shows them always,
+chat on:** `ends[id].line`, `why`, `question`, a fix's `changes[].what` and what a question was answered; the Console of the machine shows them always,
 and the switch makes another set at once. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
 set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract (`names-v1-details.json`
@@ -430,6 +430,15 @@ of the paths (`removes`): up to 100,000 entries in 10 seconds. It runs nothing o
 lists the commit and the files are compared by their hash, since `git status` would run the filters and the file monitor
 the repository names. The agent's words lose the secrets of a known shape (`[redacted]`), and are in memory only. The
 Console reads the same in `attention::list` and `attention::get`, as `asked`; an agent of another conversation does not.
+
+**What was decided.** The set carries the last 50 answers given in the person's name, by the item: `decided[id] {at,
+activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
+or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked, and `answer` the option in its
+exact words, or the person's own (300 characters). `by.place` is `cloud`, with the browser's `key_id` and `label` while
+the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` (who answered there is
+said only here), or `agent`. An item that closed with nobody's name, or that was put aside, is not a decision, and
+nothing from before the project was shared is told. The answer is the harness's: it is read from `harness::ask::list`,
+kept in memory, and read again after a restart; absent means that this machine does not know it.
 
 **What iii cloud runs of a project.** The `iii-cloud` worker says which iii cloud projects each folder of a project
 belongs to and how its work compares with what is live (`iii-cloud::project::status`, which only reads). The control

@@ -250,7 +250,7 @@ fn newest_history(
 pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
     let config = config::current(&ctx.policy);
     let grants = grants(&config);
-    let chosen = if grants.sharing {
+    let mut chosen = if grants.sharing {
         shared(&ctx.store)
     } else {
         BTreeMap::new()
@@ -260,12 +260,13 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
     let day_start = usage::day_start(now, config.resources.day_offset_minutes);
     let since = history_since(&ctx.store);
     // The names the harness gives today win over the ones kept when it was chosen.
-    let project_names: HashMap<String, String> = ctx
-        .projects_cache()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
-        .collect();
+    for project in ctx.projects_cache().unwrap_or_default() {
+        if let (Some(id), Some(name)) = (project["id"].as_str(), project["name"].as_str())
+            && let Some(chosen) = chosen.get_mut(id)
+        {
+            chosen.name = name.to_owned();
+        }
+    }
     let cloud = cloud::shown(ctx, &chosen);
     let (activities, items, names, usage_by_project, history_seq, active, attention_count, mut summaries, months) = ctx.store.with_conn(|conn| {
         let rows = trim_finished(activities(conn, &chosen, &labels, now)?);
@@ -301,7 +302,10 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         }
         let activities: Vec<Value> = rows.into_iter().map(|r| r.value).collect();
         // What an agent said is of its conversation, which leaves only with the chat.
-        let said = grants.chat.then_some(&ctx.started);
+        let said = grants.chat.then_some(names::Said {
+            ended: &ctx.started,
+            answers: &ctx.federation.decided,
+        });
         let names = names::read(conn, &chosen, &activities, &items, &cloud.places, said, now)?;
         Ok((activities, items, names, usage, history_seq, active, attention_count, summaries, months))
     })?;
@@ -310,7 +314,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         .map(|(id, project)| {
             let mut value = json!({
                 "id": id,
-                "name": project_names.get(id).unwrap_or(&project.name),
+                "name": project.name,
                 "active": active.get(id).copied().unwrap_or(0),
                 "attention": attention_count.get(id).copied().unwrap_or(0),
             });

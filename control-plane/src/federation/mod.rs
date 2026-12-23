@@ -9,6 +9,7 @@
 
 pub mod chat;
 pub mod cloud;
+pub mod decided;
 pub mod fixes;
 pub mod names;
 pub mod others;
@@ -69,6 +70,8 @@ pub struct State {
     pub names: names::State,
     /// What iii cloud runs of the projects of this machine.
     pub cloud: cloud::State,
+    /// What the questions the browsers are told of were answered.
+    pub decided: decided::State,
     /// One `set` at a time: each reads, changes and writes the whole
     /// configuration, so two at once would each drop the other's change.
     setting: tokio::sync::Mutex<()>,
@@ -154,6 +157,9 @@ pub struct SharedProject {
     pub name: String,
     /// The history `seq` at which it started to be shared: nothing before it leaves.
     pub since_seq: i64,
+    /// The hour of it, which versions before the decisions did not keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_at: Option<i64>,
 }
 
 pub fn shared(store: &Store) -> BTreeMap<String, SharedProject> {
@@ -650,6 +656,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
                 slot.insert(SharedProject {
                     name,
                     since_seq: seq,
+                    since_at: Some(now_ms()),
                 });
             }
         }

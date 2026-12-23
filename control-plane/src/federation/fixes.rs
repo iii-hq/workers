@@ -1106,6 +1106,7 @@ mod tests {
         let project = SharedProject {
             name: "x".into(),
             since_seq: 0,
+            since_at: None,
         };
         let projects = BTreeMap::from([("p1".to_owned(), project)]);
         json!(

@@ -176,6 +176,8 @@ describe('what leaves', () => {
     expect(row('Needs you', { chat: true })?.note).toBe('The kind of each one, and the function an approval is for. What it would do and delete, which may be a command or a path, why the agent asks, and a question with its options: encrypted, only for your browsers.')
     expect(row('Fixes', { chat: true })?.note).toBe("The files each one changed and what tested them, with the agent's words: encrypted, only for your browsers.")
     expect(row('Fixes', { chat: false })?.note).toBe('The files each one changed and what tested them: encrypted, only for your browsers.')
+    expect(row('Decisions', { chat: true })?.note).toBe('The last 50 answers given for you: what each one was about, what was answered, when and from where: encrypted, only for your browsers.')
+    expect(row('Decisions', { chat: false })?.note).toBe('The last 50 answers given for you: what each one was about, when and from where: encrypted, only for your browsers.')
     expect(row('History', { history_sync: false })?.lines).toEqual(['Off'])
   })
 })

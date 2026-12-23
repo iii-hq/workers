@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{SharedProject, chat, cloud, fixes, seal};
+use super::{SharedProject, chat, cloud, decided, fixes, seal};
 use crate::attention::asked::{self, Asked};
 use crate::ctx::Ctx;
 use crate::started;
@@ -88,7 +88,7 @@ pub struct SealedPart {
 
 /// What an open item says besides its kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-struct Item {
+pub(super) struct Item {
     #[serde(skip_serializing_if = "Option::is_none")]
     who: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +106,22 @@ struct Item {
     /// What the call deletes and, with the chat on, why the agent asks and the question.
     #[serde(flatten)]
     asked: Asked,
+}
+
+impl Item {
+    pub(super) fn line(words: String) -> Self {
+        Self {
+            words: Some(words),
+            ..Self::default()
+        }
+    }
+}
+
+/// What was said in the conversations, which goes only with the chat from iii cloud on.
+#[derive(Clone, Copy)]
+pub(super) struct Said<'a> {
+    pub ended: &'a started::State,
+    pub answers: &'a decided::State,
 }
 
 /// How a work that ended did, when there is something to say.
@@ -132,6 +148,8 @@ pub struct Part {
     made: BTreeMap<String, String>,
     /// What each activity fixes in iii cloud.
     fixes: BTreeMap<String, Vec<fixes::Entry>>,
+    /// By the item that was answered.
+    decided: BTreeMap<String, decided::Decision>,
 }
 
 struct Current {
@@ -173,12 +191,16 @@ fn same(one: &[Part], other: &[Part]) -> bool {
     let ends = |parts: &[Part]| -> BTreeMap<String, End> {
         parts.iter().flat_map(|p| p.ends.clone()).collect()
     };
+    let decided = |parts: &[Part]| -> BTreeMap<String, decided::Decision> {
+        parts.iter().flat_map(|p| p.decided.clone()).collect()
+    };
     names(one) == names(other)
         && ends(one) == ends(other)
         && items(one) == items(other)
         && places(one) == places(other)
         && made(one) == made(other)
         && fixes(one) == fixes(other)
+        && decided(one) == decided(other)
 }
 
 impl State {
@@ -301,6 +323,13 @@ impl Packer {
         }
     }
 
+    fn decided(&mut self, item: &str, decision: decided::Decision) {
+        let bytes = json!([item, decision]).to_string().len();
+        if let Some(part) = self.part(bytes) {
+            part.decided.insert(item.to_owned(), decision);
+        }
+    }
+
     fn made(&mut self, sha: &str, activity: &str) {
         let bytes = json!([sha, activity]).to_string().len();
         if let Some(part) = self.part(bytes) {
@@ -345,11 +374,7 @@ fn named(
 }
 
 /// How an activity ended: `None` while it goes on, and when there is nothing to say of it.
-fn end_of(
-    conn: &Connection,
-    said: Option<&started::State>,
-    id: &str,
-) -> rusqlite::Result<Option<End>> {
+fn end_of(conn: &Connection, said: Option<Said<'_>>, id: &str) -> rusqlite::Result<Option<End>> {
     let (finished_at, unfinished) = conn
         .prepare_cached(&format!(
             "SELECT finished_at, {UNFINISHED} FROM activities WHERE id = ?1"
@@ -361,7 +386,7 @@ fn end_of(
             ))
         })?;
     let end = End {
-        line: said.and_then(|said| said.said(id, finished_at)),
+        line: said.and_then(|said| said.ended.said(id, finished_at)),
         unfinished,
     };
     Ok(Some(end).filter(|end| *end != End::default()))
@@ -395,7 +420,7 @@ fn changed(conn: &Connection, now: i64) -> rusqlite::Result<Vec<(String, i64)>> 
 
 /// What an open item says of its own: who wrote, the step that failed, the kind of risk, what an
 /// approval does and, with the `chat` on, what a question asks.
-fn item_of(
+pub(super) fn item_of(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
     id: &str,
@@ -473,8 +498,8 @@ fn item_of(
 }
 
 /// Reads the set: the open items, then the work in the view that is active, each with its parent
-/// and root, then what is being fixed, the repositories of the projects and who made their commits, then the work that
-/// finished and what changed in the last 48 hours, as the synced history: nothing from before the
+/// and root, then what is being fixed, the repositories of the projects and who made their commits, then what was
+/// decided and the work that asked for it, then the work that finished and what changed in the last 48 hours, as the synced history: nothing from before the
 /// project was shared. `said` is `None` with the chat off. What does not fit in the parts stays with its kind and state on the screen.
 pub(super) fn read(
     conn: &Connection,
@@ -482,7 +507,7 @@ pub(super) fn read(
     activities: &[Value],
     items: &[Value],
     places: &BTreeMap<String, Vec<cloud::Place>>,
-    said: Option<&started::State>,
+    said: Option<Said<'_>>,
     now: i64,
 ) -> rusqlite::Result<Vec<Part>> {
     let mut packer = Packer::new();
@@ -528,7 +553,12 @@ pub(super) fn read(
         }
         packer.made(&sha, &activity);
     }
-    let mut past = entries(finished);
+    let mut past = Vec::new();
+    for (item, decision) in decided::read(conn, projects, said.map(|said| said.answers))? {
+        past.push((decision.activity().to_owned(), None));
+        packer.decided(&item, decision);
+    }
+    past.extend(entries(finished));
     past.extend(
         changed(conn, now)?
             .into_iter()
@@ -542,7 +572,7 @@ pub(super) fn read(
 fn names_of(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
-    said: Option<&started::State>,
+    said: Option<Said<'_>>,
     order: Vec<(String, Option<i64>)>,
     seen: &mut HashSet<String>,
     packer: &mut Packer,
@@ -604,6 +634,9 @@ fn seal_for(ctx: &Ctx, local_id: &str, key: &chat::Key, set: &Current) -> Option
         }
         if !part.fixes.is_empty() {
             body["fixes"] = json!(part.fixes);
+        }
+        if !part.decided.is_empty() {
+            body["decided"] = json!(part.decided);
         }
         let aad = seal::names_aad(local_id, &key.id, set.rev, index, of);
         let (enc, ct) = seal::seal_names(
@@ -796,6 +829,7 @@ mod tests {
             SharedProject {
                 name: "app".into(),
                 since_seq,
+                since_at: None,
             },
         )])
     }

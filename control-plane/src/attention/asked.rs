@@ -413,7 +413,7 @@ fn shorten(line: &str) -> String {
 
 /// The text without the secrets that have a known shape, and without what draws nothing or turns the
 /// text around.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let mut text: String = text
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))

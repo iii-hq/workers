@@ -264,6 +264,7 @@ export function leavesRows(view: { machine: Record<string, unknown>; projects: r
       note: 'With the id, the times, the CPU and the memory of each one, and where it was started from.',
     },
     { term: 'Needs you', lines: [items === 0 ? 'Nothing' : `${items} ${items === 1 ? 'item' : 'items'}`], note: `The kind of each one, and the function an approval is for. What it would do and delete, which may be a command or a path${f.chat ? ', why the agent asks, and a question with its options' : ''}: ${ENCRYPTED}.` },
+    { term: 'Decisions', lines: [], note: `The last 50 answers given for you: what each one was about, ${f.chat ? 'what was answered, ' : ''}when and from where: ${ENCRYPTED}.` },
     { term: 'Names of the work', lines: [], note: `What each one is called, ${f.chat ? 'the last sentence of an agent that ended, ' : ''}the step that failed and which work made which commit: ${ENCRYPTED}.` },
     { term: 'Fixes', lines: [], note: `The files each one changed and what tested them${f.chat ? ", with the agent's words" : ''}: ${ENCRYPTED}.` },
     { term: 'Messages', lines: [], note: `Who, text, context and brief: ${ENCRYPTED}.` },

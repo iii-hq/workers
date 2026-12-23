@@ -24,7 +24,8 @@ use crate::ingest::{ATTENTION, Emit};
 use crate::store::rows;
 use crate::types::{AttentionEvent, PreviewRequest};
 
-const PREFIX: &str = "control-plane:fix:";
+/// What the id of the item of a fix begins with.
+pub const PREFIX: &str = "control-plane:fix:";
 /// The type of the item's subject. Only a `function_id` leaves the machine.
 const SUBJECT: &str = "fix";
 /// Why an item closed when what broke is live again and the fix is not needed: it stays closed.
