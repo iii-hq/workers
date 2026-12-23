@@ -37,7 +37,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::transcribe` — a WAV file (path or base64) to text with timestamped segments.
 - `voice::dictation::start` — open a session; transcript events go to `output_function_id`. `language` is a BCP-47 tag; `live_words` says whether `partial` events come.
 - `voice::dictation::push` — feed one base64 PCM chunk. `seq` starts at 1 and counts one by one: a chunk after a skipped number waits 250 ms for it. Send one push at a time and nothing is lost: a chunk that arrives behind its place is refused, its sound is lost and the session goes on. When no answer came, send the same chunk again; refused then, it had arrived.
-- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it). `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone.
+- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone.
 - `voice::dictation::list` — open sessions.
 - `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for.
 - `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice. On the `router` backend it passes `language` and `speed` to the provider.

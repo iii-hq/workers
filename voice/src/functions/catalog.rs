@@ -248,3 +248,22 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
         removed,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_download_weighs_has_the_part_for_the_graphics_card() {
+        let spec = models::find("whisper-tiny").unwrap();
+        let own = spec.size_bytes();
+        for (installed, faster, weighs) in [
+            (false, None, own),
+            (false, Some(300), own + 300),
+            (true, Some(300), 300),
+            (true, None, 0),
+        ] {
+            assert_eq!(to_bring(spec, installed, faster), weighs);
+        }
+    }
+}

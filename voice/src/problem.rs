@@ -190,6 +190,18 @@ impl Problem {
         }
     }
 
+    /// A dictation heard sound and came to no words.
+    pub fn no_words() -> Self {
+        Self {
+            side: Some(Side::Listening),
+            ..Self::new(
+                "no_words",
+                "Voice heard no words. Speak closer to the microphone, or where it is quieter.",
+                &[WayOut::Again],
+            )
+        }
+    }
+
     pub fn service(side: Side, service: Service, fault: Fault) -> Self {
         use WayOut::{Account, Again, Choose, Install, Key, Voice};
         let name = &service.name;

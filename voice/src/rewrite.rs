@@ -30,12 +30,15 @@ const NUMBERS_IN_ONE: usize = 6;
 /// Longer than any dictation; the words are compared two by two.
 const MOST_WORDS: usize = 3_000;
 
-/// Words that deny. English contractions are opened first.
+/// Words that deny, stop or doubt: without one, or with one more, the sentence
+/// says another thing. English contractions are opened first.
 const DENIALS: &[&str] = &[
     "nao", "nunca", "jamais", "nem", "sem", "no", "not", "never", "nor", "without", "sin",
     "tampouco", "tampoco", "nicht", "kein", "keine", "ohne", "pas", "sans", "non", "senza",
     "ninguem", "nenhum", "nenhuma", "nada", "nadie", "ningun", "ninguno", "ninguna", "nobody",
-    "nothing", "none", "neither", "menos", "exceto", "excepto", "except",
+    "nothing", "none", "neither", "menos", "exceto", "excepto", "except", "pare", "stop", "avoid",
+    "evita", "evite", "evitar", "acho", "talvez", "quase", "maybe", "perhaps", "almost", "quizas",
+    "quiza", "casi",
 ];
 /// Their opposites: one of a group may stand for another of it.
 const NOT_DENIALS: &[&[&str]] = &[
@@ -56,6 +59,11 @@ const NEVER_NEW: &[&str] = &[
     "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     "lunes", "martes", "miercoles", "jueves", "viernes",
+    // Without "may" and "marco", which are also a verb and a name.
+    "janeiro", "fevereiro", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+    "novembro", "dezembro", "january", "february", "april", "june", "july", "august", "september",
+    "october", "november", "december", "enero", "febrero", "mayo", "junio", "julio",
+    "septiembre", "octubre", "noviembre", "diciembre",
     "percent", "second", "seconds", "segundo", "segundos", "minute", "minutes", "hour", "hours",
 ];
 /// Of those, the ones that also take back what was just said.
@@ -427,6 +435,11 @@ fn spoken(text: &str) -> String {
         ("pour cent", "percent"),
         (":00", " "),
         ("h00", "h "),
+        // "Para" alone is "for", and "deixa" is "let".
+        ("para de ", "pare de "),
+        ("deixa de ", "pare de "),
+        ("deixe de ", "pare de "),
+        ("deja de ", "pare de "),
     ] {
         spoken = spoken.replace(sign, word);
     }
@@ -499,7 +512,13 @@ fn says_the_contrary(said: &[String], kept: &[String], lost: &[&str], new: &[&st
     let round = |a: &str, b: &str| {
         TURNS_ROUND.iter().any(|turns| {
             let rest = a.strip_prefix(turns).filter(|rest| rest.len() > 2);
-            rest.is_some_and(|rest| b == rest || b.strip_prefix("en") == Some(rest))
+            // "Disable" and "enable", "increase" and "decrease".
+            rest.is_some_and(|rest| {
+                b == rest
+                    || ["en", "de"]
+                        .iter()
+                        .any(|to| b.strip_prefix(to) == Some(rest))
+            })
         })
     };
     without(lost, kept)
@@ -1126,6 +1145,38 @@ mod tests {
             ),
             ("nunca apaga a pasta antiga", "Sempre apaga a pasta antiga."),
             ("sempre avisa antes de apagar", "Avisa antes de apagar."),
+            (
+                "stop sending the report to the client",
+                "Send the report to the client.",
+            ),
+            (
+                "para de enviar o relatório pro cliente",
+                "Envia o relatório para o cliente.",
+            ),
+            (
+                "deixa de cobrar a taxa dos clientes antigos",
+                "Cobrar a taxa dos clientes antigos.",
+            ),
+            (
+                "evita falar do preço na reunião de hoje",
+                "Falar do preço na reunião de hoje.",
+            ),
+            (
+                "increase the budget for the next quarter",
+                "Decrease the budget for the next quarter.",
+            ),
+            (
+                "talvez a gente cancele o contrato da norte",
+                "A gente cancela o contrato da Norte.",
+            ),
+            (
+                "maybe we should cancel the contract",
+                "We should cancel the contract.",
+            ),
+            (
+                "paga a parcela do dia vinte e três de março",
+                "Paga a parcela do dia 23 de maio.",
+            ),
             ("jamais apaga a pasta antiga", "Apaga a pasta antiga."),
             (
                 "sobe a versão com os testes",

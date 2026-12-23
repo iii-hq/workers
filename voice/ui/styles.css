@@ -984,6 +984,12 @@
   pointer-events: auto;
 }
 
+/* What a dictation came to when no text says it (src/lib/mic-help). */
+[data-iii-ui='voice'] .voice-said-notice {
+  max-width: min(36rem, calc(100vw - 6rem));
+  padding-inline: 0.75rem 0.25rem;
+}
+
 /* ── composer toolbar action (src/composer) ─────────────────────────── */
 
 /* The mic is a sibling of the console's attach button: the same 32 px

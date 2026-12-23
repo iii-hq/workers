@@ -604,13 +604,17 @@ impl Session {
     }
 }
 
+/// A dictation this long is no slip of the finger: without a word in it, the
+/// person is told, also when nothing in it was as loud as speech.
+const NO_QUICK_TAP_SECS: f32 = 3.0;
+
 /// What a dictation came to.
 pub struct Written {
     pub transcript: Transcript,
     /// Why part of the speech has no text.
     pub error: Option<String>,
-    /// What a person can do about it, or about a service that failed while the
-    /// live words stood in.
+    /// What a person can do about it, about a service that failed while the
+    /// live words stood in, or about sound without a word in it.
     pub problem: Option<Problem>,
 }
 
@@ -881,10 +885,15 @@ impl Sessions {
             .remove(id)
             .ok_or("no dictation session with this session_id")?;
         let transcript = self.close(&handle, discard, reason).await;
-        let (failure, stood_in) = {
+        let (failure, stood_in, heard) = {
             let session = handle.lock().await;
-            (session.failure.clone(), session.stood_in.clone())
+            (
+                session.failure.clone(),
+                session.stood_in.clone(),
+                !session.segments.is_empty() || session.duration_secs() >= NO_QUICK_TAP_SECS,
+            )
         };
+        let no_words = heard && transcript.text.is_empty();
         self.emitter
             .emit(
                 EventKind::SessionStopped,
@@ -900,7 +909,12 @@ impl Sessions {
                 let (words, problem) = crate::problem::told(&failure);
                 (Some(words), problem)
             }
-            None => (None, stood_in.filter(|_| !discard)),
+            None => (
+                None,
+                stood_in
+                    .or_else(|| no_words.then(Problem::no_words))
+                    .filter(|_| !discard),
+            ),
         };
         Ok(Written {
             transcript,
@@ -1311,15 +1325,37 @@ pub(crate) mod tests {
         sessions.push(&id, 0, &pcm(&sound)).await.unwrap();
         let written = sessions.stop(&id, false, "stopped").await.unwrap();
         assert_eq!(written.transcript.text, "Go ahead.");
+        assert_eq!(written.problem, None);
         // A steady noise is not even asked about.
         let handle = sessions.start("app::words".into(), None).await.unwrap();
         let id = handle.lock().await.id.clone();
-        let noise: Vec<f32> = (0..32_000).map(|at| [0.1, -0.1][at % 2]).collect();
+        let noise: Vec<f32> = (0..32_000).map(|at| [0.1, -0.05, -0.05][at % 3]).collect();
         for seq in 0..2 {
             sessions.push(&id, seq, &pcm(&noise)).await.unwrap();
         }
         let written = sessions.stop(&id, false, "stopped").await.unwrap();
         assert_eq!(written.transcript.text, "");
+        assert_eq!(written.error, None);
+        assert_eq!(written.problem.unwrap().code, "no_words");
+        // Whoever threw it away or only touched the button is told nothing;
+        // whoever spoke too low for the detector is.
+        for (secs, level, discard, told) in [
+            (4.0, 0.1, true, false),
+            (0.2, 0.0, false, false),
+            (4.0, 0.0, false, true),
+        ] {
+            let handle = sessions.start("app::words".into(), None).await.unwrap();
+            let id = handle.lock().await.id.clone();
+            let noise: Vec<f32> = (0..(secs * 16_000.0) as usize)
+                .map(|at| [level, -level / 2.0, -level / 2.0][at % 3])
+                .collect();
+            for (seq, chunk) in noise.chunks(16_000).enumerate() {
+                sessions.push(&id, seq as u64, &pcm(chunk)).await.unwrap();
+            }
+            let written = sessions.stop(&id, discard, "stopped").await.unwrap();
+            assert_eq!(written.transcript.text, "");
+            assert_eq!(written.problem.is_some(), told, "{secs} s at {level}");
+        }
         // A file is written with all that Whisper heard in it.
         let cfg = sessions.config().await;
         let (whole, ..) = Engine::new().transcribe(&cfg, sound, None).await.unwrap();

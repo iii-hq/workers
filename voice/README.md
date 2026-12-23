@@ -566,7 +566,10 @@ goes on.
 terms of up to 80 characters the person may have said, which the clean-up uses
 to spell them, and `cleanup`, which runs or skips the clean-up whatever the
 settings say. `cleanup_error` says why a clean-up that was wanted did not run,
-and `error` why part of the speech has no text.
+and `error` why part of the speech has no text. A dictation that heard sound, or
+lasted three seconds, and has no word in it answers an empty `text` and a
+`problem` with the code `no_words`, for the person to hear of it: "Voice heard no
+words. Speak closer to the microphone, or where it is quieter."
 
 `voice::speak` takes a `language` too. On Piper the configured voice reads when
 it speaks the language, else an installed one that does; without one the
@@ -811,17 +814,22 @@ or the dictation goes as it was said:
   "12:30", "1,5 GB", "23/12". No other new word.
 - **What must stay:** every number, path, flag and identifier, the order of the
   words, and the question when it was one. So must a "no" that you did not take
-  back, "nobody", "never", "without" and their opposites, and none of them may
-  appear that you did not say: "nobody approved it" does not become "somebody
-  approved it", nor "disable" "enable", nor Friday another day.
+  back, "nobody", "never", "without", "stop", "avoid", "maybe", "almost" and
+  their opposites, and none of them may appear that you did not say: "nobody
+  approved it" does not become "somebody approved it", nor "disable" "enable",
+  nor Friday another day, nor March another month.
 - **Fewer than four words are not cleaned at all.** There is nothing to compare
   a rewrite of "delete it" with.
 
 It compares words and does not understand them. What it is
 known to let through:
 
-- a name or a word that looks like yours: "Marcelo" where you said "Marcos",
-  "assassinado" where you said "assinado", "commits" where you said "commit";
+- a name or a word that looks like yours: "Marcelo" where you said "Marcos", "a
+  Paula" where you said "o Paulo", "assassinado" where you said "assinado",
+  "commits" where you said "commit";
+- who does it, when nothing else changes: "we should call them" where you said
+  "they should call us";
+- "will send" where you said "already sent", and "só" or "just" left out;
 - a request turned into a heading: "Resumo do contrato em duas linhas" where you
   said "faz um resumo do contrato em duas linhas";
 - a word changed or a few left out in a long dictation, and something lost near
@@ -931,8 +939,10 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
 - Whisper makes up a sentence for a hiss ("Thank you for watching."). A steady
   noise of three seconds or more is not given to it, what the built-in one holds
   to be no speech is left out, and a dictation or a call leaves out the sounds it
-  names too ("[Music]"). Speech fainter than the noise around it is written
-  wrong, by any model.
+  names too ("[Music]"). Under a hum, an air conditioner or held music a voice is
+  still given to it when it is 15 dB fainter. Speech fainter than the noise around
+  it is written wrong, by any model, and where the noise itself is too low for the
+  volume to notice, such a voice is not heard at all.
 - In a file, a voice far from the microphone is written also when another is
   near. The segments of a far voice may hold more than one sentence.
 - A call works in side chats of the harness only, needs harness and
