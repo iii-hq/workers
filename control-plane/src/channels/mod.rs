@@ -9,6 +9,7 @@ pub mod destination;
 pub mod item;
 pub mod off;
 pub mod refs;
+pub mod told;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,8 @@ pub struct State {
     /// What the person answered in a channel, until the item's withdrawal says
     /// it (memory only: the text never reaches the database).
     answers: Mutex<HashMap<String, (String, String)>>,
+    /// What the person's browsers are told of the channels.
+    pub told: told::State,
 }
 
 impl State {
@@ -836,6 +839,7 @@ fn mark(ctx: &Ctx, item_id: &str, channel: &str, state: &str, error: Option<&str
         )
         .map(|_| ())
     });
+    ctx.channels.told.look();
 }
 
 /// How a delivery went, unless the person changed where the channel sends while
@@ -851,6 +855,7 @@ fn settle(ctx: &Ctx, item_id: &str, item_ref: &str, state: &str, error: Option<&
     if settled.is_ok_and(|rows| rows == 0) {
         ctx.channels.item_changed(item_id);
     }
+    ctx.channels.told.look();
 }
 
 pub(crate) async fn call_channel<T: Serialize>(

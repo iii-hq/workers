@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use super::{SharedProject, chat, cloud, decided, fixes, seal};
 use crate::attention::asked::{self, Asked};
+use crate::channels::told::Told;
 use crate::ctx::Ctx;
 use crate::started;
 use crate::store::UNFINISHED;
@@ -124,6 +125,13 @@ pub(super) struct Said<'a> {
     pub answers: &'a decided::State,
 }
 
+/// What goes in the set besides the work.
+pub(super) struct Around<'a> {
+    pub places: &'a BTreeMap<String, Vec<cloud::Place>>,
+    /// `None` until they were read.
+    pub channels: Option<Vec<Told>>,
+}
+
 /// How a work that ended did, when there is something to say.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 struct End {
@@ -150,6 +158,8 @@ pub struct Part {
     fixes: BTreeMap<String, Vec<fixes::Entry>>,
     /// By the item that was answered.
     decided: BTreeMap<String, decided::Decision>,
+    /// In the first part, once they were read.
+    channels: Option<Vec<Told>>,
 }
 
 struct Current {
@@ -194,6 +204,7 @@ fn same(one: &[Part], other: &[Part]) -> bool {
     let decided = |parts: &[Part]| -> BTreeMap<String, decided::Decision> {
         parts.iter().flat_map(|p| p.decided.clone()).collect()
     };
+    let channels = |parts: &[Part]| parts.first().and_then(|p| p.channels.clone());
     names(one) == names(other)
         && ends(one) == ends(other)
         && items(one) == items(other)
@@ -201,6 +212,7 @@ fn same(one: &[Part], other: &[Part]) -> bool {
         && made(one) == made(other)
         && fixes(one) == fixes(other)
         && decided(one) == decided(other)
+        && channels(one) == channels(other)
 }
 
 impl State {
@@ -327,6 +339,13 @@ impl Packer {
         let bytes = json!([item, decision]).to_string().len();
         if let Some(part) = self.part(bytes) {
             part.decided.insert(item.to_owned(), decision);
+        }
+    }
+
+    fn channels(&mut self, channels: Vec<Told>) {
+        let bytes = json!(channels).to_string().len();
+        if let Some(part) = self.part(bytes) {
+            part.channels = Some(channels);
         }
     }
 
@@ -497,20 +516,25 @@ pub(super) fn item_of(
     Ok(item.filter(|i| *i != Item::default()))
 }
 
-/// Reads the set: the open items, then the work in the view that is active, each with its parent
-/// and root, then what is being fixed, the repositories of the projects and who made their commits, then what was
-/// decided and the work that asked for it, then the work that finished and what changed in the last 48 hours, as the synced history: nothing from before the
-/// project was shared. `said` is `None` with the chat off. What does not fit in the parts stays with its kind and state on the screen.
+/// Reads the set: the channels, the open items, then the work in the view that is active, each with
+/// its parent and root, then what is being fixed, the repositories of the projects and who made their
+/// commits, then what was decided and the work that asked for it, then the work that finished and what
+/// changed in the last 48 hours, as the synced history: nothing from before the project was shared.
+/// `said` is `None` with the chat off. What does not fit in the parts stays with its kind and state on
+/// the screen.
 pub(super) fn read(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
     activities: &[Value],
     items: &[Value],
-    places: &BTreeMap<String, Vec<cloud::Place>>,
+    around: Around<'_>,
     said: Option<Said<'_>>,
     now: i64,
 ) -> rusqlite::Result<Vec<Part>> {
     let mut packer = Packer::new();
+    if let Some(channels) = around.channels {
+        packer.channels(channels);
+    }
     if projects.is_empty() {
         return Ok(packer.parts);
     }
@@ -544,7 +568,7 @@ pub(super) fn read(
     for (activity, fixes) in fixes::shown(conn, projects, said.is_some(), now)? {
         packer.fixes(&activity, fixes);
     }
-    for (project, places) in places {
+    for (project, places) in around.places {
         packer.places(project, places);
     }
     for (sha, activity) in cloud::made_by(conn, projects, now)? {
@@ -638,6 +662,9 @@ fn seal_for(ctx: &Ctx, local_id: &str, key: &chat::Key, set: &Current) -> Option
         if !part.decided.is_empty() {
             body["decided"] = json!(part.decided);
         }
+        if let Some(channels) = &part.channels {
+            body["channels"] = json!(channels);
+        }
         let aad = seal::names_aad(local_id, &key.id, set.rev, index, of);
         let (enc, ct) = seal::seal_names(
             &ctx.store,
@@ -723,6 +750,15 @@ pub(super) fn of_activities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The work with nothing around it.
+    fn alone() -> Around<'static> {
+        static NO_PLACES: BTreeMap<String, Vec<cloud::Place>> = BTreeMap::new();
+        Around {
+            places: &NO_PLACES,
+            channels: None,
+        }
+    }
 
     fn part(names: &[(&str, &str)]) -> Part {
         Part {
@@ -910,7 +946,7 @@ mod tests {
                         &shared(since),
                         &[json!({ "id": "leaf" }), json!({ "id": "child" })],
                         &[],
-                        &BTreeMap::new(),
+                        alone(),
                         None,
                         NOW,
                     )
@@ -928,9 +964,17 @@ mod tests {
             "nothing from before the project was shared"
         );
         let nothing = store
-            .with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], &BTreeMap::new(), None, NOW))
+            .with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], alone(), None, NOW))
             .unwrap();
         assert_eq!(nothing, vec![Part::default()], "an empty set is one part");
+        // The channels are the machine's, with no project too, and one more is another set.
+        let around = Around {
+            channels: Some(Vec::new()),
+            ..alone()
+        };
+        let read =
+            store.with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], around, None, NOW));
+        assert!(!same(&nothing, &read.unwrap()));
     }
 
     #[test]
@@ -1019,7 +1063,7 @@ mod tests {
                             item("i-t2", "message", "t2"),
                             item("i-t3", "message", "t3"),
                         ],
-                        &BTreeMap::new(),
+                        alone(),
                         None,
                         1_000,
                     )

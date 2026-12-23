@@ -306,7 +306,11 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             ended: &ctx.started,
             answers: &ctx.federation.decided,
         });
-        let names = names::read(conn, &chosen, &activities, &items, &cloud.places, said, now)?;
+        let around = names::Around {
+            places: &cloud.places,
+            channels: ctx.channels.told.told(),
+        };
+        let names = names::read(conn, &chosen, &activities, &items, around, said, now)?;
         Ok((activities, items, names, usage, history_seq, active, attention_count, summaries, months))
     })?;
     let projects: Vec<Value> = chosen

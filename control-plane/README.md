@@ -440,6 +440,13 @@ said only here), or `agent`. An item that closed with nobody's name, or that was
 nothing from before the project was shared is told. The answer is the harness's: it is read from `harness::ask::list`,
 kept in memory, and read again after a restart; absent means that this machine does not know it.
 
+**Where the person is called.** The first part of the set has `channels: [{channel, state, to, shared, failed_at}]`: the
+channels that have where to send and whose worker is connected and set up. `state` is `on`, `failing` (the last one did
+not arrive, at `failed_at`) or `off`. `to` is the place as the channel calls it. `shared` says that others may read and
+answer there: a channel or a group of Slack, a group of Telegram or WhatsApp; it is absent when the address does not
+say, as with e-mail. An empty list means that no channel is connected, and no list that they were not read yet. They are
+read again when something of them changes and once an hour, because some workers ask their platform.
+
 **What iii cloud runs of a project.** The `iii-cloud` worker says which iii cloud projects each folder of a project
 belongs to and how its work compares with what is live (`iii-cloud::project::status`, which only reads). The control
 plane asks it at the end of a turn, when something of iii cloud changes and every minute while the machine shares or

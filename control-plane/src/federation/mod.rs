@@ -208,6 +208,7 @@ pub async fn reload(ctx: &Ctx) {
     if let Err(error) = settle_history(ctx, grants(&config).history_sync) {
         tracing::error!(%error, "could not keep where the synced history starts");
     }
+    ctx.channels.told.look();
     ctx.federation.kick();
 }
 

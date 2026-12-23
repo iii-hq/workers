@@ -178,6 +178,7 @@ describe('what leaves', () => {
     expect(row('Fixes', { chat: false })?.note).toBe('The files each one changed and what tested them: encrypted, only for your browsers.')
     expect(row('Decisions', { chat: true })?.note).toBe('The last 50 answers given for you: what each one was about, what was answered, when and from where: encrypted, only for your browsers.')
     expect(row('Decisions', { chat: false })?.note).toBe('The last 50 answers given for you: what each one was about, when and from where: encrypted, only for your browsers.')
+    expect(row('Channels')?.note).toBe('Which ones call you, where each one sends and whether the last one arrived: encrypted, only for your browsers.')
     expect(row('History', { history_sync: false })?.lines).toEqual(['Off'])
   })
 })

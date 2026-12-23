@@ -19,6 +19,10 @@ use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem, OpModeS, Serializable, single_shot_seal};
+use iii_activity::channel::{
+    ChannelManifest, DeliverRequest, DeliverResponse, PairRequest, PairSender, WithdrawRequest,
+    WithdrawResponse,
+};
 use iii_activity::{
     ActivityRecord, AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity,
     AttentionState, AttentionSubject, CallerCheck, CommandStatus, ExecutionContext, Handlers,
@@ -2106,7 +2110,7 @@ impl Rig {
         Some((set["names"].clone(), set["items"].clone()))
     }
 
-    /// The maps of a browser's set, each joined from its parts.
+    /// The maps of a browser's set, each joined from its parts, and the channels, which go whole.
     fn open_set(&self, browser: &Browser, view: &Value) -> Option<Value> {
         let set = view["names"]
             .as_array()
@@ -2119,6 +2123,7 @@ impl Rig {
             set["parts"].as_array().unwrap(),
         );
         let mut maps = json!({ "names": {}, "items": {}, "ends": {}, "places": {}, "made": {}, "fixes": {}, "decided": {} });
+        let mut channels = Value::Null;
         for (i, part) in parts.iter().enumerate() {
             let opened = open_auth(
                 &browser.secret,
@@ -2142,7 +2147,12 @@ impl Rig {
                     all[id] = value.clone();
                 }
             }
+            if i == 0 && body["channels"].is_array() {
+                channels = body["channels"].clone();
+            }
+            assert!(i == 0 || body.get("channels").is_none());
         }
+        maps["channels"] = channels;
         Some(maps)
     }
 
@@ -2993,6 +3003,93 @@ async fn what_was_decided_says_the_answer_and_where_it_came_from_even_after_a_re
     })
     .await
     .expect("the answer, read again");
+}
+
+/// The person's browsers know which channels call them, where each sends and whether the last one
+/// arrived, and iii cloud does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browsers_know_where_the_person_is_called() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let channels = || async {
+        let view = w.names(json!([])).await;
+        let told = w.open_set(&w.a, &view)?["channels"].clone();
+        assert!(!view.to_string().contains("Release room"));
+        Some(told)
+    };
+    let says = async |wanted: Value| {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            last = channels().await.unwrap_or_default();
+            if last == wanted {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("{last} is not {wanted}");
+    };
+    says(json!([])).await;
+    let count = w.announcements();
+
+    let worker = connect(&w._engine.url, "telegram-fake").await;
+    let arrives = Arc::new(AtomicBool::new(true));
+    let asked = arrives.clone();
+    iii_activity::channel::register(
+        &worker,
+        &ChannelManifest::new("telegram", "Telegram", "message"),
+        move |_: DeliverRequest| {
+            let delivered = asked.load(Ordering::SeqCst);
+            async move {
+                Ok::<_, Error>(DeliverResponse {
+                    delivered,
+                    reason: None,
+                })
+            }
+        },
+        |_: WithdrawRequest| async { Ok::<_, Error>(WithdrawResponse {}) },
+    );
+    let group = PairRequest {
+        channel: "telegram".into(),
+        sender: PairSender {
+            id: "-100123".into(),
+            label: Some("Release room".into()),
+        },
+        by: None,
+        text: None,
+    };
+    // Each change is seen with nothing else going on in the engine.
+    quiet(&count).await;
+    let paired = iii_activity::channel::pair(&worker, &group).await;
+    assert!(paired.unwrap().paired);
+    let telegram = |state: &str| json!([{ "channel": "telegram", "state": state, "to": "Release room", "shared": true }]);
+    says(telegram("off")).await;
+    quiet(&count).await;
+    let set = json!({ "channel": "telegram", "enabled": true });
+    let set = call(&w.person, "control-plane::channels::set", set).await;
+    set.unwrap();
+    says(telegram("on")).await;
+
+    // One that did not arrive, and the next that did.
+    w.put(session("s1", Some("p1"))).await;
+    quiet(&count).await;
+    let raise = async |name: &str, arrived: bool| {
+        arrives.store(arrived, Ordering::SeqCst);
+        let id = format!("default:{PROVIDER}:attention:{name}");
+        w.raise(attention(&id, "s1", "approval", &["approve", "deny"]))
+            .await;
+    };
+    raise("approval-1", false).await;
+    let failed = until(10, || async {
+        let told = channels().await?;
+        (told[0]["state"] == "failing").then(|| told[0]["failed_at"].as_i64())
+    });
+    let at = failed.await.expect("it failed").expect("and when");
+    assert!((0..60_000).contains(&(iii_activity::now_ms() - at)));
+    raise("approval-2", true).await;
+    says(telegram("on")).await;
+    // Its worker is gone: it calls nobody.
+    worker.shutdown_async().await;
+    says(json!([])).await;
 }
 
 // --- what iii cloud runs of a project ------------------------------------------------------------------
