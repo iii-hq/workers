@@ -2,6 +2,7 @@
 import { answerConfig, type Configured, configured } from './config'
 import type { Worker } from './fake'
 import { type Built, built, changeGroup, kept, machinesOf } from './machines'
+import { answerStore, type Stored } from './stores'
 import { valuesOf } from './values'
 import { answer, at, iso, type Json, MINUTE, NOW } from './world'
 
@@ -23,6 +24,7 @@ export interface Inside {
   /** The machines of an environment, by its id; one that isn't here has what world.ts says. */
   machines: Record<string, Built>
   stores: Record<string, Json[]>
+  stored: Stored
 }
 export const SECRET = 'sk_kept-in-the-cloud'
 /** Every name of a project, by who reads it. */
@@ -39,6 +41,9 @@ const SET: Record<string, [string, number]> = {
   'shop-dev GIFT_CARD_SIGNING_KEY': ['Mira', at(-1, 16)],
 }
 
+/** A store's own routes. */
+const STORE = /\/environments\/([^/]+)\/resources\/([^/]+)\/(.+)$/
+
 export function inside(): Inside {
   const of: Inside = {
     values: {},
@@ -48,6 +53,7 @@ export function inside(): Inside {
     config: { 'cour-prod': configured() },
     machines: built(),
     stores: { 'cour-prod': kept(iso(NOW - 3 * MINUTE)) },
+    stored: { files: {}, copies: {} },
   }
   let n = 0
   for (const env of [
@@ -135,6 +141,8 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
       return of.config[config[1]]
         ? answerConfig(of.config[config[1]], 'GET', config[2] ?? '', q, {})
         : { status: 200, body: { version: 0, draft_changed: false, workers: [], versions: [] } }
+    const one = STORE.exec(path)
+    if (one && !refused) return answerStore(of.stored, of.stores[one[1]] ?? [], 'GET', one[2], one[3], {})
     const inside = /\/environments\/([^/]+)\/(machines|resources)$/.exec(path)
     if (inside && !refused) {
       const [, env, what] = inside
@@ -195,6 +203,11 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
     if (config && !refused) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
       return answerConfig(of.config[config[1]], method, config[2], {}, (p.body ?? {}) as Json)
+    }
+    const one = STORE.exec(path)
+    if (one && !refused) {
+      w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
+      return answerStore(of.stored, of.stores[one[1]] ?? [], method, one[2], one[3], (p.body ?? {}) as Json)
     }
     const group = /\/environments\/([^/]+)\/machines\/groups\/([^/]+)$/.exec(path)
     if (group && method === 'PATCH' && !refused && of.machines[group[1]]) {

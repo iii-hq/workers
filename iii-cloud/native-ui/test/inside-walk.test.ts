@@ -8,7 +8,9 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, type Worker, worker } from './fake'
 import { giveInside, inside, SECRET } from './inside'
-import { type Json, status, world } from './world'
+import { bucket, postgres, queue, store } from './machines'
+import { aFile, LINK, nights } from './stores'
+import { iso, type Json, MINUTE, NOW, status, world } from './world'
 
 let host: TestHost
 afterEach(() => host.dispose())
@@ -40,7 +42,27 @@ function buttons(): string[] {
   return [...new Set(out)]
 }
 const connection = (more: Json): Json => status({ connection: { ...(status().connection as Json), ...more } })
-const whole = (more: Partial<Worker> = {}) => giveInside(worker(world(), { without: new Set(), ...more }), inside())
+/** One of each thing an environment can keep, and each in another trouble. */
+function everyStore() {
+  const [of, t] = [inside(), iso(NOW - 3 * MINUTE)]
+  of.stores['shop-prod'] = [
+    postgres(t, 340, 400),
+    postgres(t, 2, 20, { id: 'store-new', alias: LONG, status: 'planned', reading: null }),
+    postgres(iso(NOW - 600 * MINUTE), 9, 20, { id: 'store-old', alias: 'old', read_only_since: t }),
+    postgres(t, 2, 20, { id: 'store-turn', alias: 'turn', rotation: { state: 'stalled' } }),
+    queue(t, 1234, 0),
+    store('cache', 'state', [LONG], { memory_mib: 256 }),
+    bucket(t, 40),
+    store('theirs', 'database', [], {
+      mode: 'external',
+      credentials: null,
+      connection: [{ name: 'X', status: 'missing' }],
+    }),
+  ].map((s) => ({ ...s, bindings: [{ environment_id: 'shop-prod', alias: s.alias, credential_id: `login-${s.id}` }] }))
+  of.stored = { files: { 'store-main': aFile('ready', { bytes: 1 }) }, copies: { 'store-main': nights([1, 0.4]) } }
+  return of
+}
+const whole = (more: Partial<Worker> = {}) => giveInside(worker(world(), { without: new Set(), ...more }), everyStore())
 const refusing = (code: number, ends: string[]) => {
   const w = whole()
   for (const end of ends)
@@ -82,16 +104,20 @@ const pagesOf = (envs: string[]): [string, Json][] => [
     ['config', { id }],
     ['machines', { id }],
     ['speed', { id, at: 0 }],
+    ['data', { id }],
   ]),
   ['machine', { id: 'cour-prod', group: 'live' }],
   ['machine', { id: 'cour-prod', group: 'iii' }],
   ['machine', { id: 'cour-prod', group: 'gone' }],
+  ['store', { id: 'shop-prod', store: 'store-main' }],
+  ['store', { id: 'shop-prod', store: 'store-media' }],
+  ['store', { id: 'shop-prod', store: 'gone' }],
 ]
 /** Every environment where something differs, and the three that differ the most. */
 const ALL = pagesOf(['cour-prod', 'cour-stg', 'shop-prod', 'supp-prod', 'docs-prod', 'nope'])
 const SOME = pagesOf(['cour-prod', 'cour-stg', 'shop-prod'])
-/** What a tap may ask for: the draft of the configuration serves nobody until it is held. */
-const DRAFT = /\/config\/draft/
+/** What a tap may ask for: what serves nobody until it is held, and a file or a copy, which change nothing. */
+const DRAFT = /\/config\/draft|\/resources\/[^/]+\/(exports|backup)/
 
 describe('the inside of an environment', () => {
   for (const [scene, make] of Object.entries(SCENES))
@@ -125,7 +151,7 @@ describe('the inside of an environment', () => {
           if (scene === 'an old worker') expect(written, where).toEqual([])
           expect(called(host, 'iii-cloud::values::save'), where).toEqual([])
           expect(
-            host.opened.filter((u) => !u.startsWith('https://github.com/')),
+            host.opened.filter((u) => !u.startsWith('https://github.com/') && u !== LINK),
             where,
           ).toEqual([])
           expect([host.exceptions, host.violations], where).toEqual([[], []])

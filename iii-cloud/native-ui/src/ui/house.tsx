@@ -10,14 +10,16 @@ import {
   Chip,
   Column,
   createMemo,
+  EmptyState,
   For,
+  type Hue,
   Icon,
   iii,
   Row,
   Show,
   Text,
 } from '@iii-dev/native-ui'
-import type { Vitals } from '../model/api'
+import type { Env, Vitals } from '../model/api'
 import {
   ALL_WELL,
   buildingTitle,
@@ -37,7 +39,7 @@ import { readStores, type Store, storeName } from '../model/stores'
 import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
 import { bytes, grouped, MINUTE, many, percent, Refusal, SECOND, short } from '../model/words'
-import { type Ask, againEnv, cloud, envPath, type Kept, now, useRead } from '../store'
+import { type Ask, againEnv, cloud, envPath, type Kept, now, useRead, type World } from '../store'
 import { MomentLine } from './clock'
 import { DayAxis, DayMarks, Memory, type Place, RequestsChart } from './moment'
 import { Heading, How, Small, StateMark } from './parts'
@@ -56,7 +58,7 @@ const machinesAsk = (e: At): Ask<Machines> => ({
 export const storesAsk = (e: At): Ask<readonly Store[]> => ({
   key: `stores ${e.id}`,
   every: 2 * MINUTE,
-  run: async () => known(readStores(await cloud(`${envPath(e)}/resources`))),
+  run: async () => known(readStores(await cloud(`${envPath(e)}/resources`), e.id)),
 })
 
 /** What the rooms are drawn from. */
@@ -97,6 +99,24 @@ export function useHouse(place: Place): House {
 /** Stopped, and looked at now: nobody is in it, whatever was read a moment ago. */
 export const isEmpty = (h: House): boolean => h.machines().value?.running === false && h.place.at() === null
 const busyEngine = (m: Machines | null): boolean => m?.engine.status === 'restarting'
+
+/** Where there is nothing to draw: which environment it is, and why. */
+export const Bare = (props: {
+  env: Env
+  hue: Hue
+  world: World
+  tag: string
+  icon: string
+  title: string
+  text: string
+}) => (
+  <Column weight={1}>
+    <Column padding={[10, 16, 0, 16]}>
+      <How env={props.env} hue={props.hue} world={props.world} />
+    </Column>
+    <EmptyState testTag={props.tag} icon={props.icon} title={props.title} description={props.text} />
+  </Column>
+)
 
 /** What is wrong, or that nothing is, over the building. */
 export function HouseTitle(props: { house: House; big: number }) {
@@ -276,7 +296,7 @@ export const WorkerMark = (props: { house: House; worker: string }) => (
 )
 
 /** What is kept whoever is in, two and two. */
-export function Cellar(props: { house: House; onStore?: (s: Store) => void }) {
+export function Cellar(props: { house: House; onStore: (s: Store) => void }) {
   const stores = useRead<readonly Store[]>(() => storesAsk(props.house.place.env()))
   const all = () => stores().value ?? []
   const pairs = createMemo(() => all().flatMap((_, i) => (i % 2 ? [] : [all().slice(i, i + 2)])))
@@ -289,12 +309,7 @@ export function Cellar(props: { house: House; onStore?: (s: Store) => void }) {
             <Row gap={8} align="stretch">
               <For each={pair}>
                 {(s) => (
-                  <Card
-                    weight={1}
-                    testTag={`store:${s.id}`}
-                    gap={2}
-                    onPress={props.onStore && (() => props.onStore?.(s))}
-                  >
+                  <Card weight={1} testTag={`store:${s.id}`} gap={2} onPress={() => props.onStore(s)}>
                     <Small maxLines={1}>{storeName(s, all())}</Small>
                     <Text role="heading" maxLines={1}>
                       {holds(s)}
@@ -315,7 +330,9 @@ export const holds = (s: Store): string =>
   s.external
     ? 'elsewhere'
     : s.kind === 'queue' && s.read?.waiting !== null && s.read
-      ? grouped(s.read.waiting ?? 0)
+      ? s.read.waiting
+        ? grouped(s.read.waiting)
+        : 'Empty'
       : s.read
         ? bytes(s.read.bytes)
         : s.memory
@@ -324,7 +341,7 @@ export const holds = (s: Store): string =>
 export const underIt = (s: Store): string => {
   if (s.external) return 'on a machine of its own'
   if (s.readOnly) return 'takes nothing more'
-  if (s.kind === 'queue') return s.read ? 'wait in it' : ''
+  if (s.kind === 'queue') return s.read ? (s.read.waiting ? 'wait in it' : 'nothing waits') : ''
   if (s.kind === 'state') return 'of memory'
   if (s.kind === 'storage') return s.read?.files === null || !s.read ? '' : many(s.read.files, 'file')
   return s.read?.sessions === null || !s.read ? '' : `${grouped(s.read.sessions)} open`

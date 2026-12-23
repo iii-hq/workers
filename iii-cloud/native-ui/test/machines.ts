@@ -81,39 +81,54 @@ export function changeGroup(b: Built, name: string, body: Json, match: unknown):
 }
 
 /** What courier production keeps. */
-export const kept = (now: string, copy: string | null = null): Json[] => {
-  const one = (id: string, kind: string, used: string[], more: Json = {}): Json => ({
-    id: `store-${id}`,
-    kind,
-    alias: id,
-    mode: 'managed',
-    status: 'ready',
-    used_by: used,
-    size: null,
-    backup_retention_days: kind === 'database' ? 7 : null,
-    cors_origins: null,
-    connection: [],
-    credentials: { rotated_at: null, rotating: false },
-    snapshot: { last_at: copy },
-    delete_after: null,
-    created_at: '2026-09-20T12:00:00Z',
-    reading: null,
-    ...more,
-  })
-  const reading = (more: Json): Json => ({
-    read_at: now,
-    bytes: 0,
-    connections: null,
-    busiest_login: null,
-    messages_ready: null,
-    messages_unacknowledged: null,
-    objects: null,
-    ...more,
-  })
-  return [
-    one('main', 'database', ['api', 'database'], {
-      reading: reading({ bytes: 640 * 1024 ** 2, connections: 11, busiest_login: { connections: 9, limit: 20 } }),
+const reading = (at: string, more: Json): Json => ({
+  read_at: at,
+  bytes: 0,
+  connections: null,
+  busiest_login: null,
+  messages_ready: null,
+  messages_unacknowledged: null,
+  objects: null,
+  ...more,
+})
+/** One of them, ready and used, with a password of its own. */
+export const store = (id: string, kind: string, used: string[], more: Json = {}, env = 'cour-prod'): Json => ({
+  id: `store-${id}`,
+  kind,
+  alias: id,
+  mode: 'managed',
+  status: 'ready',
+  used_by: used,
+  size: null,
+  backup_retention_days: kind === 'database' ? 7 : null,
+  cors_origins: null,
+  connection: [],
+  credentials: { rotated_at: '2026-09-27T12:00:00Z', rotating: false },
+  bindings: [{ environment_id: env, alias: id, credential_id: `login-${id}` }],
+  rotation: null,
+  snapshot: { last_at: null },
+  delete_after: null,
+  created_at: '2026-09-20T12:00:00Z',
+  reading: null,
+  ...more,
+})
+/** A database with so many sessions open, of so many. */
+export const postgres = (at: string, open: number, limit: number, more: Json = {}): Json =>
+  store('main', 'database', ['api', 'database'], {
+    reading: reading(at, {
+      bytes: 640 * 1024 ** 2,
+      connections: open + 2,
+      busiest_login: { connections: open, limit },
     }),
-    one('default', 'state', ['tracker', 'state'], { memory_mib: 128, memory_kept: false }),
-  ]
-}
+    ...more,
+  })
+export const queue = (at: string, waiting: number, taken: number): Json =>
+  store('default', 'queue', ['api', 'notify'], {
+    reading: reading(at, { bytes: waiting * 900, messages_ready: waiting, messages_unacknowledged: taken }),
+  })
+export const bucket = (at: string, objects: number): Json =>
+  store('media', 'storage', ['api'], { reading: reading(at, { bytes: objects * 480_000, objects }) })
+export const kept = (now: string): Json[] => [
+  postgres(now, 9, 20),
+  store('default', 'state', ['tracker', 'state'], { memory_mib: 128, memory_kept: false }),
+]

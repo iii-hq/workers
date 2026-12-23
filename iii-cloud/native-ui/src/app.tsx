@@ -16,6 +16,7 @@ import { AgentsPage } from './pages/agents'
 import { BackPage } from './pages/back'
 import { CodePage } from './pages/code'
 import { ConfigPage } from './pages/config'
+import { DataPage, StorePage } from './pages/data'
 import { DayPage } from './pages/day'
 import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
@@ -40,6 +41,8 @@ defineApp({
     machines: screen(MachinesPage),
     machine: screen(MachinePage),
     speed: screen(SpeedPage),
+    data: screen(DataPage),
+    store: screen(StorePage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     agent: screen(AgentPage),

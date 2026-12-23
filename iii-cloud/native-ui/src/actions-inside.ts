@@ -5,10 +5,11 @@
  */
 
 import { iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { isLost, once, write } from './actions'
+import { isLost, once, openUrl, write } from './actions'
 import { type Env, list, obj, str, time } from './model/api'
 import { type Config, draftMark, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
+import { type Login, linkOf, readStores, type Store } from './model/stores'
 import { and, called, Refusal, why } from './model/words'
 import { again, againEnv, cloud, envPath, toast, type World } from './store'
 
@@ -223,3 +224,99 @@ export const applyConfig = (env: Env, seen: Config, back: number | null): Promis
       return false
     }
   })
+
+// ── What it keeps ───────────────────────────────────────────────────────────
+
+const storePath = (env: Env, s: Store): string => `${envPath(env)}/resources/${s.id}`
+const againStore = (id: string): void => again((k) => k.includes(id))
+/** An owner or an admin, in any environment: a file with everything in it, or a new password, is theirs. */
+export function isAdmin(world: World, env: Pick<Env, 'teamId'>): boolean {
+  const role = world.look().value?.teams.find((t) => t.id === env.teamId)?.role
+  return !role || role === 'owner' || role === 'admin'
+}
+
+export const passwordKey = (s: Store, l: Login): string => `password ${s.id} ${l.id}`
+/** Another password, when the one that was on the screen is still the one. */
+export const changePassword = (env: Env, name: string, seen: Store, l: Login): Promise<boolean | null> =>
+  once(passwordKey(seen, l), async () => {
+    let sent = false
+    try {
+      const all = readStores(await cloud(`${envPath(env)}/resources`), env.id)
+      const now = all?.find((s) => s.id === seen.id)?.logins.find((x) => x.alias === l.alias)
+      if (!now || now.id !== l.id || now.changed !== l.changed || now.turn) {
+        toast(`Somebody changed ${name}’s password meanwhile. Nothing was sent.`, 'error')
+        return false
+      }
+      sent = true
+      await write(
+        `password ${env.id} ${seen.id} ${l.id} ${l.changed}`,
+        `${storePath(env, seen)}/rotate-credentials`,
+        l.id ? { credential_id: l.id } : undefined,
+      )
+      toast(`${name} gets a new password. The old one works until everybody has it.`, 'success')
+      return true
+    } catch (e) {
+      toast(
+        sent && isLost(e)
+          ? `No answer about ${name}’s password. Look at when it was changed before you try again.`
+          : `${name}’s password stays: ${why(e)}`,
+        'error',
+      )
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
+/** One thing at a time about a store's file or copy. */
+export const fileKey = (s: Store): string => `file ${s.id}`
+const about = (s: Store, act: () => Promise<void>, failed: string): Promise<boolean | null> =>
+  once(fileKey(s), async () => {
+    try {
+      await act()
+      return true
+    } catch (e) {
+      toast(`${failed}: ${isLost(e) ? 'nobody answered in time' : why(e)}`, 'error')
+      return false
+    } finally {
+      againStore(s.id)
+    }
+  })
+export const askExport = (env: Env, s: Store, name: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      await write(`export ${env.id} ${s.id}`, `${storePath(env, s)}/exports`)
+      toast(`${name} is being written to a file`, 'success')
+    },
+    `${name} isn’t exported`,
+  )
+export const dropExport = (env: Env, s: Store, id: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      await write(`drop ${id}`, `${storePath(env, s)}/exports/${id}`, undefined, 'DELETE')
+      toast('The file is gone', 'success')
+    },
+    'The file is still there',
+  )
+/** Opens the file. Its link opens everything the database has: it goes to the system and nowhere else. */
+export const download = (env: Env, s: Store, id: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      const url = linkOf(await cloud(`${storePath(env, s)}/exports/${id}/download`))
+      if (!url) throw new Refusal('UNREADABLE', 'iii cloud gave no link to it')
+      openUrl(url)
+    },
+    'The file can’t be opened',
+  )
+export const copyNow = (env: Env, s: Store, name: string): Promise<boolean | null> =>
+  about(
+    s,
+    async () => {
+      await write(`copy ${env.id} ${s.id}`, `${storePath(env, s)}/backup`)
+      toast(`${name} is being copied`, 'success')
+    },
+    `${name} isn’t copied`,
+  )

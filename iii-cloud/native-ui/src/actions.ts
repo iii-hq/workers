@@ -70,7 +70,7 @@ export async function write(
   change: string,
   path: string,
   body?: JsonObject,
-  method: 'POST' | 'PATCH' = 'POST',
+  method: 'POST' | 'PATCH' | 'DELETE' = 'POST',
   /** What was on the screen: iii cloud refuses it when that changed since. */
   match?: string | null,
 ): Promise<unknown> {
@@ -550,7 +550,7 @@ export const signIn = (): Promise<boolean | null> =>
     }
   })
 
-/** Opens an address: GitHub's, or the page where a sign-in's code is typed. Never another one of iii cloud's. */
+/** Opens an address: GitHub's, the page where a sign-in's code is typed, or a file asked for. Never another one of iii cloud's. */
 export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)
 
 /** One tap, and it is copied: as it reads, with nothing hidden in it. */
