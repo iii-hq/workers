@@ -123,6 +123,15 @@ describe('Canvas', () => {
     expect(canvas.querySelector('[data-board="pay"]')?.getAttribute('aria-label')).toBe('Payment, empty')
   })
 
+  it('lays quiet lines over a board being drawn, and strong ones over a block', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Canvas testTag="canvas" weight={1} label="Checkout" boards={[{ id: 'a', x: 0, y: 0, w: 100, h: 200, state: 'drawing' }]} />
+      <Blocks testTag="blocks" label="1 of 1" items={[{ state: 'doing' }]} /></Page> } })`)
+    const hatch = (tag: string) => r.byTag(tag).querySelector<HTMLElement>('.nui-hatch')?.dataset.on
+    await soon(() => expect(r.byTag('canvas').querySelector('.nui-hatch')).not.toBeNull())
+    expect([hatch('canvas'), hatch('blocks')]).toEqual(['board', undefined])
+  })
+
   it('tells a tap by what is under it: a pin, a title, a label, a board, nothing', async () => {
     await show(CANVAS)
     const canvas = r.byTag('canvas')

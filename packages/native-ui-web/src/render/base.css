@@ -1384,7 +1384,8 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 12px 14px;
+  /* With the edge: 14 above and below, 16 at the sides. With the header they are what is left for the body (host.ts › bodyBox). */
+  padding: 13px 15px;
   border-radius: var(--nui-radius-lg);
   border: 1px solid var(--nui-hairline);
   background: var(--nui-card);
@@ -1432,6 +1433,7 @@
 .nui-root .nui-widget-head {
   display: flex;
   align-items: center;
+  height: 20px;
   gap: 8px;
   min-width: 0;
   flex-shrink: 0;
@@ -1439,10 +1441,24 @@
 
 .nui-root .nui-widget-titles {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: 7px;
   flex: 1 1 0;
   min-width: 0;
   color: var(--nui-text);
+}
+
+/* On the title's line, and cut before the title is. */
+.nui-root .nui-widget-titles > :first-child {
+  flex: 0 1 auto;
+}
+
+.nui-root .nui-widget-titles > :nth-child(2) {
+  flex: 1 1000 0;
+}
+
+.nui-root .nui-widget-titles > :nth-child(2)::before {
+  content: "· ";
 }
 
 .nui-root .nui-widget-badge {

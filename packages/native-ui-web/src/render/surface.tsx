@@ -652,7 +652,7 @@ function BoardView({ board, at, zoom, rests, near, name, selected, onPress }: Bo
       ) : failed && !planned ? (
         <Icon name="image" size={16} color="var(--nui-faint)" />
       ) : null}
-      {drawing ? <Hatch /> : null}
+      {drawing ? <Hatch board /> : null}
     </button>
   )
 }
