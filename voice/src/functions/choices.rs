@@ -516,7 +516,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         return Err(choices::needs_yes(side, first, total).into());
     }
     if let Some(first) = coming.first()
-        && !screens::is_calling()
+        && !screens::is_calling(&state.iii).await
     {
         screens::size_was_said(req.size.as_deref(), first, total, None)?;
     }

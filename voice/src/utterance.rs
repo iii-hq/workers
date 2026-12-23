@@ -254,6 +254,34 @@ pub fn stands_out(audio: &[f32], least: f32) -> bool {
     loudest >= least && loudest >= noise * OVER_THE_NOISE
 }
 
+/// The same for what [`is_steady`] looks at. Alone, a hiss, a hum and an air
+/// conditioner stay under 1.09; a voice 15 dB below a hum, an air conditioner
+/// or held music reaches 1.24.
+const OVER_THE_HIGH_NOISE: f32 = 1.14;
+
+/// Whether `audio` is a steady noise and nothing else. A hum, an air
+/// conditioner and held music are low: a voice far below one of them doesn't
+/// change how loud the whole is, but it does where it is higher than they are.
+pub fn is_steady(audio: &[f32]) -> bool {
+    if stands_out(audio, 0.0) {
+        return false;
+    }
+    let power: Vec<f32> = audio
+        .windows(4)
+        .map(|it| it[3] + it[2] - it[1] - it[0])
+        .collect::<Vec<_>>()
+        .chunks_exact(FRAME)
+        .map(|frame| level(frame).powi(2))
+        .collect();
+    // Longer moments than of the whole: with less of the noise left, one of
+    // these varies more by itself.
+    let mut moments: Vec<f32> = power.windows(3).map(|it| it.iter().sum()).collect();
+    moments.sort_by(f32::total_cmp);
+    let noise = moments.get(moments.len() / 4).copied().unwrap_or(0.0);
+    let loudest = moments.last().copied().unwrap_or(0.0);
+    loudest < noise * OVER_THE_HIGH_NOISE.powi(2)
+}
+
 fn level(frame: &[f32]) -> f32 {
     (frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32).sqrt()
 }
@@ -286,6 +314,60 @@ mod tests {
         }
         assert!(stands_out(&said, 0.0));
         assert!(!stands_out(&said, 0.5), "fainter than asked for");
+    }
+
+    #[test]
+    fn a_voice_far_below_a_low_noise_is_no_steady_noise() {
+        let tones = |parts: &[(f32, f32)], secs: f32| -> Vec<f32> {
+            let at = |i: usize, (hz, level): &(f32, f32)| {
+                level * (i as f32 / RATE as f32 * hz * std::f32::consts::TAU).sin()
+            };
+            (0..(secs * RATE as f32) as usize)
+                .map(|i| parts.iter().map(|part| at(i, part)).sum())
+                .collect()
+        };
+        let with = |mut noise: Vec<f32>, other: &[f32]| {
+            for (sample, other) in noise.iter_mut().zip(other) {
+                *sample += other;
+            }
+            noise
+        };
+        let room = noise(12.0, 0.0004);
+        let noises = [
+            (
+                "hum",
+                tones(&[(60.0, 0.03), (120.0, 0.06), (180.0, 0.02)], 12.0),
+            ),
+            (
+                "air conditioner",
+                with(
+                    tones(&[(100.0, 0.063), (200.0, 0.031)], 12.0),
+                    &noise(12.0, 0.01),
+                ),
+            ),
+            (
+                "music",
+                tones(&[(220.0, 0.04), (277.0, 0.04), (330.0, 0.04)], 12.0),
+            ),
+        ];
+        // "Why five tries?", after four seconds of the noise alone.
+        let said = include_bytes!("../tests/fixtures/why-five-tries.wav");
+        let said = crate::audio::decode_wav(said).unwrap().samples;
+        let loudness = level(&said);
+        let voice = [vec![0.0; 4 * RATE], said].concat();
+        for (name, noise) in noises {
+            let noise = with(noise, &room);
+            assert!(is_steady(&noise), "{name} alone");
+            for below in [9.0, 12.0, 15.0] {
+                let gain = level(&noise) / loudness * 10f32.powf(-below / 20.0);
+                let voice: Vec<f32> = voice.iter().map(|sample| sample * gain).collect();
+                let said = with(noise.clone(), &voice);
+                assert!(!is_steady(&said), "{name}, a voice {below} dB below it");
+            }
+        }
+        for level in [0.01, 0.05, 0.08] {
+            assert!(is_steady(&noise(20.0, level)), "a hiss alone");
+        }
     }
 
     fn detector() -> Detector {

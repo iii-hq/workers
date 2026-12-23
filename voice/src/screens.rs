@@ -4,6 +4,13 @@
 //! in the call: then it is in the question the person is asked about that
 //! call, beside the model.
 
+use std::future::Future;
+use std::time::Duration;
+
+use iii_sdk::protocol::Caller;
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Value, json};
+
 use crate::memory;
 use crate::models::ModelSpec;
 use crate::problem::Problem;
@@ -12,16 +19,69 @@ use crate::problem::Problem;
 /// app on phones, tablets and Macs, and the one for desktops.
 const SCREENS: [&str; 3] = ["browser:", "ide-", "iii-desktop-"];
 
+/// When to look for the name of a caller that had none yet. The engine keeps it
+/// a few milliseconds after the connection said it.
+const LOOKS: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_millis(20),
+    Duration::from_millis(80),
+    Duration::from_millis(150),
+];
+
 /// Whether the call being answered comes from one of the person's screens. The
 /// harness calls for its agents and `iii call` for whoever types it, an agent
-/// of Claude Code or Codex too: neither is one, nor is a call without a name.
-pub fn is_calling() -> bool {
+/// of Claude Code or Codex too: neither is one, nor is a call the engine
+/// doesn't say whose it is.
+pub async fn is_calling(iii: &IIIClient) -> bool {
     let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
-    is_screen(caller.and_then(|caller| caller.worker_name).as_deref())
+    let workers = || {
+        let iii = iii.clone();
+        async move {
+            let request = CallRequest {
+                function_id: "engine::workers::list".to_string(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(2_000),
+            };
+            iii.call(request).await.ok()
+        }
+    };
+    is_from_a_screen(caller, workers).await
 }
 
-fn is_screen(name: Option<&str>) -> bool {
-    name.is_some_and(|name| SCREENS.iter().any(|screen| name.starts_with(screen)))
+/// `workers` asks the engine for its list of workers.
+async fn is_from_a_screen<Answer: Future<Output = Option<Value>>>(
+    caller: Option<Caller>,
+    workers: impl Fn() -> Answer,
+) -> bool {
+    let Some(caller) = caller else { return false };
+    if let Some(name) = caller.worker_name {
+        return is_screen(&name);
+    }
+    let Some(connection) = caller.worker_id else {
+        return false;
+    };
+    // A screen that has just connected calls before the engine keeps its name.
+    for wait in LOOKS {
+        tokio::time::sleep(wait).await;
+        let Some(listed) = workers().await else {
+            return false;
+        };
+        let mut listed = listed["workers"].as_array().into_iter().flatten();
+        if let Some(name) = listed
+            .find(|worker| worker["id"] == connection)
+            .and_then(|worker| worker["name"].as_str())
+        {
+            return is_screen(name);
+        }
+    }
+    // The list leaves out who gives no process id. The phones and the browsers
+    // don't; the harness, `iii call` and the workers do.
+    true
+}
+
+fn is_screen(name: &str) -> bool {
+    SCREENS.iter().any(|screen| name.starts_with(screen))
 }
 
 /// An error unless `size` is that of the `bytes` that `spec` brings. `again` is
@@ -68,12 +128,46 @@ mod tests {
             "ide-mac-1a2b-3c4d5e6f",
             "iii-desktop-1a2b3c4d",
         ] {
-            assert!(is_screen(Some(screen)), "{screen}");
+            assert!(is_screen(screen), "{screen}");
         }
         for other in ["harness", "iii-cli:call", "fp", "mesh", "browser", "helper"] {
-            assert!(!is_screen(Some(other)), "{other}");
+            assert!(!is_screen(other), "{other}");
         }
-        assert!(!is_screen(None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_comes_before_its_name_is_told_by_the_list() {
+        let caller = |id: Option<&str>| {
+            Some(Caller {
+                worker_id: id.map(str::to_string),
+                ..Caller::default()
+            })
+        };
+        // Its name comes into the list at the third look.
+        let named = |name: &'static str| {
+            let looks = std::cell::Cell::new(0);
+            move || {
+                looks.set(looks.get() + 1);
+                let known = looks.get() > 2;
+                let row = json!({ "id": "c-1", "name": known.then_some(name) });
+                async move { Some(json!({ "workers": [{ "id": "c-2", "name": "browser:1" }, row] })) }
+            }
+        };
+        for (name, screen) in [
+            ("iii-desktop-1a2b3c4d", true),
+            ("harness", false),
+            ("iii-cli:call", false),
+        ] {
+            let told = is_from_a_screen(caller(Some("c-1")), named(name)).await;
+            assert_eq!(told, screen, "{name}");
+        }
+        // A phone or a browser never comes into it.
+        let nobody = || async { Some(json!({ "workers": [{ "id": "c-2", "name": "harness" }] })) };
+        assert!(is_from_a_screen(caller(Some("c-1")), nobody).await);
+        // Nobody says whose the call is.
+        assert!(!is_from_a_screen(caller(Some("c-1")), || async { None }).await);
+        assert!(!is_from_a_screen(caller(None), nobody).await);
+        assert!(!is_from_a_screen(None, nobody).await);
     }
 
     #[test]

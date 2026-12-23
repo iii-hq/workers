@@ -191,7 +191,7 @@ pub async fn download(state: &AppState, req: DownloadRequest) -> Result<Download
     let id = req.id.as_deref().unwrap_or(&cfg.stt.model);
     let spec = models::find(id).ok_or(UNKNOWN_MODEL)?;
     let dir = cfg.models_path();
-    if !screens::is_calling() {
+    if !screens::is_calling(&state.iii).await {
         let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
         let bytes = to_bring(spec, spec.is_installed(&dir), faster_bytes);
         if bytes > 0 {
@@ -247,4 +247,23 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
         id: spec.id.to_string(),
         removed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_download_weighs_has_the_part_for_the_graphics_card() {
+        let spec = models::find("whisper-tiny").unwrap();
+        let own = spec.size_bytes();
+        for (installed, faster, weighs) in [
+            (false, None, own),
+            (false, Some(300), own + 300),
+            (true, Some(300), 300),
+            (true, None, 0),
+        ] {
+            assert_eq!(to_bring(spec, installed, faster), weighs);
+        }
+    }
 }

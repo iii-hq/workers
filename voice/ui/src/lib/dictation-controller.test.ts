@@ -49,6 +49,33 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('DictationController shutdown shared by Voice and chat', () => {
+  it('says why no text came, until it is read or the next dictation starts', async () => {
+    const rig = setup()
+    const nothing = { session_id: 's1', text: '', segments: [], duration_secs: 4 }
+    const cases = [
+      [{ ...nothing, problem: { code: 'no_words', message: 'Voice heard no words.' } }, 'Voice heard no words.'],
+      [{ ...nothing, error: 'No credits left.', problem: { code: 'credits_over', message: 'No credits.' } }, 'No credits left.'],
+      [{ ...nothing, text: 'Kept text.' }, undefined],
+    ] as const
+    for (const [answer, says] of cases) {
+      rig.stop.mockResolvedValueOnce(answer as unknown as Awaited<ReturnType<typeof rig.stop>>)
+      await rig.controller.start()
+      expect(rig.controller.getState().notice).toBeUndefined()
+      expect(await rig.controller.stop()).toBe(answer.text)
+      expect(rig.controller.getState().notice).toBe(says)
+    }
+    // Thrown away, nobody is told anything.
+    rig.stop.mockResolvedValueOnce(cases[0][0] as unknown as Awaited<ReturnType<typeof rig.stop>>)
+    await rig.controller.start()
+    await rig.controller.cancel()
+    expect(rig.controller.getState().notice).toBeUndefined()
+    rig.stop.mockResolvedValueOnce(cases[0][0] as unknown as Awaited<ReturnType<typeof rig.stop>>)
+    await rig.controller.start()
+    await rig.controller.stop()
+    rig.controller.dismissNotice()
+    expect(rig.controller.getState().notice).toBeUndefined()
+  })
+
   it('honors Stop before the worker has returned a session', async () => {
     const rig = setup()
     const response = deferred<Awaited<ReturnType<typeof rig.start>>>()

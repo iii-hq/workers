@@ -44,7 +44,7 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
     if !model.is_installed(&dir) {
         // Whoever else asks brings it with voice::models::download, which has
         // its size in the call.
-        if !req.download || !screens::is_calling() {
+        if !req.download || !screens::is_calling(&state.iii).await {
             let mut missing = language_choice::missing("auto", model);
             missing.message = format!(
                 "Finding out your language takes {}, a download of {}.",

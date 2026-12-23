@@ -971,6 +971,14 @@ async fn a_step_spends_nothing_at_a_service() {
             assert!(!said.iter().any(refused), "{who:?} {settings}: {said:?}");
         }
     }
+    // The engine doesn't say who calls: nothing about money, and try again.
+    let world =
+        World::new(json!({ "stt": { "backend": "router" }, "tts": { "backend": "router" } })).await;
+    for said in three_calls(&world, Some("ide-android-1a2b-3c4d5e6f")).await {
+        let said = said.expect("nobody said who calls");
+        assert!(said.ends_with("Try again"), "{said}");
+        assert!(!said.contains("charge") && !said.contains("step"), "{said}");
+    }
     // One side elsewhere says nothing of the other.
     let world =
         World::new(json!({ "stt": { "backend": "local" }, "tts": { "backend": "router" } })).await;

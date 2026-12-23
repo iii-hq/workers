@@ -158,7 +158,8 @@ pub struct StopResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// What a person can do about it. Without `error`: the service that writes
-    /// failed, and `text` has the live words in its place.
+    /// failed, and `text` has the live words in its place; or, with the code
+    /// `no_words`, there was sound and no word in it, and `text` is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
 }

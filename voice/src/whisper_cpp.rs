@@ -20,7 +20,7 @@ use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
 use crate::memory::Clock;
 use crate::models::{self, ModelKind};
-use crate::utterance::stands_out;
+use crate::utterance::is_steady;
 
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
 // Vulkan registration mutates ggml's process-wide backend registry.
@@ -573,7 +573,7 @@ const LONG_NOISE: usize = TARGET_SAMPLE_RATE as usize * 3;
 /// What Whisper heard where nobody spoke: a steady noise, for which it makes a
 /// sentence up ("Thank you for watching!").
 fn nothing_said(samples: &[f32]) -> Option<Transcript> {
-    let is_noise = samples.len() >= LONG_NOISE && !stands_out(samples, 0.0);
+    let is_noise = samples.len() >= LONG_NOISE && is_steady(samples);
     is_noise.then(|| Transcript {
         text: String::new(),
         segments: Vec::new(),

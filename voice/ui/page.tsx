@@ -18,7 +18,7 @@ import { createVoiceConfigForm } from './src/configuration'
 import { installDictationKeys } from './src/keys'
 import { AsSaid } from './src/lib/as-said'
 import { createDictationController } from './src/lib/dictation'
-import { MicHelp } from './src/lib/mic-help'
+import { DictationNotice, MicHelp } from './src/lib/mic-help'
 import type { ComposerCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
@@ -72,6 +72,7 @@ export default function setup(host: Host) {
     render: () => (
       <>
         <MicHelp host={host} controller={controller} />
+        <DictationNotice controller={controller} />
         <AsSaidBar asSaid={asSaid} />
       </>
     ),

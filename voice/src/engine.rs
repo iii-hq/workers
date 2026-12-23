@@ -253,14 +253,7 @@ impl FinalLoaded {
         cfg: &WorkerConfig,
         samples: &[f32],
     ) -> Result<Transcript, String> {
-        let mut detector = Detector::new(cfg);
-        let mut spans = detector.feed(samples);
-        spans.extend(detector.finish());
-        let spans = if spans.is_empty() && detector.loudest() >= FAINT_SPEECH {
-            in_chunks(0, samples.len()).collect()
-        } else {
-            with_faint(spans, samples)
-        };
+        let spans = sentences(cfg, samples);
         let mut segments = Vec::with_capacity(spans.len());
         for span in spans {
             let start = span.start.saturating_sub(REFINE_PAD_SAMPLES);
@@ -283,6 +276,18 @@ impl FinalLoaded {
             duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
             detected_language: None,
         })
+    }
+}
+
+/// What of a whole buffer is heard: near voices, and far ones.
+fn sentences(cfg: &WorkerConfig, samples: &[f32]) -> Vec<Span> {
+    let mut detector = Detector::new(cfg);
+    let mut spans = detector.feed(samples);
+    spans.extend(detector.finish());
+    if spans.is_empty() && detector.loudest() >= FAINT_SPEECH {
+        in_chunks(0, samples.len()).collect()
+    } else {
+        with_faint(spans, samples)
     }
 }
 
@@ -1224,7 +1229,7 @@ mod tests {
             let mut detector = Detector::new(&WorkerConfig::default());
             let mut found = detector.feed(samples);
             found.extend(detector.finish());
-            let all = with_faint(found.clone(), samples);
+            let all = sentences(&WorkerConfig::default(), samples);
             (secs(&found), secs(&all), all)
         };
 
@@ -1248,7 +1253,8 @@ mod tests {
                 *sample += if at % 2 == 0 { 0.004 } else { -0.004 };
             }
         }
-        let all: Vec<_> = in_chunks(0, 70 * TARGET_SAMPLE_RATE as usize).collect();
+        // Nobody near: all of it, in pieces.
+        let all = sentences(&WorkerConfig::default(), &far(68.7).collect::<Vec<_>>());
         assert_eq!(secs(&all), [(0.0, 30.0), (30.0, 60.0), (60.0, 70.0)]);
     }
 
