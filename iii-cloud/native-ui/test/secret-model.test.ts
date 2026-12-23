@@ -70,6 +70,45 @@ describe('a name', () => {
     expect(isHidden('credentials', { user: 'ana', value: LOCKED })).toBe(true)
     expect(isHidden('mail', { host: 'mail.acme.example', port: 587 })).toBe(false)
   })
+  it.each([
+    ...[
+      'apiKeys.acme',
+      'apiKeys.stage',
+      'signing_keys.current',
+      'auth.signingKeys',
+      'auth.signingKeys.url',
+      'tokens.ana',
+    ],
+    ...[
+      'webhooks',
+      'webhooks.github',
+      'cookieKeys',
+      'cookies.first',
+      'clients.apiKeys',
+      'secrets.region',
+      'API_KEY_ACME',
+    ],
+    ...['SIGNING_KEY_2', 'accessKey.eu', 'mail.password.first', 'authTokens.ana', 'keys.acme'],
+  ])('is a secret by any part of its path: %s', (name) => {
+    expect(isHidden(name, LOCKED)).toBe(true)
+    expect(isHidden(name, [LOCKED])).toBe(true)
+    const [last, ...first] = name.split('.').reverse()
+    if (first.length) expect(isHidden(first.reverse().join('.'), { [last]: LOCKED })).toBe(true)
+  })
+  it.each([
+    ['tokens.ttl', '15m'],
+    ['tokens.issuer', 'https://acme.example'],
+    ['webhooks.path', '/in'],
+    ['webhooks.enabled', 'true'],
+    ['cookies.sameSite', 'lax'],
+    ['cache.keys', 50_000],
+    ['apiKey.header', 'X-Api-Key'],
+    ['API_KEY_ID', 'key-2'],
+    ['credentials.username', 'ana'],
+    ['monkeys.first', 'Kong'],
+    ['apiKeys.acme', ['$', '{ACME_KEY}'].join('')],
+  ] as [string, JsonValue][])('and what is about it is shown: %s %s', (name, value) =>
+    expect(isHidden(name, value)).toBe(false))
   it('hides a number too, unless it is as short as any setting', () => {
     expect(isHidden('password', 482_913_377)).toBe(true)
     expect(isHidden('token.length', 482_913_377)).toBe(false)
@@ -85,7 +124,27 @@ describe('a value', () => {
     'https://chat.acme.example/api/webhooks/1234/made-up',
     `${'gh'}p_0a1b2c3d4e5f6a7b8c9d`,
     '0a9f3c5d7e1b2a4c6e8f0a9f3c5d7e1b',
-  ])('hides itself under any name: %s', (value) => expect(isHidden('note', value)).toBe(true))
+    'Bearer made-up-words',
+    'k7Qp2mXv9RtB2cVn',
+    'acme:k7Qp2mXv9RtB2cVn',
+  ])('hides itself under any name: %s', (value) => {
+    // Also where the name is about one, and not of it.
+    for (const name of ['note', 'header', 'push.signingKeyId']) expect(isHidden(name, value)).toBe(true)
+  })
+  it.each([
+    'claude-3-5-sonnet-20241022',
+    '7f0c2a31-5a64-4f0e-9d3f-2b1c0a9e8d7f',
+    'https://acme.example/7f0c2a31-5a64-4f0e-9d3f-2b1c0a9e8d7f/in',
+    'ghcr.io/acme/web@sha256:0a9f3c5d7e1b2a4c6e8f0a9f3c5d7e1b0a9f3c5d7e1b2a4c6e8f0a9f3c5d7e1b',
+    'm5d.2xlarge',
+    'utf8mb4_0900_ai_ci',
+    '2026-12-23T15:04:05.000Z',
+    '0 */6 * * *',
+    'courier-eu-west-1.acme.example:5432',
+    'X-Api-Key',
+    '192.168.100.200',
+    'Basic plan',
+  ])('that is like any other is shown: %s', (value) => expect(isHidden('note', value)).toBe(false))
 })
 
 describe('the configuration of a worker', () => {

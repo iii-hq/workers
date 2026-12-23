@@ -42,8 +42,21 @@ const wordsOf = (name: string): string[] =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
 
-/** How far a name says that what is under it is a secret. */
+/** A key of what lets somebody in: `apiKey`, `signing_keys`, and `signingkey`, all in small letters. */
+const isKey = (w: string, i: number, all: readonly string[]): boolean =>
+  (/^keys?$/.test(w) && KEYS.has(all[i - 1])) || KEYS.has(/^(.+)keys?$/.exec(w)?.[1] ?? '')
+/** `cookies` as `cookie`. */
+const may = (w = ''): boolean => PERHAPS.has(w) || PERHAPS.has(w.replace(/s$/, ''))
+/** What is around the last part of a path: `apiKeys` of `apiKeys.acme`. */
+const around = (name: string): string[][] => name.split('.').slice(0, -1).map(wordsOf)
+const lastOf = (words: readonly string[]): string => words[words.length - 1] ?? ''
+/** Whether each inside of it is a secret, whatever it is called there: `apiKeys.stage`. */
+const holdsThem = (of: readonly string[]): boolean =>
+  /^(secrets|passwords)$/.test(lastOf(of)) || (/keys$/.test(lastOf(of)) && of.some(isKey))
+
+/** How far a name says that what is under it is a secret: by any part of its path. */
 export function says(name: string): 'secret' | 'perhaps' | 'nothing' {
+  if (around(name).some(holdsThem)) return 'secret'
   const all = wordsOf(name)
   const last = all[all.length - 1] ?? ''
   const before = all[all.length - 2] ?? ''
@@ -51,12 +64,9 @@ export function says(name: string): 'secret' | 'perhaps' | 'nothing' {
   if (/^(url|uri|address|endpoint)$/.test(last) ? /hook/.test(before) : /hook(url|uri)$/.test(last)) return 'secret'
   if (LAST.has(last)) return 'nothing'
   if (last === 'key' && before === 'token') return 'perhaps'
-  if (all.some((w) => SECRET.has(w) || ENDS.some((e) => w.endsWith(e)))) return 'secret'
-  if (/^keys?$/.test(last) && KEYS.has(before)) return 'secret'
-  // `signingkey`, all in small letters.
-  if (KEYS.has(/^(.+)keys?$/.exec(last)?.[1] ?? '')) return 'secret'
+  if (all.some((w, i) => SECRET.has(w) || ENDS.some((e) => w.endsWith(e)) || isKey(w, i, all))) return 'secret'
   if ((last === 'data' && before === 'key') || name === '_auth') return 'secret'
-  return all.some((w) => PERHAPS.has(w)) ? 'perhaps' : 'nothing'
+  return all.some(may) ? 'perhaps' : 'nothing'
 }
 
 const KNOWN = new RegExp(`(^|[^A-Za-z0-9])(${WORDS.KINDS.split(' ').join('|')})(?=[\\w-]*\\d)[\\w-]{8,}`)
@@ -66,11 +76,14 @@ const LOOKS = [
   /-----BEGIN /,
   /\beyJ[\w-]{8,}/,
   /\biiia?_[\w]{20,}/,
+  /^(bearer|basic|token) +\S{6}/i,
   /:\/\/(hooks\.|\S*hooks?\/[^/\s]+\/[^/\s]+)/i,
 ]
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i
 /** Nobody writes it by hand. */
 const isLong = (v: string): boolean => /^[\w+=-]{32,}$/.test(v) && /\d/.test(v) && /[a-z]/i.test(v) && !UUID.test(v)
+/** What looks like it and lets nobody in: an id, and what a file or an image is told by. */
+const PUBLIC = /\b[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\b|\bsha\d{3}[:-][\w+/=]+/gi
 const isRandom = (v: string): boolean =>
   v.split(/[^A-Za-z0-9]+/).some((p) => p.length >= 8 && (p.match(/\d(?=\D)|\D(?=\d)/g) ?? []).length >= 3)
 /** A part of it is under the name of a secret: `?token=…`, `Password=…;`. */
@@ -95,8 +108,9 @@ export function isHidden(name: string, value: JsonValue): boolean {
   if (KNOWN.test(v) || LOOKS.some((x) => x.test(v)) || isLong(v) || holdsOne(v)) return true
   const told = says(name)
   if (told === 'secret') return true
-  if (told === 'nothing' || isCommon(v)) return false
-  // `jwt` is one; `session.adapter` only when it looks like one.
-  const words = wordsOf(name)
-  return PERHAPS.has(words[words.length - 1]) || isRandom(v)
+  if (isCommon(v)) return false
+  if (told === 'nothing') return isRandom(v.replace(PUBLIC, ''))
+  // `jwt` is one, and so is each of `tokens`; `session.adapter` only when it looks like one.
+  const each = (of: readonly string[]) => lastOf(of).endsWith('s') && may(lastOf(of))
+  return may(lastOf(wordsOf(name))) || around(name).some(each) || isRandom(v)
 }

@@ -33,6 +33,32 @@ const version = async (n: number) => {
   await host.tick(200)
 }
 
+describe('a secret inside of a map or a list', () => {
+  const words = 'made-up-words-0f9d'
+  // Made of two parts, so that nobody takes it for a real one.
+  const random = ['k7Qp2mXv', '9RtB2cVn'].join('')
+  it.each<[string, unknown]>([
+    ['apiKeys', { acme: words }],
+    ['auth.signingKeys', { current: words }],
+    ['tokens', { ana: words }],
+    ['webhooks', { github: words }],
+    ['apiKeys.acme', random],
+    ['signing_keys.current', random],
+    ['cookieKeys', [words]],
+    ['authHeader', `Bearer ${words}`],
+    ['clients.apiKeys', [{ name: 'acme', value: words }]],
+    ['push.last', random],
+  ])('isn’t on the page, not even its first letters: %s', async (key, value) => {
+    const of = inside()
+    of.config['cour-prod'].workers[2].fields.push({ key, from: value, source: 'manifest', applies: 'live' } as never)
+    await open(of, DESK)
+    await host.press('all-fields')
+    await host.tick(200)
+    expect(JSON.stringify(host.find('config'))).toContain(key)
+    expect(JSON.stringify(host.tree())).not.toMatch(/made-up-w|k7Qp2mXv/)
+  })
+})
+
 describe('a secret that nobody marked as one', () => {
   it('isn’t on the page, whatever way its name is written', async () => {
     const of = inside()
