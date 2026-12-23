@@ -75,6 +75,7 @@ web:
   user_agent: 'iii-harness/0.1 (+web::fetch)'
   allow_loopback: true           # set false in prod so 127.0.0.0/8, ::1, localhost are blocked
   page_reader: null              # a worker that reads pages; see "Page readers"
+  page_reader_allow_query: false # keep URLs with query strings in Web
 ```
 
 A copy of these defaults lives in [`config.yaml.example`](./config.yaml.example).
@@ -210,9 +211,18 @@ that renders in script, or a video whose words are in its transcript comes
 back as bytes or as an empty shell. A configured `page_reader` can return
 the text instead.
 
-**Before enabling a reader**, verify that you trust it with the full URL
-(including its query), the caller's tracing baggage and the contents of the
-answer. It receives the URL and baggage even if it passes on the request.
+**Before enabling a reader**, verify that you trust it with the URL path,
+the caller's tracing baggage and the contents of the answer. Paths can
+contain private data. The reader receives the URL and baggage even when
+it passes on the request.
+
+Web fetches URLs with a query string itself by default. This includes
+signed links and video links such as `https://example.org/watch?v=42`.
+Set `page_reader_allow_query: true` in Web's configuration only if the
+reader can receive **all** query strings, including access tokens. A
+caller cannot enable this per request. Web always removes the fragment
+(`#…`) before sending a URL to the reader.
+
 Web checks the initial URL before forwarding it. Web cannot verify connections
 that the reader opens itself. Have the reader make its requests through
 `web::fetch` from its handler's invocation. For any connections it opens
@@ -236,31 +246,43 @@ web:
   page_reader: example-reader   # web::fetch asks example-reader::web::fetch first
 ```
 
-A request is forwarded when it is in page-reading mode with `format:
-"markdown"` or `"text"`; a `GET` without `body` or `json` that follows
-redirects; without `content_filter`, `target_elements`, `excluded_tags`,
-`include_links` or `include_media` (those work on the page's HTML, which
-`web` serves itself); with no headers but `accept`, `accept-language` and
-`user-agent`, and no user or password in the URL (any other header may be a
-credential for the site, and goes to the site alone; a token in the query
-string is part of the link, and goes to the reader with it); and when the caller's
-`timeout_ms` leaves the reader at least 1.3 s after the reserve below and the
-time the address check took, which comes out of the reader's share (the
-reader is told 300 ms less, so at least a second): about 4.3 s or more.
-`web` first checks the link against the SSRF guard, so a refused link fails
-the same way with or without a reader. It then calls
-`<page_reader>::web::fetch` with `url`, `format`, `method: "GET"`, the
-caller's content-negotiation `headers` if any, the resolved `max_bytes`, the
-caller's `offset` if any and `fresh: true` on a first window when the caller asked for it, and nothing else the caller sent, and as
-`timeout_ms` the reader's share of the
-caller's time:
-all of it but a reserve of a quarter (at least three seconds, at most five),
-less 300 ms so the reader's own answer arrives before `web` stops waiting.
-Of the reserve, one second is kept for `web`'s answer to travel back and
-the rest, at least two seconds, is the plain fetch's after a pass.
+Web considers a request for the reader when all of these conditions hold.
 
-A caller's `offset` goes to the reader too, and the reader answers with the
-window of its text that starts there, at most `max_bytes` (or one whole
+- It is a `GET` with `format` set to `markdown` or `text`, follows redirects
+  and has no `body` or `json`.
+- It omits `content_filter`, `target_elements`, `excluded_tags`,
+  `include_links` and `include_media`. Web handles these HTML options itself.
+- Its only headers, if any, are `accept`, `accept-language` and `user-agent`.
+- The URL has no username or password. A query requires the operator's opt-in.
+- The caller leaves enough time for a reader, usually at least 4.3 seconds.
+
+Web applies the same address checks before delegation as for a direct fetch.
+It reserves a quarter of `timeout_ms` (at least three seconds and at most
+five) for fallback and returning the answer. The address check comes out
+of the remaining time. Web calls the reader only if at least 1.3 seconds
+remain after both deductions. It gives the reader 300 ms less than that
+remaining time to allow the reply to arrive. One second of the reserve
+covers returning the answer, leaving at least two seconds for a plain fetch.
+
+### Implementing a page reader
+
+Register `<page_reader>::web::fetch`. Use the JSON Schema Draft 2020-12
+[request schema](./contracts/page-reader/request.schema.json) and
+[reply schema](./contracts/page-reader/reply.schema.json) to check the
+messages your worker receives and sends. The
+[examples](./contracts/page-reader/vectors.json) run through Web's handler
+in `cargo test --test page_reader_contract`. The test validates both sides
+of each example and Web's actual request against the schemas. Each case gives the caller's
+`request`, the `forwarded` payload, a sample `reader_reply` and the expected
+`web_response` fields. The timeout in each payload is illustrative because
+the address check takes time. The tests use a local HTTP fixture.
+
+Web sends the checked URL, format, method, eligible headers, resolved
+`max_bytes`, the reader's `timeout_ms` and the caller's `offset` if present.
+It includes `fresh: true` only on a first window when requested.
+
+When the caller supplies `offset`, the reader answers with the window
+of its text that starts there, at most `max_bytes` (or one whole
 character when that is longer, which `web` keeps as it is), and with
 `next_offset` while its text goes on. `web` passes it on only when it is
 past the caller's `offset`, and not when `web` had to cut the reader's
@@ -395,10 +417,11 @@ cargo fmt --check            # formatting
 
 The Web pull request job also runs the page reader test after the interface
 smoke test. It uses the same pinned iii CLI to start a dedicated engine on
-a fresh loopback port. The test registers Web, a reader and a caller on
-separate connections. A local HTTP fixture exercises the reader's call back
-into Web, caller identity, the recursion marker and the missing-reader
-fallback. The script stops the engine when the test finishes or fails.
+a fresh loopback port. The reader calls Web directly and through two other
+workers on separate connections. On the longer path, the reader is outside
+the two caller identities Web inspects, so only the recursion marker keeps
+Web from asking the reader again. A local HTTP fixture also verifies the
+missing-reader fallback. The script stops the engine on success or failure.
 
 To run the same check from `web/` with `iii`, Python 3 and `lsof` on PATH:
 

@@ -41,7 +41,7 @@ pub struct WebConfig {
     /// it opens itself, including redirects. For a plain page-reading request (`format`
     /// is `markdown` or `text`, a GET with no body that follows redirects,
     /// without the content options, with no headers beyond content
-    /// negotiation, no credentials in the address, and `timeout_ms` of
+    /// negotiation, no URL userinfo, no query unless enabled, and `timeout_ms` of
     /// about 4.3 s or more) `web::fetch` asks `<page_reader>::web::fetch` first. Its
     /// answer is returned, `timeout` (still reading) included; a pass, any
     /// other failure, a late reply or a reader that is not running ends in
@@ -49,6 +49,9 @@ pub struct WebConfig {
     /// is an error instead. A plain worker name (no `::`), not `web`; unset or empty means
     /// no page reader.
     pub page_reader: Option<String>,
+    /// Forward URLs with query strings to the configured reader. Off by
+    /// default because queries can contain signed links or access tokens.
+    pub page_reader_allow_query: bool,
 }
 
 impl Default for WebConfig {
@@ -64,6 +67,7 @@ impl Default for WebConfig {
             allow_loopback: true,
             inject_guidance: true,
             page_reader: None,
+            page_reader_allow_query: false,
         }
     }
 }
@@ -142,6 +146,7 @@ mod tests {
         assert!(c.allow_loopback);
         assert!(c.inject_guidance, "guidance injection defaults on");
         assert_eq!(c.page_reader, None, "no page reader unless one is named");
+        assert!(!c.page_reader_allow_query);
     }
 
     #[test]
@@ -191,6 +196,7 @@ mod tests {
         // No pattern: the engine would refuse the whole entry for a bad name
         // and web would start on defaults; the name is checked here instead.
         assert!(props.get("page_reader").is_some());
+        assert_eq!(props["page_reader_allow_query"]["default"], false);
         assert!(props["page_reader"].get("pattern").is_none());
     }
 }

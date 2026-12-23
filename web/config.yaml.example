@@ -8,3 +8,4 @@ web:
   user_agent: 'iii-harness/0.1 (+web::fetch)'
   allow_loopback: true
   page_reader: null
+  page_reader_allow_query: false

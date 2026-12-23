@@ -489,6 +489,53 @@ async fn no_cache_keeps_the_request_in_web_and_reaches_the_site() {
 }
 
 #[tokio::test]
+async fn query_urls_stay_in_web_unless_the_operator_allows_them() {
+    let server = site().await;
+    let reader = Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "reader" })));
+    let url = format!("{}/page?item=42&item=43", server.uri());
+    let request = json!({
+        "url": format!("{url}#section"), "format": "text", "page_reader_allow_query": true
+    });
+    let plain = fetch(request.clone(), &with_reader(), &reader).await;
+    assert!(reader.calls().is_empty(), "{plain}");
+    assert!(plain.get("page_reader").is_none());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.query(), Some("item=42&item=43"));
+
+    let cfg = WebConfig::from_json(&json!({
+        "page_reader": "example-reader", "page_reader_allow_query": true
+    }))
+    .unwrap();
+    let answer = fetch(request, &cfg, &reader).await;
+    assert_eq!(answer["page_reader"], true, "{answer}");
+    assert_eq!(reader.calls()[0].1["url"], url);
+    let direct = fetch(
+        json!({"url":url, "format":"text", "headers":{"Cache-Control":"no-cache"}}),
+        &cfg,
+        &reader,
+    )
+    .await;
+    assert!(direct.get("page_reader").is_none());
+    assert_eq!(reader.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn fragments_never_reach_the_reader() {
+    let reader = Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "reader" })));
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let answer = fetch(
+        json!({ "url": format!("{url}#section"), "format": "text" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(answer["page_reader"], true, "{answer}");
+    assert_eq!(reader.calls()[0].1["url"], url);
+}
+
+#[tokio::test]
 async fn credentials_never_reach_the_reader() {
     let server = site().await;
     let reader = Reader::answering(|| panic!("credentials stay with the site"));

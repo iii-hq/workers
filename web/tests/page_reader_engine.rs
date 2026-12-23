@@ -76,8 +76,12 @@ async fn reader_handoff_callback_and_missing_worker() {
         .await;
     let page = format!("{}/page", site.uri());
     let name = format!("example-reader-{}", std::process::id());
+    let bridge_one_name = format!("{name}-bridge-one");
+    let bridge_two_name = format!("{name}-bridge-two");
     let web = worker(&engine, "web");
     let reader = worker(&engine, &name);
+    let bridge_one = worker(&engine, &bridge_one_name);
+    let bridge_two = worker(&engine, &bridge_two_name);
     let caller = worker(&engine, "page-reader-test");
     let cfg = WebConfig {
         page_reader: Some(name.clone()),
@@ -87,15 +91,49 @@ async fn reader_handoff_callback_and_missing_worker() {
     fetch::register(&web, &cfg);
 
     let calls = Arc::new(Mutex::new(Vec::new()));
+    // The callback reaches Web with bridge two as caller and bridge one
+    // as parent. Neither can match the reader by worker or function name.
+    let bridge_calls = Arc::new(Mutex::new(Vec::new()));
+    let first_bridge = format!("{bridge_one_name}::relay");
+    let second_bridge = format!("{bridge_two_name}::relay");
+    for (bridge, id, next) in [
+        (&bridge_one, first_bridge.clone(), second_bridge.clone()),
+        (&bridge_two, second_bridge.clone(), "web::fetch".to_owned()),
+    ] {
+        let client = bridge.clone();
+        let seen = bridge_calls.clone();
+        bridge.register_function(
+            id,
+            RegisterFunction::new_async(move |input: Value| {
+                let client = client.clone();
+                let seen = seen.clone();
+                let next = next.clone();
+                async move {
+                    let caller = iii_sdk::current_invocation().unwrap().caller.unwrap();
+                    seen.lock().unwrap().push((
+                        caller.worker_name,
+                        caller.function_id,
+                        get_baggage_entry(BAGGAGE_KEY),
+                    ));
+                    let mut request = CallRequest::new(next, input);
+                    request.timeout_ms = Some(6000);
+                    client.call(request).await
+                }
+            }),
+        );
+    }
+
     let seen = calls.clone();
     let client = reader.clone();
     let fixture = page.clone();
+    let relay = first_bridge.clone();
     reader.register_function(
         function_id(&name),
         RegisterFunction::new_async(move |input: Value| {
             let client = client.clone();
             let seen = seen.clone();
             let fixture = fixture.clone();
+            let first_bridge = relay.clone();
             async move {
                 let origin = iii_sdk::current_invocation().unwrap().caller.unwrap();
                 let baggage = get_baggage_entry(BAGGAGE_KEY);
@@ -108,16 +146,26 @@ async fn reader_handoff_callback_and_missing_worker() {
                     }
                 }
                 let reply = client.call(read(&fixture, 5000)).await?;
-                if reply.get("page_reader").is_some() || reply.get("reader_error").is_some() {
+                if reply["body"] != "local page"
+                    || reply.get("page_reader").is_some()
+                    || reply.get("reader_error").is_some()
+                {
                     return Ok(json!({"pass": true}));
                 }
-                Ok(reply)
+                let mut request = CallRequest::new(
+                    first_bridge,
+                    json!({"url":fixture, "format":"text", "timeout_ms":5000}),
+                );
+                request.timeout_ms = Some(7000);
+                client.call(request).await
             }
         }),
     );
 
     wait_for(&caller, "web::fetch").await;
     wait_for(&caller, &function_id(&name)).await;
+    wait_for(&caller, &first_bridge).await;
+    wait_for(&caller, &second_bridge).await;
     let answer = caller.call(read(&page, 10_000)).await.unwrap();
     assert_eq!(answer["page_reader"], true, "{answer}");
     assert_eq!(answer["body"], "local page", "{answer}");
@@ -129,6 +177,21 @@ async fn reader_handoff_callback_and_missing_worker() {
             Some(name.clone())
         )]
     );
+    assert_eq!(
+        *bridge_calls.lock().unwrap(),
+        [
+            (
+                Some(name.clone()),
+                Some(function_id(&name)),
+                Some(name.clone())
+            ),
+            (
+                Some(bridge_one_name),
+                Some(first_bridge),
+                Some(name.clone())
+            ),
+        ]
+    );
 
     cfg.store(Arc::new(WebConfig {
         page_reader: Some(format!("{name}-missing")),
@@ -137,9 +200,9 @@ async fn reader_handoff_callback_and_missing_worker() {
     let missing = caller.call(read(&page, 10_000)).await.unwrap();
     assert_eq!(missing["reader_error"]["error"], "not_running", "{missing}");
     assert_eq!(missing["body"], "local page", "{missing}");
-    assert_eq!(site.received_requests().await.unwrap().len(), 2);
+    assert_eq!(site.received_requests().await.unwrap().len(), 3);
 
-    for client in [caller, reader, web] {
+    for client in [caller, reader, bridge_one, bridge_two, web] {
         client.shutdown_async().await;
     }
 }

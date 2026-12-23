@@ -2,7 +2,7 @@
 //!
 //! For a page-reading request (`format` is `markdown` or `text`, a GET with
 //! no body that follows redirects, without the DOM options, with no headers
-//! beyond content negotiation, no credentials in the address, and time
+//! beyond content negotiation, no URL userinfo, no query unless enabled, and time
 //! enough to ask a reader, see [`reader_timeout`]) `web::fetch` first
 //! checks the link and any destinations reported in the reply against its
 //! address guard. It asks
@@ -180,7 +180,7 @@ const STOCK: Outcome = Outcome::Stock {
 };
 
 /// Whether a request is one a page reader is asked about.
-pub fn applies(p: &FetchPayload) -> bool {
+fn applies(p: &FetchPayload, allow_query: bool) -> bool {
     matches!(p.format, Some(PageFormat::Markdown | PageFormat::Text))
         && p.normalized_method() == "GET"
         && p.body.is_none()
@@ -195,7 +195,11 @@ pub fn applies(p: &FetchPayload) -> bool {
             h.keys()
                 .all(|k| FORWARDED_HEADERS.contains(&k.to_ascii_lowercase().as_str()))
         })
-        && url::Url::parse(&p.url).is_ok_and(|u| u.username().is_empty() && u.password().is_none())
+        && url::Url::parse(&p.url).is_ok_and(|u| {
+            u.username().is_empty()
+                && u.password().is_none()
+                && (allow_query || u.query().is_none())
+        })
 }
 
 pub fn function_id(worker: &str) -> String {
@@ -220,7 +224,7 @@ pub async fn read(
     cfg: &WebConfig,
     origin: &Origin,
 ) -> Outcome {
-    if cfg.page_reader.is_none() || !applies(p) || origin.from_reader {
+    if cfg.page_reader.is_none() || origin.from_reader || !applies(p, cfg.page_reader_allow_query) {
         return STOCK;
     }
     let timeout_ms = resolve_timeout(p, cfg);
@@ -240,10 +244,12 @@ pub async fn read(
     let started = Instant::now();
     // The address guard runs here first, so a link web::fetch would refuse
     // never reaches the reader and fails exactly as it would without one.
-    let target = match parse_target(&p.url) {
+    let mut target = match parse_target(&p.url) {
         Ok(t) => t,
         Err(e) => return Outcome::Answer(error("invalid_url", e)),
     };
+    // A fragment never goes on the HTTP request and can contain private state.
+    target.url.set_fragment(None);
     let policy = SsrfPolicy {
         allow_loopback: cfg.allow_loopback,
     };
@@ -735,6 +741,7 @@ mod tests {
 
     #[test]
     fn applies_only_to_plain_page_reading_gets() {
+        let applies = |request: &FetchPayload| super::applies(request, false);
         let url = "https://x.test/";
         assert!(applies(&p(json!({ "url": url, "format": "markdown" }))));
         assert!(applies(&p(
