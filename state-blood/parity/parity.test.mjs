@@ -713,7 +713,7 @@ test('same private namespaces', async () => {
   assert.ok(readFileSync(join(dirs.blood, file)).equals(readFileSync(join(dirs.rust, file))))
 })
 
-test('a claim that an observer makes has no owner', () =>
+test('an observer cannot make a claim', () =>
   withWorkers(pair(), async ({ url, sdk }) =>
     withTenants(url, ['tenant-a'], async ({ 'tenant-a': tenant }) => {
       const seen = {}
@@ -723,9 +723,9 @@ test('a claim that an observer makes has no owner', () =>
         const target = 'tests::ended-' + kind
         sdk.iii.registerFunction(target, async ({ error }) => (ended.push(error.message), null))
         const observers = [
-          sdk.iii.observe({ ...claim, on: 'complete', capture: ['input', 'output', 'error'] }, target),
-          // Its target gets the input of the set, which is a claim too.
-          tenant.iii.observe({ function_id: 'state::set', namespace, deliver: 'input' }, claim),
+          sdk.iii.observe({ ...claim, capture: ['input', 'output', 'error'] }, target),
+          // Its target gets the event of the set, and never a claim that is in its input.
+          tenant.iii.observe({ function_id: 'state::set', namespace, capture: ['input'] }, claim),
         ]
         await waitFor(() => observers.every(({ state }) => state === 'active'), 5000)
         await tenant.call('state::set', { scope: 'open', key: 'k', value: 1, functions_prefix: 'tenant-a', scopes: ['x'] }, namespace)
@@ -733,7 +733,7 @@ test('a claim that an observer makes has no owner', () =>
         seen[kind] = { ended, x: await outcome(tenant.call('state::get', { scope: 'x', key: 'k' }, namespace)) }
       }
       assert.deepStrictEqual(seen.blood, seen.rust)
-      assert.deepEqual(seen.blood.ended, ['handler error: UNKNOWN_CALLER: the engine did not identify the caller'])
+      assert.deepEqual(seen.blood.ended, ['serialization error: missing field `functions_prefix`'])
       assert.deepEqual(seen.blood.x, { result: null })
     }),
   ))
