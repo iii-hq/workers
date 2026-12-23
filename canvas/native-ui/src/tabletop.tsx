@@ -29,7 +29,7 @@ import { Each } from './ui'
 /** With less than this the screens are a row over the notes. */
 const TWO_SIDES = 600
 /** The other screens, beside the notes: two in a line, with room for a word like "computer" in large letters. */
-const SCREENS = 312
+const SCREENS = 336
 
 interface Given {
   id: string
@@ -213,7 +213,7 @@ const Screen = (props: { board: BoardView; on: boolean; grows?: boolean; onPlay:
   <Card
     testTag={`play-${props.board.id}`}
     weight={props.grows ? 1 : 0}
-    padding={[12, 0]}
+    padding={[12, 6]}
     selected={props.on}
     onPress={() => props.onPlay(props.board.id)}
   >
