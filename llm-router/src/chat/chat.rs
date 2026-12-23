@@ -25,8 +25,9 @@ use crate::catalog::queries::{effective_model_ref, model_supports, models_get};
 use crate::catalog::store::CatalogStore;
 use crate::channels::create_router_channel;
 use crate::config::state::{ConfigCell, snapshot};
+use crate::embed::require_local;
 use crate::events::RouterEvents;
-use crate::registry::resolve::unresolved_reference;
+use crate::registry::resolve::{provider_locality, unresolved_reference};
 use crate::registry::store::RegistryStore;
 use crate::routing::{DecideInput, decide};
 use crate::secrets::SecretCache;
@@ -76,6 +77,11 @@ pub struct ChatCall {
     /// configured limit; zero disables retries. Can only reduce that limit.
     #[serde(default)]
     pub retry_max: Option<u32>,
+    /// Only call a provider whose locality is `local`, and have it refuse an
+    /// endpoint that is not on this machine when it sends. A router or
+    /// provider from before this field ignores it.
+    #[serde(default)]
+    pub local_only: bool,
     #[serde(default)]
     pub provider_options: Option<Value>,
     #[allow(dead_code)]
@@ -614,6 +620,21 @@ impl ChatPipeline {
                 ));
             }
         };
+
+        if call.local_only
+            && let Err(error) =
+                require_local(&provider, provider_locality(&config, &record.declaration))
+        {
+            // The code goes beside the message here, not in front of it.
+            let message = match error {
+                Error::Handler(message) => match message.split_once(": ") {
+                    Some((_, reason)) => reason.to_string(),
+                    None => message,
+                },
+                other => other.to_string(),
+            };
+            return Err(fail_pre_stream(&provider, RouterCode::NotLocal, message));
+        }
 
         // A `secret://` credential reference that does not resolve fails here
         // with the actionable reason (missing secret, not a consumer, secrets
@@ -1195,6 +1216,9 @@ fn build_stream_input(
         "resolution_key".into(),
         Value::String(request_id.to_string()),
     );
+    if call.local_only {
+        input.insert("local_only".into(), Value::Bool(true));
+    }
     insert_present(
         &mut input,
         "session_id",
@@ -1802,6 +1826,7 @@ mod tests {
             "provider_options",
             "model_meta",
             "session_id",
+            "local_only",
         ] {
             assert!(
                 !obj.contains_key(absent),

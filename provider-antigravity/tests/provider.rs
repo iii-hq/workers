@@ -989,6 +989,21 @@ async fn a_closed_channel_stops_agy_without_waiting_for_the_next_ping() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_local_only_call_is_refused_before_agy_is_looked_for() {
+    let sink = Recorder::new();
+    offline_provider("/nonexistent/agy")
+        .stream_to(
+            input(json!({ "messages": user_turn("x"), "local_only": true })),
+            sink.clone(),
+        )
+        .await;
+    let error = &sink.last()["error"];
+    assert_eq!(error["error_kind"], "permanent");
+    let message = error["error_message"].as_str().unwrap();
+    assert!(message.starts_with("provider/not_local"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_missing_binary_is_a_permanent_error_that_says_how_to_install_agy_on_this_host() {
     let sink = Recorder::new();
     offline_provider("/nonexistent/agy")

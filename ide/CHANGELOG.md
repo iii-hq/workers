@@ -283,6 +283,14 @@
 
 ### Fixed
 
+- **A folder that is slow to open no longer takes the worker down.**
+  `shell::workspace::roots`, `shell::workspace::validate` and
+  `shell::workspace::list` read the disk on the thread that keeps the engine
+  connection alive. On macOS, browsing to Downloads in the workspace picker
+  held that thread until the permission prompt was answered; after 60 s the
+  engine dropped the worker and every `shell::*` and `coder::*` call failed
+  with `function_not_found`. Those reads now run on the blocking pool, so
+  only the call that needs the folder waits.
 - **A command no longer inherits the engine the worker was started for.**
   With `env.inherit: true` (the shipped config), a `shell::exec` or
   `shell::exec_bg` command got the `III_URL`, `III_COMPOSE_NAMESPACE`,

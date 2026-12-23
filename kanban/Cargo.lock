@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "iii-kanban"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "anyhow",
  "chrono",

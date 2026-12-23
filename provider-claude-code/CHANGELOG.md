@@ -69,6 +69,18 @@
 
 ### Fixed
 
+- **An answer from the Chat reaches the permission dialog of an MCP tool
+  that has a title.** Claude Code 2.1.356 writes the title there, not the
+  tool's name, so a tool that asks the person each time was said to be
+  allowed while its dialog waited, and a second card sent the person to the
+  terminal. The dialog is known by its call too now: its server and all of
+  its arguments, whole.
+- **Several calls asked for at once each get their own answer.** Claude Code
+  shows their dialogs one by one, and one drawn after its answer got a
+  terminal card. The worker keeps what the person answered until Claude Code
+  asks for nothing more, and gives it to the dialog of that call. A dialog
+  that may be about two calls the person answered differently, or about one
+  still waiting, gets no answer: it opens the terminal card, as before.
 - **A pasted message can't end its own paste.** The marker that ends a paste
   was taken out of the text once, so one inside another was put together
   again, and Claude Code read the rest as keys: a line that starts with `!`

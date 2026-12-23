@@ -348,18 +348,19 @@ impl Worker {
             .await
     }
 
-    /// [`Self::open_card`]; with `tool`, a permission card that the person
-    /// may answer in the terminal instead: Claude Code shows its dialog while
-    /// the hook waits, and goes on without the hook's answer once the
-    /// dialog is answered there (2.1.346), so the dialog closing withdraws
-    /// the card (`answered_in_terminal`) and answers None.
+    /// [`Self::open_card`]; with a `call` (a tool and its input), a
+    /// permission card that the person may answer in the terminal instead:
+    /// Claude Code shows its dialog while the hook waits, and goes on
+    /// without the hook's answer once the dialog is answered there
+    /// (2.1.346), so the dialog closing withdraws the card
+    /// (`answered_in_terminal`) and answers None.
     pub async fn open_card_watching(
         self: &Arc<Self>,
         id: &str,
         question: &str,
         request: Value,
         abort: Abort,
-        tool: Option<&str>,
+        call: Option<(&str, &Value)>,
     ) -> Option<CardAnswer> {
         let mut asking_turn: Option<String> = None;
         let (tx, rx) = oneshot::channel();
@@ -464,8 +465,8 @@ impl Worker {
             self.end_turn(id, "completed", json!({}), true).await;
         }
         let watch = async {
-            match tool {
-                Some(tool) => self.answered_in_terminal(id, tool).await,
+            match call {
+                Some((tool, input)) => self.answered_in_terminal(id, tool, input).await,
                 None => std::future::pending().await,
             }
         };
@@ -809,8 +810,15 @@ impl Worker {
             "cc_p",
             req.tool_use_id.as_deref().or(req.request_id.as_deref()),
         );
+        self.note_asked(id, &question, &tool, &req.input, &plain);
         let answer = self
-            .open_card_watching(id, &question, request.clone(), abort, Some(&tool))
+            .open_card_watching(
+                id,
+                &question,
+                request.clone(),
+                abort,
+                Some((&tool, &req.input)),
+            )
             .await?;
         let decision = if answer.cancelled {
             Decision::Cancelled {
@@ -826,7 +834,8 @@ impl Worker {
             self.record_rule(id, &decision, answer.by.as_deref(), &question, &tool);
             // Claude Code may not take it from the hook (`permit.rs`): the
             // dialog shown now, before the hook answers, is the card's.
-            let raised = self.raised_dialog(id, &tool);
+            self.note_answered(id, &question, &decision);
+            let raised = self.raised_dialog(id, &tool, &req.input);
             let (me, id, question, tool, plain, decision) = (
                 self.clone(),
                 id.to_string(),

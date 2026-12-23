@@ -584,7 +584,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                     let st = st.clone();
                     telemetry::record_call("shell::workspace::roots", async move {
                         let cfg = { st.runtime.read().await.config.clone() };
-                        Ok::<_, Error>(functions::workspace::workspace_roots(&cfg))
+                        functions::workspace::handle_roots(cfg)
+                            .await
+                            .map_err(Error::from)
                     })
                 },
             )
@@ -604,7 +606,8 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                     let st = st.clone();
                     telemetry::record_call("shell::workspace::validate", async move {
                         let cfg = { st.runtime.read().await.config.clone() };
-                        functions::workspace::validate_workspace_path(req, &cfg)
+                        functions::workspace::handle_validate(req, cfg)
+                            .await
                             .map_err(Error::from)
                     })
                 },
@@ -623,7 +626,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                 let st = st.clone();
                 telemetry::record_call("shell::workspace::list", async move {
                     let cfg = { st.runtime.read().await.config.clone() };
-                    functions::workspace::list_workspace_dirs(req, &cfg).map_err(Error::from)
+                    functions::workspace::handle_list(req, cfg)
+                        .await
+                        .map_err(Error::from)
                 })
             })
             .description(

@@ -11,6 +11,7 @@ pub enum RouterCode {
     NoVoiceListing,
     BadProviderResponse,
     NotConfigured,
+    NotLocal,
     StructuredOutputUnsupported,
     RegistrationRejected, // token mismatch (spec adaptation: identity binding)
     RequestInProgress,
@@ -37,6 +38,7 @@ impl RouterCode {
             RouterCode::NoVoiceListing => "router/no_voice_listing",
             RouterCode::BadProviderResponse => "router/bad_provider_response",
             RouterCode::NotConfigured => "router/not_configured",
+            RouterCode::NotLocal => "router/not_local",
             RouterCode::StructuredOutputUnsupported => "router/structured_output_unsupported",
             RouterCode::RegistrationRejected => "router/registration_rejected",
             RouterCode::RequestInProgress => "router/request_in_progress",

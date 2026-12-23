@@ -283,6 +283,15 @@ impl Worker {
         if blocks.is_empty() {
             return;
         }
+        for b in m["content"].as_array().into_iter().flatten() {
+            if let ("tool_use", Some(call), Some(tool)) = (
+                b["type"].as_str().unwrap_or_default(),
+                b["id"].as_str(),
+                b["name"].as_str(),
+            ) {
+                self.call_began(id, call, tool, &b["input"]);
+            }
+        }
         let msg_id = m["id"]
             .as_str()
             .or(entry["uuid"].as_str())
@@ -376,6 +385,7 @@ impl Worker {
                 continue;
             }
             let call = b["tool_use_id"].as_str().unwrap_or_default().to_string();
+            self.call_ended(id, &call);
             let function = self
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
