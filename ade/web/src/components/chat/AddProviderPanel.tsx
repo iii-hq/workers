@@ -467,7 +467,7 @@ export function AddProviderPanel({
       <div
         className={cn(
           'min-w-0',
-          searchMode ? 'col-span-full' : 'min-h-0 overflow-y-auto',
+          searchMode ? 'col-span-full' : 'min-h-0 flex-1 overflow-y-auto',
           className,
         )}
       >
