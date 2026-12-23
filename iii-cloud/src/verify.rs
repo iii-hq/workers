@@ -333,7 +333,12 @@ pub fn landed(ctx: &Arc<Ctx>, d: &Deploy) {
     });
     if let Some(id) = of {
         let since = d.finished_at.as_deref().and_then(time);
-        start(ctx, &id, Some(d.id.clone()), since.unwrap_or_else(Utc::now));
+        start(
+            ctx,
+            &id,
+            Some(d.id.clone()),
+            since.unwrap_or_else(|| ctx.cloud_time()),
+        );
     }
 }
 
@@ -429,7 +434,8 @@ fn follow(ctx: &Arc<Ctx>, id: String) {
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        while step(&ctx, &id).await {
+        let mut lag = Lag::default();
+        while step(&ctx, &id, &mut lag).await {
             tokio::time::sleep(ctx.secs(EVERY_SECONDS)).await;
         }
         ctx.busy.lock().unwrap().remove(&key);
@@ -444,7 +450,7 @@ fn follow(ctx: &Arc<Ctx>, id: String) {
 }
 
 /// One look. False: there is no more to look for.
-async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
+async fn step(ctx: &Arc<Ctx>, id: &str, lag: &mut Lag) -> bool {
     let Some((h, v)) = ctx.store.read(|s| {
         let h = s.handoffs.iter().find(|h| h.id == id)?;
         Some((h.clone(), h.live.verify.clone()?))
@@ -474,7 +480,7 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
                 true
             }
             Again::Yes => {
-                let from = Utc::now();
+                let from = ctx.cloud_time();
                 let minutes = Duration::from_std(ctx.secs(sign.minutes() as u64 * 60));
                 change(ctx, id, &v, |v| {
                     v.since = stamp(from);
@@ -499,10 +505,17 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
     let settle = Duration::from_std(ctx.secs(SETTLE_SECONDS)).unwrap_or_default();
     let window = (since + settle, until);
     // What the log says is late: the last look is a little after the end.
-    let over = Utc::now() >= until + settle;
+    let now = ctx.cloud_time();
+    let over = now >= until + settle;
     let late = Duration::from_std(ctx.secs(GIVE_UP_SECONDS)).unwrap_or_default();
-    let given_up = Utc::now() >= until + late;
-    let seen = look(ctx, &h, &sign, window, &v, over).await;
+    let given_up = now >= until + late;
+    if lag.since != v.since {
+        *lag = Lag {
+            since: v.since.clone(),
+            least: None,
+        };
+    }
+    let seen = look(ctx, &h, &sign, window, &v, lag, over).await;
     let first = seen.as_ref().ok().and_then(|s| s.first);
     let (state, note, why) = match seen {
         Ok(Seen {
@@ -566,9 +579,10 @@ enum Again {
 /// after it is still the one from before.
 async fn ready_again(ctx: &Ctx, h: &Handoff, r: &Restart, asked: DateTime<Utc>) -> Again {
     let base = format!("/teams/{}/environments/{}", h.team_id, h.environment_id);
-    let after = |s: u64| Utc::now() >= asked + Duration::from_std(ctx.secs(s)).unwrap_or_default();
+    let after =
+        |s: u64| ctx.cloud_time() >= asked + Duration::from_std(ctx.secs(s)).unwrap_or_default();
     let read = async {
-        let health = moment::health(ctx, &base, (asked, Utc::now()), &[]).await?;
+        let health = moment::health(ctx, &base, (asked, ctx.cloud_time()), &[]).await?;
         let engine = match r.target == ENGINE {
             true => Some(moment::engine(ctx, &base).await?),
             false => None,
@@ -636,8 +650,8 @@ async fn end(
     let ended = change(ctx, &h.id, of, |v| {
         v.state = state;
         v.note = note.clone();
-        v.came_back_at =
-            (state == VerifyState::CameBack).then(|| stamp(first.unwrap_or_else(Utc::now)));
+        v.came_back_at = (state == VerifyState::CameBack)
+            .then(|| stamp(first.unwrap_or_else(|| ctx.cloud_time())));
     });
     if !ended {
         return;
@@ -668,7 +682,7 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: &str) {
     ) {
         let again = Moment {
             from: v.since.clone(),
-            to: stamp(Utc::now()),
+            to: stamp(ctx.cloud_time()),
             deployment_id: None,
             ..m.clone()
         };
@@ -864,6 +878,82 @@ async fn alone(ctx: &Ctx, environment: &str, sign: &Sign, told: &Log, now: Span)
 
 const NOT_ALONE: &str = "The log is too long to read all of it, and this line can't be looked for by itself, so nobody can say that the problem is gone. Look at it yourself.";
 
+/// How far the log's clock may be behind: the least time there was between a look and the newest line. An app that says
+/// nothing for a while looks like one with such a clock, until the look right after it says something.
+#[derive(Default)]
+struct Lag {
+    /// Of what is looked for now: a later change starts again.
+    since: String,
+    least: Option<Duration>,
+}
+
+impl Lag {
+    fn read(&mut self, newest: Option<DateTime<Utc>>, now: DateTime<Utc>) {
+        if let Some(newest) = newest {
+            let behind = now - newest;
+            self.least = Some(self.least.map_or(behind, |least| least.min(behind)));
+        }
+    }
+}
+
+/// The sign is nowhere in the window of `asked`, and all of that was read. Whether the log was written by a clock that
+/// has that window at another time: the environment's own, or this computer's.
+async fn astray(
+    ctx: &Ctx,
+    base: &str,
+    asked: SaidRequest,
+    sign: &Sign,
+    least: Option<Duration>,
+) -> Res<Option<Unsure>> {
+    // A look comes this long after a line at most, and the log is late by that much.
+    let near = Duration::from_std(ctx.secs(EVERY_SECONDS + SETTLE_SECONDS)).unwrap_or_default();
+    let apart = |by: Duration, why: &str| {
+        let minutes = ((by.num_seconds() + 30) / 60).max(1);
+        let s = if minutes == 1 { "" } else { "s" };
+        Some(Unsure::stays(&format!(
+            "The log's clock is about {minutes} minute{s} {why} Look at it yourself."
+        )))
+    };
+    let now = ctx.cloud_time();
+    let mut later =
+        crate::cloud::Req::get(format!("{base}/logs")).query("since", stamp(now + near));
+    if let Some(worker) = &asked.worker {
+        later = later.query("worker", worker);
+    }
+    let later = ctx.call(&later).await?;
+    if let Some(at) = later
+        .pointer("/lines/0/time")
+        .and_then(|t| time(t.as_str()?))
+    {
+        return Ok(apart(
+            at - now,
+            "ahead, so what was said after the change can't be told from what was said before it.",
+        ));
+    }
+    let Some(behind) = least else {
+        return Ok(Some(Unsure::stays(
+            "Nothing at all was written in the log since the change, and something was before it, so the log can't show that the problem is gone. Look at it yourself.",
+        )));
+    };
+    let Some(from) = time(&asked.from).filter(|_| behind > near) else {
+        return Ok(None);
+    };
+    // What was said right after the change may be written as from before it.
+    let before = SaidRequest {
+        from: stamp(from - behind),
+        to: stamp(from),
+        ..asked
+    };
+    let told = said_apart(ctx, before, moment::READ_LOG_FOR, false).await?;
+    if again(sign, &told).is_empty() {
+        return Ok(Unsure::of(sign, &told));
+    }
+    Ok(apart(
+        behind,
+        "behind, and it has the problem right before the change, so nobody can say whether that was after it.",
+    ))
+}
+
 /// From when to when.
 type Span = (DateTime<Utc>, DateTime<Utc>);
 
@@ -898,11 +988,12 @@ async fn look(
     sign: &Sign,
     window: Span,
     v: &Verify,
+    lag: &mut Lag,
     // The last look: what is not known now stays so.
     over: bool,
 ) -> Res<Seen> {
     let mut seen = Seen::default();
-    let now = (window.0, window.1.min(Utc::now()));
+    let now = (window.0, window.1.min(ctx.cloud_time()));
     let (Some(m), Some(e)) = (&h.live.moment, &h.live.evidence) else {
         return Ok(seen);
     };
@@ -920,8 +1011,9 @@ async fn look(
             level: (!sign.quiet).then_some(LogLevel::Warn),
             ..Default::default()
         };
-        match said_apart(ctx, request, moment::READ_LOG_FOR, false).await {
+        match said_apart(ctx, request.clone(), moment::READ_LOG_FOR, false).await {
             Ok(told) => {
+                lag.read(told.newest, now.1);
                 match times(&again(sign, &told), read_whole(sign, &told)) {
                     Some((times, first)) => (seen.back, seen.first) = (Some(times), first),
                     None => seen.unsure = Unsure::of(sign, &told),
@@ -935,6 +1027,9 @@ async fn look(
                         Alone::Gone => seen.unsure = None,
                         Alone::Unsure(unsure) => seen.unsure = Some(unsure),
                     }
+                }
+                if over && seen.back.is_none() && seen.unsure.is_none() {
+                    seen.unsure = astray(ctx, &base, request, sign, lag.least).await?;
                 }
             }
             // Something else may tell that it is back.
@@ -1326,6 +1421,7 @@ mod tests {
                 lines: 1,
             }),
             unhidden: None,
+            newest: None,
         }
     }
 

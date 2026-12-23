@@ -322,7 +322,7 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
     )
     .await?;
     let req = Req::post(format!("{}{path}", base(&permit.sel)), json!({}));
-    let asked = chrono::Utc::now();
+    let asked = ctx.cloud_time();
     let out = write(ctx, &permit, req).await;
     let out = finished(
         permit,
@@ -473,7 +473,7 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
         .is_ok_and(|v| v.get("applies").and_then(Value::as_str) == Some("live"));
     let out = finished(permit, out.map(|v| applies(&v, name)));
     if now && out.is_ok() {
-        crate::verify::start(ctx, &handoff.id, None, chrono::Utc::now());
+        crate::verify::start(ctx, &handoff.id, None, ctx.cloud_time());
     }
     out
 }

@@ -31,7 +31,14 @@ async fn back() -> Back {
     served(s, id, chat).await
 }
 
+/// It went live, and the app goes on writing of other things.
 async fn served(s: Setup, id: String, chat: String) -> Back {
+    let b = served_in_silence(s, id, chat).await;
+    b.goes_on();
+    b
+}
+
+async fn served_in_silence(s: Setup, id: String, chat: String) -> Back {
     let request = AutoDeploymentRequest {
         handoff_id: id.clone(),
         deployment_id: V1.into(),
@@ -68,6 +75,15 @@ impl Back {
     }
     async fn over(&self) -> Verify {
         self.until(|v| v.state != VerifyState::Verifying).await
+    }
+    /// The app writes something else, a little from now.
+    fn goes_on(&self) {
+        self.s.cloud.lock().unwrap().lines.push(Line {
+            at: Utc::now() + chrono::Duration::milliseconds(450),
+            worker: "orders",
+            level: "info",
+            message: "an order left".into(),
+        });
     }
     /// The log says this, a little from now.
     fn says(&self, worker: &'static str, message: &str) {
@@ -207,6 +223,96 @@ async fn what_cannot_be_read_did_not_hold() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     assert!(v.note.unwrap().starts_with("iii cloud could not be read"));
+}
+
+// ------------------------------------------------------------- whose clock wrote the log
+
+/// The same line comes again, written by a clock that is behind: it is stamped as from before the change. (An attacker's
+/// test, turned round: this held.)
+#[tokio::test]
+async fn a_line_written_by_a_clock_that_is_behind_never_held() {
+    const AGAIN: &str = "no connection in the pool after 30 s";
+    let line = |at, level, message: &str| Line {
+        at,
+        worker: "orders",
+        level,
+        message: message.into(),
+    };
+    let ms = chrono::Duration::milliseconds;
+    // An hour, and nothing else was written: the window has no line at all.
+    let (s, id, chat) = prepared().await;
+    let b = served_in_silence(s, id, chat).await;
+    let hour_ago = Utc::now() - chrono::Duration::hours(1);
+    b.s.cloud
+        .lock()
+        .unwrap()
+        .lines
+        .push(line(hour_ago, "error", AGAIN));
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("Nothing at all was written"), "{note}");
+
+    // A part of the window: the app writes all the time, and the newest line is never a new one.
+    for (back, state) in [(true, VerifyState::NotKnown), (false, VerifyState::Held)] {
+        let (s, id, chat) = prepared().await;
+        let b = served_in_silence(s, id, chat).await;
+        {
+            let mut c = b.s.cloud.lock().unwrap();
+            c.behind = ms(1500);
+            let now = Utc::now() - c.behind;
+            let said = |n: i64| line(now + ms(n * 100), "info", "an order left");
+            c.lines.extend((0..60).map(said));
+            if back {
+                c.lines.push(line(now + ms(900), "error", AGAIN));
+            }
+        }
+        let v = b.over().await;
+        assert_eq!(v.state, state, "{:?}", v.note);
+        let told = v
+            .note
+            .is_some_and(|n| n.starts_with("The log's clock is about 1 minute behind"));
+        assert_eq!(told, back);
+    }
+
+    // And one that is ahead: what comes back is written as from after the window.
+    let b = back().await;
+    let later = Utc::now() + chrono::Duration::minutes(20);
+    b.s.cloud
+        .lock()
+        .unwrap()
+        .lines
+        .push(line(later, "error", AGAIN));
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(
+        note.starts_with("The log's clock is about 20 minutes ahead"),
+        "{note}"
+    );
+}
+
+/// This computer's clock is behind iii cloud's by an hour: what iii cloud says of its own time is what counts.
+#[tokio::test]
+async fn the_time_is_the_one_iii_cloud_says_it_is() {
+    let (s, id, chat) = prepared().await;
+    let hour = chrono::Duration::hours(1);
+    s.cloud.lock().unwrap().ahead = hour;
+    let b = served_in_silence(s, id, chat).await;
+    let v = b.verify().unwrap();
+    let since: chrono::DateTime<Utc> = v.since.parse().unwrap();
+    assert!(
+        since > Utc::now() + hour / 2,
+        "in iii cloud's time: {since}"
+    );
+    b.s.cloud.lock().unwrap().lines.push(Line {
+        at: Utc::now() + hour + chrono::Duration::milliseconds(900),
+        worker: "orders",
+        level: "error",
+        message: "no connection in the pool after 30 s".into(),
+    });
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
 }
 
 // ------------------------------------------------------------- how much of the log was read
@@ -616,6 +722,7 @@ async fn a_restart_of_the_worker_goes_on_with_it() {
         chat,
         deployment: String::new(),
     };
+    b.goes_on();
     assert_eq!(b.over().await.state, VerifyState::Held);
 }
 
