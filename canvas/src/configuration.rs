@@ -1,8 +1,10 @@
 //! The settings, as the `configuration` worker keeps them.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use iii_config_client::{EntrySpec, Reload};
+use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Map, Value, json};
 
@@ -13,6 +15,9 @@ use crate::worker::{Keeper, Worker};
 const FORM_ID: &str = "canvas";
 const CONFIG_FN_ID: &str = "canvas::on-config-change";
 const TIMEOUT_MS: u64 = 10_000;
+/// The configuration worker may still be starting.
+const TRIES: u32 = 3;
+const BETWEEN: Duration = Duration::from_millis(500);
 
 /// The entry this worker owns: what a supervisor says, else its own name.
 pub fn config_id() -> &'static str {
@@ -26,8 +31,62 @@ pub fn config_id() -> &'static str {
     })
 }
 
+/// To the configuration worker, which is in the engine's own namespace.
+async fn ask(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
+    let call = CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(TIMEOUT_MS),
+    };
+    iii.call(call.namespace("default")).await
+}
+
+/// Whether an entry is a canvas worker's: its form says so, whatever id it was
+/// given. One with no form says it by its id or its name.
+fn is_ours(id: &str, entry: &Value) -> bool {
+    let is = |text: &Value| {
+        text.as_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(FORM_ID))
+    };
+    match &entry["metadata"]["ui_form"] {
+        // Compose names it <namespace>-<container>.
+        Value::Null => id == FORM_ID || id.ends_with("-canvas") || is(&entry["name"]),
+        form => is(form),
+    }
+}
+
+/// Declaring writes a name, a description and a form over what is there, and
+/// `III_CONFIG_NAME` can name any entry: one of another worker is left alone.
+async fn keep_off_others(iii: &IIIClient) -> Result<(), String> {
+    let id = config_id();
+    let mut tries = 1;
+    let entry = loop {
+        match ask(iii, "configuration::schema", json!({ "id": id })).await {
+            Ok(entry) => break entry,
+            Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => return Ok(()),
+            Err(error) if tries == TRIES => {
+                return Err(format!(
+                    "whose the entry \"{id}\" is can't be read: {error}"
+                ));
+            }
+            Err(_) => tries += 1,
+        }
+        tokio::time::sleep(BETWEEN).await;
+    };
+    if is_ours(id, &entry) {
+        return Ok(());
+    }
+    let name = entry["name"].as_str().unwrap_or_default();
+    Err(format!(
+        "the entry \"{id}\" of the engine's configuration is another worker's ({name}), and nothing was written in it. \
+         Give this worker one of its own in III_CONFIG_NAME (config_name in worker-compose.yaml)"
+    ))
+}
+
 /// Declares the settings, with the values they begin with.
 pub async fn declare(iii: &IIIClient) -> Result<(), String> {
+    keep_off_others(iii).await?;
     let spec = EntrySpec {
         id: config_id(),
         form_id: FORM_ID,
@@ -88,13 +147,7 @@ pub struct Configuration(pub Arc<IIIClient>);
 
 impl Configuration {
     async fn ask(&self, function_id: &str, payload: Value) -> Res<Value> {
-        let call = CallRequest {
-            function_id: function_id.to_string(),
-            payload,
-            action: None,
-            timeout_ms: Some(TIMEOUT_MS),
-        };
-        self.0.call(call).await.map_err(|error| {
+        ask(&self.0, function_id, payload).await.map_err(|error| {
             tracing::warn!("{function_id} for the canvas settings: {error}");
             refuse(
                 codes::OFFLINE,
@@ -134,6 +187,24 @@ mod tests {
         // Gone, and back.
         assert!(!is_news(""));
         assert!(is_news("max_list"));
+    }
+
+    #[test]
+    fn an_entry_of_another_worker_is_told_from_a_canvass() {
+        let entry =
+            |form: Value, name: &str| json!({ "name": name, "metadata": { "ui_form": form } });
+        // A supervisor gives it any id.
+        assert!(is_ours("canvas-team-a", &entry(json!("canvas"), "Canvas")));
+        assert!(is_ours("canvas-team-a", &json!({ "name": "Canvas" })));
+        for id in ["canvas", "default-canvas"] {
+            assert!(is_ours(id, &json!({ "name": "Drawings" })), "{id}");
+        }
+        assert!(!is_ours(
+            "llm-router",
+            &entry(json!("llm-router"), "LLM Router")
+        ));
+        assert!(!is_ours("harness-chat", &json!({ "name": "Harness chat" })));
+        assert!(!is_ours("canvas", &entry(json!("harness"), "Canvas")));
     }
 
     #[test]
