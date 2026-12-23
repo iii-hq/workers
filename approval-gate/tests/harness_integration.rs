@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use approval_gate::configuration::observe_filesystem_access_watch_hook;
 use approval_gate::testkit::{BootOpts, call, hook_input, state_get, state_set, with_stack};
 use harness::types::TurnRecord;
-use iii_sdk::RegisterFunction;
+use iii_sdk::{Capture, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 async fn with_harness_stack<F, Fut>(opts: BootOpts, f: F)
@@ -454,6 +454,106 @@ async fn a_search_that_does_not_ask_runs_kept_out_of_the_closed_files() {
             assert_eq!(ran[0]["open_files_only"], json!(true));
             assert_eq!(ran[0]["fs_scope"]["root"], json!("/work/site"));
             assert_eq!(ran[0]["fs_scope"]["grants"], json!([]));
+        },
+    )
+    .await;
+}
+
+/// What a fix does without an approval is told as what it did, by the harness: a file it changed,
+/// the branch it sent. A call that fails did nothing, and one that a person approved is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            call(iii, "session::ensure", json!({"session_id": "s_fix"}))
+                .await
+                .expect("ensure session");
+            let answers = |id: &'static str, answer: fn(Value) -> Value| {
+                iii.register_function(
+                    id,
+                    RegisterFunction::new_async(move |req: Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(answer(req))
+                    }),
+                );
+            };
+            // The worker that keeps the fixes: this chat's may change files and send.
+            answers("iii-cloud::handoff::allows", |req| {
+                let its_own = req["session_id"] == "s_fix" && req["turn_id"] == "t_1";
+                json!({ "allowed": its_own, "handoff_id": its_own.then_some("h_1") })
+            });
+            answers("coder::create-file", |_| {
+                json!({ "results": [
+                    { "path": "a.ts", "success": true, "bytes_written": 1 },
+                    { "path": "b.ts", "success": true, "bytes_written": 1 },
+                    { "path": "c.ts", "success": false, "error": { "code": "C210", "message": "no" } },
+                ]})
+            });
+            answers("iii-cloud::handoff::push", |req| {
+                json!({ "commit": "abc", "sent": req["message"] == "new", "next": "Wait." })
+            });
+            // The Activity page's side.
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let tells = told.clone();
+            iii.register_function(
+                "test::activity",
+                RegisterFunction::new_async(move |delivered: Value| {
+                    tells.lock().unwrap().push(delivered["input"].clone());
+                    async { Ok::<_, iii_sdk::errors::Error>(json!({})) }
+                }),
+            );
+            let handle = iii.observe(
+                Source::function("harness::activities::on-changed").capture([Capture::Input]),
+                "test::activity",
+            );
+            tokio::time::timeout(Duration::from_secs(10), handle.ready())
+                .await
+                .expect("the observer is active in time")
+                .expect("the observer is active");
+            let turn = turn_record("s_fix", "running", json!({}));
+            state_set(iii, "harness_turn", "s_fix", turn).await;
+
+            let run = |id: &'static str, function: &'static str, arguments: Value| async move {
+                let request = json!({ "session_id": "s_fix",
+                    "call": { "id": id, "function_id": function, "arguments": arguments } });
+                call(iii, "harness::function::call", request).await.expect("call")
+            };
+            let files = json!({ "files": [{ "path": "a.ts" }, { "path": "b.ts" }, { "path": "c.ts" }] });
+            let wrote = run("c_1", "coder::create-file", files).await;
+            assert_eq!(wrote["is_error"], json!(false), "{wrote}");
+            for (id, message) in [("c_2", "new"), ("c_3", "GitHub has it")] {
+                let sent = run(id, "iii-cloud::handoff::push", json!({ "message": message })).await;
+                assert_eq!(sent["is_error"], json!(false), "{sent}");
+            }
+            // Anything else waits for a person, and is not the fix's.
+            let shell = run("c_4", "shell::exec", json!({ "command": "ls" })).await;
+            assert_eq!(shell["pending"], json!(true), "{shell}");
+
+            let seen = || {
+                let told = told.lock().unwrap();
+                let of_the_fix = told.iter().filter(|e| e["op"].as_str().is_some_and(|op| op.contains("fix")));
+                of_the_fix.cloned().collect::<Vec<_>>()
+            };
+            for _ in 0..50 {
+                if seen().len() >= 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let seen = seen();
+            let words: Vec<_> = seen.iter().map(|e| e["op"].as_str().unwrap()).collect();
+            assert_eq!(
+                words,
+                ["file_changed_by_the_fix", "file_changed_by_the_fix", "sent_by_the_fix"],
+                "{seen:#?}"
+            );
+            for event in &seen {
+                assert_eq!(event["activity_id"], json!("default:harness:agent.session:s_fix"));
+                let whole = event.to_string();
+                assert!(!whole.contains("a.ts") && !whole.contains("new"), "{whole}");
+            }
         },
     )
     .await;

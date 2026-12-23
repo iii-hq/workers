@@ -343,6 +343,7 @@ mod tests {
                 at: 1,
                 op: iii_activity::EventOp::Upsert,
                 activity: Some(record.clone()),
+                activity_id: None,
                 attention: None,
                 attention_id: None,
             };

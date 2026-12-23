@@ -279,3 +279,64 @@ fn pages_are_offsets_of_the_sorted_ids() {
     assert_eq!(page_bounds(5, Some("99"), None), (5, 5));
     assert_eq!(page_bounds(5, Some("junk"), None), (0, 5));
 }
+
+// --- what a fix did ------------------------------------------------------------
+
+/// Only what the gate said the fix did, and only what came of it.
+#[test]
+fn what_a_fix_did_is_counted_by_what_came_of_it() {
+    let by = |did: &str| {
+        let annotations = json!({ "without_ok": { "did": did, "handoff_id": "h_1" } });
+        annotations.as_object().unwrap().clone()
+    };
+    let gave = |details: Value, is_error: bool| ResultData {
+        content: vec![],
+        is_error,
+        details,
+    };
+    let count = |function: &str, by: &Map<String, Value>, arguments: Value, data: ResultData| {
+        done_by_a_fix(function, by, &arguments, &data)
+            .filter(|(_, times)| *times > 0)
+            .map(|(op, times)| (serde_json::to_value(op).unwrap(), times))
+    };
+    let changed = || by("file_changed_by_the_fix");
+    let word = |times| Some((json!("file_changed_by_the_fix"), times));
+    let one = || json!({ "path": "a.ts" });
+    let done = || {
+        let rows = json!({ "results": [{ "path": "a.ts", "success": true }] });
+        gave(rows, false)
+    };
+    assert_eq!(
+        count("coder::update-file", &changed(), one(), done()),
+        word(1)
+    );
+    let two = json!({ "paths": ["a.ts", "b.ts"] });
+    let rows = json!({ "results": [
+        { "path": "a.ts", "success": true, "removed": true },
+        { "path": "b.ts", "success": false, "removed": false },
+    ]});
+    assert_eq!(
+        count("coder::delete-file", &changed(), two, gave(rows, false)),
+        word(1)
+    );
+    let failed = gave(json!({ "error": "x" }), true);
+    assert_eq!(count("coder::update-file", &changed(), one(), failed), None);
+
+    let push = "iii-cloud::handoff::push";
+    let sent = |sent: bool| gave(json!({ "commit": "abc", "sent": sent }), false);
+    let sends = by("sent_by_the_fix");
+    assert_eq!(
+        count(push, &sends, json!({}), sent(true)),
+        Some((json!("sent_by_the_fix"), 1))
+    );
+    assert_eq!(count(push, &sends, json!({}), sent(false)), None);
+
+    // A person approved it, or the word is not one of these.
+    assert_eq!(
+        count("coder::update-file", &Map::new(), one(), done()),
+        None
+    );
+    for other in ["upsert", "attention_clear", "approve", ""] {
+        assert_eq!(count(push, &by(other), json!({}), sent(true)), None);
+    }
+}

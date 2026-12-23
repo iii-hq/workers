@@ -529,6 +529,10 @@ impl ProviderManifest {
 #[serde(rename_all = "snake_case")]
 pub enum EventOp {
     Upsert,
+    /// A fix a person began changed a file of its own copy, or sent itself, with no approval: the
+    /// press of its button covers it. A line in the history of `activity_id`, never an approval.
+    FileChangedByTheFix,
+    SentByTheFix,
     AttentionSet,
     AttentionClear,
     /// A person approved what the item asked, wherever they did it. It closes
@@ -554,6 +558,9 @@ pub struct ProviderEvent {
     /// The whole record (`revision == seq`) for `upsert`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ActivityRecord>,
+    /// The activity it happened in, for what a fix did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_id: Option<String>,
     /// The item for `attention_set`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<AttentionRecord>,

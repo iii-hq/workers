@@ -117,7 +117,8 @@ activity carries it out.
   asked for. An activity that did not reach it becomes `degraded` and raises a `failure` item; nothing
   is retried. `accepted` results are completed or failed by that wait.
 * **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
-  activity's history. `on-command-completed` is sent when a command settles.
+  activity's history. `on-command-completed` is sent when a command settles. What a fix changed or sent under its
+  press, with no approval, is an entry of its own there (`file_changed_by_the_fix`, `sent_by_the_fix`), never a command.
 * `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
   keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.
 

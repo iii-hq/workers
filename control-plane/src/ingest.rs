@@ -637,6 +637,19 @@ pub fn apply_event(
                     upsert(conn, record, event.instance_started_at, now, None, &mut out)?;
                 }
             }
+            // The word alone: which file, or what was sent, is in the chat.
+            EventOp::FileChangedByTheFix | EventOp::SentByTheFix => {
+                let id = event.activity_id.as_deref().unwrap_or_default();
+                let its_own: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM activities WHERE id = ?1 AND namespace = ?2 AND provider = ?3)",
+                    params![id, namespace, provider],
+                    |r| r.get(0),
+                )?;
+                if its_own {
+                    let word = enum_str(&event.op);
+                    rows::history(conn, id, now, &word, None, None, None)?;
+                }
+            }
             EventOp::AttentionSet => {
                 if let Some(item) = &event.attention {
                     let order = Order {
@@ -852,6 +865,7 @@ mod tests {
             at: 0,
             op: EventOp::Upsert,
             activity: Some(record),
+            activity_id: None,
             attention: None,
             attention_id: None,
         }
@@ -925,6 +939,7 @@ mod tests {
             at: 0,
             op: EventOp::AttentionSet,
             activity: None,
+            activity_id: None,
             attention: Some(item),
             attention_id: None,
         }
@@ -1180,6 +1195,49 @@ mod tests {
                 ("state".to_string(), Some("completed".to_string()))
             ]
         );
+    }
+
+    /// What a fix did with no approval is a line of its own: nobody approved it.
+    #[test]
+    fn what_a_fix_did_is_in_the_history_of_its_activity_as_the_fixs() {
+        let store = store_with_provider();
+        apply_event(&store, "default", "shell", &event("i1", 10, 1, job("a")), 1).unwrap();
+        let mut other = job("b");
+        other.provider = "harness".into();
+        apply_event(&store, "default", "shell", &event("i1", 10, 2, other), 2).unwrap();
+        let did = |seq: u64, op: EventOp, id: &str| ProviderEvent {
+            op,
+            activity: None,
+            activity_id: Some(job(id).id),
+            ..event("i1", 10, seq, job("a"))
+        };
+        for (seq, op, id) in [
+            (3, EventOp::FileChangedByTheFix, "a"),
+            (4, EventOp::SentByTheFix, "a"),
+            (4, EventOp::SentByTheFix, "a"), // a repeat
+            (5, EventOp::SentByTheFix, "b"), // of another worker
+            (6, EventOp::SentByTheFix, "nobody"),
+        ] {
+            apply_event(&store, "default", "shell", &did(seq, op, id), 3).unwrap();
+        }
+        let rows: Vec<(String, String, Option<String>)> = store
+            .with_conn(|c| {
+                let mut s = c.prepare(
+                    "SELECT activity_id, type, to_value FROM history WHERE type LIKE '%fix%' ORDER BY seq",
+                )?;
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(
+            rows,
+            ["file_changed_by_the_fix", "sent_by_the_fix"].map(|word| (
+                job("a").id,
+                word.to_string(),
+                None
+            ))
+        );
+        assert_eq!(state_of(&store, "a"), "running");
     }
 
     #[test]

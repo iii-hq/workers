@@ -122,6 +122,7 @@ pub async fn handle(
         &session_grants,
         filesystem_boundary,
     );
+    let mut annotations = serde_json::Map::new();
     if let Some(rec) = &record {
         match deps
             .hooks
@@ -138,7 +139,11 @@ pub async fn handle(
             )
             .await
         {
-            PreCallOutcome::Continue { arguments: a, .. } => {
+            PreCallOutcome::Continue {
+                arguments: a,
+                annotations: by,
+            } => {
+                annotations = by;
                 arguments = crate::filesystem_scope::inject(
                     &req.call.function_id,
                     a,
@@ -224,6 +229,16 @@ pub async fn handle(
     } else {
         raw
     };
+    deps.activity
+        .fix_did(
+            deps,
+            &req.session_id,
+            &req.call.function_id,
+            &annotations,
+            &arguments,
+            &data,
+        )
+        .await;
 
     Ok(result_response(
         &req.call.id,

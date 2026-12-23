@@ -36,6 +36,7 @@ fn upsert_event(seq: u64, id: &str, state: ObservedState) -> ProviderEvent {
         at: 0,
         op: EventOp::Upsert,
         activity: Some(record),
+        activity_id: None,
         attention: None,
         attention_id: None,
     }
@@ -66,6 +67,7 @@ fn attention_event(op: EventOp, seq: u64, id: &str) -> ProviderEvent {
         attention: matches!(op, EventOp::AttentionSet).then_some(item),
         attention_id: matches!(op, EventOp::AttentionClear).then(|| id.to_owned()),
         activity: None,
+        activity_id: None,
         op,
     }
 }

@@ -3310,6 +3310,16 @@ async fn finish_step(
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
                 .await?;
+            deps.activity
+                .fix_did(
+                    deps,
+                    &record.session_id,
+                    &call.function_id,
+                    &annotations,
+                    &eff_args,
+                    &data,
+                )
+                .await;
             if namespace == implicit {
                 crate::file_ledger::record_result(
                     deps,

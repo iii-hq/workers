@@ -3017,6 +3017,11 @@ when something observes it.
   behaves as before.
 * The snapshot lists every session that is not finished, every session something
   waits on, and (with `since_ms`) those updated since.
+* **What a fix did with no approval** is told once the call succeeded, from what
+  the approval gate said of it (`origin.without_ok` of its result): a
+  `file_changed_by_the_fix` event for each file changed, a `sent_by_the_fix` for
+  a send that did send. They name the session, never the file, and the history of
+  its activity shows them as the fix's, not as approved by the person.
 
 **Execution Context.** Every turn step puts the session's activity
 (`iii.activity.id`), the root of its tree (`iii.activity.root`) and its project

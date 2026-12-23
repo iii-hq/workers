@@ -35,8 +35,10 @@ The control plane finds providers with `engine::functions::list` (metadata key `
 * `ActivityRecord`: `id = "<namespace>:<provider>:<kind>:<external_id>"` minted by the provider
   (`activity_id`), free-text `kind` and `capabilities`, `observed_state`, `process {pid, start_time, pgid?}`,
   `revision`, ms timestamps. Names and attributes hold only safe parts: never argv, env, URL, prompt, path.
-* Event (`ProviderEvent`): `{instance_id, instance_started_at, seq, at, op, activity?, attention?, attention_id?}`;
-  `op` is `upsert | attention_set | attention_clear | attention_approved | attention_denied`; `seq` is +1 per event from 1 per instance and
+* Event (`ProviderEvent`): `{instance_id, instance_started_at, seq, at, op, activity?, attention?, attention_id?,
+  activity_id?}`; `op` is `upsert | attention_set | attention_clear | attention_approved | attention_denied`, or
+  `file_changed_by_the_fix | sent_by_the_fix`: what a fix did in `activity_id` under its press, with no approval. That is
+  one entry of the activity's history and changes nothing else; it never says which file. `seq` is +1 per event from 1 per instance and
   `activity.revision == seq`. Emit **after** committing your own state, and only if someone observes.
   `attention_approved` and `attention_denied` carry the `attention_id` alone: a person answered it, wherever they
   did. Send it when you know what they said, never for an item that a rule let through or that just ended.

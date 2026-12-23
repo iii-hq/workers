@@ -374,6 +374,14 @@ impl ProviderRuntime {
         self.emit(EventOp::Upsert, Some(record), None, None).await
     }
 
+    /// Says that a fix did this in an activity with no approval: `op` is
+    /// [`EventOp::FileChangedByTheFix`], once for each file, or
+    /// [`EventOp::SentByTheFix`]. Same rules as [`Self::emit_upsert`].
+    pub async fn emit_fix_did(&self, activity_id: &str, op: EventOp) -> u64 {
+        self.send(op, None, Some(activity_id.to_owned()), None, None)
+            .await
+    }
+
     /// Opens (or updates) an attention item. Same rules as [`Self::emit_upsert`].
     pub async fn emit_attention_set(&self, item: AttentionRecord) -> u64 {
         let id = item.id.clone();
@@ -408,7 +416,18 @@ impl ProviderRuntime {
     async fn emit(
         &self,
         op: EventOp,
+        activity: Option<ActivityRecord>,
+        attention: Option<AttentionRecord>,
+        attention_id: Option<String>,
+    ) -> u64 {
+        self.send(op, activity, None, attention, attention_id).await
+    }
+
+    async fn send(
+        &self,
+        op: EventOp,
         mut activity: Option<ActivityRecord>,
+        activity_id: Option<String>,
         attention: Option<AttentionRecord>,
         attention_id: Option<String>,
     ) -> u64 {
@@ -429,6 +448,7 @@ impl ProviderRuntime {
             at: crate::now_ms(),
             op,
             activity,
+            activity_id,
             attention,
             attention_id,
         };

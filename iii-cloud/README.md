@@ -188,6 +188,8 @@ request. Beside the button the person reads what the press allows, and two kinds
   `coder::update-file`, `coder::move`, `coder::delete-file`);
 - `iii-cloud::handoff::push` of that fix, which opens its pull request.
 
+Each of these calls is in the activity's history as done by the fix, not as approved by the person.
+
 The approval gate asks this worker about such a call only when nothing else decided it: `never`, `always_ask`, a rule, a
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
 from what the call says of itself. No answer, or one it is not sure of, means the call asks. These always ask:

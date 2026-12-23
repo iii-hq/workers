@@ -136,6 +136,7 @@ impl Feed {
                 at: now_ms(),
                 op: EventOp::Upsert,
                 activity: Some(record),
+                activity_id: None,
                 attention: None,
                 attention_id: None,
             };

@@ -27,16 +27,18 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use futures_util::StreamExt as _;
 use iii_activity::channel;
 use iii_activity::{
-    ActivityRecord, CommandRequest, CommandResponse, Handlers, InspectRequest, InspectResponse,
-    ObservedState, ProviderManifest, ProviderRuntime, RespondRequest, RespondResponse,
-    SnapshotPage, SnapshotRequest, Usage,
+    ActivityRecord, CommandRequest, CommandResponse, EventOp, Handlers, InspectRequest,
+    InspectResponse, ObservedState, ProviderManifest, ProviderRuntime, RespondRequest,
+    RespondResponse, SnapshotPage, SnapshotRequest, Usage,
 };
 use iii_sdk::{Capture, IIIClient, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::call::ResultData;
 use crate::clients::session::SessionSummary;
+use crate::context_items::files;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::events::{NeedsYouEvent, NeedsYouOp};
@@ -291,6 +293,30 @@ impl Hub {
     async fn answered(&self, deps: &Deps, attention_id: &str, allowed: bool) {
         if let Some(runtime) = self.observed(deps) {
             runtime.emit_attention_answered(attention_id, allowed).await;
+        }
+    }
+
+    /// What a fix did in a session with no approval: a line of the activity's
+    /// history for each file it changed, and one for what it sent. Which file,
+    /// and what was sent, stay in the chat.
+    pub async fn fix_did(
+        &self,
+        deps: &Deps,
+        session_id: &str,
+        function_id: &str,
+        annotations: &Map<String, Value>,
+        arguments: &Value,
+        data: &ResultData,
+    ) {
+        let Some((op, times)) = done_by_a_fix(function_id, annotations, arguments, data) else {
+            return;
+        };
+        let Some(runtime) = self.observed(deps) else {
+            return;
+        };
+        let id = context::session_activity_id(session_id);
+        for _ in 0..times {
+            runtime.emit_fix_did(&id, op).await;
         }
     }
 
@@ -1086,6 +1112,31 @@ async fn inspect(deps: &Deps, request: InspectRequest) -> Result<InspectResponse
             "waiting_on_approval": waiting.approval,
         }),
     })
+}
+
+/// What a call did as a fix with no approval, and how many times: the gate
+/// that let it through says so on the call (`without_ok`), and its result says
+/// what came of it.
+fn done_by_a_fix(
+    function_id: &str,
+    annotations: &Map<String, Value>,
+    arguments: &Value,
+    data: &ResultData,
+) -> Option<(EventOp, usize)> {
+    let did = annotations.get("without_ok")?.get("did")?;
+    let op = serde_json::from_value(did.clone()).ok()?;
+    let times = match op {
+        _ if data.is_error => 0,
+        EventOp::SentByTheFix => usize::from(data.details["sent"] == json!(true)),
+        EventOp::FileChangedByTheFix => {
+            let function = files::file_function(function_id)?;
+            let asked = files::arg_touches(function, arguments);
+            let touched = files::touches(function, &asked, &data.details, false);
+            touched.iter().filter(|touch| touch.action.writes()).count()
+        }
+        _ => 0,
+    };
+    Some((op, times))
 }
 
 #[cfg(test)]
