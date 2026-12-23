@@ -1699,7 +1699,10 @@ async fn settle(
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(session_id, %error, "could not count the session's open questions");
-            0
+            // Not 0: a reader of the event then holds and asks
+            // `harness::status`, where 0 let it move on from a turn that
+            // ended on a question.
+            1
         });
     let status = match end.status {
         TurnStatus::Completed => "completed",

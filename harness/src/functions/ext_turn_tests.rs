@@ -270,7 +270,7 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
-            crate::events::ON_ASK_SETTLED_FN => Ok(json!({})),
+            crate::events::ON_ASK_SETTLED_FN | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -373,9 +373,10 @@ impl Stack {
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
-                    // An observed, engine-dispatched settle event, so its
-                    // calls reach this mock.
-                    let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN;
+                    // Observed, engine-dispatched events, so their calls
+                    // reach this mock.
+                    let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
+                        || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
@@ -2392,6 +2393,13 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
 async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     let open = |turn: &str| ask_open_req(turn, json!({}));
     let settled = |stack: &Stack| stack.calls(crate::events::ON_ASK_SETTLED_FN);
+    // The open questions the turn's end announces: the ones left after the
+    // withdrawal.
+    let announced = |stack: &Stack| {
+        let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        ends[0]["open_asks"].clone()
+    };
 
     // The worker is gone for 30 s. An earlier turn's card is not this
     // end's to withdraw.
@@ -2432,6 +2440,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         settled(&stack)[0]["withdraw"],
         json!({"reason": "hook_gone"})
     );
+    assert_eq!(announced(&stack), 1);
     drop(stack);
 
     // The Stop deadline passes without a report.
@@ -2456,6 +2465,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
             .and_then(|w| w.reason),
         Some(crate::ask_store::WithdrawReason::TurnStopped)
     );
+    assert_eq!(announced(&stack), 0);
     drop(stack);
 
     // The worker reports the end: it withdraws its own card.
@@ -2474,6 +2484,34 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         crate::ask_store::AskState::Open
     );
     assert!(settled(&stack).is_empty());
+    assert_eq!(announced(&stack), 1);
+}
+
+// Prevents: a turn that ended on a question announced with none open (the
+// board moves its card on, a runner takes the turn as the end) because the
+// count could not be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_whose_open_questions_cannot_be_counted_announces_one() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    ask_open(&stack.deps, ask_open_req(&turn, json!({})))
+        .await
+        .unwrap();
+
+    stack.data.lock().unwrap().fail_ask_list = true;
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+
+    // The turn still ends: nothing would end it again.
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["open_asks"], 1);
 }
 
 // Prevents: an ended turn's card left open and answerable because a page of
