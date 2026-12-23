@@ -40,6 +40,8 @@ export type FixStatus = {
   commit?: string | null
   /** The fix that has this one's commits: that one's deploy puts both live. */
   goes_with?: string | null
+  /** With `failed`, `why: already_fixed`: the ready fix that fixes this failure too. */
+  fixed_by?: { handoff_id: string; about: string } | null
   /** The fixes that go live with this one. */
   carries?: string[]
 }
@@ -48,8 +50,8 @@ type One = { id: string; deploy: string | null; number: number | null; worker?: 
 export type FixLine = {
   /** The one that waits for the person to deploy it, beside others. `also`: what goes live with it, "Fix #41". */
   ready: (One & { files: number; also: string }) | null
-  /** Those that go live with `ready`. */
-  carried: One[]
+  /** Those that `ready` puts right too. `none`: nothing of its own was left to do, `ready` already fixes it. */
+  carried: (One & { none?: boolean })[]
   /** The one the others wait for, or that goes on after what is ready; null when there is neither. `at`: what it is at. */
   front: (One & { chat: string | null; at: string; asks: boolean; failed: boolean; draft: boolean }) | null
   waiting: (One & { position: number })[]
@@ -67,6 +69,9 @@ const NOT_YET: Record<string, string> = {
   no_default_model: "Can't start: no model is set up",
   chat_not_started: "Can't start yet: its chat didn't open",
 }
+
+/** Its agent changed nothing, because the ready fix it began over fixes this one too. */
+const isFixed = (f: FixStatus) => f.state === 'failed' && f.why === 'already_fixed'
 
 /** "Fix #42", "Fix for api", or what is said of one whose deployment this page doesn't know. */
 export const fixName = (one: Pick<One, 'number' | 'worker'>, other = 'Another fix') =>
@@ -109,17 +114,20 @@ export function lineOf(
       return [{ ...one(f), live: f.why === 'already_fixed' ? (live?.number ?? null) : null }]
     })
   const up = commit ? here.find((f) => f.state === 'ready' && f.commit && sameCommit(f.commit, commit)) : undefined
-  const carried = here.filter((f) => up && f.goes_with === up.handoff_id).map(one)
+  const along = here.filter((f) => up && f.goes_with === up.handoff_id).map(one)
+  const same = here.filter((f) => up && isFixed(f) && f.fixed_by?.handoff_id === up.handoff_id)
+  const carried = [...along, ...same.map((f) => ({ ...one(f), none: true }))]
   const ready = up
     ? {
         ...one(up),
         files: up.files ?? 0,
-        also: carried.length === 1 ? fixName(carried[0]) : carried.length ? `${carried.length} more` : '',
+        also: along.length === 1 ? fixName(along[0]) : along.length ? `${along.length} more` : '',
       }
     : null
   const on = waits[0]?.on
   // Nobody waits: the one that goes on after what is ready, or that couldn't.
-  const next = here.find((f) => up && !f.waits_for && ['starting', 'working', 'asking', 'failed'].includes(f.state))
+  const goesOn = (f: FixStatus) => ['starting', 'working', 'asking', 'failed'].includes(f.state) && !isFixed(f)
+  const next = here.find((f) => up && !f.waits_for && goesOn(f))
   const first = on ? here.find((f) => f.handoff_id === on.handoff_id) : next
   const id = on?.handoff_id ?? next?.handoff_id
   if (!id) return { ...EMPTY, ready, carried, left }
@@ -215,7 +223,7 @@ export function GoesWithButton({ deploy }: { deploy: Deploy }) {
     </Button>
   )
 }
-/** `deploy`'s fix goes live with another one. */
+/** `deploy`'s fix goes live with another one, or that one is its fix. */
 export const useGoesWith = (deploy: string | undefined) =>
   useContext(MiniState).line.carried.some((f) => !!deploy && f.deploy === deploy)
 
@@ -333,7 +341,9 @@ export function FixLineCard({
                 here={!!here && f.deploy === here}
                 one={f}
                 title={fixName(f)}
-                sub={`Goes with ${fixName(ready, 'that one')}`}
+                sub={
+                  f.none ? `${fixName(ready, 'That one')} already fixes it` : `Goes with ${fixName(ready, 'that one')}`
+                }
               />
             ))
           : null}

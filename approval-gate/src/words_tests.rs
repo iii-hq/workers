@@ -148,6 +148,12 @@ fn a_call_with_a_rule_says_what_it_does_and_to_what() {
             "Push 1 file (a.ts) to the branch iii-cloud/ready-dev of ada/hello-iii, as “Fix”, run it here to check it, and open no pull request",
         ),
         (
+            "iii-cloud::handoff::push",
+            json!({ "handoff_id": "h_1", "repository": "ada/hello-iii", "branch": "iii-cloud/ready-production",
+                "files": [], "message": "Fix the release", "pull_request": true }),
+            "Send the branch iii-cloud/ready-production of ada/hello-iii as it is, run it here to check it, and open or update its pull request if it passes",
+        ),
+        (
             "github::pr::merge",
             json!({ "repo": "ana/loja", "number": 12, "method": "squash", "delete_branch": true }),
             "Merge pull request #12 of ana/loja, and delete its branch",

@@ -1,5 +1,6 @@
-//! The pull request of a fix that went live with the one built on top of it. It has nothing left to
-//! merge, so once that deployment is ready the worker says so there and closes it. Its branch stays:
+//! The pull request of a fix that went live with the one built on top of it, or with the one it began
+//! over and added nothing to. It has nothing left to merge, so once that deployment is ready the worker
+//! says so there and closes it. Its branch stays:
 //! reopening it is one click, and nothing here closes it again.
 
 use std::path::Path;
@@ -14,6 +15,7 @@ use crate::error::{CloudError, Res};
 use crate::queue::now_ms;
 use crate::store::State;
 use crate::tool::gh;
+use crate::types::Handoff;
 
 /// How long GitHub and the deployment are asked about. Each wait is a quarter of the time that went by.
 const GIVE_UP_SECONDS: u64 = 14 * 24 * 3600;
@@ -33,6 +35,9 @@ pub struct PullLeft {
     pub commit: String,
     /// The pull request that took it along.
     pub with: u64,
+    /// That one was there before it, and has all it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
     pub at_ms: i64,
 }
 
@@ -56,20 +61,35 @@ pub(crate) fn left(s: &State, up: &[String], with: &str) -> Vec<PullLeft> {
     let along = |id: &String| id != with && up.contains(id);
     let kept = s.ready_fixes.iter().filter(|h| along(&h.id));
     kept.filter_map(|h| {
-        let fix = h.fix.as_ref().filter(|fix| fix.up.is_none())?;
-        Some(PullLeft {
-            handoff_id: h.id.clone(),
-            team_id: h.team_id.clone(),
-            environment_id: h.environment_id.clone(),
-            path: fix.project.path.clone(),
-            repository: fix.project.repository.clone(),
-            number: fix.opened?,
-            commit: crate::kept::check(s, h)?.commit.clone(),
-            with: by,
-            at_ms: now_ms(),
-        })
+        h.fix.as_ref().filter(|fix| fix.up.is_none())?;
+        of(h, crate::kept::check(s, h)?.commit.clone(), by)
     })
     .collect()
+}
+
+/// What this fix leaves open, now that the fix `by`, which it began over, has all it has.
+pub(crate) fn left_by(h: &Handoff, by: &Handoff) -> Option<PullLeft> {
+    let number = |h: &Handoff| Some(h.fix.as_ref()?.pull.as_ref()?.number);
+    let commit = h.fix.as_ref()?.pull.as_ref()?.commit.clone();
+    let with = number(by).filter(|with| Some(*with) != number(h))?;
+    let before = true;
+    of(h, commit, with).map(|left| PullLeft { before, ..left })
+}
+
+fn of(h: &Handoff, commit: String, with: u64) -> Option<PullLeft> {
+    let fix = h.fix.as_ref()?;
+    Some(PullLeft {
+        handoff_id: h.id.clone(),
+        team_id: h.team_id.clone(),
+        environment_id: h.environment_id.clone(),
+        path: fix.project.path.clone(),
+        repository: fix.project.repository.clone(),
+        number: fix.opened?,
+        commit,
+        with,
+        before: false,
+        at_ms: now_ms(),
+    })
 }
 
 /// Goes on with every pull request that is left, each by itself.
@@ -139,8 +159,12 @@ async fn settle(ctx: &Ctx, p: &PullLeft) -> Res<()> {
         take(ctx, p);
         return Ok(());
     }
+    let how = match p.before {
+        true => "which has everything this one has",
+        false => "which was built on top of it",
+    };
     let text = format!(
-        "This fix went live with #{by}, which was built on top of it, so there is nothing left to merge here. Reopen it if you still need it."
+        "This fix went live with #{by}, {how}, so there is nothing left to merge here. Reopen it if you still need it."
     );
     let mut said = pull["comments"].as_array().into_iter().flatten();
     if !said.any(|c| c["body"] == text.as_str()) {

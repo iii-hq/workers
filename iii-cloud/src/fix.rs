@@ -216,6 +216,7 @@ pub(crate) async fn start(
         up: None,
         told_changes: None,
         asked_again: None,
+        also: vec![],
     }));
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
@@ -664,6 +665,7 @@ async fn join(
                 up: None,
                 told_changes: None,
                 asked_again: None,
+                also: vec![],
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1485,9 +1487,15 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     })?;
     let production = h.env.as_ref().is_none_or(|e| e.production);
     let unchanged = nothing_changed(Path::new(&h.workspace_path), &fix, &check).await;
+    let over = fix.over.is_some();
     let opened = fix.pull.is_some_and(|p| p.commit == check.commit);
     let opens = production && fix.said_no.is_none();
-    let (code, what) = if unchanged {
+    let (code, what) = if unchanged && over {
+        (
+            "NOTHING_CHANGED",
+            "This worktree has nothing that the ready fix before it does not have.",
+        )
+    } else if unchanged {
         ("NOTHING_CHANGED", "Nothing is changed in the worktree.")
     } else if opens && !opened {
         ("NO_PULL_REQUEST", "This fix has no pull request yet.")
@@ -1507,6 +1515,9 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
         return None;
     };
     let then = match (unchanged, opens) {
+        (true, _) if over => {
+            "If that one fixes this failure too, there is nothing for you to send: change nothing, and tell the person so in one line. If it does not, fix the cause here and send it as `next_step` of `iii-cloud::handoff::brief` says.".to_string()
+        }
         (true, _) => {
             "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. If it is not, change nothing, and tell the person in one line what it is.".to_string()
         }
@@ -1562,9 +1573,10 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             false => state_of(&h, fix, check.as_ref()),
         };
         let mut files = 0;
+        let mut fixed_by = None;
         let settled = h.agent.state == AgentPhase::Done || state == FixState::Ready;
         if let Some(c) = check.as_ref().filter(|_| settled)
-            && let Some(n) = files_of(Path::new(&h.workspace_path), c).await
+            && let Some(n) = files_of(Path::new(&h.workspace_path), &c.base, &c.commit).await
         {
             files = n;
             // What passed is what is deployed already: the cause is not in the code. A denied call
@@ -1573,7 +1585,18 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
                 && fix.said_no != Some(SaidNo::Call)
                 && (n == 0 || nothing_changed(Path::new(&h.workspace_path), fix, c).await)
             {
-                (state, why) = (FixState::Failed, Some("nothing_changed"));
+                state = FixState::Failed;
+                why = Some(match by_another(fix) {
+                    true => "already_fixed",
+                    false => "nothing_changed",
+                });
+                fixed_by = ctx.store.read(|s| {
+                    let by = crate::kept::fixer(s, &h)?;
+                    Some(FixedBy {
+                        handoff_id: by.id.clone(),
+                        about: about_of(by),
+                    })
+                });
             }
         }
         let ready = check.filter(|_| state == FixState::Ready);
@@ -1610,6 +1633,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             worker: fix.worker.clone(),
             waits_for: None,
             goes_with: None,
+            fixed_by,
             carries: vec![],
             changes,
             more_files,
@@ -1665,6 +1689,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         worker: q.request.worker.clone(),
         waits_for,
         goes_with: None,
+        fixed_by: None,
         carries: vec![],
         changes: vec![],
         more_files: 0,
@@ -1782,28 +1807,39 @@ pub(crate) async fn rests_ready(ctx: &Ctx, h: &Handoff) -> bool {
                 .is_some_and(|paths| paths.is_empty())
 }
 
+/// The ready fix a fix that changed nothing began over fixes its failure too. Not when its agent said
+/// that it did not see the cause: then nobody knows that.
+pub(crate) fn by_another(fix: &Fix) -> bool {
+    fix.over.is_some() && fix.cause_found != Some(false)
+}
+
 /// The fix changes nothing of the environment, or nothing after the ready fix it began over.
 pub(crate) async fn nothing_changed(worktree: &Path, fix: &Fix, check: &Check) -> bool {
-    if files_of(worktree, check).await == Some(0) {
+    adds_nothing(worktree, fix, &check.base, &check.commit).await
+}
+
+/// The same of any `commit`, over the environment's `base`.
+pub(crate) async fn adds_nothing(worktree: &Path, fix: &Fix, base: &str, commit: &str) -> bool {
+    if files_of(worktree, base, commit).await == Some(0) {
         return true;
     }
     let Some(over) = &fix.over else { return false };
-    let not = [over, &check.base].map(|c| format!("^{c}"));
-    let mut own = vec!["rev-list", "--count", "--no-merges", &check.commit, &not[0]];
-    if !check.base.is_empty() {
+    let not = [over, base].map(|c| format!("^{c}"));
+    let mut own = vec!["rev-list", "--count", "--no-merges", commit, &not[0]];
+    if !base.is_empty() {
         own.push(&not[1]);
     }
     let own = git(worktree, &own).await;
-    let same = git(worktree, &["diff", "--quiet", over, &check.commit]).await;
+    let same = git(worktree, &["diff", "--quiet", over, commit]).await;
     own.is_ok_and(|n| n.trim() == "0") || same.is_ok()
 }
 
 /// How many files the fix changes; `None` when the base was not read.
-async fn files_of(worktree: &Path, check: &Check) -> Option<u32> {
-    if check.base.is_empty() {
+async fn files_of(worktree: &Path, base: &str, commit: &str) -> Option<u32> {
+    if base.is_empty() {
         return None;
     }
-    let range = format!("{}...{}", check.base, check.commit);
+    let range = format!("{base}...{commit}");
     git(worktree, &["diff", "--name-only", &range])
         .await
         .ok()

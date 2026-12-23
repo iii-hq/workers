@@ -502,7 +502,8 @@ with `not_waiting` and its agent goes on.
 A fix that is ready stays `ready`, with its press and its item in Needs you, while the next one of the queue works over
 it. When that one is ready too, it has `carries` (the ids of the entries that go up with it, none that is live already),
 and the earlier entry is `stopped`, `why: replaced`, with `goes_with`: one press for both. It has its press back when the
-next one works again, stops or fails. The deployment of one fix of this machine never closes the item of another as
+next one works again, stops or fails. An entry that is `failed`, `why: already_fixed`, needs nothing: the ready fix in
+`fixed_by {handoff_id, about}` fixes that failure too (absent: it is not there any more). The deployment of one fix of this machine never closes the item of another as
 "Live again".
 
 A ready entry, or one with `goes_with`, says what the fix changed in `changes [{what, files [{file, added, removed, is}],

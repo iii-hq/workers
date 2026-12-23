@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::check::Selected;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::fix::{check_of, is_ready, nothing_changed};
+use crate::fix::{by_another, check_of, is_ready, nothing_changed};
 use crate::project::{is_ancestor, merging, selection_follows, was_closed, was_merged};
 use crate::queue::now_ms;
 use crate::store::State;
@@ -53,6 +53,54 @@ pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
     }
     h.check_id = Some(check.id);
     Some(h)
+}
+
+/// The ready fix that fixes the failure of this one too, which began over it and changed nothing.
+pub(crate) fn fixer<'a>(s: &'a State, h: &Handoff) -> Option<&'a Handoff> {
+    let fix = h.fix.as_ref().filter(|fix| by_another(fix))?;
+    let is_its = |k: &&Handoff| {
+        let commit = check(s, k).map(|c| &c.commit);
+        k.environment_id == h.environment_id && commit.is_some() && commit == fix.over.as_ref()
+    };
+    s.ready_fixes.iter().find(is_its)
+}
+
+/// The turn of a fix ended. With nothing of its own, the ready one it began over is the fix of its
+/// failure from here on, also once this hand-off is gone; a pull request the worker opened for it is
+/// closed when that one is live. With something of its own, it is the fix of its failure again.
+pub(crate) fn settled(ctx: &Arc<Ctx>, id: &str, nothing: bool) {
+    let found = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == id)?;
+        let failed = h.deployment_id.clone()?;
+        let by = fixer(s, h).filter(|_| nothing);
+        let left = by.and_then(|by| crate::taken_along::left_by(h, by));
+        let by = by.map(|by| by.id.clone());
+        let is_so = |k: &Handoff| {
+            let also = k.fix.as_ref().is_some_and(|fix| fix.also.contains(&failed));
+            also == (Some(&k.id) == by.as_ref())
+        };
+        let same = left.is_none() && s.ready_fixes.iter().all(is_so);
+        (!same).then_some((failed, by, left))
+    });
+    let Some((failed, by, left)) = found else {
+        return;
+    };
+    ctx.store.update(|s| {
+        for k in &mut s.ready_fixes {
+            let is_by = Some(&k.id) == by.as_ref();
+            if let Some(fix) = &mut k.fix {
+                fix.also.retain(|id| *id != failed);
+                fix.also.extend(is_by.then(|| failed.clone()));
+            }
+        }
+        let h = s.handoffs.iter_mut().find(|h| h.id == id);
+        if let (Some(left), Some(fix)) = (left, h.and_then(|h| h.fix.as_mut())) {
+            // Once: a worker that looks again never closes one the person opened again.
+            fix.opened = None;
+            s.pulls_left.push(left);
+        }
+    });
+    crate::taken_along::follow(ctx);
 }
 
 /// The branch and the commit of the newest ready fix that waits for the person while another works.
@@ -258,21 +306,29 @@ async fn carried(ctx: &Ctx, kept: Vec<Handoff>, checked: &Check) -> Vec<Handoff>
     out
 }
 
-/// The failed deployments a check has the fix of: the one its hand-off was for, and those of the kept
-/// fixes that go with it.
+/// The failed deployments a check has the fix of: the one its hand-off was for, those of the kept
+/// fixes that go with it, and those that one of these fixes too.
 pub(crate) async fn mends(ctx: &Ctx, env: &str, check: &Check) -> Vec<String> {
     let (kept, own) = ctx.store.read(|s| {
         let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
         let kept: Vec<Handoff> = of.cloned().collect();
-        let own = s.handoffs.iter().find(|h| made(h, s, check));
+        // One that began over this very commit has added nothing to it.
+        let over = |h: &Handoff| h.fix.as_ref().and_then(|fix| fix.over.clone());
+        let its = |h: &&Handoff| made(h, s, check) && over(h).as_ref() != Some(&check.commit);
+        let own = s.handoffs.iter().find(its);
         (kept, own.and_then(|h| h.deployment_id.clone()))
     });
-    let mut out: Vec<String> = carried(ctx, kept, check)
-        .await
-        .into_iter()
-        .filter_map(|h| h.deployment_id)
-        .collect();
-    out.extend(own);
+    let of = |h: Handoff| {
+        let also = h.fix.map(|fix| fix.also).unwrap_or_default();
+        h.deployment_id.into_iter().chain(also)
+    };
+    let carried = carried(ctx, kept, check).await;
+    let mut out: Vec<String> = vec![];
+    for id in carried.into_iter().flat_map(of).chain(own) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
     out
 }
 

@@ -41,6 +41,10 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let copy = its_copy(ctx, &h).await?;
     let (ws, repository) = (copy.sel.workspace.as_path(), copy.repository.as_str());
     let env = environment(ctx, &copy.sel).await?;
+    if let Some(why) = nothing_new(ctx, &h, &copy, &request.files).await {
+        let why = format!("Nothing was committed or sent. {why}");
+        return Err(CloudError::new("NOTHING_CHANGED", why));
+    }
     crate::kept::take_in(ctx, &h.id, ws, &env.branch).await;
 
     let mut other = vec![];
@@ -122,7 +126,9 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
         .filter(|c| c.ready && c.commit == done.commit)
         .filter(|_| !crate::kept::is_behind(ctx, &h.id));
     let is_ready = ready.is_some();
-    if let (Some(check), true) = (ready, request.pull_request) {
+    // It took back all it had: there is nothing for a pull request to have.
+    let nothing = nothing_new(ctx, &h, &copy, &[]).await;
+    if let (Some(check), true, None) = (ready, request.pull_request, &nothing) {
         let branches = (h.branch.as_str(), env.branch.as_str());
         let over = h.fix.as_ref().and_then(|fix| fix.over.as_deref());
         let mut report = check.report.clone();
@@ -153,7 +159,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
             "The branch is on GitHub. While this went, the fix before this one went live in {}, so this one is checked again on that: call this again with `push` of a new `iii-cloud::handoff::brief`. It brings that in by itself, with nothing for you to merge.",
             env.name
         ),
-        false => next(&done, is_ready, &h.branch, &env),
+        false => nothing.unwrap_or_else(|| next(&done, is_ready, &h.branch, &env)),
     };
     Ok(done)
 }
@@ -178,6 +184,63 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
         branch: h.branch,
         files: going.into_iter().collect(),
         pull_request: copy.sel.env.production && !none,
+    })
+}
+
+/// Why a sending of this fix has nothing to send, for its agent. None: it has something, or git did not
+/// say. The commits of the ready fix it began over are that one's: they went with it. What a run left
+/// there is the fix's when the call names it.
+pub(crate) async fn nothing_new(
+    ctx: &Ctx,
+    h: &Handoff,
+    copy: &Copy,
+    named: &[String],
+) -> Option<String> {
+    let fix = h.fix.as_ref()?;
+    let ws = copy.sel.workspace.as_path();
+    let (changed, left) = crate::run::dirty_split(ctx, ws).await?;
+    let its = !changed.is_empty() || left.iter().any(|file| named.contains(file));
+    if its || !unsent(ws).await.ok()?.is_empty() {
+        return None;
+    }
+    let base = format!("refs/remotes/origin/{}", copy.sel.env.branch);
+    if !crate::fix::adds_nothing(ws, fix, &base, &head(ws).await.ok()?).await {
+        return None;
+    }
+    Some(match fix.over.is_some() {
+        true => "This worktree has nothing that the ready fix before it does not have, and that one goes live by itself. If it fixes this failure too, end your turn and tell the person so in one line. If it does not, fix the cause here first, then send it.".to_owned(),
+        false => format!(
+            "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. If it is not, end your turn and tell the person in one line what it is.",
+            copy.sel.env.branch
+        ),
+    })
+}
+
+/// All of this fix is on GitHub and checked already, with its pull request: why there is nothing left
+/// for a sending to do, for its agent.
+pub(crate) async fn all_there(ctx: &Ctx, h: &Handoff, copy: &Copy) -> Option<String> {
+    let fix = h.fix.as_ref()?;
+    // The person asked for another check, or the environment moved on under it.
+    if fix.asked_again.is_some() || fix.landed.is_some() {
+        return None;
+    }
+    let ws = copy.sel.workspace.as_path();
+    let (changed, _) = crate::run::dirty_split(ctx, ws).await?;
+    let head = head(ws).await.ok()?;
+    let checked = ctx.store.read(|s| {
+        let mut own = crate::handoff::own_checks(s, h);
+        own.any(|c| c.ready && c.commit == head)
+    });
+    let pull = fix.pull.as_ref().filter(|p| p.commit == head);
+    let opened = match (pull, copy.sel.env.production) {
+        (Some(pull), _) => format!(", and its pull request is #{}", pull.number),
+        (None, false) => String::new(),
+        (None, true) => return None,
+    };
+    (changed.is_empty() && checked).then(|| {
+        format!(
+            "All of this fix is on GitHub and checked already{opened}. To check it again, call `iii-cloud::check` with its `handoff_id` and `run: true`."
+        )
     })
 }
 

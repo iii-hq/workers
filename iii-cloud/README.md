@@ -200,11 +200,16 @@ request of the next one shows the commits of both and says `Includes #41.`. In `
   `stopped`, `why: replaced`, with `goes_with`. Works again, stopped or failed, it gives the earlier one its `ready` back;
 - when the person puts the earlier one up first, the next one goes on over the new head of the environment's branch. A
   squash leaves other commits there with the same files: the worker writes the merge commit that says so, which changes no
-  file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`.
+  file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`;
+- when the next one ends with nothing changed after the ready one, that one fixes its failure too: it is `failed`,
+  `why: already_fixed`, with `fixed_by {handoff_id, about}`. It gets no pull request, and the deploy of the ready one says
+  that it fixes both deployments. With no ready one before it, or when its agent said that it did not see the cause, it is
+  `why: nothing_changed`.
 
 The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
 
-The pull request of a fix that went up with another one has nothing left to merge. Once a deployment of that merge is
+The pull request of a fix that went up with another one has nothing left to merge, and so has the one of a fix that took
+back what it had, when the ready fix before it is up. Once a deployment of that merge is
 `ready`, the worker says so in a comment there and closes it, with your `gh`. It closes only one that it opened itself, that
 is still open and whose head is the commit that went up. The branch stays, and one that you open again is not closed again.
 When GitHub refuses, the deploy is as it was and nobody is told: the worker tries again, less and less often, for 14 days.
@@ -271,7 +276,9 @@ The approval gate asks this worker about such a call only when nothing else deci
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
 from what the call says of itself. No answer, or one it is not sure of, means the call asks. A sending whose arguments
 `iii-cloud::handoff::push` can't read asks nobody, `always_ask` or not: it would do nothing, so it goes back to the agent
-with what is wrong and how to write it. These always ask:
+with what is wrong and how to write it. So does a sending of a fix with nothing new to send: it has nothing the
+environment or the ready fix it began over does not have, or all of it is on GitHub, checked, with its pull request.
+These always ask:
 
 - a command in the terminal, and any other function;
 - a file outside the copy, with every link followed; anything of `.git`; a whole folder; a file with a second name on the

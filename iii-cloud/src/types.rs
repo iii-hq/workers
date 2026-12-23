@@ -349,6 +349,14 @@ pub struct BornCommit {
     pub folder_key: String,
 }
 
+/// The fix that has another failure's fix in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixedBy {
+    pub handoff_id: String,
+    /// What it is about, as its own `about` says.
+    pub about: String,
+}
+
 /// A fix one of this worker's agents has in hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FixStatus {
@@ -400,6 +408,10 @@ pub struct FixStatus {
     /// and this one has none of its own while that one is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_with: Option<String>,
+    /// With `failed` and `why: already_fixed`: the ready fix that fixes this failure too. Its agent began
+    /// over that one, saw the cause, and changed nothing after it. Absent: that one is not here any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_by: Option<FixedBy>,
     /// With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1603,8 +1615,8 @@ pub struct HandoffAllows {
     pub allowed: bool,
     /// The fix it is part of, when it is allowed.
     pub handoff_id: Option<String>,
-    /// Of a sending whose arguments the function can't read: what is wrong and how to write it, for
-    /// the agent. It would do nothing, so there is nothing to ask a person.
+    /// Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent.
+    /// Its arguments can't be read, or there is nothing new to send.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
 }
@@ -1658,6 +1670,9 @@ pub struct Fix {
     /// The check the person asked its agent to make again.
     #[serde(default)]
     pub asked_again: Option<String>,
+    /// Of a kept fix: the other failed deployments its commit fixes, as their own fixes found out.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// What an agent said of the changes of a commit it sent, and what this machine saw of it.

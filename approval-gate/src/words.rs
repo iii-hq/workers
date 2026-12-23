@@ -514,20 +514,23 @@ fn fixes(function: &str, args: &Value, t: Told) -> Option<String> {
     let files = strings(&args["files"])?;
     let named = files.iter().map(|file| t.name(file)).collect();
     let what = match files.len() {
-        0 => "no new file".to_owned(),
-        1 => format!("1 file ({})", t.several(named)),
-        many => format!("{many} files ({})", t.several(named)),
+        0 => None,
+        1 => Some(format!("1 file ({})", t.several(named))),
+        many => Some(format!("{many} files ({})", t.several(named))),
     };
     let then = match yes(args, "pull_request") {
         true => "open or update its pull request if it passes",
         false => "open no pull request",
     };
-    Some(format!(
-        "Push {what} to the branch {} of {}, as {}, run it here to check it, and {then}",
-        t.name(filled(&args["branch"])?),
-        t.name(filled(&args["repository"])?),
-        t.quoted(filled(&args["message"])?),
-    ))
+    let branch = t.name(filled(&args["branch"])?);
+    let repository = t.name(filled(&args["repository"])?);
+    let message = t.quoted(filled(&args["message"])?);
+    let sends = match what {
+        Some(what) => format!("Push {what} to the branch {branch} of {repository}, as {message}"),
+        // All of it is committed already, and most often on GitHub too.
+        None => format!("Send the branch {branch} of {repository} as it is"),
+    };
+    Some(format!("{sends}, run it here to check it, and {then}"))
 }
 
 fn worktrees(function: &str, args: &Value, t: Told) -> Option<String> {

@@ -384,6 +384,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "fixed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FixedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `failed` and `why: already_fixed`: the ready fix that fixes this failure too. Its agent began over that one, saw the cause, and changed nothing after it. Absent: that one is not here any more."
+          },
           "goes_with": {
             "description": "With `stopped` and `why: replaced`: the fix that has its commits. That one's deploy puts both up, and this one has none of its own while that one is ready.",
             "type": [
@@ -468,6 +479,23 @@
           "handoff_id",
           "session_id",
           "state"
+        ],
+        "type": "object"
+      },
+      "FixedBy": {
+        "description": "The fix that has another failure's fix in it.",
+        "properties": {
+          "about": {
+            "description": "What it is about, as its own `about` says.",
+            "type": "string"
+          },
+          "handoff_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "about",
+          "handoff_id"
         ],
         "type": "object"
       },

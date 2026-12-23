@@ -1,5 +1,5 @@
 {
-  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending whose arguments the function can't read comes back as `unreadable`, with how to write it: it would do nothing, so nobody is asked. Agents never call it.",
+  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending that would do nothing comes back as `unreadable`, so nobody is asked: its arguments can't be read, with how to write them, or the fix has nothing new to send. Agents never call it.",
   "function_id": "iii-cloud::handoff::allows",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -71,7 +71,7 @@
         ]
       },
       "unreadable": {
-        "description": "Of a sending whose arguments the function can't read: what is wrong and how to write it, for the agent. It would do nothing, so there is nothing to ask a person.",
+        "description": "Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent. Its arguments can't be read, or there is nothing new to send.",
         "type": [
           "string",
           "null"

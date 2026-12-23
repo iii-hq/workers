@@ -211,6 +211,27 @@ describe('the line of fixes', () => {
     expect(btn('Deploy both fixes')).toBeTruthy()
   })
 
+  it('one that the ready fix has already says so, with the way there, and nothing failed (D-161)', async () => {
+    const same = fix(42, {
+      state: 'failed',
+      why: 'already_fixed',
+      fixed_by: { handoff_id: 'h41', about: 'dep-41' },
+    })
+    const { line } = await page(42, () => [h1(), same], null)
+    expect(line()?.textContent).toContain('Fix #41Ready · 2 files')
+    expect(line()?.textContent).toContain('Fix #42Fix #41 already fixes it')
+    expect(line()?.querySelector('[data-look=failed]')).toBeNull()
+    expect(el.textContent).not.toContain("Couldn't fix it")
+    expect(btn('Fix with your agent')).toBeFalsy()
+    await click(btn('Open #41'))
+    for (let i = 0; i < 5; i++) await flush()
+    expect(btn('Deploy the fix')).toBeTruthy()
+
+    // The next one waits for its turn behind another agent: this one is not who works.
+    const third = [h1(), same, fix(43, { state: 'working' })]
+    expect(with_(third, 'aaa1111').front).toMatchObject({ number: 43, failed: false })
+  })
+
   it('two that went live together, and one that left the line, are over: nothing is offered for them (D-130)', async () => {
     const at = new Date().toISOString()
     const live = (fixes?: string[]) => deploy(44, { outcome: 'ready', status: 'ready', finished_at: at, fixes })

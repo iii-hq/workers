@@ -341,11 +341,13 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
             "Only the machine's approval gate asks this.",
         ));
     }
-    let unreadable = why_unreadable(&request);
-    let handoff_id = match unreadable {
-        Some(_) => None,
-        None => fix_of(ctx, &request).await,
-    };
+    let mut unreadable = why_unreadable(&request);
+    let mut handoff_id = None;
+    if unreadable.is_none() {
+        handoff_id = fix_of(ctx, &request).await;
+        unreadable = why_nothing_goes(ctx, &request, handoff_id.is_some()).await;
+        handoff_id = handoff_id.filter(|_| unreadable.is_none());
+    }
     Ok(HandoffAllows {
         allowed: handoff_id.is_some(),
         handoff_id,
@@ -364,6 +366,27 @@ fn why_unreadable(call: &HandoffAllowsRequest) -> Option<String> {
         "Nothing was sent, and nobody was asked: `{HANDOFF_PUSH_ID}` can't read this call ({}). Make it again {ARGUMENTS}.",
         error.message
     ))
+}
+
+/// A fix with nothing new to send, asked for by its own chat: the person is not asked about that.
+/// `covered`: they are not asked about the call anyway, and it may go again as it is.
+async fn why_nothing_goes(
+    ctx: &Arc<Ctx>,
+    call: &HandoffAllowsRequest,
+    covered: bool,
+) -> Option<String> {
+    if call.function_id != HANDOFF_PUSH_ID || call.parent.is_some() {
+        return None;
+    }
+    let request = parse_request::<HandoffPushRequest>(call.arguments.clone()).ok()?;
+    let chat = std::slice::from_ref(&call.session_id);
+    let h = own(ctx, &request.handoff_id, chat).ok()?;
+    let copy = its_copy(ctx, &h).await.ok()?;
+    let why = match crate::push::nothing_new(ctx, &h, &copy, &request.files).await {
+        None if !covered => crate::push::all_there(ctx, &h, &copy).await,
+        why => why,
+    }?;
+    Some(format!("Nothing was sent, and nobody was asked. {why}"))
 }
 
 /// The fix whose press covers the call.

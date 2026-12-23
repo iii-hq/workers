@@ -271,6 +271,14 @@ fn known_risk(risk: Option<String>) -> Option<String> {
     risk.filter(|risk| super::names::RISKS.contains(&risk.as_str()))
 }
 
+/// The fix that has another failure's fix in it, and what it is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FixedBy {
+    pub handoff_id: String,
+    pub about: String,
+}
+
 /// One fix, as `iii-cloud::project::status` says it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -299,6 +307,8 @@ pub struct Told {
     pub waits_for: Option<WaitsFor>,
     /// The ready fix that takes this one along. It comes with `stopped` and `replaced`.
     pub goes_with: Option<String>,
+    /// With `failed` and `already_fixed`: the ready fix that fixes this failure too.
+    pub fixed_by: Option<FixedBy>,
     /// The fixes that go up with this one, when it is ready.
     pub carries: Vec<String>,
     #[serde(flatten)]
@@ -424,6 +434,8 @@ struct Last {
     worker: Option<String>,
     waits_for: Option<WaitsFor>,
     goes_with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_by: Option<FixedBy>,
     carries: Vec<String>,
     deploy: Option<Deploy>,
     /// The project here, while no conversation says it ([`no_conversation`]).
@@ -602,6 +614,7 @@ pub(super) fn keep(
                 .or_else(|| before.and_then(|b| b.last.worker.clone())),
             waits_for: fix.waits_for.clone().map(WaitsFor::known),
             goes_with: fix.goes_with.clone(),
+            fixed_by: fix.fixed_by.clone(),
             carries,
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
@@ -724,6 +737,9 @@ pub(super) struct Entry {
     /// The ready fix that takes it along: this one has no press of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     goes_with: Option<String>,
+    /// With `failed` and `already_fixed`: the ready fix that fixes this failure too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_by: Option<FixedBy>,
     /// The fixes that its press puts live with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     carries: Vec<String>,
@@ -812,6 +828,7 @@ pub(super) fn shown(
             worker: last.worker,
             waits_for: last.waits_for,
             goes_with: last.goes_with,
+            fixed_by: last.fixed_by,
             carries: last.carries,
             changed,
             deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
@@ -1549,6 +1566,33 @@ mod tests {
         }
     }
 
+    /// D-161: the browser says which fix solves this one too, also once the worker has another in hand.
+    #[test]
+    fn a_fix_that_another_one_has_says_which() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let by = json!({ "handoff_id": "h1", "about": "d41" });
+                let one = Told {
+                    deployment_id: Some("d42".into()),
+                    about: "d42".into(),
+                    why: Some("already_fixed".into()),
+                    fixed_by: serde_json::from_value(by.clone()).unwrap(),
+                    ..told("h2", "s1", "failed")
+                };
+                keep(c, &[one], &none, now)?;
+                keep(c, &[], &none, now + 1)?;
+                let said = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (&said["state"], &said["why"], &said["fixed_by"]),
+                    (&json!("failed"), &json!("already_fixed"), &by)
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// D-120: the ready one stays as it was while the next one works, then says with which it goes.
     #[test]
     fn a_ready_fix_says_what_goes_with_it() {
@@ -1795,6 +1839,7 @@ mod tests {
                 worker: None,
                 waits_for: None,
                 goes_with: None,
+                fixed_by: None,
                 carries: vec![],
                 changed: Changed::default(),
                 state: "ready".into(),

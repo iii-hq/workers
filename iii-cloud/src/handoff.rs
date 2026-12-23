@@ -2874,6 +2874,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 // Nobody is at the page of a fix with a target: its agent is told what it lacks,
                 // once for each commit, before the fix is given up.
                 let lacks = crate::fix::lacks(ctx, &handoff, ran).await;
+                let nothing = lacks.as_ref().is_some_and(|l| l.unchanged);
+                crate::kept::settled(ctx, id, nothing);
                 let sent = match &lacks {
                     Some(l) if !l.told => {
                         let notice = Some(Notice::Lacks(&l.commit));
