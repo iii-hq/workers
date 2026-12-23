@@ -792,7 +792,7 @@ impl Sessions {
             return Err(full());
         }
         let handle = self
-            .open_with(cfg, Output::Function(output_function_id), language)
+            .open_with(cfg, Output::Function(output_function_id), language, None)
             .await?;
         let (id, model) = {
             let session = handle.lock().await;
@@ -826,21 +826,28 @@ impl Sessions {
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
-        self.open_with(cfg, output_function_id, language).await
+        self.open_with(cfg, output_function_id, language, None)
+            .await
     }
 
+    /// `before`: the live words of the session that this one goes on from.
     async fn open_with(
         &self,
         cfg: Arc<WorkerConfig>,
         output_function_id: Output,
         language: Option<String>,
+        before: Option<Option<Live>>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         if cfg.stt.backend == SttBackend::Off {
             return Err(Problem::off(Side::Listening).into());
         }
         let language_choice::Plan { live, cfg } =
             self.engine.plan(&cfg, language.as_deref()).await?;
-        let by_service = crate::router::writes_live(&self.iii, &cfg).await;
+        let by_service = match &before {
+            // Asked once a call: nobody waits for the router between sentences.
+            Some(before) => before.is_some() && cfg.live_service().is_some(),
+            None => crate::router::writes_live(&self.iii, &cfg).await,
+        };
         let cfg = Arc::new(cfg);
         let loaded = if live {
             Some(self.engine.ensure_loaded(&cfg).await?)
@@ -872,7 +879,11 @@ impl Sessions {
         };
         let by_service = by_service.then(|| {
             let (iii, cfg) = (self.iii.clone(), cfg.clone());
-            Live::new(Arc::new(crate::router::LiveSpeech::new(iii, &cfg, hint)))
+            let mut live = Live::new(Arc::new(crate::router::LiveSpeech::new(iii, &cfg, hint)));
+            if let Some(Some(before)) = &before {
+                live.goes_on_from(before);
+            }
+            live
         });
         let refiner = refiner.map(Arc::new);
         let model = [
@@ -930,11 +941,8 @@ impl Sessions {
             let output = before.output_function_id.clone();
             (output, before.language.clone(), before.live.clone())
         };
-        let next = self.open(output, language).await?;
-        if let (Some(live), Some(before)) = (&mut next.lock().await.live, &live) {
-            live.goes_on_from(before);
-        }
-        Ok(next)
+        let cfg = self.config().await;
+        self.open_with(cfg, output, language, Some(live)).await
     }
 
     /// Feed one base64 PCM chunk. Returns the milliseconds of audio it held.

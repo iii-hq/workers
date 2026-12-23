@@ -628,8 +628,11 @@ async fn live_words_that_stopped_stay_so_in_the_same_call_alone() {
     };
     let first = open().await;
     assert!(first.lock().await.live_words());
+    let looks = world.bus.asked("router::provider::list").len();
     let second = sessions.open_next(&first).await.unwrap();
     assert!(second.lock().await.live_words());
+    let again = world.bus.asked("router::provider::list").len();
+    assert_eq!(again, looks, "asked once a call");
     let tone = |i: usize| 0.1 * (i as f32 * 0.09).sin();
     for seq in 1..=20 {
         let sound = (0..1600).map(tone).collect();
