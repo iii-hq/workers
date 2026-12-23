@@ -1,16 +1,17 @@
 # voice
 
-Speak to the console. The voice worker turns microphone audio into text as
-you talk, transcribes recordings to timestamped segments, and reads replies
-aloud. Speech-to-text can use bundled English models or embedded
-Whisper with a multilingual GGML model. Audio stays on the worker host
-unless you select a remote backend.
+Speak to the console. The voice worker turns microphone audio into text,
+transcribes recordings to timestamped segments, and reads replies aloud. You
+choose who listens and who reads aloud, each on its own: a service with your own
+key (ElevenLabs, Sarvam AI, a provider you wrote), a server of yours, a model
+that runs on this engine, or nobody. Nothing is downloaded, and nothing leaves
+the machine, before you choose it: see
+[Who listens and who reads aloud](#who-listens-and-who-reads-aloud).
 
-Dictation is two passes. A small streaming model produces words as you speak
-and decides where utterances end. The final pass can use the bundled Parakeet
-TDT 0.6B v2 model, embedded Whisper, or a remote speech backend.
-The selected final pass re-decodes each finished utterance with punctuation and
-casing; until it answers, the streaming text remains visible.
+A dictation can have two passes. With a small streaming model on this engine,
+words show as you speak. Whoever you chose to listen then writes each finished
+sentence, with punctuation and casing. Without the streaming model, each
+sentence comes when it ends.
 
 Three surfaces, one worker:
 
@@ -25,9 +26,14 @@ Three surfaces, one worker:
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words
-   and pronouns corrected from context, fillers and false starts dropped,
-   spoken self-corrections applied. Your words, meaning and language stay;
-   nothing is added. A slow or missing model hands the raw text back.
+   and pronouns corrected from context, fillers and false starts dropped.
+   What you take back while you speak is left out, in any language: "agenda
+   para as 10h, não, pra as 12h" comes as "Agenda para as 12h." What you list
+   comes as a Markdown list, numbered when you say an order. Your words, meaning
+   and language stay; nothing is added, and a question is written down, not
+   answered. A slow or missing model hands the raw text back, and so does a
+   reply that is not in your words. `raw_text` keeps what you said, word for
+   word, beside the text.
    With the clean-up on, the text and the hints leave for that model; the
    sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation.
@@ -47,21 +53,97 @@ Agents get the same through `voice::*` functions and by observing
 iii call compose::add worker=voice
 ```
 
-The first dictation or transcription downloads the streaming model (about
-44 MB) into `data/voice/models` under the project directory and loads it in
-well under a second; the second-pass model (about 660 MB, CC-BY-4.0) follows
-in the background. `voice::models::download id=parakeet-tdt-0.6b-v2` fetches
-it ahead of time.
+That installs the worker alone: no model comes with it, and none is downloaded
+by itself. Open the `voice` page and choose on **Setup**. An engine that already
+has its models goes on as it was.
 
-### Hardware acceleration for Parakeet and Orukeet
+## Who listens and who reads aloud
 
-Choose a model in **Voice → Setup**. On Linux x86-64, Voice tries CUDA for
-Parakeet and Orukeet when an NVIDIA GPU, its driver, CUDA 12 or 13, and cuDNN 9
-are available to the worker. Voice downloads and checks the matching ONNX
+Listening and reading aloud are two choices. Each is one of:
+
+| | Needs | Where it goes |
+| --- | --- | --- |
+| A service: every provider worker registered with llm-router that listens or reads, and those of the [worker registry](https://workers.iii.dev) with the tags `provider` and `stt` or `tts` | its worker and your key | to that service, under your account |
+| Another address: a server of your own that speaks as OpenAI's does | the address, the id of a model, a key if it asks for one | to that address |
+| A model on this engine | a download, with its size on the button | nowhere |
+| Off | nothing | nowhere |
+
+`voice::choices::list` answers all of it, in sentences ready for a screen: what
+each option still `needs`, in order, its size on disk and in memory, and
+`goes_to`. `voice::choices::set` makes a choice:
+
+```bash
+iii call voice::choices::set for=reading option=service:elevenlabs
+iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 live_words=true download=true
+```
+
+- **`download: true` is the yes to a size.** Without it a choice whose model is
+  missing is refused with `model_missing` and the whole size, the graphics
+  card's program included. With it the answer is `applied: false`: what was
+  chosen before goes on working, and the new one takes its place when its files
+  are here. `voice::choices::cancel` stops it.
+- **A provider you write appears by itself.** Register
+  `provider::<id>::transcribe` or `provider::<id>::speak` with llm-router (see
+  its README, "Speech providers") and it is among the options, with nothing to
+  change here. `provider::<id>::voices` gives it a voice picker, and
+  `provider::<id>::check` the check below.
+- **No function of Voice takes a key.** The page sends it from your browser to
+  the `secrets` worker, and llm-router reads it there. For a server of your own,
+  `key_ref` names a secret (`secret://NAME`) that Voice reads when it calls, and
+  never writes down.
+- **`voice::choices::check`** asks the service what the key may do, permission by
+  permission: signs in, reads aloud, writes speech, lists voices, shows credits.
+  It spends nothing; what cannot be known for free is `unknown`, and
+  `spend: true` settles it with two characters and a second of silence. A key
+  that misses the other half is still a choice.
+- **`voice::voices::list`** lists the voices of a service by name, your own and
+  cloned ones first, with a search. `sample.url` plays one for free; without it
+  `voice::voices::sample` says a sentence, and `sample.says` tells that it uses
+  your account.
+- **Voice never changes who does it by itself.** When a service fails, the error
+  says what happened and the ways out (`ways_out`: another key, the account, try
+  again, choose another). It does not turn to another service or to a local
+  model.
+- **`voice::choices::remove`** tells what goes and what stays when you take a
+  service out, and with `apply: true` lets go of it.
+
+`voice::on-choice` says when a choice was made, how a download goes, and when the
+options changed because a provider came, went, or got its key.
+
+## Memory
+
+A model is loaded when it is first used and leaves memory after
+`unload_after_minutes` without use (5; 0 keeps it), with the helper process of
+the graphics card. The next sentence waits for it to load again.
+
+| Model | Runs on | Takes | After it left | First sentence | The next ones | The first after it left |
+| --- | --- | --- | --- | --- | --- | --- |
+| Parakeet v3 | processor | 1,090 MB | 20 MB | 1.4 s | 0.08 s | 1.1 s |
+| Parakeet v3 | graphics card | 230 MB | 0 | 0.6 s | 0.05 s | 0.2 s |
+| Parakeet v2 | processor | 1,080 MB | 20 MB | 1.3 s | 0.1 s | 1.1 s |
+| Parakeet v2 | graphics card | 180 MB | 0 | 0.2 s | 0.04 s | 0.6 s |
+| Whisper base | processor | 390 MB | 6 MB | 4.4 s | 4.9 s | 4.1 s |
+| Whisper tiny | processor | 250 MB | 6 MB | 2.2 s | 2.2 s | 2.2 s |
+| Whisper base | graphics card | 110 MB | 80 MB | 0.3 s | 0.1 s | 0.1 s |
+| Zipformer (live words) | processor | 90 MB | 20 MB | listens after 0.3 s | after 3 ms | after 0.2 s |
+| Piper | processor | 0 between sentences | 0 | 0.5 s | 0.3 s | 0.3 s |
+
+The worker alone takes 55 MB. Measured on Linux, on a Ryzen 7 9800X3D with a
+Radeon RX 9070 series card and the default 2 threads, with 2.3 seconds of
+speech. "Takes" is what the worker and its helper grew by; the graphics card's
+own memory is not in it. Whisper's program for the graphics card stays once it
+was used. The option of a model says it when the machine has less free than the
+model takes on the processor.
+
+## Hardware acceleration for Parakeet and Orukeet
+
+Choose a model in **Voice → Setup**. The program that uses the graphics card is
+part of the download, and its size is on the button. Without it the model runs
+on the processor, and `faster` in the option offers it later. On Linux x86-64,
+Voice tries CUDA for Parakeet and Orukeet when an NVIDIA GPU, its driver, CUDA 12
+or 13, and cuDNN 9 are available to the worker. It checks the matching ONNX
 Runtime from the sherpa-onnx release and keeps it under `data/voice/runtime`
-for offline reuse. During dictation startup, Voice uses an installed runtime
-or its bundled CPU runtime. Missing accelerator files download in the
-background and Voice switches to acceleration when the recognizer is ready.
+for offline reuse.
 
 On Windows x64, Voice tries CUDA first when the NVIDIA driver reports a device
 and CUDA 12 runtime and cuBLAS DLLs are on `PATH`. It loads a checksum-pinned
@@ -69,13 +151,12 @@ and CUDA 12 runtime and cuBLAS DLLs are on `PATH`. It loads a checksum-pinned
 toolkit is needed to build Voice or use its CPU fallback.
 
 On Windows or Linux x86-64 with a Vulkan GPU, when CUDA is unavailable or fails, Voice uses
-`transcribe.cpp` for Parakeet v2, Parakeet v3, and Orukeet. Voice downloads the
-runtime and the model's verified Q8 GGUF weights automatically. The ONNX
-weights remain available for CPU fallback. The selected model ID stays the
+`transcribe.cpp` for Parakeet v2, Parakeet v3, and Orukeet, with the model's
+verified Q8 GGUF weights. The ONNX weights remain available for CPU fallback. The selected model ID stays the
 same for file transcription and dictation.
 
 On macOS 15.5 or newer, Voice prefers Core ML when a Metal device is available.
-Voice downloads the matching shared runtime from the same release. Core ML
+It uses the matching shared runtime from the same release. Core ML
 decides which operations use the GPU, Neural Engine, or CPU. If the runtime
 cannot load or a decode fails, Voice retries with its bundled CPU runtime.
 Both providers use the same ONNX model files. Older macOS versions use CPU.
@@ -245,21 +326,22 @@ This is a model-configuration layout change, not a new microphone/playback mode.
 
 ### Set up Voice with the microphone
 
-The Voice page opens **Setup** until you finish it. After that it opens
-**Overview**. You can reopen Setup from the first item in the sidebar. Start
-the microphone and speak a full sentence. The worker
-downloads Whisper tiny if needed and detects the spoken language locally.
+The Voice page opens **Setup** while nobody listens, and **Overview** after that.
+You can reopen Setup from the first item in the sidebar. It begins with the two
+choices of [Who listens and who reads aloud](#who-listens-and-who-reads-aloud).
 
-Review the detected language and choose a transcription model. Setup recommends
+Below them, **Find a model for your language** listens to a sentence and tells
+which models of this engine know it. Telling the language takes Whisper tiny
+(78 MB): the button says so while it is not here.
+
+Review the detected language and choose a transcription model. It recommends
 Parakeet TDT 0.6B v2 for English and Parakeet v3 for the other languages it
-supports. For other languages, Setup recommends Whisper base. It also
-shows compatible alternatives with their sizes and installed status. Voice
-selects the embedded recognizer when you choose a model. Select
-**Download selected models** to see
-progress for the chosen transcription model and the live dictation model.
-When Piper is available, Setup recommends a read-aloud voice for the detected
-language and prefers your browser's region when it matches the language. Setup
-applies the settings after the downloads finish. You can change the speech model
+supports, else Whisper base, with compatible alternatives, their sizes and
+whether they are installed. Select **Download selected models** to get the
+transcription model and the live one, with progress. When Piper is available it
+also recommends a read-aloud voice for the detected language, of your browser's
+region when that matches. The settings change after the downloads finish. You can
+change the speech model
 later in **Voice → Overview → Transcription model**.
 
 ### Find and add transcription models
@@ -450,12 +532,20 @@ model writes English only, so in any other language `live_words` answers
 of silence, and it arrives whole, written by the second-pass model. In English,
 a short sentence the live model wrote nothing of arrives that way too, when
 `language` is given. When no installed model writes the language, `start` is
-refused with the one to download, as a JSON object in the error's message:
+refused with the one to download, as a JSON object in the error's message. The
+same goes for English and for a call without `language`:
 
 ```json
-{ "code": "model_missing", "message": "…", "language": "pt-BR",
-  "model": { "id": "parakeet-tdt-0.6b-v3", "name": "…", "size_bytes": 670576784 } }
+{ "code": "model_missing", "message": "…", "for": "listening", "language": "pt-BR",
+  "model": { "id": "parakeet-tdt-0.6b-v3", "name": "…", "size_bytes": 670576784 },
+  "size_bytes": 1410085360, "ways_out": ["download", "choose"] }
 ```
+
+A service that fails answers the same shape, with `service` in place of `model`:
+`key_missing`, `key_refused`, `key_permission`, `plan_denied`, `credits_over`, `rate_limited`,
+`offline`, `service_failed`, `voice_gone`. In a dictation `problem` carries it in
+the event of that sentence and in the answer of `stop`; the rest of the dictation
+goes on.
 
 `stop` takes two fields for that dictation alone: `hints`, up to 40 names and
 terms of up to 80 characters the person may have said, which the clean-up uses
@@ -580,8 +670,12 @@ What it sends is below, and what the engine's traces keep of it is in
   `stt.cleanup.model`, through llm-router. A call has no clean-up.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
-- **The `openai` and `router` backends send what they are for**: the audio of a
-  dictation, or the text to read aloud, to the service you configured.
+- **A service or an address you chose gets what it is for**: the sound of a
+  dictation, or the text to read aloud. `goes_to` of `voice::choices::list` says
+  it before you choose.
+- **The list of options asks the worker registry** which providers there are,
+  with nothing about you in the request. Without the network the last answer
+  stands.
 
 ## Configuration
 
@@ -592,9 +686,13 @@ endpointing change reloads the recognizer on next use.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `models_dir` | `data/voice/models` | Where models live (relative to the project directory). |
-| `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), or `router` (any speech provider registered with llm-router). |
+| `unload_after_minutes` | `5` | Minutes without use after which a model leaves [memory](#memory). `0` keeps it. |
+| `added` | empty | What Voice's own page put on the engine (workers, names of keys), so that taking a service out knows what is its to remove. Never a key. |
+| `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
+| `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
+| `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
-| `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. Empty disables the second pass. |
+| `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. While it is not installed the streaming text stands. Empty disables the second pass. |
 | `stt.num_threads` | `2` | Decoder threads. |
 | `stt.silence_after_speech_secs` | `0.8` | Trailing silence that commits an utterance. |
 | `stt.silence_without_speech_secs` | `2.4` | Trailing silence that ends an empty segment. |
@@ -617,7 +715,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
-| `tts.router.model`, `voice`, `format` | empty, empty, `mp3` | Router model, voice id or name, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
+| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
@@ -635,6 +733,8 @@ the `openai` backend with an empty `api_key`.
 | `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
+| `voice::choices::list` / `set` / `check` / `cancel` / `remove` | [Who listens and who reads aloud](#who-listens-and-who-reads-aloud): the options, the choice, and what a key may do. |
+| `voice::voices::list` / `voice::voices::sample` | The voices of an option, by name, and one short sentence with one of them. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
@@ -688,7 +788,7 @@ A call is not a dictation, and more workers handle it:
 Functions that carry sound or the token of a call cannot be observed; the
 events tell what comes of them.
 
-The worker provides six event functions. Each is private (only the voice
+The worker provides seven event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
 it is called with, so observers observe the event. The worker calls them only
 while something observes them. Select events with filters on the event's
@@ -701,6 +801,7 @@ fields.
 | `voice::on-session-stopped` | none | `input.session_id` | `SessionStoppedEvent { session_id, reason: stopped \| discarded \| idle \| shutdown, timestamp_ms }` |
 | `voice::on-call` | none | `input.session_id` (the side chat), `input.call_id`, `input.state` | `CallEvent { call_id, session_id, seq, state, timestamp_ms, words?, interrupts?, resume?, discard?, sentence?, tool?, approval?, more_approvals?, error?, reason?, duration_secs?, turns?, complete? }`, without the sound |
 | `voice::on-model-progress` | none | `input.id`, `input.done` | `Progress { id, file, received_bytes, total_bytes, done, error? }` |
+| `voice::on-choice` | none | `input.for`, `input.state` | `ChoiceEvent { for?, option?, state: getting \| chosen \| failed \| cancelled \| options, received_bytes?, total_bytes?, problem?, timestamp_ms }` |
 | `voice::on-hotkey` | none | `input.action` | `HotkeyEvent { key: fn, action: down \| up \| chord, timestamp_ms }`; macOS only, with Input Monitoring for the app running iii (`voice::doctor` reports `fn_key`) |
 
 Follow one dictation session's transcript:
@@ -722,8 +823,11 @@ While a call runs, the worker observes its side chat: `session::on-message-added
 
 The worker observes `configuration::on-updated` (filters on `input.id` and
 `input.event_type`) to hot-reload its settings, and `ade::ui::asset`
-(through the shared console UI crate) to serve its console page. The console
-page observes `voice::on-model-progress` and `voice::on-hotkey`, and
+(through the shared console UI crate) to serve its console page. It observes
+`router::on-ready`, `router::provider::on-changed` and `router::models::on-changed`
+to know when a provider came or went. The console
+page observes `voice::on-choice`, `voice::on-model-progress` and
+`voice::on-hotkey`, and
 `harness::on-turn-started`, `harness::on-turn-completed` and
 `session::on-message-*` with filters on `input.session_id`.
 
@@ -753,7 +857,7 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 
 ## Licenses
 
-The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lists bundled components and the documented child-process and service integrations with their licenses and sources. If you configure a custom child-process command or model, review that artifact and its license separately. In short: sherpa-onnx and its Kaldi-derived libraries are Apache-2.0, ONNX Runtime is MIT, KISS FFT is BSD-3-Clause; the streaming Zipformer model is Apache-2.0 and Parakeet TDT 0.6B v2 is NVIDIA's under CC BY 4.0, with the attribution text in the notices file. The build links the no-TTS archives and drops espeak-ng and its `ucd` tables (GPL-3.0), so no GPL code is in the binary; on Linux, read-aloud runs `espeak-ng` as a separate program when it is installed. Models are downloaded on the worker machine from Hugging Face (ONNX transcription models may download on first use; Whisper and Piper require an explicit download), and `voice::models::list` reports each model's license, author and source.
+The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lists bundled components and the documented child-process and service integrations with their licenses and sources. If you configure a custom child-process command or model, review that artifact and its license separately. In short: sherpa-onnx and its Kaldi-derived libraries are Apache-2.0, ONNX Runtime is MIT, KISS FFT is BSD-3-Clause; the streaming Zipformer model is Apache-2.0 and Parakeet TDT 0.6B v2 is NVIDIA's under CC BY 4.0, with the attribution text in the notices file. The build links the no-TTS archives and drops espeak-ng and its `ucd` tables (GPL-3.0), so no GPL code is in the binary; on Linux, read-aloud runs `espeak-ng` as a separate program when it is installed. Models are downloaded on the worker machine from Hugging Face (each only after an explicit download), and `voice::models::list` reports each model's license, author and source.
 
 ## Development
 

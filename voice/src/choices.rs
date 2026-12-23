@@ -1014,12 +1014,12 @@ fn engine_listener(facts: &Facts, spec: &'static ModelSpec, language: Option<&st
     let (name, about, size) = match (spec.kind, spec.id) {
         (ModelKind::StreamingTransducer, models::DEFAULT_MODEL) => (
             "Light, English only".to_string(),
-            "Words as you speak, without punctuation.",
+            "Words as you speak, without punctuation. Less exact than the accurate one.",
             Some(Size::Light),
         ),
         (ModelKind::StreamingTransducer, _) => (
             spec.name.to_string(),
-            "Words as you speak, without punctuation.",
+            "Words as you speak, without punctuation. Less exact than the accurate one.",
             None,
         ),
         (ModelKind::WhisperGgml, "whisper-base") => (
@@ -1790,6 +1790,21 @@ mod tests {
             Some(true)
         );
         assert!(find(&side, "off").ready);
+        // A computer that is small for the accurate one is told so, on that
+        // one alone, and not while it is what fills the memory.
+        let note = |facts: &Facts, id: &str| {
+            let side = listening(&cfg, facts, None);
+            find(&side, id).memory_note.clone()
+        };
+        let mut small = facts.clone();
+        small.free_memory = Some(912_000_000);
+        assert!(
+            note(&small, "engine:parakeet-tdt-0.6b-v3")
+                .is_some_and(|note| note.starts_with("Needs about 1.1 GB of memory;"))
+        );
+        assert_eq!(note(&small, "engine:zipformer-en-20m"), None);
+        small.in_memory = vec![V3.to_string()];
+        assert_eq!(note(&small, "engine:parakeet-tdt-0.6b-v3"), None);
 
         let side = reading(&cfg, &facts, None);
         assert_eq!((side.chosen.as_deref(), side.ready), (None, false));

@@ -230,6 +230,7 @@ fn fault(error: &str) -> Fault {
         }
         Some("provider/auth_expired" | "router/provider_auth_expired") => Fault::KeyRefused,
         Some("provider/permission_denied") => Fault::KeyPermission,
+        Some("provider/plan_denied") => Fault::PlanDenied,
         Some("provider/quota_exceeded") => Fault::CreditsOver,
         Some("provider/rate_limited" | "router/provider_rate_limited") => Fault::RateLimited,
         Some("provider/upstream") => Fault::Offline,
@@ -589,6 +590,10 @@ mod tests {
             (
                 "provider/permission_denied: HTTP 401: missing_permissions secret-tail",
                 "key_permission",
+            ),
+            (
+                "provider/plan_denied: HTTP 403: A paid subscription, secret-tail",
+                "plan_denied",
             ),
             (
                 "provider/quota_exceeded: HTTP 402: You have 3 credits, secret-tail",

@@ -5,7 +5,7 @@ description: Speech in and out for iii — transcribe audio files to timestamped
 
 # voice
 
-Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine by default: a small streaming recognizer produces live text, while bundled Parakeet or a configured host `whisper-cli` can produce accurate final text. An OpenAI-compatible endpoint or any speech provider registered with llm-router can replace either half through configuration.
+Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud are two choices of the person: a service with their own key (any speech provider registered with llm-router), an OpenAI-compatible server of theirs, a model on this engine, or off. Nothing is downloaded and nothing leaves the machine before they choose.
 
 ## When to Use
 
@@ -17,6 +17,10 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 ## Boundaries
 
 - Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
+- Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first. `download: true` in `voice::choices::set` is that yes.
+- Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's Setup.
+- A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
+- A model that was not used for a few minutes loads again on the next call: the first answer may take a second or two more.
 - The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.
 - With the clean-up on, the text and the hints of a dictation go to its chat model; the sound never does.
 - An approval or a question of the agent is never answered by voice, and no `voice::*` function answers one.
@@ -38,6 +42,11 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice. On the `router` backend it passes `language` and `speed` to the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
+- `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
+- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply).
+- `voice::choices::check` — what the key of a service may do; `spend: true` uses a little of the person's account, so ask first.
+- `voice::choices::cancel` / `voice::choices::remove` — stop a download; tell what goes and what stays when a service is taken out, and let go of it with `apply: true`.
+- `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
 - `voice::models::download` — install a local model, checksum-verified.
 - `voice::models::remove` — delete a downloaded model.
@@ -50,4 +59,5 @@ Each takes no args; select events with filters on the event's fields.
 - `voice::on-transcript` — partial, final, closed and error events of dictation sessions (filter `input.session_id`).
 - `voice::on-session-started`, `voice::on-session-stopped` — session lifecycle (filter `input.session_id`).
 - `voice::on-call` — every step of a call, without its sound (filter `input.session_id`, the side chat, or `input.call_id`).
+- `voice::on-choice` — a choice made, its download, or the options changed (filter `input.for`, `input.state`).
 - `voice::on-model-progress` — download progress, one event per megabyte and a final `done` (filter `input.id`).

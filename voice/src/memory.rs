@@ -23,7 +23,13 @@ pub fn taken_by(model: &str) -> Option<u64> {
         .map(|(_, megabytes)| megabytes * 1_000_000)
 }
 
-const MEASURED: [(&str, u64); 0] = [];
+const MEASURED: [(&str, u64); 5] = [
+    ("parakeet-tdt-0.6b-v3", 1_090),
+    ("parakeet-tdt-0.6b-v2", 1_080),
+    ("whisper-base", 390),
+    ("whisper-tiny", 250),
+    ("zipformer-en-20m", 90),
+];
 
 /// `1.2 GB`, `640 MB`.
 pub fn said(bytes: u64) -> String {

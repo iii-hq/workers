@@ -149,6 +149,8 @@ pub enum Fault {
     KeyRefused,
     /// It signs in, and may not do this one thing.
     KeyPermission,
+    /// The key is fine: the account may not have this, or this voice.
+    PlanDenied,
     CreditsOver,
     RateLimited,
     Offline,
@@ -218,6 +220,14 @@ impl Problem {
                     ),
                 },
                 &[Account, Key, Choose],
+            ),
+            Fault::PlanDenied => (
+                "plan_denied",
+                format!("Your {name} plan does not include this. The key is fine."),
+                match side {
+                    Side::Listening => &[Account, Choose],
+                    Side::Reading => &[Account, Voice, Choose],
+                },
             ),
             Fault::CreditsOver => (
                 "credits_over",
@@ -325,6 +335,7 @@ mod tests {
             Fault::KeyMissing,
             Fault::KeyRefused,
             Fault::KeyPermission,
+            Fault::PlanDenied,
             Fault::CreditsOver,
             Fault::RateLimited,
             Fault::Offline,
