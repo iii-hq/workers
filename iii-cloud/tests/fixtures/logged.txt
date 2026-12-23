@@ -47,6 +47,43 @@
 + Step 5/9 : ENV DB_PASSWORD [*]
 - ENV DB_PASSWORD natal57
 + ENV DB_PASSWORD [*]
+- token= Zx81qmLeRcPa57Vb
++ token= [*]
+- password= natal57
++ password= [*]
+- token= Zx81qmLeRcPa57V=
++ token= [*]
+- client_secret= JB57WY3DPEHPK3PXP7Q2=
++ client_secret= [*]
+- DB_PASSWORD = natal57
++ DB_PASSWORD = [*]
+- DB_HOST=db1 DB_USER= DB_PASSWORD= API_KEY=Zx81qmLeRcPa57Vb PORT=8080
++ DB_HOST=db1 DB_USER= DB_PASSWORD= API_KEY=[*] PORT=8080
+- password=NATAL_57 for ana
++ password=[*] for ana
+- {"password":"NATAL_57"}
++ {"password":"[*]"}
+- api_token: A1B2_C3D4E5F6
++ api_token: [*]
+# Cookies: each value, and not what is said of them
+- {"req":{"headers":{"host":"shop.test","cookie":"connect.sid=s%3Aq81mzx57natal.q81m; theme=dark"}}}
++ {"req":{"headers":{"host":"shop.test","cookie":"connect.sid=[*]; theme=[*]"}}}
+- {"headers":{"Cookie":"theme=dark; sid=natal","accept":"*/*"}}
++ {"headers":{"Cookie":"theme=[*]; sid=[*]","accept":"*/*"}}
+- {"body":"{\"cookie\":\"theme=dark; sid=s57a9b2c4d6e\"}"}
++ {"body":"{\"cookie\":\"theme=[*]; sid=[*]\"}"}
+- {"set-cookie":["sid=s57a9b2c4d6e; Path=/; HttpOnly; Expires=Wed, 23 Dec 2026 10:05:03 GMT","van=57natal; Secure"],"etag":"57"}
++ {"set-cookie":["sid=[*]; Path=/; HttpOnly; Expires=Wed, 23 Dec 2026 10:05:03 GMT","van=[*]; Secure"],"etag":"57"}
+- headers: {⏎  'set-cookie': [⏎    'sid=s57a9b2c4d6e; Path=/; HttpOnly',⏎    'van=57natal; Path=/'⏎  ],⏎  etag: '57'⏎}
++ headers: {⏎  'set-cookie': [⏎    'sid=[*]; Path=/; HttpOnly',⏎    'van=[*]; Path=/'⏎  ],⏎  etag: '57'⏎}
+- Cookie: theme=dark; sid=s57a9b2c4d6e user=57
++ Cookie: theme=[*]; sid=[*] user=57
+- {"set-cookie":"sid=s57a9b2c4d6e; Path=/, van=57natal; Path=/"}
++ {"set-cookie":"sid=[*]; Path=/, van=[*]; Path=/"}
+- Cookie: sid=s57a9b2c4d6e user=57; order=9157
++ Cookie: sid=[*] user=57; order=9157
+- curl -H 'Cookie: sid=s57a9b2c4d6e; theme=dark' http://shop.test/orders?page=57
++ curl -H 'Cookie: sid=[*]; theme=[*]' http://shop.test/orders?page=57
 # By place
 - Authorization: Bearer q81mzx57natal
 + Authorization: Bearer [*]
@@ -133,6 +170,35 @@ Password reset sent to ana
 no secret named DB_PASSWORD
 secret DB_PASSWORD is not set
 missing environment variable: STRIPE_SECRET_KEY
+ERROR Missing required secret: STRIPE_KEY
+ERROR Missing required secret: S3_SECRET_KEY
+ERROR Missing required secret: "S3_SECRET_KEY"
+ERROR Missing required secret: AUTH0_CLIENT_SECRET.
+Missing API token: AUTH0_TOKEN
+ERROR missing setting: S3_SECRET_KEY
+ERROR secret not set: AUTH0_CLIENT_SECRET
+ERROR can't sign in: DB_HOST=db1 DB_PASSWORD= DB_USER=shop
+WARN jwt refused: token_expires_at=1766484303 now=1766484400
+Missing secrets: S3_SECRET_KEY, AUTH0_CLIENT_SECRET
+{"secret":"S3_SECRET_KEY","status":"missing"}
+{"secret":"S3_BUCKET_2","status":"missing"}
+{"level":"error","msg":"loaded","secret":"S3_SECRET_KEY"}
+secret=S3_SECRET_KEY status=missing
+secret=AUTH_SECRET is not set
+DB_HOST=db1 DB_PASSWORD= DB_USER=shop
+API_KEY= PORT=8080
+password= dbname=shop
+token= status=401
+password_changed_at=2026-12-23
+DB_PASSWORD= DB_USER= PORT=
+DB_PASSWORD=⏎PORT=3000
+{"msg":"env\nDB_PASSWORD=\nPORT=3000"}
+cookie: SameSite=Lax
+cookie: theme
+{"cookie":"none"}
+{"cookie":"accepted; all of them"}
+session.cookie.domain=.acme.test
+x-amz-id-2: aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL=
 reading secret from /run/secrets/db_password
 password: ${DB_PASSWORD}
 DB_PASSWORD=[redacted] PORT=8080

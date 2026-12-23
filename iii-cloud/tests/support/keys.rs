@@ -214,6 +214,13 @@ pub fn ways() -> Vec<(&'static str, &'static str, String)> {
             ),
         ),
         (
+            "its name on two lines",
+            "A.java",
+            format!(
+                "String k = \"-----BEGIN \" +\n  \"PRIVATE KEY-----\\n\" +\n  \"{b}\\n\" +\n  \"{t}\\n\" +\n  \"-----END \" +\n  \"PRIVATE KEY-----\\n\";\n"
+            ),
+        ),
+        (
             "its name in two pieces",
             "a.js",
             format!(

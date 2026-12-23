@@ -3232,6 +3232,106 @@ async fn a_secret_that_a_worker_wrote_to_its_log_is_told_nowhere() {
     assert!(texts.iter().any(|l| l.text == "API_KEY=[redacted]"));
 }
 
+/// A setting that is missing since the version is what a person looks for: its name is told, and which one is empty.
+#[tokio::test]
+async fn the_name_of_a_setting_that_is_missing_is_told() {
+    let mut lines = Vec::new();
+    for n in 0..6 {
+        let n = f64::from(n);
+        lines.push(l(5_000.0 + n, "Missing required secret: STRIPE_KEY"));
+        lines.push(l(1_000.0 + n, "Missing required secret: S3_SECRET_KEY"));
+        lines.push(l(900.0 + n, "Missing required secret: AUTH0_CLIENT_SECRET"));
+        lines.push(l(800.0 + n, "no db: DB_HOST=db1 DB_PASSWORD= DB_USER=shop"));
+        lines.push(l(700.0 + n, "jwt refused: token_expires_at=1766484303"));
+    }
+    let w = world(3_600.0, 50, of_two_versions(3_600.0, lines)).await;
+    let all = serde_json::to_string_pretty(&w.said(3_600.0, 0.0).await).unwrap();
+    for told in [
+        "S3_SECRET_KEY",
+        "AUTH0_CLIENT_SECRET",
+        "DB_PASSWORD= DB_USER=",
+        "shop",
+        "1766484303",
+    ] {
+        assert!(all.contains(told), "{told}: {all}");
+    }
+    assert!(!all.contains("[redacted]"), "{all}");
+}
+
+/// Each line of a private key a record of its own, with something before it. An id that looks like such a line is told.
+#[tokio::test]
+async fn a_private_key_that_is_logged_line_by_line_is_told_nowhere() {
+    const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+    let begin = "-----BEGIN PRIVATE KEY-----";
+    let end = "-----END PRIVATE KEY-----";
+    let last = &keys::TAIL[..28];
+    let whole = [begin, keys::BODY, keys::TAIL, last, end];
+    for before in ["INFO shop: ", "stderr F ", "> ", "10:05:03 ", " ", "", "J"] {
+        // All of it, without its last line, and without its first.
+        for key in [&whole[..], &whole[..3], &whole[1..]] {
+            let mut lines = vec![
+                l(1_100.0, format!("the store said {ID}")),
+                l(900.0, format!("the store said again {ID}")),
+            ];
+            for (n, line) in key.iter().enumerate() {
+                let at = 1_000.0 - n as f64 * 0.001;
+                let text = match before {
+                    "J" => json!({"level": "info", "msg": line, "n": n}).to_string(),
+                    _ => format!("{before}{line}"),
+                };
+                lines.push(l(at, text));
+                // Another worker's, meanwhile.
+                lines.push(L {
+                    worker: "support",
+                    ..l(at - 0.000_5, format!("asked for {ID}"))
+                });
+            }
+            if key.len() == 3 {
+                // What comes after a key with no end isn't one either, but for what looks like it.
+                lines.push(l(950.0, "Order 57 accepted"));
+                lines.retain(|line| line.ago != 900.0);
+            } else if key[0] != begin {
+                lines.retain(|line| line.ago != 1_100.0);
+            }
+            let w = world(3_600.0, 50, lines).await;
+            let said = w.said(3_600.0, 0.0).await;
+            let mut all = serde_json::to_string_pretty(&said).unwrap();
+            for g in &said.groups {
+                let ask = ask_lines(&w, &g.id, 3_600.0, None);
+                let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+                assert_eq!(found.lines.len() as u64, g.count, "{}", g.say);
+                all.push_str(&serde_json::to_string_pretty(&found).unwrap());
+            }
+            assert_eq!(keys::shown(&all), None, "{before:?} {}: {all}", key.len());
+            let asked = all.matches(&format!("asked for {ID}")).count();
+            assert_eq!(asked, 1 + key.len(), "{before:?}: {all}");
+            assert!(all.contains(&format!("the store said {ID}")) || key.len() == 4);
+            assert!(all.contains(&format!("again {ID}")) || key.len() == 3);
+        }
+    }
+}
+
+/// The smallest and the largest number are told of more values than are: none of them is a secret.
+#[tokio::test]
+async fn the_largest_number_of_a_place_is_no_secret() {
+    let mut lines = Vec::new();
+    for n in 0..40 {
+        let token = if n < 30 { 1 + n % 5 } else { 57_483_920 + n };
+        lines.push(l(1_000.0 + f64::from(n), format!("token: {token}")));
+        lines.push(l(1_000.0 + f64::from(n), format!("van: {token}")));
+    }
+    let w = world(3_600.0, 50, lines).await;
+    let said = w.said(3_600.0, 0.0).await;
+    let of = |say: &str| {
+        let g = said.groups.iter().find(|g| g.say == say).unwrap();
+        let hole = &g.holes[0];
+        assert_eq!((hole.values.len(), hole.new.len()), (5, 0), "{hole:?}");
+        (hole.min, hole.max)
+    };
+    assert_eq!(of("token: {0}"), (None, None));
+    assert_eq!(of("van: {0}"), (Some(1.0), Some(57_483_959.0)));
+}
+
 /// Where what is answered is cut there may be half a secret, which nothing tells from a word: it is hidden whole before.
 #[tokio::test]
 async fn a_secret_where_an_answer_is_cut_leaves_no_half() {
@@ -3274,14 +3374,13 @@ async fn a_secret_where_an_answer_is_cut_leaves_no_half() {
 async fn an_ordinary_log_loses_nothing() {
     let cases = include_str!("fixtures/logged.txt");
     let ordinary = cases.lines().skip_while(|l| !l.starts_with("# Ordinary"));
-    let texts: Vec<&str> = ordinary
+    let texts: Vec<String> = ordinary
         .skip(1)
         .filter(|l| !l.contains("[redacted]"))
+        .map(|l| l.replace('⏎', "\n"))
         .collect();
     let lines = texts.iter().enumerate();
-    let lines = lines
-        .map(|(n, text)| l(1_000.0 + n as f64, *text))
-        .collect();
+    let lines = lines.map(|(n, text)| l(1_000.0 + n as f64, text)).collect();
     let w = world(3_600.0, 200, lines).await;
     let said = w.said(3_600.0, 0.0).await;
     let all = serde_json::to_string(&said).unwrap();
