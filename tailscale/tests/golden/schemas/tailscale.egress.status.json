@@ -1,0 +1,201 @@
+{
+  "description": "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.",
+  "function_id": "tailscale::egress::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "route": {
+        "description": "Route name, as in the worker's `egress.routes` settings.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RouteInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Cause": {
+        "description": "Why a route's state last changed.",
+        "oneOf": [
+          {
+            "description": "The worker started the route.",
+            "enum": [
+              "started"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The exit node in use went down (offline, or its node stopped answering).",
+            "enum": [
+              "exit-node-down"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route came up: its exit node is online and in use, for the first time or again.",
+            "enum": [
+              "exit-node-back"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route moved to the next exit node in its list.",
+            "enum": [
+              "switched-over"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route returned to an earlier exit node after it had been back long enough.",
+            "enum": [
+              "switched-back"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Probes through the exit node failed: it looks online but passes no traffic.",
+            "enum": [
+              "probe-failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Someone chose the exit node with `tailscale::egress::use`.",
+            "enum": [
+              "by-hand"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's exit node was changed outside this worker; the worker puts its choice back.",
+            "enum": [
+              "outside"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "ExitNodeState": {
+        "properties": {
+          "in_use": {
+            "description": "Whether the route's node uses it now.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The exit node's name as the route's settings give it.",
+            "type": "string"
+          },
+          "online": {
+            "description": "Whether it is online.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "in_use",
+          "name",
+          "online"
+        ],
+        "type": "object"
+      },
+      "Listening": {
+        "description": "Whether the worker holds a route's gate ports and accepts on them now.",
+        "properties": {
+          "http": {
+            "description": "The same for the route's HTTP proxy port (`http_proxy`); null when the route has none.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "socks": {
+            "description": "The worker holds the route's SOCKS5 port (`proxy`) and accepts on it now. Until the route is up, what it accepts it refuses.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "socks"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "Where a route stands, as `tailscale::egress::status` reports it.",
+    "properties": {
+      "cause": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Cause"
+          }
+        ],
+        "description": "What caused the last change."
+      },
+      "daemon": {
+        "description": "The route's own `tailscaled` runs (it starts nothing while its node has no state yet and its auth key is missing).",
+        "type": "boolean"
+      },
+      "exit_node": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ExitNodeState"
+          }
+        ],
+        "description": "The exit node the route uses or is waiting for."
+      },
+      "http_proxy": {
+        "description": "The route's HTTP proxy, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "listening": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Listening"
+          }
+        ],
+        "description": "Whether the worker holds the route's ports and accepts on them now. It binds them as soon as the route is defined, so a program pointed at `proxy` reaches this worker's gate and nothing else; `reason` says why when it could not."
+      },
+      "proxy": {
+        "description": "The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit node when it offers DNS).",
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why the route is not up.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      },
+      "since": {
+        "description": "Unix seconds since `up` last changed.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "up": {
+        "description": "Traffic through `proxy` leaves at the exit node now.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "cause",
+      "daemon",
+      "exit_node",
+      "listening",
+      "proxy",
+      "route",
+      "since",
+      "up"
+    ],
+    "title": "RouteState",
+    "type": "object"
+  }
+}

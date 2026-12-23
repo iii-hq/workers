@@ -1,0 +1,102 @@
+{
+  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, that last check is left out and `direct_note` says why.",
+  "function_id": "tailscale::egress::verify",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "route": {
+        "description": "Route name, as in the worker's `egress.routes` settings.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RouteInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ExpectedBy": {
+        "description": "What the address the check page saw was held against.",
+        "oneOf": [
+          {
+            "description": "The route's `expect_addresses`.",
+            "enum": [
+              "list"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The public endpoints of the route's exit node, as the route's own node sees them.",
+            "enum": [
+              "tailnet"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "address_seen": {
+        "description": "The public address the check page saw.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "direct_address": {
+        "description": "The public address the check page saw when fetched straight from this machine, without the route; null when that fetch failed or no address was seen through the route. When it equals `address_seen`, the route cannot be told apart from this machine's own way out (the exit node shares this machine's public address) and `ok` is false. It is fetched over the same IP family as `address_seen`, so the two can be compared.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "direct_note": {
+        "description": "Why `direct_address` is null when a page was seen through the route: this machine has no way to reach the check page over that family, or the fetch failed. `ok` then does not rule out that the address is this machine's own.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "exit_node": {
+        "description": "The exit node the route uses.",
+        "type": "string"
+      },
+      "expected_by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ExpectedBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the seen address was held against: `list` (the route's `expect_addresses`) or `tailnet` (the exit node's public endpoints, as the route's own node sees them); null when no address was seen or nothing could prove it."
+      },
+      "ok": {
+        "description": "Traffic through the route reached the check page from an address of the exit node. While `direct_note` is set, that address may be this machine's own too.",
+        "type": "boolean"
+      },
+      "reason": {
+        "description": "Why `ok` is false.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "exit_node",
+      "ok",
+      "route"
+    ],
+    "title": "VerifyOutput",
+    "type": "object"
+  }
+}

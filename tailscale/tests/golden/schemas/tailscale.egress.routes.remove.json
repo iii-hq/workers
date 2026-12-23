@@ -1,0 +1,37 @@
+{
+  "description": "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity.",
+  "function_id": "tailscale::egress::routes::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RemoveInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "description": "The route is out of the worker's settings.",
+        "type": "boolean"
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "removed",
+      "route"
+    ],
+    "title": "RemoveOutput",
+    "type": "object"
+  }
+}

@@ -42,6 +42,8 @@ unless `serve::reset` is called with `confirm=true`.
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
 - A person wants a device approved, tagged or removed, or its routes enabled.
+- A program's traffic must leave from another place, such as a home address,
+  while the rest of the host stays as it is.
 
 ## Boundaries
 
@@ -69,6 +71,9 @@ unless `serve::reset` is called with `confirm=true`.
 - The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
   edit the tailnet policy file.
 - Tag and route changes can cut devices off, the person's own included.
+- Before sending through an egress route, call `egress::status` and stop when
+  `up` is false. `routes::set` takes the name of the secret that holds the
+  auth key, never the key.
 - An answer starting with `refused:` comes from the operator's `node_guard`
   setting and holds for every caller: report it, do not look for another way.
 
@@ -117,3 +122,10 @@ Tailnet (admin API):
 
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
+
+Egress routes:
+
+- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one.
+- `tailscale::egress::status` / `tailscale::egress::verify` — whether a route is up and its proxy; which public address its traffic leaves from.
+- `tailscale::egress::use` — send a route through another of its exit nodes for a while.
+- `tailscale::egress::on-changed` — observe it to hear when a route goes up or down or changes exit node.

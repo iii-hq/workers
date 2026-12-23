@@ -73,6 +73,13 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::devices::routes::set",
             "tailscale::devices::key-expiry::set",
             "tailscale::devices::ip::set",
+            "tailscale::egress::status",
+            "tailscale::egress::verify",
+            "tailscale::egress::use",
+            "tailscale::egress::routes::list",
+            "tailscale::egress::routes::set",
+            "tailscale::egress::routes::remove",
+            "tailscale::egress::on-changed",
         ]
     );
 }

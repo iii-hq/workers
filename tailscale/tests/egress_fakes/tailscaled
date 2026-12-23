@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# Stand-in for a userspace `tailscaled`: records its arguments, serves a SOCKS5 proxy on
+# --socks5-server that connects straight to the target (the test plays the exit node), and
+# answers the LocalAPI's watch-ipn-bus on --socket from status.json beside it.
+# While bus.hold is there, the bus tells of no change.
+# FAKE_TAILSCALED_IGNORE_TERM=1: ignores SIGTERM, as a daemon that hangs on its way out would.
+# FAKE_TAILSCALED_START_DELAY=<seconds>: waits that long before it does anything, as a daemon
+# slow to come up would.
+import json, os, signal, socket, struct, sys, threading, time
+if os.environ.get("FAKE_TAILSCALED_IGNORE_TERM") == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(float(os.environ.get("FAKE_TAILSCALED_START_DELAY", "0")))
+args = sys.argv[1:]
+opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+with open(os.path.join(opts["statedir"], "tailscaled.args"), "w") as f:
+    f.write(" ".join(args))
+host, port = opts["socks5-server"].rsplit(":", 1)
+def pump(a, b):
+    try:
+        while (data := a.recv(65536)):
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+def serve(c):
+    try:
+        n = c.recv(2)[1]; c.recv(n); c.sendall(b"\x05\x00")
+        _, cmd, _, atyp = c.recv(4)
+        if atyp == 1: addr = socket.inet_ntoa(c.recv(4))
+        elif atyp == 3: addr = c.recv(c.recv(1)[0]).decode()
+        else: addr = socket.inet_ntop(socket.AF_INET6, c.recv(16))
+        dport = struct.unpack(">H", c.recv(2))[0]
+        upstream = socket.create_connection((addr, dport))
+        c.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack(">H", 0))
+        threading.Thread(target=pump, args=(c, upstream), daemon=True).start()
+        pump(upstream, c)
+    except Exception:
+        c.close()
+def listen(h, p):
+    server = socket.socket(); server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((h, int(p))); server.listen(16)
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+# The HTTP proxy port answers the same way: the test only needs to see the gate reach it.
+if "outbound-http-proxy-listen" in opts:
+    h2, p2 = opts["outbound-http-proxy-listen"].rsplit(":", 1)
+    threading.Thread(target=listen, args=(h2, p2), daemon=True).start()
+STATES = {"NoState": 0, "NeedsLogin": 2, "NeedsMachineAuth": 3, "Stopped": 4, "Starting": 5, "Running": 6}
+last = [(2, "", True)]
+def read_state():
+    try:
+        with open(os.path.join(opts["statedir"], "status.json")) as f:
+            st = json.load(f)
+    except FileNotFoundError:
+        return (2, "", True)
+    except Exception:
+        return last[0]
+    peers = (st.get("Peer") or {}).values()
+    in_use = next((p for p in peers if p.get("ExitNode")), {})
+    exit_id = in_use.get("HostName", "")
+    offers = in_use.get("ExitNodeOption", True)
+    last[0] = (STATES.get(st.get("BackendState", ""), 0), exit_id, offers)
+    return last[0]
+def bus(c):
+    try:
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = c.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+        c.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        # Tells the test the worker follows the bus now.
+        open(os.path.join(opts["statedir"], "bus.connected"), "w").close()
+        state, exit_id, offers = read_state()
+        c.sendall((json.dumps({"State": state, "Prefs": {"ExitNodeID": exit_id}}) + "\n").encode())
+        while True:
+            time.sleep(0.01)
+            if os.path.exists(os.path.join(opts["statedir"], "bus.hold")):
+                continue
+            s2, e2, o2 = read_state()
+            if s2 != state:
+                c.sendall((json.dumps({"State": s2}) + "\n").encode())
+                state = s2
+            if e2 != exit_id:
+                c.sendall((json.dumps({"Prefs": {"ExitNodeID": e2}}) + "\n").encode())
+                exit_id = e2
+            if o2 != offers:
+                # The exit node's routes are approved or withdrawn: its node is replaced.
+                routes = ["100.64.0.1/32"] + (["0.0.0.0/0", "::/0"] if o2 else [])
+                node = {"StableID": exit_id, "AllowedIPs": routes}
+                c.sendall((json.dumps({"PeersChanged": [node]}) + "\n").encode())
+                offers = o2
+    except OSError:
+        pass
+    finally:
+        c.close()
+def listen_unix(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(16)
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=bus, args=(conn,), daemon=True).start()
+if "socket" in opts:
+    threading.Thread(target=listen_unix, args=(opts["socket"],), daemon=True).start()
+listen(host, port)

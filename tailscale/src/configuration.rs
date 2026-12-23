@@ -82,7 +82,14 @@ struct OnConfigChangeOutput {
 /// registers `tailscale::on-config-change` and observes `configuration::on-updated`
 /// for this entry's `configuration:updated` events, delivered as output. The
 /// observer stays `pending` while the configuration source is not registered.
-pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
+///
+/// `applied` is called once new settings are in place.
+pub fn observe_config_changes(
+    iii: &IIIClient,
+    config: SharedConfig,
+    applied: impl Fn() + Send + Sync + 'static,
+) {
+    let applied = std::sync::Arc::new(applied);
     let started = config.load_full();
     let shared = config.clone();
     let engine = iii.clone();
@@ -92,10 +99,12 @@ pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
             let shared = shared.clone();
             let engine = engine.clone();
             let started = started.clone();
+            let applied = applied.clone();
             async move {
                 let ok = match fetch_config(&engine).await {
                     Ok(next) => {
                         shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
+                        applied();
                         tracing::info!("tailscale configuration reloaded");
                         true
                     }

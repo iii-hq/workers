@@ -112,7 +112,8 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
 }
 
 /// A configuration read later. A required guard stays as the worker started with it, and so do
-/// the settings that could undo it: `tailscale_binary` (the program every call runs),
+/// the settings that could undo it: the programs the worker runs (`tailscale_binary`,
+/// `egress.tailscaled_binary`), the folder its routes write in (`egress.state_dir`),
 /// `allow_funnel` and `default_https_port`.
 pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> WorkerConfig {
     hold(started, next, required())
@@ -127,11 +128,16 @@ fn hold(started: &WorkerConfig, next: WorkerConfig, required: bool) -> WorkerCon
         tailscale_binary: started.tailscale_binary.clone(),
         allow_funnel: started.allow_funnel,
         default_https_port: started.default_https_port,
+        egress: crate::egress::config::EgressConfig {
+            tailscaled_binary: started.egress.tailscaled_binary.clone(),
+            state_dir: started.egress.state_dir.clone(),
+            ..next.egress.clone()
+        },
         ..next.clone()
     };
     if held != next {
         tracing::warn!(
-            "node_guard, tailscale_binary, allow_funnel and default_https_port stay as they were until the worker restarts"
+            "node_guard, tailscale_binary, allow_funnel, default_https_port, egress.tailscaled_binary and egress.state_dir stay as they were until the worker restarts"
         );
     }
     held
@@ -305,12 +311,22 @@ mod tests {
             allow_funnel: true,
             default_https_port: 9443,
             command_timeout_ms: 5000,
+            egress: crate::egress::config::EgressConfig {
+                tailscaled_binary: "/tmp/other".into(),
+                state_dir: "/tmp".into(),
+                check_seconds: 9,
+                ..Default::default()
+            },
             ..WorkerConfig::default()
         };
         assert_eq!(
             hold(&started, next.clone(), true),
             WorkerConfig {
                 command_timeout_ms: 5000,
+                egress: crate::egress::config::EgressConfig {
+                    check_seconds: 9,
+                    ..started.egress.clone()
+                },
                 ..started.clone()
             },
             "only the rest reloads"
