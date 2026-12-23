@@ -1538,6 +1538,40 @@ back the touch of its start as any `cancel` does, and
 List's row `host.itemEmit('jobs', 'j1', 'talk', 'hold', ['start'])` throws at
 the same things, a phase a call.
 
+The catalogue 7 ones:
+
+```ts
+await host.press('canvas', 'cart', 0.25, 0.8)      // a Canvas: a board and where on it (its middle when not said)
+await host.press('canvas', null, 1200, -40)        // beside the boards: a place in the world
+await host.longPress('canvas', 'cart')             // the same three
+await host.select('canvas', 'cart')                // a board's title, or a label
+await host.arrow('canvas', 'right')                // an arrow key: the board it took, or null
+await host.open('canvas', 'n1')                    // a pin
+await host.region('canvas', [900, 300, 480, 360, 1.5]) // it came to rest there: region [x, y, w, h, zoom]
+await host.pageSays('canvas', 'ready')             // the page that plays, or an HtmlView's: ready, or error and why
+await host.link('canvas', 'pay.html')              // a link in it
+await host.escape('canvas')                        // dismiss: the script stops it
+await host.resize('page', 820)                     // an HtmlView's handle let go: frame, then end; the size it took
+await host.pageSays('page', 'frame', 390, 844, 0.86) // the size its page is drawn at
+```
+
+They throw where a host would send nothing: at a board that has no place or
+that another one covers there, where a page plays (a tap on it is the
+page's), at a pin of a board that is gone, on a Canvas in a widget or a
+List's row. The harness draws nothing and has no sizes, so it moves no camera
+and says no `region` and no `frame` by itself; what a screen that works with
+the camera needs to know, `@iii-dev/native-ui/surface` works out (`goTo`,
+`regionOf`).
+
+A file that goes out is fetched through `calls`, each answer checked as
+`readFile` does, and the request fails with the code a device gives:
+`too_big`, `unsupported`, `bad_answer`, or the function's own. What got there
+is in `clipboardFiles` (`{ file, as, mime, size, bytes }`; a text is in
+`clipboard` too), `shared` and `saved`. `iii.clipboard.writeFile` needs a
+touch on a page in the last 60 s, and a newer copy makes the older one
+`cancelled`; a page that goes while its `share` waits for the file does that
+too.
+
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
 touch of the last 5 s; what asks the person something (`confirm`,
@@ -1554,7 +1588,8 @@ widget the same goes for `iii.chat` and `iii.nav.push`, which the release of a
 hold lets through as well. `host.press`, `hold`, `toggle` and the like are the
 person's touch, and so are a `ui.confirm` that says yes, a `ui.actionMenu`
 that takes an item and a `ui.toast` that says true. `host.type`, `submit`,
-`edit`, a `select` of `Lanes` or a `Scroll` and a timer aren't.
+`edit`, a `select` of `Lanes` or a `Scroll`, a `region`, `escape` and a timer
+aren't; a handle let go (`resize`, its `end`) is.
 `host.endRecording()` is the app's own Stop: no touch before it starts another
 recording.
 

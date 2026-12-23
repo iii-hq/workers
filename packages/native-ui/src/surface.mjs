@@ -62,7 +62,9 @@ export function placed(boards) {
   )
 }
 
-const placedLabels = (labels) => (Array.isArray(labels) ? labels : []).filter((l) => l && inWorld(l.x) && inWorld(l.y))
+/** The labels that have one. */
+export const placedLabels = (labels) =>
+  (Array.isArray(labels) ? labels : []).filter((l) => l && inWorld(l.x) && inWorld(l.y))
 
 /** The smallest rectangle around `rects`; null with none. */
 export function around(rects) {

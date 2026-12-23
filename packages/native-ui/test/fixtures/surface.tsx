@@ -183,7 +183,19 @@ function Out() {
       {button('image', () => iii.clipboard.writeFile(PICTURE, 'image'))}
       {button('text', () => iii.clipboard.writeFile(PAGE, 'text'))}
       {button('html-as-image', () => iii.clipboard.writeFile(PAGE, 'image'))}
-      {button('later', () => iii.call('demo::draw').then(() => iii.clipboard.writeFile(PICTURE, 'image')))}
+      {button('later', () =>
+        iii.call('demo::draw', {}, { timeoutMs: 120_000 }).then(() => iii.clipboard.writeFile(PICTURE, 'image')),
+      )}
+      {button('elsewhere', () => {
+        void iii.nav.push('hinge')
+        return iii.clipboard.writeFile(PICTURE, 'image')
+      })}
+      {button('after-mic', () => iii.mic.start().then(() => iii.clipboard.writeFile(PICTURE, 'image')))}
+      {button('share-and-go', () => {
+        const shared = iii.share({ file: PICTURE, filename: 'cart.png' })
+        void iii.nav.push('hinge')
+        return shared
+      })}
       {button('twice', () => {
         void iii.clipboard.writeFile(PICTURE, 'image').then(...said('first'))
         return iii.clipboard.writeFile(PAGE, 'text')
@@ -201,6 +213,26 @@ function Out() {
       )}
       {button('save-gone', () => iii.saveFile({ file: file('gone.png'), filename: 'gone.png' }))}
       {button('bytes', () => iii.share({ data: 'aGk=', mime: 'text/plain', filename: 'hi.txt' }))}
+      <Text testTag="log">{log().join(', ')}</Text>
+    </Column>
+  )
+}
+
+/** What the host answers to a request the SDK would refuse. */
+function Raw() {
+  const { __iiiui_request: request } = globalThis as unknown as {
+    __iiiui_request: (method: number, args: object) => Promise<unknown>
+  }
+  iii.on<{ method: number; args: object }>('demo::on-raw', {}, ({ method, args }) => {
+    void request(method, args).then(
+      () => add('ok'),
+      (err: IiiError) => add(err.code),
+    )
+  })
+  return (
+    <Column>
+      <Button testTag="touch" text="Touch" onPress={() => {}} />
+      <Button testTag="talk" text="Talk" onHold={() => {}} />
       <Text testTag="log">{log().join(', ')}</Text>
     </Column>
   )
@@ -272,6 +304,6 @@ const board = defineWidget({
 
 defineApp({
   catalog: 7,
-  pages: { root: Root, places: Places, out: Out, pieces: Pieces, hinge: Hinge },
+  pages: { root: Root, places: Places, out: Out, pieces: Pieces, hinge: Hinge, raw: Raw },
   widgets: { board },
 })

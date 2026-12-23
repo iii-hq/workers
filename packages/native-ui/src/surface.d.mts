@@ -39,6 +39,7 @@ export declare const MAX_UNITS: number
 export declare const LINES: Lines
 
 export declare function placed<B extends Rect>(boards: readonly B[]): B[]
+export declare function placedLabels<L extends { x: number; y: number }>(labels: readonly L[]): L[]
 export declare function around(rects: readonly { x: number; y: number; w?: number; h?: number }[]): Rect | null
 export declare function wholeBox(world: World): Rect | null
 export declare function freeArea(box: Size, inset?: Inset, rtl?: boolean): Rect
