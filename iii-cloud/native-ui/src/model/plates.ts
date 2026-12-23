@@ -290,6 +290,41 @@ export function thenText(r: Reads | undefined): string {
   if (r?.when === 'deploy') return 'What serves goes on as it is: it is read with the next deploy.'
   return 'iii cloud doesn’t say when it is read. The next deploy reads it.'
 }
+/** What follows when it is taken away, before a person does it; `going` is the version on its way. */
+export function awayText(
+  env: Pick<Env, 'status' | 'current'>,
+  v: Value | undefined,
+  p: Plate,
+  readers: readonly string[],
+  r: Reads | undefined,
+  going: Deployment | null,
+): string {
+  const out: string[] = []
+  if (!readers.length) out.push('Nothing in the code reads it now.')
+  else if (v?.required) out.push(`${does(readers, 'read')} it and can’t start without it.`)
+  else if (v && v.fallback !== null)
+    out.push(`${does(readers, 'take')} ${v.fallback && !p.secret ? `“${v.fallback}”` : 'what the code says'} instead.`)
+  else out.push(`${does(readers, 'work')} without it.`)
+  const serves = env.status === 'active' ? env.current : null
+  // The one on its way may have taken it already.
+  const has = going?.stages.some((s) => s.name === 'config_secrets' && s.finishedAt) ? going : null
+  const next = going && !has ? `#${going.number} goes live` : 'the next deploy'
+  if (readers.length && serves)
+    out.push(
+      r?.when === 'live'
+        ? 'That counts at once.'
+        : `What serves goes on as it is until ${r?.when === 'restart' ? `${does(r.groups, 'restart')} or ` : ''}${next}.`,
+    )
+  if (readers.length && v?.required) out.push('The next deploy waits until it has one again.')
+  const took = tookAt(serves)
+  if (serves && p.late && !has) out.push(`#${serves.number} doesn’t have this one yet.`)
+  else if (has || (serves && r && (r.when === 'live' || (p.at !== null && took !== null))))
+    out.push(`#${(has ?? serves)?.number} is the last version that has it.`)
+  out.push(
+    p.secret ? 'Nobody can read it, so nobody can bring it back: it has to be given again.' : 'This can’t be undone.',
+  )
+  return out.join(' ')
+}
 /** The same once it is there and what serves has the one before; `going` is the version on its way. */
 export function lateText(r: Reads | undefined, going: Deployment | null): string {
   const deploy = going ? `when #${going.number} goes live` : 'with the next deploy'

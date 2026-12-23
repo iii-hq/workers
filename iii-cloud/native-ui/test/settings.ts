@@ -104,6 +104,10 @@ export function answerSettings(of: Set, env: Json, method: string, what: string,
     of.domains[id].push(made)
     return { status: 201, body: made }
   }
+  if (method === 'DELETE' && what.startsWith('domains/')) {
+    of.domains[id] = of.domains[id].filter((d) => what !== `domains/${d.id}`)
+    return { status: 202, body: { message: 'Removing the domain.' } }
+  }
   const check = /^domains\/(.+)\/check$/.exec(what)
   const one = check && of.domains[id].find((d) => d.id === check[1])
   if (one) {

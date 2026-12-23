@@ -306,6 +306,109 @@ describe('a variable', () => {
   })
 })
 
+describe('taking one away', () => {
+  const KEY = 'WAREHOUSE_KEY'
+  const gone = (env: string, name = KEY) => [
+    'DELETE',
+    `/teams/team-acme/environments/${env}/variables/${name}`,
+    { confirm: name },
+  ]
+  const writes = (w: ReturnType<typeof insideWorker>) => w.cloud.writes.map((x) => [x.method, x.path, x.body])
+  it('says what follows from it, is held in production, and is read again', async () => {
+    const w = await open()
+    await pick(KEY, 'shop-prod')
+    await host.press('away')
+    expect(read(host, 'away-says')).toEqual([
+      'stock reads it and can’t start without it. What serves goes on as it is until app restarts or the next deploy. ' +
+        'The next deploy waits until it has one again. #214 is the last version that has it. ' +
+        'Nobody can read it, so nobody can bring it back: it has to be given again.',
+    ])
+    // It stands in the place of the field: one thing at a time.
+    expect([there('value-field'), host.prop('away-yes', 'text')]).toEqual([
+      false,
+      'Hold to take it away from production',
+    ])
+    await host.press('away-yes')
+    expect(writes(w)).toEqual([])
+    await hold(host, 'away-yes')
+    await host.tick(300)
+    expect(writes(w)).toEqual([gone('shop-prod')])
+    expect(said().at(-1)).toBe(`shop production has no ${KEY} any more`)
+    expect(heard(`plate:${KEY}:shop-prod`)).toBe(`${KEY} on production: missing`)
+    expect([there('leaving'), there('value-field')]).toEqual([false, true])
+  })
+  it('is asked once more outside production, and may be kept', async () => {
+    const w = await open(inside(), 'shop-stg')
+    await pick(KEY, 'shop-stg')
+    await host.press('away')
+    await host.press('away-no')
+    expect([there('leaving'), there('value-field')]).toEqual([false, true])
+    await host.press('away')
+    // The yes was for this one, and for no other.
+    await pick(NAME, 'shop-stg')
+    expect(there('leaving')).toBe(false)
+    await pick(KEY, 'shop-stg')
+    expect(there('leaving')).toBe(false)
+    await host.press('away')
+    expect(host.prop('away-yes', 'text')).toBe('Take it away from staging')
+    await host.press('away-yes')
+    await host.tick(300)
+    expect(writes(w)).toEqual([gone('shop-stg')])
+  })
+  it('sends nothing when somebody gave it another meanwhile', async () => {
+    const of = inside()
+    const w = await open(of)
+    await pick(KEY, 'shop-prod')
+    await host.press('away')
+    of.values['shop-prod'][KEY] = { type: 'secret', value: SECRET, at: NOW - 1000, by: 'Leo' }
+    await hold(host, 'away-yes')
+    await host.tick(300)
+    expect(writes(w)).toEqual([])
+    expect(said()).toEqual([`Somebody changed ${KEY} meanwhile. Nothing was sent.`])
+  })
+  it('says why iii cloud doesn’t let it go, as it says it, and what is there stays', async () => {
+    const w = insideWorker()
+    w.cloud.refused[`/variables/${KEY}`] = { status: 422, code: 'IN_USE', message: 'stock reads it in #212.' }
+    await open(inside(), 'shop-prod', {}, w)
+    await pick(KEY, 'shop-prod')
+    await host.press('away')
+    await hold(host, 'away-yes')
+    await host.tick(300)
+    expect(said()).toEqual([`shop production keeps ${KEY}: stock reads it in #212`])
+    expect(heard(`plate:${KEY}:shop-prod`)).toContain('set')
+  })
+  it('says that an answer got lost, and reads what is there', async () => {
+    const w = insideWorker()
+    w.lost.add('iii-cloud::api::write')
+    await open(inside(), 'shop-prod', {}, w)
+    await pick(KEY, 'shop-prod')
+    await host.press('away')
+    await hold(host, 'away-yes')
+    await host.tick(300)
+    expect(said()).toEqual([`No answer about ${KEY}. Look at whether it is there before you try again.`])
+  })
+  it('has no button where nothing is set, where the worker can’t write, or the role doesn’t allow it', async () => {
+    await open()
+    expect([there('give'), there('away')]).toEqual([true, false])
+    host.dispose()
+    const w = insideWorker()
+    w.without.add('iii-cloud::api::write')
+    await open(inside(), 'shop-prod', {}, w)
+    await pick(KEY, 'shop-prod')
+    expect([there('give'), there('away')]).toEqual([true, false])
+    host.dispose()
+    const of = inside()
+    of.save = 'role'
+    await open(of)
+    await pick(KEY, 'shop-prod')
+    expect([there('cant-set'), there('away')]).toEqual([true, false])
+  })
+  it('sends nobody to another page for it', async () => {
+    await open()
+    expect(read(host, 'no-values-out').join()).not.toMatch(/page|computer/)
+  })
+})
+
 describe('who may', () => {
   it('says to ask an owner where the role doesn’t allow it, and has no button', async () => {
     const of = inside()

@@ -277,6 +277,49 @@ describe('its addresses', () => {
   })
 })
 
+describe('taking an address away', () => {
+  const two = () => {
+    const of = inside()
+    of.set.domains['cour-prod'] = [domain('acme.example', 'active'), domain('go.acme.example', 'pending_dns')]
+    of.set.domains['cour-stg'] = [domain('try.acme.example', 'active')]
+    return of
+  }
+  const within = (host_: string, tag: string) => host.findAll(tag, { within: host.find(`domain:${host_}`).id })
+  it('says when it stops, is held in production, and leaves the list by being read again', async () => {
+    await open({ of: two(), page: 'domains' })
+    await host.press(within('acme.example', 'away')[0].id)
+    expect(read(host, 'away-says')).toEqual([
+      'It leaves this list at once, and within a minute it brings nobody here any more. courier.acme.example goes on ' +
+        'working. Its records stay where its DNS is kept: take them out there too. To have it back, it is added and checked again.',
+    ])
+    await host.press('away-yes')
+    expect(sent()).toEqual([])
+    await hold(host, 'away-yes')
+    await host.tick(300)
+    expect(sent()).toEqual([['DELETE', 'cour-prod/domains/dom-acme.example', undefined]])
+    expect(said().at(-1)).toBe('courier production has no acme.example any more')
+    expect(tagged(host, 'domain:')).toEqual(['go.acme.example'])
+  })
+  it('is a second tap elsewhere, and nothing when it isn’t as it was', async () => {
+    const of = two()
+    await open({ of, page: 'domains', id: 'cour-stg' })
+    await host.press('away')
+    of.set.domains['cour-stg'][0].status = 'failed'
+    await host.press('away-yes')
+    await host.tick(300)
+    expect(sent()).toEqual([])
+    expect(said()).toEqual(['Somebody changed try.acme.example meanwhile. Nothing was sent.'])
+    expect(read(host, 'away-says').join()).toContain('It isn’t open yet')
+    await host.press('away-yes')
+    await host.tick(300)
+    expect(tagged(host, 'domain:')).toEqual([])
+  })
+  it('isn’t there where the person can’t', async () => {
+    await open({ of: two(), page: 'domains', role: 'developer' })
+    expect([tagged(host, 'domain:').length, there('away')]).toEqual([2, false])
+  })
+})
+
 describe('a version that waits for a value', () => {
   async function waits(w = giveInside(worker(world()))) {
     host = await app(w)

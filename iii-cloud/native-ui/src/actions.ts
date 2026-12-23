@@ -74,6 +74,7 @@ export async function write(
   method: 'POST' | 'PATCH' | 'DELETE' = 'POST',
   /** What was on the screen: iii cloud refuses it when that changed since. */
   match?: string | null,
+  query?: JsonObject,
 ): Promise<unknown> {
   try {
     const answer = answered(
@@ -85,6 +86,7 @@ export async function write(
           idempotency_key: keyOf(change),
           ...(body ? { body } : {}),
           ...(match ? { if_match: match } : {}),
+          ...(query ? { query } : {}),
         },
         { timeoutMs: 30_000 },
       ),

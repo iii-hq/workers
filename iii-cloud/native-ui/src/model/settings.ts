@@ -239,6 +239,13 @@ export const readDomain = (raw: unknown): Domain | null => {
 export const readDomains = (raw: unknown): Domain[] | null =>
   Array.isArray(obj(raw)?.domains) ? each(obj(raw)?.domains, readDomain) : null
 
+/** What follows when it is taken away, before a person does it. */
+export const awayDomain = (d: Domain, own: string | null): string =>
+  `${
+    d.status === 'active'
+      ? `It leaves this list at once, and within a minute it brings nobody here any more. ${own ?? 'Its own address'} goes on working.`
+      : 'It isn’t open yet: nobody loses their way.'
+  } Its records stay where its DNS is kept: take them out there too. To have it back, it is added and checked again.`
 export const DOMAIN: Record<Domain['status'], readonly [title: string, text: string]> = {
   pending_dns: [
     'Its records aren’t there yet',
