@@ -1,0 +1,1011 @@
+//! Is the problem gone? Once what the agent changed serves, the worker reads the same sign it started from, for as long
+//! as the problem took to show the first time: `verifying`, then `held` or `came_back`. It only reads, so a stop does
+//! not end it; a problem that came back is told to the agent only while its hand-off goes.
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::ctx::{Ctx, new_id};
+use crate::error::Res;
+use crate::moment::{self, Evidence, Moment, stamp, time};
+use crate::said::{LogLevel, SaidGroup, SaidRequest, SaidState, said_since, sentence_of};
+use crate::types::*;
+
+/// Shorter says nothing, and nobody waits longer.
+const LEAST_MINUTES: i64 = 5;
+const MOST_MINUTES: i64 = 30;
+/// iii cloud counts requests in steps of 5 minutes: less than three of them is not a count.
+const REQUESTS_MINUTES: i64 = 15;
+/// What the version before still says while it goes, and what the log is late by.
+const SETTLE_SECONDS: u64 = 30;
+const EVERY_SECONDS: u64 = 30;
+/// After the time is over, how long iii cloud is given to answer, and a worker to be ready.
+const GIVE_UP_SECONDS: u64 = 300;
+/// iii cloud says "scheduled" to a restart. One nothing shows after this long is taken for done.
+const RESTART_SECONDS: u64 = 180;
+/// And one that is not ready again after this long did not go well.
+const RESTART_GIVE_UP_SECONDS: u64 = 600;
+/// Fewer failed requests than this are told, and judge nothing by themselves.
+const FAILED_LEAST: u64 = 3;
+const SIGNS_MAX: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Verify {
+    pub state: VerifyState,
+    /// When what the agent changed went live.
+    pub since: String,
+    /// Until when the sign is read.
+    pub until: String,
+    /// The deployment that brought it. Absent for a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<String>,
+    /// The restart that brought it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<Restart>,
+    /// What came back, or why it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A restart the agent asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Restart {
+    /// The group, or `engine`.
+    pub target: String,
+    pub asked_at: String,
+    /// It is ready again: the sign is read from `since` on. Until then, `since` is when it was asked for.
+    pub ready: bool,
+    /// It was seen going.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
+}
+
+impl Restart {
+    fn is_of(&self, group: Option<&str>) -> bool {
+        self.target == ENGINE || group == Some(self.target.as_str())
+    }
+}
+
+/// What `auto::restart` calls the engine.
+const ENGINE: &str = "engine";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyState {
+    Verifying,
+    /// The sign stayed away, and what runs there is well.
+    Held,
+    /// The problem is there again, or what runs there is worse than before the change. `note` says which.
+    CameBack,
+    /// Nobody can say: the sign could not be read, or there is none to read.
+    NotKnown,
+}
+
+/// Something the log said.
+#[derive(Debug, PartialEq)]
+enum Words {
+    /// A sentence of the evidence, by its id.
+    Known(String),
+    /// The line the person pointed at, as a sentence, and which worker's (None: whichever).
+    Line(Option<String>, String),
+}
+
+impl Words {
+    fn are(&self, g: &SaidGroup) -> bool {
+        match self {
+            Words::Known(id) => g.id == *id,
+            Words::Line(worker, say) => {
+                (worker.is_none() || g.worker == *worker) && same_words(say, &g.say)
+            }
+        }
+    }
+}
+
+/// `line` may have been cut when it was kept: its beginning is then what there is of it.
+fn same_words(line: &str, say: &str) -> bool {
+    match line.strip_suffix("...").filter(|l| l.len() > 400) {
+        // Its last word may be half a value.
+        Some(cut) => say.starts_with(cut.rsplit_once(' ').map_or(cut, |(l, _)| l)),
+        None => !line.is_empty() && line == say,
+    }
+}
+
+/// How the environment was when the hand-off started, whatever its evidence is about later: what a change is compared
+/// with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Baseline {
+    pub health: Option<String>,
+    /// The workers that were not ready, or had restarted.
+    pub workers: Vec<moment::WorkerHealth>,
+    pub restarts: usize,
+    /// This many requests failed, of that many.
+    pub failed: Option<(u64, u64)>,
+}
+
+impl Baseline {
+    pub fn of(e: &Evidence) -> Self {
+        Self {
+            health: e.health.clone(),
+            workers: e.workers.clone(),
+            restarts: e.events.iter().filter(|x| is_restart(&x.kind)).count(),
+            failed: e.traffic.as_ref().map(|t| (t.errors, t.requests)),
+        }
+    }
+}
+
+/// What said that something was wrong, taken from the moment and its evidence.
+#[derive(Debug, Default, PartialEq)]
+struct Sign {
+    /// What the log said.
+    said: Vec<Words>,
+    /// All of it was said as an error.
+    errors: bool,
+    /// Requests failed: this many of the window's, of that many. Zero of zero when it was not counted.
+    failed: Option<(u64, u64)>,
+    /// Something restarted: the worker or the group the moment names (None: any).
+    restarted: Option<(Option<String>, Option<String>)>,
+    /// How long after the version went live it first showed.
+    took: Option<Duration>,
+}
+
+impl Sign {
+    fn of(m: &Moment, e: &Evidence) -> Self {
+        let live = e.serving.as_ref().and_then(|v| time(v.since.as_deref()?));
+        let mut first: Vec<Option<DateTime<Utc>>> = vec![];
+        let mut out = Sign::default();
+        let said = &e.written_by_others.said;
+        if let Some(line) = &m.line {
+            let say = sentence_of(&line.text);
+            first.push(time(&line.at));
+            for s in said.iter().filter(|s| {
+                (m.worker.is_none() || s.worker == m.worker) && same_words(&say, &s.say)
+            }) {
+                out.said.push(Words::Known(s.id.clone()));
+                first.push(time(&s.first));
+            }
+            out.said.push(Words::Line(m.worker.clone(), say));
+        } else if m.request.is_some() {
+            let t = e.traffic.as_ref();
+            out.failed = Some(t.map_or((0, 0), |t| (t.errors, t.requests)));
+            first.extend(failing_from(e));
+        } else {
+            let errors = |new_only: bool| {
+                said.iter()
+                    .filter(|s| s.level == LogLevel::Error)
+                    .filter(move |s| !new_only || s.state != SaidState::Same)
+                    .take(SIGNS_MAX)
+                    .collect::<Vec<_>>()
+            };
+            let mut loud = errors(true);
+            if loud.is_empty() {
+                loud = errors(false);
+            }
+            out.said = loud.iter().map(|s| Words::Known(s.id.clone())).collect();
+            out.errors = true;
+            first.extend(loud.iter().map(|s| time(&s.first)));
+            let restarts: Vec<_> = e
+                .events
+                .iter()
+                .filter(|x| is_restart(&x.kind) && names(x, &m.group, &m.worker))
+                .collect();
+            if !restarts.is_empty() {
+                out.restarted = Some((m.group.clone(), m.worker.clone()));
+                first.extend(restarts.iter().map(|x| time(&x.at)));
+            }
+            if let Some(t) = e.traffic.as_ref().filter(|t| t.errors > 0) {
+                out.failed = Some((t.errors, t.requests));
+                first.extend(failing_from(e));
+            }
+        }
+        out.took = live
+            .zip(first.into_iter().flatten().min())
+            .map(|(live, first)| first - live)
+            .filter(|d| *d >= Duration::zero());
+        out
+    }
+
+    fn nothing(&self) -> bool {
+        self.said.is_empty() && self.failed.is_none() && self.restarted.is_none()
+    }
+
+    /// As long as it took to show, from 5 to 30 minutes. 30 when that is not known.
+    fn minutes(&self) -> i64 {
+        let least = match self.said.is_empty() && self.restarted.is_none() {
+            true => REQUESTS_MINUTES,
+            false => LEAST_MINUTES,
+        };
+        self.took
+            .map_or(MOST_MINUTES, |d| (d.num_seconds() + 59) / 60)
+            .clamp(least, MOST_MINUTES)
+    }
+}
+
+/// The first minutes in which requests failed. The buckets start before the window: what counts is the first bad one.
+fn failing_from(e: &Evidence) -> Option<Option<DateTime<Utc>>> {
+    let t = e.traffic.as_ref()?;
+    t.buckets
+        .iter()
+        .find(|b| b.errors > 0)
+        .map(|b| time(&b.start))
+}
+
+fn is_restart(kind: &str) -> bool {
+    matches!(kind, "restart" | "crashloop")
+}
+
+fn names(e: &moment::HealthEvent, group: &Option<String>, worker: &Option<String>) -> bool {
+    (worker.is_none() || e.worker == *worker) && (group.is_none() || e.group == *group)
+}
+
+/// A deployment went live. When it brought what a live fix's agent changed, its problem is looked for from now on.
+pub fn landed(ctx: &Arc<Ctx>, d: &Deploy) {
+    if d.outcome != Outcome::Ready {
+        return;
+    }
+    let of = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|h| {
+                h.kind == HandoffKind::LiveFix
+                    && h.environment_id == d.environment_id
+                    && h.live
+                        .verify
+                        .as_ref()
+                        .is_none_or(|v| v.deployment_id.as_deref() != Some(d.id.as_str()))
+                    && (h
+                        .live
+                        .acts
+                        .iter()
+                        .any(|a| a.deployment_id.as_deref() == Some(d.id.as_str()))
+                        // The person deployed what its check found ready.
+                        || d.check_id.as_deref().is_some_and(|c| {
+                            s.find_check(c)
+                                .is_some_and(|c| c.handoff_id.as_deref() == Some(h.id.as_str()))
+                        }))
+            })
+            .map(|h| h.id.clone())
+    });
+    if let Some(id) = of {
+        let since = d.finished_at.as_deref().and_then(time);
+        start(ctx, &id, Some(d.id.clone()), since.unwrap_or_else(Utc::now));
+    }
+}
+
+/// Look for the hand-off's problem from `since` on. A later change starts it again.
+pub fn start(ctx: &Arc<Ctx>, id: &str, deployment_id: Option<String>, since: DateTime<Utc>) {
+    begin(ctx, id, deployment_id, None, since);
+}
+
+/// The same after a restart, from when what restarted is ready again: until then the replicas from before it still
+/// say what they always said, and the restart itself is not the problem.
+pub fn restarted(ctx: &Arc<Ctx>, id: &str, target: &str, asked: DateTime<Utc>) {
+    let restart = Restart {
+        target: target.to_string(),
+        asked_at: stamp(asked),
+        ready: false,
+        went: false,
+    };
+    begin(ctx, id, None, Some(restart), asked);
+}
+
+fn begin(
+    ctx: &Arc<Ctx>,
+    id: &str,
+    deployment_id: Option<String>,
+    restart: Option<Restart>,
+    since: DateTime<Utc>,
+) {
+    let started = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+        if h.kind != HandoffKind::LiveFix {
+            return None;
+        }
+        let sign = Sign::of(h.live.moment.as_ref()?, h.live.evidence.as_ref()?);
+        let minutes = ctx.secs(sign.minutes() as u64 * 60);
+        let nothing = sign.nothing();
+        h.live.verify = Some(Verify {
+            state: match nothing {
+                true => VerifyState::NotKnown,
+                false => VerifyState::Verifying,
+            },
+            since: stamp(since),
+            until: stamp(since + Duration::from_std(minutes).ok()?),
+            deployment_id,
+            restart,
+            note: nothing.then(|| {
+                "Nothing in the log, the requests or the restarts showed this problem, so nothing can show that it is gone. Look at it yourself."
+                    .into()
+            }),
+        });
+        Some(!nothing)
+    });
+    let Some(going) = started else { return };
+    crate::history::tell(ctx, id);
+    if going {
+        follow(ctx, id.to_string());
+        // Its agent hears what comes of it, also one that was done a while ago.
+        crate::handoff::follow(ctx, id.to_string());
+    }
+}
+
+/// Go on with what a restart of the worker cut.
+pub fn resume(ctx: &Arc<Ctx>) {
+    let going: Vec<String> = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .filter(|h| waits(h))
+            .map(|h| h.id.clone())
+            .collect()
+    });
+    for id in going {
+        follow(ctx, id);
+    }
+}
+
+/// Its problem is still being looked for.
+pub fn waits(h: &Handoff) -> bool {
+    h.live
+        .verify
+        .as_ref()
+        .is_some_and(|v| v.state == VerifyState::Verifying)
+}
+
+/// One reader per hand-off, whatever starts it again.
+fn follow(ctx: &Arc<Ctx>, id: String) {
+    let key = format!("verify:{id}");
+    if !ctx.busy.lock().unwrap().insert(key.clone()) {
+        return;
+    }
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        while step(&ctx, &id).await {
+            tokio::time::sleep(ctx.secs(EVERY_SECONDS)).await;
+        }
+        ctx.busy.lock().unwrap().remove(&key);
+        // A change that went live between the last look and here.
+        if ctx
+            .store
+            .read(|s| s.handoffs.iter().any(|h| h.id == id && waits(h)))
+        {
+            follow(&ctx, id);
+        }
+    });
+}
+
+/// One look. False: there is no more to look for.
+async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
+    let Some((h, v)) = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == id)?;
+        Some((h.clone(), h.live.verify.clone()?))
+    }) else {
+        return false;
+    };
+    if v.state != VerifyState::Verifying {
+        return false;
+    }
+    let (Some(m), Some(e), Some(since), Some(until)) = (
+        &h.live.moment,
+        &h.live.evidence,
+        time(&v.since),
+        time(&v.until),
+    ) else {
+        return false;
+    };
+    let sign = Sign::of(m, e);
+    if let Some(r) = v.restart.as_ref().filter(|r| !r.ready) {
+        return match ready_again(ctx, &h, r, since).await {
+            Again::NotYet { went } => {
+                change(ctx, id, &v, |v| {
+                    if let Some(r) = &mut v.restart {
+                        r.went |= went;
+                    }
+                });
+                true
+            }
+            Again::Yes => {
+                let from = Utc::now();
+                let minutes = Duration::from_std(ctx.secs(sign.minutes() as u64 * 60));
+                change(ctx, id, &v, |v| {
+                    v.since = stamp(from);
+                    v.until = stamp(from + minutes.unwrap_or_default());
+                    if let Some(r) = &mut v.restart {
+                        r.ready = true;
+                    }
+                });
+                crate::history::tell(ctx, id);
+                true
+            }
+            Again::Never(why) => {
+                end(ctx, &h, &v, VerifyState::CameBack, Some(why), WORSE).await;
+                true
+            }
+            Again::Unread(why) => {
+                end(ctx, &h, &v, VerifyState::NotKnown, Some(why), "").await;
+                true
+            }
+        };
+    }
+    let settle = Duration::from_std(ctx.secs(SETTLE_SECONDS)).unwrap_or_default();
+    let window = (since + settle, until);
+    // What the log says is late: the last look is a little after the end.
+    let over = Utc::now() >= until + settle;
+    let late = Duration::from_std(ctx.secs(GIVE_UP_SECONDS)).unwrap_or_default();
+    let given_up = Utc::now() >= until + late;
+    let seen = look(ctx, &h, &sign, window, &v).await;
+    let (state, note, why) = match seen {
+        Ok(Seen {
+            back: Some(what), ..
+        }) => (VerifyState::CameBack, Some(what), BACK),
+        Ok(Seen {
+            worse: Some(what), ..
+        }) => (VerifyState::CameBack, Some(what), WORSE),
+        Ok(Seen {
+            unready: Some(what),
+            ..
+        }) if over => match given_up {
+            // It may be starting.
+            false => return true,
+            true => (VerifyState::CameBack, Some(what), WORSE),
+        },
+        Ok(seen) if over => (VerifyState::Held, seen.note, ""),
+        Ok(_) => return true,
+        Err(_) if !given_up => return true,
+        Err(e) => (
+            VerifyState::NotKnown,
+            Some(format!("iii cloud could not be read: {}", e.message)),
+            "",
+        ),
+    };
+    end(ctx, &h, &v, state, note, why).await;
+    // Another change may have started it again meanwhile: the next look says.
+    true
+}
+
+/// What the agent hears of a `came_back`, before what was seen.
+const BACK: &str = "The problem is back.";
+const WORSE: &str = "It is not well after your change.";
+
+/// Change what is being looked for, unless a later change started it again.
+fn change(ctx: &Ctx, id: &str, of: &Verify, f: impl FnOnce(&mut Verify)) -> bool {
+    ctx.store.update(|s| {
+        let v = s
+            .handoffs
+            .iter_mut()
+            .find(|x| x.id == id)
+            .and_then(|x| x.live.verify.as_mut())
+            .filter(|v| *v == of);
+        v.map(f).is_some()
+    })
+}
+
+enum Again {
+    NotYet {
+        went: bool,
+    },
+    Yes,
+    /// It is not ready, and had the time for it.
+    Never(String),
+    Unread(String),
+}
+
+/// Whether what the agent restarted runs again. iii cloud only says that the restart is scheduled: what is ready right
+/// after it is still the one from before.
+async fn ready_again(ctx: &Ctx, h: &Handoff, r: &Restart, asked: DateTime<Utc>) -> Again {
+    let base = format!("/teams/{}/environments/{}", h.team_id, h.environment_id);
+    let after = |s: u64| Utc::now() >= asked + Duration::from_std(ctx.secs(s)).unwrap_or_default();
+    let read = async {
+        let health = moment::health(ctx, &base, (asked, Utc::now()), &[]).await?;
+        let engine = match r.target == ENGINE {
+            true => Some(moment::engine(ctx, &base).await?),
+            false => None,
+        };
+        Res::Ok((health, engine))
+    };
+    let (health, engine) = match read.await {
+        Ok(read) => read,
+        Err(e) if after(RESTART_GIVE_UP_SECONDS) => {
+            return Again::Unread(format!("iii cloud could not be read: {}", e.message));
+        }
+        Err(_) => return Again::NotYet { went: false },
+    };
+    let down: Vec<&str> = health
+        .workers
+        .iter()
+        .filter(|w| r.is_of(Some(&w.group)) && (!w.ready || w.crashloop))
+        .map(|w| w.worker.as_str())
+        .collect();
+    let (engine_ready, engine_went) = engine.map_or((true, false), |e| {
+        (
+            e.ready,
+            !e.ready || e.restarted_at.is_some_and(|t| t >= asked),
+        )
+    });
+    let ready = down.is_empty() && engine_ready;
+    let went = r.went
+        || !ready
+        || engine_went
+        || health.events.iter().any(|e| match r.target == ENGINE {
+            true => e.kind == "engine_restart",
+            false => is_restart(&e.kind) && r.is_of(e.group.as_deref()),
+        });
+    match ready {
+        true if went || after(RESTART_SECONDS) => Again::Yes,
+        false if after(RESTART_GIVE_UP_SECONDS) => Again::Never(match down.as_slice() {
+            [] => "The engine is not ready since it was restarted.".into(),
+            down => format!("{} not ready since the restart.", are(down)),
+        }),
+        _ => Again::NotYet { went },
+    }
+}
+
+/// `orders is`, `orders and mail are`.
+fn are(names: &[&str]) -> String {
+    match names {
+        [one] => format!("{one} is"),
+        [first, last] => format!("{first} and {last} are"),
+        [first, rest @ ..] => format!("{first} and {} more are", rest.len()),
+        [] => "Nothing is".into(),
+    }
+}
+
+async fn end(
+    ctx: &Arc<Ctx>,
+    h: &Handoff,
+    of: &Verify,
+    state: VerifyState,
+    note: Option<String>,
+    why: &str,
+) {
+    // A later change is looked at from its own start.
+    let ended = change(ctx, &h.id, of, |v| {
+        v.state = state;
+        v.note = note.clone();
+    });
+    if !ended {
+        return;
+    }
+    if state == VerifyState::CameBack {
+        // It goes on, with what it could do, as far as its count goes: also one that was done.
+        ctx.store.update(|s| {
+            if let Some(x) = s.handoffs.iter_mut().find(|x| x.id == h.id)
+                && x.agent.state != AgentPhase::Stopped
+                && !x.live.withdrawn
+            {
+                crate::power::again(x);
+            }
+        });
+        let what = format!("{why} {}", note.as_deref().unwrap_or_default());
+        news(ctx, h, of, &what).await;
+    }
+    crate::history::tell(ctx, &h.id);
+}
+
+/// The problem is back: the agent gets what iii cloud says of it now, and hears that it is there. What the log said is
+/// in the brief, marked as others' words, never in the message.
+async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: &str) {
+    let going = |h: &Handoff| h.agent.state != AgentPhase::Stopped && !h.live.withdrawn;
+    if let (Some(m), Ok(place)) = (
+        &h.live.moment,
+        crate::home::of(ctx, Some(&h.environment_id)).await,
+    ) {
+        let again = Moment {
+            from: v.since.clone(),
+            to: stamp(Utc::now()),
+            deployment_id: None,
+            ..m.clone()
+        };
+        let secrets = crate::handoff::env_values(ctx);
+        let evidence = moment::gather(ctx, &place, &again, &secrets).await;
+        // One that says nothing is no news: what was known stays.
+        if !Sign::of(&again, &evidence).nothing() {
+            ctx.store.update(|s| {
+                if let Some(x) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
+                    x.live.evidence = Some(evidence);
+                }
+            });
+        }
+    }
+    // The person may have stopped it while that was read.
+    let now = ctx
+        .store
+        .read(|s| s.handoffs.iter().find(|x| x.id == h.id).cloned());
+    let Some(h) = now.filter(going) else { return };
+    let Some(session) = h.live.chat.as_deref().or(h.agent.session_id.as_deref()) else {
+        return;
+    };
+    let id8 = &h.id[..8.min(h.id.len())];
+    crate::handoff::deliver(
+        ctx,
+        session,
+        &format!(
+            "{} · news\niii-cloud news: {what} Read `iii-cloud::handoff::brief {id8}` again: its evidence is from after your change went live.",
+            h.marker
+        ),
+        &format!("{}-back-{}", h.id, new_id()),
+        &h.workspace_path,
+        h.agent.intent,
+    )
+    .await;
+}
+
+#[derive(Default)]
+struct Seen {
+    /// The problem, in the worker's own words.
+    back: Option<String>,
+    /// Something else, and worse than before the change.
+    worse: Option<String>,
+    /// A worker is not ready: it may still be starting.
+    unready: Option<String>,
+    /// What to say beside a problem that stayed away.
+    note: Option<String>,
+}
+
+/// Is any of it there again? And does what runs there run: an app that is down says nothing, so a sign that stayed away
+/// is not enough. Whatever can't be read is an error: nobody says "held" without it.
+async fn look(
+    ctx: &Ctx,
+    h: &Handoff,
+    sign: &Sign,
+    window: (DateTime<Utc>, DateTime<Utc>),
+    v: &Verify,
+) -> Res<Seen> {
+    let mut seen = Seen::default();
+    let now = (window.0, window.1.min(Utc::now()));
+    let (Some(m), Some(e)) = (&h.live.moment, &h.live.evidence) else {
+        return Ok(seen);
+    };
+    let then = h.live.before.clone().unwrap_or_else(|| Baseline::of(e));
+    if now.1 <= now.0 {
+        return Ok(seen);
+    }
+    let base = format!("/teams/{}/environments/{}", h.team_id, h.environment_id);
+    if !sign.said.is_empty() {
+        let request = SaidRequest {
+            environment_id: h.environment_id.clone(),
+            from: stamp(now.0),
+            to: stamp(now.1),
+            worker: m.worker.clone(),
+            level: sign.errors.then_some(LogLevel::Error),
+            ..Default::default()
+        };
+        let told = said_since(ctx, request, moment::READ_LOG_FOR).await?;
+        let again: u64 = told
+            .groups
+            .iter()
+            .filter(|g| sign.said.iter().any(|w| w.are(g)))
+            .map(|g| g.count)
+            .sum();
+        if again == 0 && moment::lost(&told) {
+            return Err(crate::home::unreadable("the log"));
+        }
+        if again > 0 {
+            seen.back = Some(match again {
+                1 => "The log said the same once.".into(),
+                n => format!("The log said the same {n} times."),
+            });
+        }
+    }
+    if seen.back.is_some() {
+        return Ok(seen);
+    }
+    // From when the restart was asked for: that one is not the problem.
+    let from = v
+        .restart
+        .as_ref()
+        .and_then(|r| time(&r.asked_at))
+        .unwrap_or(now.0);
+    let health = moment::health(ctx, &base, (from, now.1), &[]).await?;
+    let restarts = restarts_since(&health.events, now.0, v.restart.as_ref());
+    let count = |n: usize| format!("restarted {n} times.").replace(" 1 times", " once");
+    if let Some((group, worker)) = &sign.restarted {
+        let n = restarts.iter().filter(|x| names(x, group, worker)).count();
+        if n > 0 {
+            seen.back = Some(format!("It {}", count(n)));
+            return Ok(seen);
+        }
+    }
+    let t = moment::traffic(ctx, &base, now).await?;
+    let (requests, errors) = t
+        .buckets
+        .iter()
+        // One that began before the change counts what failed before it.
+        .filter(|b| time(&b.start).is_some_and(|at| at >= now.0))
+        .fold((0, 0), |(r, e), b| (r + b.requests, e + b.errors));
+    if let Some(before) = sign.failed
+        && fails_again(before, (errors, requests))
+    {
+        seen.back = Some(format!("{errors} of {requests} requests failed."));
+        return Ok(seen);
+    }
+    (seen.worse, seen.unready) = unwell(&health, &restarts, m, &then);
+    let failed = format!("{errors} of {requests} requests failed.");
+    if seen.worse.is_none() && fails_more(then.failed, (errors, requests)) {
+        seen.worse = Some(failed.clone());
+    }
+    seen.note = match (requests, errors, restarts.len()) {
+        (_, 1.., _) => Some(failed),
+        (0, _, _) => Some("Nobody used it in that time, so this says little.".into()),
+        (_, _, n @ 1..) => Some(format!("Something there {}", count(n))),
+        _ => None,
+    };
+    Ok(seen)
+}
+
+/// The restarts of a window, without the one the agent asked for: the first of each of its workers since then, however
+/// late iii cloud tells it.
+fn restarts_since(
+    events: &[moment::HealthEvent],
+    from: DateTime<Utc>,
+    asked: Option<&Restart>,
+) -> Vec<moment::HealthEvent> {
+    let mut told: Vec<&Option<String>> = vec![];
+    events
+        .iter()
+        .filter(|e| is_restart(&e.kind))
+        .filter(|e| {
+            let own = asked.is_some_and(|r| r.is_of(e.group.as_deref()));
+            if own && e.kind == "restart" && !told.contains(&&e.worker) {
+                told.push(&e.worker);
+                return false;
+            }
+            true
+        })
+        .filter(|e| time(&e.at).is_some_and(|at| at >= from))
+        .cloned()
+        .collect()
+}
+
+/// What is worse there than when the problem was found, and what is only not ready yet. A worker that was so already,
+/// and that the moment is not about, is another problem.
+fn unwell(
+    now: &moment::Health,
+    restarts: &[moment::HealthEvent],
+    m: &Moment,
+    then: &Baseline,
+) -> (Option<String>, Option<String>) {
+    let before = |w: &moment::WorkerHealth| {
+        then.workers
+            .iter()
+            .find(|x| (&x.group, &x.worker) == (&w.group, &w.worker))
+    };
+    let about = |w: &moment::WorkerHealth| {
+        m.worker.as_ref().is_none_or(|x| *x == w.worker)
+            && m.group.as_ref().is_none_or(|x| *x == w.group)
+    };
+    let ill: Vec<&moment::WorkerHealth> = now
+        .workers
+        .iter()
+        .filter(|w| !w.ready || w.crashloop)
+        .filter(|w| about(w) || before(w).is_none_or(|b| b.ready && !b.crashloop))
+        .collect();
+    let names = |of: Vec<&&moment::WorkerHealth>| -> Vec<String> {
+        of.iter().map(|w| w.worker.clone()).collect()
+    };
+    let told = |names: &[String], what: &str| {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        (!names.is_empty()).then(|| format!("{} {what}", are(&names)))
+    };
+    // One that was in a crash loop then may still be told so for a while.
+    let looping = names(
+        ill.iter()
+            .filter(|w| w.crashloop)
+            .filter(|w| {
+                before(w).is_none_or(|b| !b.crashloop)
+                    || restarts
+                        .iter()
+                        .any(|e| e.worker.as_ref() == Some(&w.worker))
+            })
+            .collect(),
+    );
+    if let Some(what) = told(&looping, "crashing over and over.") {
+        return (Some(what), None);
+    }
+    if restarts.len() > then.restarts.max(1) {
+        return (
+            Some(format!(
+                "Something there restarted {} times.",
+                restarts.len()
+            )),
+            None,
+        );
+    }
+    let unready = told(&names(ill.iter().collect()), "not ready.").or_else(|| {
+        (now.status.as_deref() == Some("down") && then.health.as_deref() != Some("down"))
+            .then(|| "iii cloud says it is down.".to_string())
+    });
+    (None, unready)
+}
+
+/// Many more requests fail than when the problem was found: half of them, or one in five and that many more.
+fn fails_more(then: Option<(u64, u64)>, now: (u64, u64)) -> bool {
+    let (errors, requests) = now;
+    if errors < FAILED_LEAST || requests == 0 {
+        return false;
+    }
+    let share = |errors: u64, requests: u64| match requests {
+        0 => 0.0,
+        _ => errors as f64 / requests as f64,
+    };
+    let now = share(errors, requests);
+    let then = then.map_or(0.0, |(e, r)| share(e, r));
+    now >= 0.5 || now >= 0.2 && now >= then + 0.2
+}
+
+/// At least half as often as then. A few that fail are always there; when it was not counted then, one in five.
+fn fails_again(then: (u64, u64), now: (u64, u64)) -> bool {
+    let (errors, requests) = now;
+    if errors == 0 || requests == 0 {
+        return false;
+    }
+    match then {
+        (0, _) | (_, 0) => errors * 5 >= requests,
+        (e, r) => errors as u128 * r as u128 * 2 >= e as u128 * requests as u128,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::moment::{
+        ByOthers, HealthEvent, MomentLine, MomentRequest, Said, TrafficPoint, TrafficSeen, Version,
+    };
+
+    fn t(minute: u32) -> String {
+        format!("2026-12-01T10:{minute:02}:00.000Z")
+    }
+    fn moment() -> Moment {
+        Moment {
+            from: t(10),
+            to: t(40),
+            deployment_id: None,
+            group: None,
+            worker: None,
+            line: None,
+            request: None,
+        }
+    }
+    fn said(line: &str, level: LogLevel, minute: u32, state: SaidState) -> Said {
+        Said {
+            id: format!("of {line}"),
+            say: sentence_of(line),
+            sample: line.into(),
+            worker: Some("orders".into()),
+            level,
+            count: 1,
+            first: t(minute),
+            last: t(minute),
+            state,
+        }
+    }
+    fn known(line: &str) -> Words {
+        Words::Known(format!("of {line}"))
+    }
+    fn evidence(all: Vec<Said>) -> Evidence {
+        Evidence {
+            serving: Some(Version {
+                deployment_id: "d".into(),
+                number: 42,
+                commit: "abc1234".into(),
+                kind: "push".into(),
+                since: Some(t(2)),
+            }),
+            written_by_others: ByOthers {
+                said: all,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_line_the_person_pointed_at_is_the_sign() {
+        let mut m = moment();
+        m.line = Some(MomentLine {
+            at: t(20),
+            text: "no connection after 31 s".into(),
+        });
+        let e = evidence(vec![
+            said(
+                "no connection after 30 s",
+                LogLevel::Error,
+                12,
+                SaidState::New,
+            ),
+            said("another", LogLevel::Error, 11, SaidState::New),
+        ]);
+        let s = Sign::of(&m, &e);
+        assert_eq!(s.said[0], known("no connection after 30 s"));
+        // And its words by themselves: the evidence may not have them.
+        assert_eq!(s.said.len(), 2);
+        assert!(matches!(&s.said[1], Words::Line(None, w) if w.contains("no connection")));
+        // It first showed 10 minutes after the version went live, not when the person tapped it.
+        assert_eq!(s.minutes(), 10);
+    }
+
+    #[test]
+    fn without_a_line_what_this_version_brought() {
+        let mut e = evidence(vec![
+            said("old noise", LogLevel::Error, 11, SaidState::Same),
+            said("no connection", LogLevel::Error, 15, SaidState::New),
+            said("slow", LogLevel::Warn, 11, SaidState::New),
+        ]);
+        let s = Sign::of(&moment(), &e);
+        assert_eq!(s.said, [known("no connection")]);
+        assert!(s.errors);
+        assert_eq!(s.minutes(), 13);
+        // Only noise: that, rather than nothing.
+        e.written_by_others.said.remove(1);
+        assert_eq!(Sign::of(&moment(), &e).said, [known("old noise")]);
+        // Not known when it went live: the longest.
+        e.serving = None;
+        assert_eq!(Sign::of(&moment(), &e).minutes(), 30);
+        assert!(Sign::of(&moment(), &Evidence::default()).nothing());
+    }
+
+    #[test]
+    fn restarts_of_what_the_moment_names() {
+        let mut e = evidence(vec![]);
+        e.events = vec![HealthEvent {
+            at: t(3),
+            kind: "restart".into(),
+            group: Some("jobs".into()),
+            worker: Some("mail".into()),
+        }];
+        let mut m = moment();
+        m.worker = Some("orders".into());
+        assert!(Sign::of(&m, &e).nothing());
+        m.worker = Some("mail".into());
+        let s = Sign::of(&m, &e);
+        assert_eq!(s.restarted, Some((None, Some("mail".into()))));
+        // Never less than five.
+        assert_eq!(s.minutes(), 5);
+    }
+
+    #[test]
+    fn requests_that_fail_as_often_as_then() {
+        let mut m = moment();
+        m.request = Some(MomentRequest {
+            method: "POST".into(),
+            path: "/orders".into(),
+            status: 500,
+            trace_id: None,
+        });
+        let mut e = evidence(vec![]);
+        e.traffic = Some(TrafficSeen {
+            requests: 90,
+            errors: 30,
+            buckets: vec![TrafficPoint {
+                start: t(5),
+                requests: 90,
+                errors: 30,
+            }],
+        });
+        let s = Sign::of(&m, &e);
+        assert_eq!((s.failed, s.minutes()), (Some((30, 90)), 15));
+        for (then, now, back) in [
+            ((30, 90), (0, 0), false),
+            ((30, 90), (1, 90), false),
+            ((30, 90), (15, 90), true),
+            ((0, 0), (1, 100), false),
+            ((0, 0), (1, 2), true),
+            ((u64::MAX, u64::MAX), (u64::MAX / 5, u64::MAX / 5), true),
+        ] {
+            assert_eq!(fails_again(then, now), back, "{then:?} {now:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_was_cut_is_known_by_its_beginning() {
+        let long = format!("no connection {}", "of the pool ".repeat(100));
+        let whole = sentence_of(&long);
+        let kept = sentence_of(&crate::error::cut(&long, 1000));
+        assert!(same_words(&kept, &whole));
+        assert!(!same_words(&kept, "no connection of another kind"));
+        assert!(same_words("done in {0}", "done in {0}"));
+        assert!(!same_words("done", "done in {0}") && !same_words("", ""));
+    }
+}

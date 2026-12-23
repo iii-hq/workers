@@ -132,6 +132,14 @@
         "default": null,
         "description": "Where the person is on the page now."
       },
+      "environment_id": {
+        "default": null,
+        "description": "The environment whose hand-off it is, for a screen that does not follow the page's selection. Default: the selected one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "default": null,
         "description": "The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.",
@@ -205,6 +213,13 @@
           }
         ],
         "description": "`send`: what the turn may do, as the worker decided it."
+      },
+      "note": {
+        "description": "`bind`: this chat can't act on production, so the hand-off prepares only. Why, in words.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

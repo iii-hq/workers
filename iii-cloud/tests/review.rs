@@ -91,6 +91,9 @@ fn ready_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
     }
 }
 
@@ -157,6 +160,7 @@ async fn progress_is_bound_to_the_callers_handoff() {
             handoff_id: Some(a.id.clone()),
             working_on: vec![],
             note: Some("on it".into()),
+            measure: None,
         },
     )
     .await
@@ -168,6 +172,7 @@ async fn progress_is_bound_to_the_callers_handoff() {
             handoff_id: Some("another".into()),
             working_on: vec![],
             note: None,
+            measure: None,
         },
     )
     .await

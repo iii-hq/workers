@@ -20,6 +20,50 @@
     "message": "This hand-off has ended (the person stopped or replaced it). The person starts a new one on the page."
   },
   {
+    "code": "NO_FOLDER",
+    "message": "The code of acme/courier is not on this machine."
+  },
+  {
+    "code": "AGENT_BUSY",
+    "message": "An agent is fixing something else in production. Wait until it is done, or stop it, then start again."
+  },
+  {
+    "code": "WHAT_TO_FIX",
+    "message": "Nothing here says what to fix. Point at it: a problem of a check, a failed deployment, a log line or a stretch of time."
+  },
+  {
+    "code": "NOT_YOUR_HANDOFF",
+    "message": "This hand-off is another chat's: only the agent the person gave it to can act with it."
+  },
+  {
+    "code": "CHAT_CANT_ACT",
+    "message": "This chat runs in Claude Code, and a call from there does not say which chat it is from, so its agent can't act on production by itself. It can prepare everything, and production stays yours. To let an agent act there, start it again from the page and keep its chat in iii's own agent."
+  },
+  {
+    "code": "NOT_KEPT",
+    "message": "The worker can't write down what it does (this machine's disk may be full), and in production it does nothing it can't write down. Nothing was sent. Tell the person."
+  },
+  {
+    "code": "MOVED_ON",
+    "message": "production serves #43 now (2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f, commit 3a4b5c6). That is not what you expected. Nothing was sent. Read it again, then decide."
+  },
+  {
+    "code": "ASK_THE_PERSON",
+    "message": "You deployed to production 3 times in this hand-off. Nothing was sent. Ask the person with `harness::ask`, and say what you would do."
+  },
+  {
+    "code": "SECRET_IS_THE_PERSONS",
+    "message": "PAY_KEY is a secret, or reads like one: only the person sets it. Ask with `iii-cloud::secret`. Nothing was changed."
+  },
+  {
+    "code": "PR_CHECKS",
+    "message": "Pull request #7 is open and its checks are still running, so it was not merged. Call again when they are done."
+  },
+  {
+    "code": "NOT_PUSHED",
+    "message": "GitHub does not have the commit your check found ready on iii-cloud/ready-live-1a2b3c4d. Push it, then call again."
+  },
+  {
     "code": "PRODUCTION_IS_THE_PERSONS",
     "message": "The person deploys production on the page with \"Merge and deploy\"; you only deploy an environment that is not production."
   },

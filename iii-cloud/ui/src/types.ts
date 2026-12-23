@@ -50,6 +50,8 @@ export type Status = {
   auto_fix?: boolean
   /** The worktree's compose files for the app file picker; `choosable` false says why in `issue`. */
   compose_files?: ComposeFile[]
+  /** The ids of the worker's functions a screen may use: one that isn't here has no button. An older worker sends none. */
+  can?: string[]
   /** The same for `candidate`'s folder (an add-project step), also when iii cloud already has the repository. */
   candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
@@ -552,7 +554,7 @@ export type ChatContext = {
 }
 
 /** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
+export type HandoffKind = 'ready' | 'deploy_fix' | 'live_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
 /** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
@@ -579,6 +581,10 @@ export type HandoffResult = {
   /** With `reused`: the agent has a real question open; nothing was sent, the person answers it first. */
   asks?: boolean
   session_id?: string | null
+  /** How far it goes. Absent when nobody said. */
+  reach?: 'look' | 'prepare' | 'production'
+  /** With `production`: what to know before leaving the agent alone. */
+  reach_note?: string
 }
 
 export type BriefProblem = {
@@ -914,7 +920,8 @@ export type AskAnswer = { header: string; choice?: string; choices?: string[]; o
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
 /** `iii-cloud::agent::send` / `::answer`: the chat, and for a send what the worker let the turn do. */
-export type AgentSent = { session_id: string; intent?: Intent }
+/** `note` (`handoff::bind`): this chat can't act on production, so the hand-off prepares only. */
+export type AgentSent = { session_id: string; intent?: Intent; note?: string }
 
 // ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
 // Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,

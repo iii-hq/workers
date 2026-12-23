@@ -21,7 +21,12 @@ rules:
   - '!state::delete'
   # Deprecated iii-stream write; keep denied while engines still host it.
   - '!stream::set'
+  # What calls a function later, from the queue worker's own connection: the mark that says an agent asked is gone by
+  # then, so it would reach what is the person's (iii-cloud::handoff::reach, iii-cloud::deploy).
+  - '!engine::queue::enqueue'
   - '!iii::durable::publish'
+  - '!iii::queue::redrive'
+  - '!iii::queue::redrive_message'
   - '!email::on-config-change'
   - '!email::config-status'
   # Provider credentials live in the `llm-router` configuration entry. Agents
@@ -918,6 +923,8 @@ rules:
   # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
   # page's live streams and alerts; and the internal on-* functions. The agent
   # reads (api, status, check, values, propose) and prepares; the person confirms.
+  # iii-cloud::auto::* act in an environment as far as the person let the hand-off go:
+  # the worker decides that itself, at each write (`power::may` in iii-cloud).
   # A deny blocks only the agent: the page calls the worker directly.
   - '!iii-cloud::deploy'
   # Opens the pull request from dev into production with the person's gh: the page's.
@@ -935,7 +942,10 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
-  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  # How far an agent may go in an environment: the person's word, never an agent's.
+  - '!iii-cloud::handoff::reach'
+  # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
+  - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
@@ -944,6 +954,8 @@ rules:
   - '!iii-cloud::project::forget'
   # Cloning a repository into the home folder with the person's git: the person's, on the page.
   - '!iii-cloud::clone'
+  # Lists the folders of the home folder, for the person to pick one.
+  - '!iii-cloud::folders'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
