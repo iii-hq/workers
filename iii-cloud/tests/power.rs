@@ -48,14 +48,11 @@ async fn code(s: &Setup, chat: &str, id: &str, action: Action) -> String {
 }
 
 async fn set(s: &Setup, id: &str, to: Reach) -> Res<HandoffReachResponse> {
-    reach(
-        &s.h.ctx,
-        HandoffReachRequest {
-            handoff_id: id.into(),
-            reach: to,
-        },
-    )
-    .await
+    let request = HandoffReachRequest {
+        handoff_id: id.into(),
+        reach: to,
+    };
+    as_person(reach(&s.h.ctx, request)).await
 }
 
 fn refused(e: Res<Permit>) -> CloudError {
@@ -128,6 +125,8 @@ async fn a_chat_that_only_carries_the_marker_gets_nothing() {
 
 #[tokio::test]
 async fn an_agent_never_calls_what_gives_it_power() {
+    let s = setup().await;
+    let ctx = &s.h.ctx;
     let agent = Caller::Agent(Some("s-1".into()));
     let deny = function_policy(Intent::Fix)["deny"].clone();
     let deny: Vec<&str> = deny
@@ -139,16 +138,17 @@ async fn an_agent_never_calls_what_gives_it_power() {
     let root = include_str!("../../iii-permissions.yaml");
     let own = include_str!("../iii-permissions.yaml");
     for id in PERSONS {
-        assert_eq!(
-            persons_call(id, &agent).unwrap_err().code,
-            "PERSON_ONLY",
-            "{id}"
-        );
-        assert_eq!(
-            persons_call(id, &Caller::Agent(None)).unwrap_err().code,
-            "PERSON_ONLY"
-        );
-        persons_call(id, &Caller::Anybody).unwrap();
+        // What only takes power away is anybody's; `handoff::reach` asks for a screen itself when it gives.
+        let less = ["iii-cloud::handoff::stop", "iii-cloud::handoff::reach"].contains(&id);
+        for caller in [&agent, &Caller::Agent(None)] {
+            match persons_call(ctx, id, caller).await {
+                Ok(()) => assert!(less, "{id}"),
+                Err(e) => assert!(!less && e.code == "PERSON_ONLY", "{id}: {}", e.code),
+            }
+        }
+        // The CLI goes on as it did.
+        let cli = Caller::Other(Some("box:4242".into()));
+        persons_call(ctx, id, &cli).await.unwrap();
         assert!(deny.contains(&id), "{id} in a turn's policy");
         for (name, file) in [("root", root), ("own", own)] {
             assert!(
@@ -157,7 +157,7 @@ async fn an_agent_never_calls_what_gives_it_power() {
             );
         }
     }
-    persons_call("iii-cloud::check", &agent).unwrap();
+    persons_call(ctx, "iii-cloud::check", &agent).await.unwrap();
 }
 
 #[test]
@@ -449,8 +449,8 @@ async fn a_version_older_than_the_page_of_deployments_is_still_what_serves() {
         .iter_mut()
         .for_each(|d| d["current"] = json!(false));
     let p = ask(&s, &chat, &id, back_to_v1()).await.unwrap();
-    drop(p);
     assert_eq!(s.handoff(&id).live.acts[0].undo.as_deref(), Some(V2));
+    drop(p);
 }
 
 #[tokio::test]
@@ -731,11 +731,8 @@ async fn what_became_of_it_is_kept_as_it_is_known() {
     let a = outcome(&s);
     assert_eq!(
         (a.outcome, a.note.as_deref(), a.undo.as_deref()),
-        (
-            ActOutcome::NotSent,
-            Some("Your role can't do that."),
-            Some(V2)
-        )
+        // It changed nothing: going "back" from it would take back somebody else's version.
+        (ActOutcome::NotSent, Some("Your role can't do that."), None)
     );
     // Half of it happened.
     let p = ask(&s, &chat, &id, back_to_v1()).await.unwrap();

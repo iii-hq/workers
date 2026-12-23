@@ -10,7 +10,7 @@ use crate::check::Selected;
 use crate::cloud::{Req, cloud_error};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::power::{self, Act, Action, Caller, Permit, Standing};
+use crate::power::{self, Act, Action, Caller, For, Permit, Standing};
 use crate::types::*;
 
 /// A deployment of the hand-off's environment, as iii cloud has it now.
@@ -69,7 +69,7 @@ async fn deployment(ctx: &Ctx, sel: &Selected, id: &str) -> Res<Value> {
 /// The deployment a call names. The hand-off's right to act comes first: one without it learns nothing here.
 async fn target(ctx: &Arc<Ctx>, r: &AutoDeploymentRequest) -> Res<Target> {
     let Standing { handoff, sel } =
-        power::stands(ctx, &r.handoff_id, &Caller::now(), false).await?;
+        power::stands(ctx, &r.handoff_id, &Caller::asking(ctx).await, For::Act).await?;
     let body = deployment(ctx, &sel, &r.deployment_id).await?;
     Ok(Target { handoff, sel, body })
 }
@@ -211,7 +211,11 @@ pub async fn retry(ctx: &Arc<Ctx>, request: AutoDeploymentRequest) -> Res<Deploy
         .store
         .read(|s| power::ready(s, &t.handoff))
         .map(|(_, commit)| commit)
-        .filter(|c| crate::deploy::same_commit(c, t.commit()));
+        .filter(|c| {
+            crate::deploy::same_commit(c, t.commit())
+                // Production took it by a pull request, so its deployment is of the merge.
+                || power::merged_from(&t.handoff, c, t.commit())
+        });
     let permit = power::may(ctx, &t.handoff.id, action(Act::Retry, &request, commit)).await?;
     deploying(ctx, permit, "retry").await
 }
@@ -270,8 +274,13 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
             "say what restarts: `group`, or `engine: true`",
         ));
     }
-    let Standing { handoff, sel } =
-        power::stands(ctx, &request.handoff_id, &Caller::now(), false).await?;
+    let Standing { handoff, sel } = power::stands(
+        ctx,
+        &request.handoff_id,
+        &Caller::asking(ctx).await,
+        For::Act,
+    )
+    .await?;
     let (target, path) = match &request.group {
         None => ("engine".to_string(), "/machines/engine/restart".to_string()),
         Some(group) => {
@@ -313,6 +322,7 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
     )
     .await?;
     let req = Req::post(format!("{}{path}", base(&permit.sel)), json!({}));
+    let asked = chrono::Utc::now();
     let out = write(ctx, &permit, req).await;
     let out = finished(
         permit,
@@ -321,9 +331,9 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
             false => format!("iii cloud restarts {target}."),
         }),
     );
-    // What it changed serves from here on.
+    // What it changed serves once that is ready again.
     if out.is_ok() {
-        crate::verify::start(ctx, &handoff.id, None, chrono::Utc::now());
+        crate::verify::restarted(ctx, &handoff.id, &target, asked);
     }
     out
 }
@@ -345,8 +355,13 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
     if request.value.is_empty() || request.value.contains(['\0', '\n', '\r']) {
         return Err(CloudError::invalid("value is one line, and not empty"));
     }
-    let Standing { handoff, sel } =
-        power::stands(ctx, &request.handoff_id, &Caller::now(), false).await?;
+    let Standing { handoff, sel } = power::stands(
+        ctx,
+        &request.handoff_id,
+        &Caller::asking(ctx).await,
+        For::Act,
+    )
+    .await?;
     let secret = || {
         refuse(
             "SECRET_IS_THE_PERSONS",

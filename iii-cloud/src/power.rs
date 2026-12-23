@@ -86,6 +86,9 @@ pub struct Acted {
     /// What happened, when the outcome alone does not say it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The commit production's branch took a deploy's as: the pull request's merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<String>,
 }
 
 /// Deployments to production one hand-off makes before it asks the person.
@@ -97,34 +100,220 @@ pub const NOTHING: &str = "none";
 
 // ------------------------------------------------------------------ who calls
 
-/// What the harness writes in the metadata of a call it makes for an agent's chat. Agents cannot write it.
+/// What the harness writes in the metadata of a call it makes for an agent's chat. An agent cannot write it through
+/// the harness; code that connects to the engine by itself can.
 const SESSION_STAMP: &str = "__harness_session";
+
+/// The person's screens, by the name each one connects to the engine as. The engine puts the name of the connection
+/// on every call (`caller.worker_name`), so a call that went through another worker has that worker's name and is not
+/// in this list, whoever started it. In a name, `#` is eight hexadecimal digits, `@` is a device's id.
+///
+/// This is who an agent's power over production is taken from, so it is what is known to be a screen, and nothing
+/// else: the next relay is the one nobody listed.
+const SCREENS: [&str; 4] = [
+    // The web page: every page of the ADE, and the ADE's page inside the apps (`iii-browser-sdk` names itself so).
+    // The `browser` worker, which agents drive, has no colon in its name.
+    "browser:#",
+    // The iii app on Android (`EngineSession.workerName`). A worker's native UI calls through the app.
+    "ide-android-@-#",
+    // The iii app on iPhone, iPad and the older Mac (`EngineSession.workerName`).
+    "ide-apple-@-#",
+    // The iii app for the computer (`worker_name` in its `engine.rs`).
+    "iii-desktop-#",
+];
+
+/// Workers that call whatever function somebody else names, in their own name: their call says nothing of who asked.
+/// `*` ends a name that goes on.
+const RELAYS: [&str; 11] = [
+    // `engine::queue::enqueue` and what a message starts.
+    "queue",
+    "iii-queue",
+    // Code an agent wrote. The sandbox's connects by itself, so it could write the harness's mark too.
+    "sandbox-code-runner*",
+    "code-runner",
+    "fp",
+    // It marks every call it makes for an agent: one without the mark is of nobody.
+    "harness",
+    // Calls from outside this engine.
+    "mcp-server",
+    "bridge",
+    "mesh*",
+    "http",
+    "workflow",
+];
 
 /// Whose call is being served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
     /// An agent, in this chat (`None`: the mark names none).
     Agent(Option<String>),
-    /// No mark: a screen, the CLI, another worker.
-    Anybody,
+    /// The person, on one of their screens.
+    Screen(String),
+    /// A worker that calls for somebody and does not say who.
+    Relay(String),
+    /// The engine, for whoever made this observer.
+    Observer(String),
+    /// Nothing says who: a script or the CLI (`host:pid`), another worker, an engine too old to say (`None`).
+    Other(Option<String>),
+}
+
+fn is_screen(name: &str) -> bool {
+    let hex = |t: &str| t.len() == 8 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let device =
+        |t: &str| !t.is_empty() && t.len() <= 40 && t.bytes().all(|b| b.is_ascii_alphanumeric());
+    SCREENS.iter().any(|pattern| {
+        let start = &pattern[..pattern.find(['@', '#']).unwrap_or(pattern.len())];
+        let Some(rest) = name.strip_prefix(start) else {
+            return false;
+        };
+        match pattern.contains('@') {
+            true => rest
+                .split_once('-')
+                .is_some_and(|(id, end)| device(id) && hex(end)),
+            false => hex(rest),
+        }
+    })
+}
+
+/// A name may say through what it came (`rbac-proxy:<session>:<name>`): any part of it counts.
+fn is_relay(name: &str) -> bool {
+    name.split(':').any(|part| {
+        RELAYS.iter().any(|r| match r.strip_suffix('*') {
+            Some(start) => part.starts_with(start),
+            None => part == *r,
+        })
+    })
+}
+
+/// How often the engine is asked for a name it did not say yet, and how long between.
+const NAME_TRIES: u32 = 4;
+const NAME_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The name a connection registered with.
+async fn name_of(ctx: &Ctx, worker_id: &str) -> Option<String> {
+    for n in 0..NAME_TRIES {
+        if n > 0 {
+            tokio::time::sleep(NAME_WAIT).await;
+        }
+        let list = ctx
+            .plat
+            .call("engine::workers::list", serde_json::json!({}))
+            .await
+            .ok()?;
+        let name = list
+            .get("workers")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|w| w.get("id").and_then(Value::as_str) == Some(worker_id))
+            .and_then(|w| w.get("name").and_then(Value::as_str))
+            .filter(|n| !n.is_empty());
+        if let Some(name) = name {
+            return Some(name.to_string());
+        }
+    }
+    None
 }
 
 impl Caller {
-    pub fn now() -> Self {
-        let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
-        match metadata
-            .as_ref()
-            .map_or(&Value::Null, |m| &m[SESSION_STAMP])
+    /// Whose call this is. One that was sent the moment its connection opened can get here before the engine put the
+    /// name on it: a page that comes back with a press that waited, and also the queue with what it had left. The
+    /// engine is asked then, and who still has no name is nobody.
+    pub async fn asking(ctx: &Ctx) -> Self {
+        let Some(mut call) = iii_sdk::current_invocation() else {
+            return Self::Other(None);
+        };
+        if let Some(caller) = &mut call.caller
+            && caller.worker_name.as_deref().unwrap_or_default().is_empty()
+            && let Some(id) = &caller.worker_id
         {
-            Value::Null => Self::Anybody,
-            session => Self::Agent(session.as_str().map(str::to_owned)),
+            match name_of(ctx, id).await {
+                Some(name) => caller.worker_name = Some(name),
+                None => return Self::Relay("a connection with no name".into()),
+            }
+        }
+        Self::of(call)
+    }
+
+    /// The same, as far as the call itself says it.
+    pub fn now() -> Self {
+        iii_sdk::current_invocation().map_or(Self::Other(None), Self::of)
+    }
+
+    fn of(call: iii_sdk::InvocationCtx) -> Self {
+        let caller = call.caller.unwrap_or_default();
+        let name = caller.worker_name.unwrap_or_default();
+        // Its code writes what it likes in a call's metadata: no mark of its is the harness's.
+        if name
+            .split(':')
+            .any(|p| p.starts_with("sandbox-code-runner"))
+        {
+            return Self::Relay(name);
+        }
+        if let Some(session) = call
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(SESSION_STAMP))
+            .filter(|s| !s.is_null())
+        {
+            return Self::Agent(session.as_str().map(str::to_owned));
+        }
+        if is_relay(&name) {
+            return Self::Relay(name);
+        }
+        match call.activation {
+            Some(a) if name.is_empty() || name == ENGINE => Self::Observer(a.observer_id),
+            // From a handler, or an observer, of a screen's: nobody touched the screen.
+            None if is_screen(&name) && caller.function_id.is_none() => Self::Screen(name),
+            _ => Self::Other(Some(name).filter(|n| !n.is_empty())),
         }
     }
 
-    /// An agent's call, from another chat than the one this hand-off was given to.
+    /// A call from another chat than the one this hand-off was given to, or for nobody knows whom.
     pub(crate) fn is_another(&self, h: &Handoff) -> bool {
-        matches!(self, Self::Agent(session) if session.is_none() || *session != h.live.chat)
+        match self {
+            Self::Agent(session) => session.is_none() || *session != h.live.chat,
+            Self::Relay(_) | Self::Observer(_) => true,
+            Self::Screen(_) | Self::Other(_) => false,
+        }
     }
+
+    /// The agent of the hand-off's own chat, and the harness says so.
+    fn is_own(&self, h: &Handoff) -> bool {
+        matches!(self, Self::Agent(Some(session)) if h.live.chat.as_ref() == Some(session))
+    }
+
+    /// Who it is, for the record.
+    fn name(&self) -> String {
+        match self {
+            Self::Agent(_) => "an agent".into(),
+            Self::Screen(name) | Self::Relay(name) | Self::Other(Some(name)) => {
+                crate::moment::clean(name, &[], 80)
+            }
+            Self::Observer(_) => "an observer".into(),
+            Self::Other(None) => "nobody knows".into(),
+        }
+    }
+}
+
+/// The name the engine calls an observer's target in.
+const ENGINE: &str = "iii-engine";
+/// The worker that runs the person's schedules, in its own name.
+const CRON: &str = "cron";
+
+/// What gives an agent power over production comes from a screen of the person's, and from nowhere else.
+pub(crate) fn on_a_screen(caller: &Caller) -> Res<()> {
+    let from = match caller {
+        Caller::Screen(_) => return Ok(()),
+        Caller::Agent(_) | Caller::Observer(_) => caller.name(),
+        Caller::Other(None) => "something that does not say what it is".to_string(),
+        Caller::Relay(_) | Caller::Other(_) => format!("`{}`", caller.name()),
+    };
+    Err(CloudError::new(
+        "PERSON_ONLY",
+        format!(
+            "Only the person says that an agent may go further, and only on a screen: iii cloud in the iii app, or its page in the browser. This came from {from}, so nothing changed."
+        ),
+    ))
 }
 
 /// What only the person does, on a screen. Every function of this worker is here or in `AGENTS`: one that is in
@@ -207,15 +396,95 @@ pub const AGENTS: [&str; 29] = [
     "iii-cloud::auto::set",
 ];
 
-/// Refuses an agent's call of what is not in `AGENTS`: the permissions do it first, and somebody may have changed them.
-pub fn persons_call(id: &str, caller: &Caller) -> Res<()> {
-    if !AGENTS.contains(&id) && matches!(caller, Caller::Agent(_)) {
-        return Err(CloudError::new(
-            "PERSON_ONLY",
-            format!("Only the person calls {id}: ask them to do it on the screen."),
-        ));
+/// What takes power away is anybody's, always: `handoff::stop`, and `handoff::reach`, which asks for a screen itself
+/// when it gives more.
+const LESS: [&str; 2] = ["iii-cloud::handoff::stop", "iii-cloud::handoff::reach"];
+
+/// The worker's own events and hooks: the engine calls them.
+fn is_hook(id: &str) -> bool {
+    id == "iii-cloud::ui-content" || id.starts_with("iii-cloud::on-")
+}
+
+/// Refuses what is not in `AGENTS` to an agent, and to a worker that hides who asked: the permissions do the first,
+/// and somebody may have changed them. The CLI, a script and a schedule of the person's go on as they always did.
+pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
+    if AGENTS.contains(&id) || LESS.contains(&id) {
+        return Ok(());
     }
-    Ok(())
+    let hidden = match caller {
+        Caller::Agent(_) => {
+            return Err(CloudError::new(
+                "PERSON_ONLY",
+                format!("Only the person calls {id}: ask them to do it on the screen."),
+            ));
+        }
+        Caller::Screen(_) => return Ok(()),
+        _ if is_hook(id) => return Ok(()),
+        Caller::Relay(name) => name.clone(),
+        Caller::Observer(observer) => match observer_of(ctx, observer).await {
+            Ok(()) => return Ok(()),
+            Err(why) => why,
+        },
+        Caller::Other(Some(name)) if name == CRON => match schedules_of(ctx, id).await {
+            Ok(()) => return Ok(()),
+            Err(why) => why,
+        },
+        Caller::Other(_) => return Ok(()),
+    };
+    Err(CloudError::new(
+        "PERSON_ONLY",
+        format!(
+            "Only the person calls {id}, and this came through {hidden}, which does not say who asked. Do it on the screen."
+        ),
+    ))
+}
+
+/// Whoever made this observer is a worker of the person's: not one that makes them for others.
+async fn observer_of(ctx: &Ctx, id: &str) -> Result<(), String> {
+    let unknown = || "an observer nobody can read now".to_string();
+    let info = ctx
+        .plat
+        .call("engine::observers::get", serde_json::json!({ "id": id }))
+        .await
+        .map_err(|_| unknown())?;
+    match info.pointer("/worker/worker_name").and_then(Value::as_str) {
+        None | Some("") => Err(unknown()),
+        Some(name) if is_relay(name) => Err(format!("an observer that {name} made")),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Every schedule that calls this function is one the person made. The cron worker calls in its own name and says no
+/// schedule, so one of an agent's among them is enough to refuse.
+async fn schedules_of(ctx: &Ctx, id: &str) -> Result<(), String> {
+    let list = ctx
+        .plat
+        .call("cron::schedules::list", serde_json::json!({}))
+        .await
+        .map_err(|_| "a schedule nobody can read now".to_string())?;
+    let all = list
+        .get("schedules")
+        .and_then(Value::as_array)
+        .ok_or("a schedule nobody can read now")?;
+    let text = |s: &Value, at: &str| s.pointer(at).and_then(Value::as_str).map(str::to_owned);
+    // The others are observers of a worker's or a chat's: the engine calls for those.
+    let mut saved = all
+        .iter()
+        .filter(|s| text(s, "/origin").as_deref() == Some("saved"))
+        .filter(|s| text(s, "/target/function_id").as_deref() == Some(id))
+        .peekable();
+    if saved.peek().is_none() {
+        // It was deleted, or it is another worker with that name.
+        return Err("a schedule nobody can find".into());
+    }
+    let of_person = |s: &Value| {
+        text(s, "/owner/kind").as_deref() == Some("person")
+            && text(s, "/created_by").is_some_and(|by| by != "agent" && !is_relay(&by))
+    };
+    match saved.all(of_person) {
+        true => Ok(()),
+        false => Err("a schedule that the person did not make".into()),
+    }
 }
 
 // ------------------------------------------------------------------ the reach
@@ -243,10 +512,43 @@ pub fn asked(request: &HandoffRequest) -> Res<Option<Reach>> {
     }
 }
 
-/// Set how far a hand-off goes. The person's own act: `handoff::reach`, or the same start pressed again with another
-/// reach. It holds from here on, also for an action being prepared. The hand-off as it is now, and whether that changed
-/// anything.
-pub(crate) fn set(ctx: &Ctx, id: &str, reach: Reach) -> Res<(Handoff, bool)> {
+/// Who said how far a hand-off goes, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Given {
+    pub at: String,
+    pub reach: Reach,
+    /// The name the caller connects to the engine as: `browser:…`, `ide-android-…`, `ide-apple-…` and `iii-desktop-…`
+    /// are screens. Any program can give itself such a name, so it is what was said, not a proof.
+    pub by: String,
+}
+
+impl Given {
+    pub(crate) fn now(reach: Reach, caller: &Caller) -> Self {
+        Self {
+            at: now(),
+            reach,
+            by: caller.name(),
+        }
+    }
+}
+
+/// How many of them a hand-off keeps.
+const GIVEN_MAX: usize = 20;
+
+/// It gives more than there was, or the same power over production once more: only a screen may.
+fn gives(h: &Handoff, to: Reach) -> bool {
+    let had = h.live.reach.unwrap_or(match h.kind {
+        HandoffKind::Auto => Reach::Prepare,
+        // Nobody let this one do anything in an environment.
+        _ => Reach::Look,
+    });
+    to > had || to == Reach::Production
+}
+
+/// Set how far a hand-off goes: `handoff::reach`, or the same start pressed again with another reach. Less is anybody's
+/// to say; more comes from a screen of the person's. It holds from here on, also for an action being prepared. The
+/// hand-off as it is now, and whether that changed anything.
+pub(crate) fn set(ctx: &Ctx, id: &str, reach: Reach, caller: &Caller) -> Res<(Handoff, bool)> {
     let (h, changed) = ctx.store.update(|s| {
         let h = s
             .handoffs
@@ -262,10 +564,15 @@ pub(crate) fn set(ctx: &Ctx, id: &str, reach: Reach) -> Res<(Handoff, bool)> {
                 "This one has nothing to do in an environment. Ask for a fix, and say how far it may go there.",
             ));
         }
+        if gives(h, reach) {
+            on_a_screen(caller)?;
+        }
         let state = |h: &Handoff| {
             (
                 h.live.reach,
                 h.live.withdrawn,
+                h.live.finished,
+                h.agent.state,
                 h.agent.intent,
                 h.live.counted_from,
             )
@@ -276,20 +583,32 @@ pub(crate) fn set(ctx: &Ctx, id: &str, reach: Reach) -> Res<(Handoff, bool)> {
         if over && reach > Reach::Look && reach >= Reach::of(h) {
             return Err(ended());
         }
+        if reach == Reach::Production {
+            found_by_words(h)?;
+        }
         let looked = h.live.reach == Some(Reach::Look);
         h.live.reach = Some(reach);
-        h.live.withdrawn &= over;
-        // What the person says again starts its count again.
-        h.live.counted_from = h.live.acts.len();
+        h.live.reach_note = None;
+        h.live.given.push(Given::now(reach, caller));
+        let extra = h.live.given.len().saturating_sub(GIVEN_MAX);
+        h.live.given.drain(..extra);
+        // What the person says again starts its count again. Whoever only takes away starts nothing.
+        if matches!(caller, Caller::Screen(_)) {
+            h.live.withdrawn &= over;
+            h.live.counted_from = h.live.acts.len();
+            if reach > Reach::Look && !over {
+                again(h);
+            }
+        }
+        // One the page named before the worker kept whose the power is.
+        if h.live.chat.is_none() && h.bound_session.is_some() {
+            h.live.chat.clone_from(&h.bound_session);
+        }
         if reach == Reach::Look && h.agent.intent == Intent::Fix {
             h.agent.intent = Intent::Investigate;
         } else if looked && reach > Reach::Look {
             // It only read because of its reach. One paused by a question stays paused.
             h.agent.intent = Intent::Fix;
-        }
-        // The chat the person sees as this hand-off's is the one that gets it.
-        if h.live.chat.is_none() {
-            h.live.chat.clone_from(&h.agent.session_id);
         }
         let changed = before != state(h);
         Ok((h.clone(), changed))
@@ -297,9 +616,98 @@ pub(crate) fn set(ctx: &Ctx, id: &str, reach: Reach) -> Res<(Handoff, bool)> {
     Ok((h, changed))
 }
 
+/// Its chat was found by its words alone: any agent that read the hand-off's marker can start one like it, so nobody
+/// knows that it is the person's.
+fn found_by_words(h: &Handoff) -> Res<()> {
+    if its_own_chat(h) {
+        return Ok(());
+    }
+    Err(cannot_act(
+        "This hand-off's chat was not opened by the worker or by the page, so nobody can say it is the one you started.",
+    ))
+}
+
+/// Its chat is the one the worker started or the page named, or it has none yet.
+pub(crate) fn its_own_chat(h: &Handoff) -> bool {
+    h.agent
+        .session_id
+        .as_ref()
+        .is_none_or(|s| [&h.live.chat, &h.bound_session].contains(&&Some(s.clone())))
+}
+
+/// The chat can't use the power it is given. Said before the person walks away.
+pub(crate) fn cannot_act(why: &str) -> CloudError {
+    CloudError::new(
+        "CHAT_CANT_ACT",
+        format!(
+            "{why} It can prepare everything, and production stays yours. To let an agent act there, start it again from the page and keep its chat in iii's own agent."
+        ),
+    )
+}
+
+/// It was done, and it goes on: with what it could do, as far as its count goes.
+pub(crate) fn again(h: &mut Handoff) {
+    h.live.finished = false;
+    if h.agent.state == AgentPhase::Done {
+        h.agent.state = AgentPhase::Working;
+    }
+    if h.agent.session_id.is_some() {
+        // Its next turn is on its way: the follower waits for it as for the worker's own "continue".
+        h.continue_at_ms = Some(chrono::Utc::now().timestamp_millis());
+        h.continue_refused = false;
+    }
+}
+
+/// The harness this chat runs in, when it is not iii's own. A call from another one has no mark, so the worker can't
+/// know which chat it is from, and gives it nothing in production. `Err`: nobody can say now.
+pub(crate) async fn elsewhere(ctx: &Ctx, session: &str) -> Result<Option<String>, ()> {
+    let read = ctx
+        .plat
+        .call("session::get", serde_json::json!({ "session_id": session }))
+        .await
+        .map_err(|_| ())?;
+    Ok(harness_of(&read))
+}
+
+pub(crate) fn harness_of(session: &Value) -> Option<String> {
+    session
+        .pointer("/meta/harness")
+        .and_then(Value::as_str)
+        .filter(|h| !h.is_empty() && *h != "iii")
+        .map(|h| crate::moment::clean(h, &[], 40))
+}
+
+pub(crate) fn runs_elsewhere(harness: &str) -> String {
+    let name = match harness {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    };
+    format!(
+        "This chat runs in {name}, and a call from there does not say which chat it is from, so its agent can't act on production by itself."
+    )
+}
+
 /// `iii-cloud::handoff::reach`: the person changes how far an agent goes, and the agent hears it.
 pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffReachResponse> {
-    let (h, changed) = set(ctx, &request.handoff_id, request.reach)?;
+    let caller = Caller::asking(ctx).await;
+    let chat = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == request.handoff_id)?;
+        h.agent.session_id.clone().or_else(|| h.live.chat.clone())
+    });
+    let mut note = None;
+    if request.reach == Reach::Production {
+        on_a_screen(&caller)?;
+        note = match chat {
+            None => Some(CHAT_TO_COME.to_string()),
+            Some(chat) => match elsewhere(ctx, &chat).await {
+                Ok(None) => None,
+                Ok(Some(harness)) => return Err(cannot_act(&runs_elsewhere(&harness))),
+                Err(()) => Some(CHAT_UNREAD.to_string()),
+            },
+        };
+    }
+    let (h, changed) = set(ctx, &request.handoff_id, request.reach, &caller)?;
     crate::history::tell(ctx, &h.id);
     let told = match h.agent.session_id.as_deref() {
         Some(session) if changed && h.agent.state != AgentPhase::Stopped => {
@@ -324,8 +732,14 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
         handoff_id: h.id,
         reach: request.reach,
         told,
+        note,
     })
 }
+
+/// Said with a reach of production, when the chat that would use it is not there yet.
+pub(crate) const CHAT_TO_COME: &str = "Its chat has not started yet. It acts on production only in iii's own agent: a chat in Claude Code, or in another agent, goes as far as preparing it, and production stays yours.";
+/// And when it is there and can't be read.
+pub(crate) const CHAT_UNREAD: &str = "Its chat can't be read now, so nobody can say yet that it can act on production. If it can't, the worker takes that back and says so on this hand-off.";
 
 /// What a reach lets the agent do, said to it.
 pub fn words(reach: Reach) -> &'static str {
@@ -364,6 +778,14 @@ fn ended() -> CloudError {
     )
 }
 
+/// It was done: what it could do ended there, whatever wakes its chat later.
+fn done() -> CloudError {
+    CloudError::new(
+        "HANDOFF_ENDED",
+        "This hand-off was done, and what it could do ended with it. Nothing was sent. Say what you would do, and ask the person with `harness::ask`: they let you again on the screen.",
+    )
+}
+
 pub(crate) fn production_is_theirs() -> CloudError {
     CloudError::new(
         "PRODUCTION_IS_THE_PERSONS",
@@ -380,12 +802,32 @@ pub(crate) fn ask_the_person(why: impl std::fmt::Display) -> CloudError {
     )
 }
 
+/// What a call wants of a hand-off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    /// `auto::fill`: whatever the reach, not in production.
+    Fill,
+    /// `auto::deploy`. With `Fill`, what an automatic hand-off always had.
+    Deploy,
+    /// Anything else in an environment: the hand-off's own chat asks, with its whole id.
+    Act,
+}
+
+impl For {
+    fn of(act: Act) -> Self {
+        match act {
+            Act::Deploy => Self::Deploy,
+            _ => Self::Act,
+        }
+    }
+}
+
 /// What the hand-off's own record says of this call, now. Nothing is awaited in it, so what it answers is true when
 /// it answers.
-fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller) -> Res<()> {
+fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller, what: For) -> Res<()> {
     // Its own chat, whoever knows its id: another agent, or this chat's own sub-agent, has none of its power.
-    if h.live.reach.is_some() && caller.is_another(h) {
-        return Err(not_yours());
+    if h.live.reach.is_some() && caller.is_another(h) || what == For::Act && !caller.is_own(h) {
+        return Err(not_yours_of(caller));
     }
     if h.kind != HandoffKind::Auto && h.live.reach.is_none() {
         return Err(CloudError::new(
@@ -399,7 +841,21 @@ fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller) -> Res<()> {
     if h.agent.state == AgentPhase::Stopped || h.live.withdrawn || crate::handoff::retired(ctx, h) {
         return Err(ended());
     }
+    if (h.live.reach.is_some() || what == For::Act) && h.agent.state == AgentPhase::Done {
+        return Err(done());
+    }
     Ok(())
+}
+
+fn not_yours_of(caller: &Caller) -> CloudError {
+    match caller {
+        Caller::Agent(_) => not_yours(),
+        // An agent of another harness is told why, and what is left for it to do.
+        _ => CloudError::new(
+            "NOT_YOUR_HANDOFF",
+            "This call does not say which chat it is from, so nobody can know that it is the agent the person gave this hand-off to. Nothing was sent. An agent in Claude Code, or in another agent than iii's own, can't do this: get everything ready, and tell the person what you would do.",
+        ),
+    }
 }
 
 pub(crate) fn not_yours() -> CloudError {
@@ -416,25 +872,26 @@ pub(crate) struct Standing {
 }
 
 /// The hand-off may still act where its environment stands now. Read live: a flag kept when it was made may be old (the
-/// person can have made the environment production since). `never`: whatever the reach, not in production.
+/// person can have made the environment production since).
 pub(crate) async fn stands(
     ctx: &Arc<Ctx>,
     handoff_id: &str,
     caller: &Caller,
-    never: bool,
+    what: For,
 ) -> Res<Standing> {
+    let never = what == For::Fill;
     let find = |id: &str| {
         ctx.store.read(|s| {
             s.handoffs
                 .iter()
                 .find(|h| h.is(id))
                 // Eight characters of an id are in every chat's text: they name a hand-off, and give no power.
-                .filter(|h| h.live.reach.is_none() || h.id == id)
+                .filter(|h| (h.live.reach.is_none() && what != For::Act) || h.id == id)
                 .cloned()
         })
     };
     let h = find(handoff_id).ok_or_else(|| CloudError::invalid("no such hand-off"))?;
-    holds(ctx, &h, caller)?;
+    holds(ctx, &h, caller, what)?;
     let may_be = |h: &Handoff, production: bool| {
         !production || (!never && h.live.reach == Some(Reach::Production))
     };
@@ -466,8 +923,11 @@ pub(crate) async fn stands(
     let production = fresh.production;
     if production && !never && h.live.reach == Some(Reach::Production) {
         // Nobody says who calls: a script, or an agent past its harness. Not for production.
-        if *caller == Caller::Anybody {
-            return Err(not_yours());
+        if !caller.is_own(&h) {
+            return Err(not_yours_of(caller));
+        }
+        if h.live.finished {
+            return Err(done());
         }
         let session = h.live.chat.as_deref().ok_or_else(not_yours)?;
         if !crate::minichat::open_asks(ctx, session).await?.is_empty() {
@@ -487,8 +947,8 @@ pub(crate) async fn stands(
                 "This hand-off has ended (the person stopped or replaced it). The person starts a new one on the page.",
             )
         })?;
-    if h.live.reach.is_some() {
-        holds(ctx, &h, caller)?;
+    if h.live.reach.is_some() || what == For::Act {
+        holds(ctx, &h, caller, what)?;
     }
     if !may_be(&h, production) {
         return Err(production_is_theirs());
@@ -596,6 +1056,17 @@ pub(crate) fn ready(s: &crate::store::State, h: &Handoff) -> Option<(String, Str
         .map(|c| (c.id.clone(), c.commit.clone()))
 }
 
+/// This commit is what production took of the one that check found ready: its own merge of it.
+pub(crate) fn merged_from(h: &Handoff, checked: &str, commit: &str) -> bool {
+    h.live.acts.iter().any(|a| {
+        a.action == Act::Deploy
+            && a.target == checked
+            && a.merge
+                .as_deref()
+                .is_some_and(|m| crate::deploy::same_commit(m, commit))
+    })
+}
+
 pub(crate) fn not_ready() -> CloudError {
     CloudError::new(
         "NOT_READY",
@@ -620,8 +1091,9 @@ fn as_checked(ctx: &Ctx, h: &Handoff, action: &Action, production: bool) -> Res<
 /// **May this agent do this, now?** The only place that answers. A permit means yes: the act is on the hand-off's
 /// record, the environment is taken, and `Permit::writing` asks everything again before each write.
 pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Permit> {
-    let caller = Caller::now();
-    let Standing { handoff: h, sel } = stands(ctx, handoff_id, &caller, false).await?;
+    let caller = Caller::asking(ctx).await;
+    let Standing { handoff: h, sel } =
+        stands(ctx, handoff_id, &caller, For::of(action.act)).await?;
     let production = sel.env.production;
     let said = h.live.reach.is_some();
     let secrets = crate::handoff::env_values(ctx);
@@ -660,26 +1132,39 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
     }
     // Counted and written down in one step: two calls at once never both take the last one.
     let id = new_id();
-    ctx.store.update(|s| {
+    let counted = |s: &mut crate::store::State| {
         let h = s
             .handoffs
             .iter_mut()
             .find(|x| x.id == h.id)
             .ok_or_else(ended)?;
-        let deploys = h.live.acts[h.live.counted_from.min(h.live.acts.len())..]
-            .iter()
+        // Asked again after nothing was sent (checks that still run): one line on the record, not one for each look.
+        if h.live.acts.len() > h.live.counted_from
+            && h.live.acts.last().is_some_and(|a| {
+                a.outcome == ActOutcome::NotSent
+                    && (a.action, &a.target) == (action.act, &action.target)
+            })
+        {
+            h.live.acts.pop();
+        }
+        // What was not sent did nothing.
+        let since = || {
+            h.live.acts[h.live.counted_from.min(h.live.acts.len())..]
+                .iter()
+                .filter(|a| a.outcome != ActOutcome::NotSent)
+        };
+        let deploys = since()
             .filter(|a| a.production && matches!(a.action, Act::Deploy | Act::Retry))
-            .filter(|a| a.outcome != ActOutcome::NotSent)
             .count();
         if production && matches!(action.act, Act::Deploy | Act::Retry) && deploys >= DEPLOYS_MAX {
             return Err(ask_the_person(format!(
                 "You deployed to production {deploys} times in this hand-off."
             )));
         }
-        let since = h.live.acts.len().saturating_sub(h.live.counted_from);
-        if action.act != Act::Rollback && since >= ACTS_MAX {
+        let all = since().count();
+        if action.act != Act::Rollback && all >= ACTS_MAX {
             return Err(ask_the_person(format!(
-                "You did {since} things in this hand-off."
+                "You did {all} things in this hand-off."
             )));
         }
         h.live.acts.push(Acted {
@@ -695,9 +1180,15 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
             value: action.value.clone(),
             was: None,
             note: None,
+            merge: None,
         });
         Ok(())
-    })?;
+    };
+    match production {
+        // Without its record on the disk nobody could tell, after a restart, that it was sent, nor count it.
+        true => ctx.store.save(counted).map_err(|_| not_kept())??,
+        false => ctx.store.update(counted)?,
+    }
     crate::history::tell(ctx, &h.id);
     Ok(Permit {
         ctx: ctx.clone(),
@@ -710,6 +1201,13 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
         sent: Mutex::new(Sent::Nothing),
         _taken: taken,
     })
+}
+
+fn not_kept() -> CloudError {
+    CloudError::new(
+        "NOT_KEPT",
+        "The worker can't write down what it does (this machine's disk may be full), and in production it does nothing it can't write down. Nothing was sent. Tell the person.",
+    )
 }
 
 /// What left this machine under a permit.
@@ -740,9 +1238,10 @@ impl Permit {
     /// Right before each write: everything `may` read is read again. A stop, a lower reach, an environment that became
     /// production or a new version in between ends it here, and what it refuses was not sent.
     pub async fn writing(&self) -> Res<()> {
-        // A hand-off from before the person said how far it goes: as it always was.
-        if self.handoff.live.reach.is_some() {
-            let now = stands(&self.ctx, &self.handoff.id, &self.caller, false).await?;
+        let what = For::of(self.action.act);
+        // A deploy of a hand-off from before the person said how far it goes: as it always was.
+        if self.handoff.live.reach.is_some() || what == For::Act {
+            let now = stands(&self.ctx, &self.handoff.id, &self.caller, what).await?;
             if now.sel.env.production && !self.production {
                 // It was counted, and judged, as what is not production.
                 return Err(CloudError::new(
@@ -768,9 +1267,12 @@ impl Permit {
                 .store
                 .read(|s| s.handoffs.iter().find(|h| h.id == self.handoff.id).cloned())
                 .ok_or_else(ended)?;
-            holds(&self.ctx, &h, &self.caller)?;
+            holds(&self.ctx, &h, &self.caller, what)?;
             if self.production && h.live.reach != Some(Reach::Production) {
                 return Err(production_is_theirs());
+            }
+            if self.production && h.live.finished {
+                return Err(done());
             }
         }
         let mut sent = self.sent.lock().unwrap();
@@ -814,6 +1316,15 @@ impl Permit {
         self.ctx.store.update(|s| {
             if let Some(a) = act_mut(s, &self.act) {
                 a.note = Some(crate::moment::clean(text, &[], 400));
+            }
+        });
+    }
+
+    /// The commit its pull request became on production's branch.
+    pub fn merged_as(&self, commit: &str) {
+        self.ctx.store.update(|s| {
+            if let Some(a) = act_mut(s, &self.act) {
+                a.merge = Some(commit.to_string());
             }
         });
     }
@@ -877,6 +1388,10 @@ impl Permit {
             {
                 a.outcome = outcome;
                 a.deployment_id = made;
+                if outcome == ActOutcome::NotSent {
+                    // It changed nothing: there is nothing to go back from.
+                    a.undo = None;
+                }
                 if let Some(n) = note {
                     a.note = Some(crate::moment::clean(&n, &secrets, 400));
                 }

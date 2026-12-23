@@ -393,13 +393,10 @@ async fn join_active(
     let mut ids = request.problem_ids.clone().unwrap_or_default();
     ids.dedup();
     let reply = |h: &Handoff, delivered: bool, sent: bool| HandoffResponse {
-        id: h.id.clone(),
-        marker: h.marker.clone(),
         delivered,
-        session_id: h.agent.session_id.clone(),
-        reused: true,
         sent: Some(sent),
         asks: false,
+        ..standing(h.clone())
     };
     let scope = &active.agent.problem_ids;
     if ids.is_empty() {
@@ -538,6 +535,11 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         return Err(crate::home::no_folder(&sel.home));
     }
     let reach = crate::power::asked(&request)?;
+    let caller = crate::power::Caller::asking(ctx).await;
+    // Power over production is given on a screen, and nowhere else. First of all: nothing is stopped or made for it.
+    if reach == Some(crate::power::Reach::Production) {
+        crate::power::on_a_screen(&caller)?;
+    }
     if reach == Some(crate::power::Reach::Look) {
         // It reads, until the person says more.
         intent = Intent::Investigate;
@@ -552,19 +554,20 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         Some(m) => match crate::live::before(ctx, &sel.env.id, m) {
             crate::live::Before::Same(h) => {
                 // The same start pressed again with another reach: the person's own word on how far it goes.
-                if let Some(r) =
-                    reach.filter(|r| request.reach.is_some() && h.live.reach != Some(*r))
+                let mut out = standing(*h);
+                if let Some(r) = reach.filter(|r| request.reach.is_some() && out.reach != Some(*r))
                 {
-                    crate::power::reach(
+                    let given = crate::power::reach(
                         ctx,
                         HandoffReachRequest {
-                            handoff_id: h.id.clone(),
+                            handoff_id: out.id.clone(),
                             reach: r,
                         },
                     )
                     .await?;
+                    (out.reach, out.reach_note) = (Some(given.reach), given.note);
                 }
-                return Ok(standing(*h));
+                return Ok(out);
             }
             crate::live::Before::Other(id) => Some(id),
             crate::live::Before::Nothing => None,
@@ -578,8 +581,14 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let mut live = crate::live::Live {
         home: (request.kind != HandoffKind::Import).then(|| sel.home.clone()),
         moment,
+        before: evidence.as_ref().map(crate::verify::Baseline::of),
         evidence,
         reach,
+        given: reach
+            .filter(|_| request.reach.is_some())
+            .map(|r| crate::power::Given::now(r, &caller))
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
     live.title = Some(
@@ -789,15 +798,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             && h.agent.state == AgentPhase::WaitingForYou
             && h.agent.question_source == Some(QuestionSource::Agent);
         if asks {
-            return Ok(HandoffResponse {
-                id: h.id,
-                marker: h.marker,
-                delivered: false,
-                session_id: h.agent.session_id,
-                reused: true,
-                sent: Some(false),
-                asks: true,
-            });
+            return Ok(standing(h));
         }
         // Another failed deployment sent into this agent: its brief is about that one now (the
         // kind stays: an auto hand-off keeps what it may do).
@@ -836,13 +837,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             }
         };
         return Ok(HandoffResponse {
-            id: h.id,
-            marker: h.marker,
             delivered,
-            session_id: h.agent.session_id,
-            reused: true,
             sent: Some(sent),
             asks: false,
+            ..standing(h)
         });
     }
     let (mut workspace_path, mut branch, checkout, source) = ctx.store.read(|s| {
@@ -953,7 +951,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .and_then(|h| {
                 let asks = h.agent.state == AgentPhase::WaitingForYou
                     && h.agent.question_source == Some(QuestionSource::Agent);
-                h.agent.session_id.clone().map(|s| (s, asks))
+                let own = crate::power::its_own_chat(h);
+                h.agent.session_id.clone().map(|s| (s, asks, own))
             })
     });
     // A question carries its mode, and every request where the person is, in the worker's words.
@@ -970,7 +969,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // A live fix too, and whatever may reach production: what an older chat was told, or read, is not part of it.
     if !matches!(request.kind, HandoffKind::Auto | HandoffKind::LiveFix)
         && reach != Some(crate::power::Reach::Production)
-        && let (Some((session, asks)), Some(text)) = (previous, text.as_deref())
+        && let (Some((session, asks, own)), Some(text)) = (previous, text.as_deref())
         && deliver(
             ctx,
             &session,
@@ -982,6 +981,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         .await
     {
         handoff.agent.session_id = Some(session.clone());
+        // One that was only found by its words is nobody's to say whose it is.
+        handoff.live.chat = own.then(|| session.clone());
         delivered_to = Some(session);
     }
     // A first question gets its chat from the worker, so even its first turn runs read-only; a fix of the item
@@ -992,9 +993,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         && let Some(session) = start_session(ctx, &handoff, &format!("{marker}\n{text}")).await
     {
         handoff.agent.session_id = Some(session.clone());
+        handoff.live.chat = Some(session.clone());
         delivered_to = Some(session);
     }
-    handoff.live.chat.clone_from(&delivered_to);
     handoff.live.base = ctx
         .store
         .read(|s| Some(s.worktree_base.get(&handoff.workspace_path)?.1.clone()));
@@ -1011,6 +1012,11 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         id,
         marker,
         delivered: delivered_to.is_some(),
+        // The worker's own chat runs in iii's agent. Without one, the page opens a chat, in whatever agent the person
+        // has chosen there.
+        reach_note: (reach == Some(crate::power::Reach::Production) && delivered_to.is_none())
+            .then(|| crate::power::CHAT_TO_COME.to_string()),
+        reach,
         session_id: delivered_to,
         reused: false,
         sent: None,
@@ -1031,6 +1037,8 @@ fn standing(h: Handoff) -> HandoffResponse {
         reused: true,
         sent: Some(false),
         asks,
+        reach: h.live.reach,
+        reach_note: None,
     }
 }
 
@@ -1105,13 +1113,10 @@ async fn ask_live(
     let text = request.text.as_deref().unwrap_or_default();
     let sent = say(ctx, &h, text, intent, request.context.as_ref()).await;
     Some(HandoffResponse {
-        id: h.id,
-        marker: h.marker,
         delivered: sent,
-        session_id: h.agent.session_id,
-        reused: true,
         sent: Some(sent),
         asks: false,
+        ..standing(h)
     })
 }
 
@@ -1156,6 +1161,13 @@ pub(crate) async fn say(
         }
         if let Some(c) = context {
             x.agent.context = Some(kept_context(c.clone()));
+        }
+        // It is up again before the next look at its chat. What it could do in production stays over
+        // (`Live::finished`): words are no word on how far it goes.
+        if x.agent.state == AgentPhase::Done && intent == Intent::Fix {
+            x.agent.state = AgentPhase::Working;
+            x.continue_at_ms = Some(now_ms());
+            x.continue_refused = false;
         }
         Some(x.agent.clone())
     });
@@ -1633,25 +1645,72 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
     if session.is_empty() {
         return Err(CloudError::invalid("session_id is empty"));
     }
-    ctx.store
+    let caller = crate::power::Caller::asking(ctx).await;
+    let production = ctx
+        .store
         .update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.is(&request.handoff_id))?;
-            // A hand-off already on a chat keeps it: one chat per journey.
+            let production = h.live.reach == Some(crate::power::Reach::Production);
+            // Whoever names the chat of one that may act on production gives that chat the power.
+            if production && let Err(e) = crate::power::on_a_screen(&caller) {
+                return Some(Err(e));
+            }
+            // A hand-off already on a chat keeps it: one chat per journey. One that was only found by its words gives
+            // way to the one the person's page names.
             if h.agent.session_id.as_deref().is_some_and(|x| x != session) {
-                return Some(Err(CloudError::new(
-                    "ALREADY_BOUND",
-                    "This hand-off already has its chat.",
-                )));
+                if crate::power::its_own_chat(h) {
+                    return Some(Err(CloudError::new(
+                        "ALREADY_BOUND",
+                        "This hand-off already has its chat.",
+                    )));
+                }
+                h.agent.session_id = None;
+                h.agent.state = AgentPhase::Starting;
+                h.agent.question = None;
+                h.agent.question_source = None;
+                (h.agent.current, h.agent.steps) = (None, 0);
             }
             h.bound_session = Some(session.clone());
             h.live.chat = Some(session.clone());
-            Some(Ok(()))
+            Some(Ok(production))
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))??;
+    // A draft has no harness until its first send: the follower says it then.
+    let elsewhere = match production {
+        true => crate::power::elsewhere(ctx, &session).await.ok().flatten(),
+        false => None,
+    };
+    let note = match elsewhere {
+        Some(harness) => take_back(
+            ctx,
+            &request.handoff_id,
+            &crate::power::runs_elsewhere(&harness),
+        ),
+        None => None,
+    };
     Ok(AgentSent {
         session_id: session,
         intent: None,
+        note,
     })
+}
+
+/// Its chat can't use the power over production it was given: the worker takes it back and says so, on the hand-off
+/// and to whoever asked, rather than let the person think that somebody is at it.
+fn take_back(ctx: &Ctx, id: &str, why: &str) -> Option<String> {
+    let note = format!("{why} It prepares everything, and production stays yours.");
+    let (id, agent) = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.is(id))?;
+        if h.live.reach != Some(crate::power::Reach::Production) {
+            return None;
+        }
+        h.live.reach = Some(crate::power::Reach::Prepare);
+        h.live.reach_note = Some(note.clone());
+        Some((h.id.clone(), h.agent.clone()))
+    })?;
+    emit(ctx, &agent);
+    crate::history::tell(ctx, &id);
+    Some(note)
 }
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
@@ -1661,6 +1720,18 @@ const DENY: [&str; 4] = [
     "configuration::register",
     "configuration::ensure",
     "shell::workspace::*",
+];
+/// What calls a function later, or somewhere else, in its own name: the mark that says an agent asked is gone by then.
+/// `iii-permissions.yaml` and `code-runner` refuse the same.
+pub const LATER: [&str; 8] = [
+    "engine::queue::enqueue",
+    "iii::durable::publish",
+    "iii::queue::redrive",
+    "iii::queue::redrive_message",
+    "cron::schedules::create",
+    "cron::schedules::update",
+    "cron::schedules::resume",
+    "cron::schedules::run",
 ];
 /// What a question may call: the worker's records, the agent's brief, and asking the person.
 const ASK_READS: [&str; 6] = [
@@ -1699,7 +1770,7 @@ pub fn function_policy(intent: Intent) -> Value {
         Intent::Investigate => &INVESTIGATE_READS,
         _ => &[],
     };
-    let deny = DENY.iter().chain(&crate::power::PERSONS);
+    let deny = DENY.iter().chain(&LATER).chain(&crate::power::PERSONS);
     let (allow, deny): (Vec<&str>, Vec<&str>) = match intent {
         Intent::Fix => (vec!["*"], deny.copied().collect()),
         _ => (
@@ -1909,7 +1980,7 @@ pub async fn progress(
     ctx: &Arc<Ctx>,
     request: HandoffProgressRequest,
 ) -> Res<HandoffProgressResponse> {
-    let caller = crate::power::Caller::now();
+    let caller = crate::power::Caller::asking(ctx).await;
     let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
     let secrets = env_values(ctx);
     let measure = request.measure.map(|m| m.checked(&secrets)).transpose()?;
@@ -2022,6 +2093,8 @@ fn quiet_too_long(ctx: &Ctx, h: &Handoff) -> bool {
 
 #[derive(Default)]
 struct Local {
+    /// The chat the rest of this is about.
+    session: Option<String>,
     /// Sessions already read and found not to carry the marker.
     other: HashSet<String>,
     watermark: Option<String>,
@@ -2277,6 +2350,14 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         }
     }
     let session = agent.session_id.clone().unwrap_or_default();
+    if local.session.as_ref() != Some(&session) {
+        // The page named another chat than the one that was followed.
+        *local = Local {
+            session: Some(session.clone()),
+            other: std::mem::take(&mut local.other),
+            ..Default::default()
+        };
+    }
     if let Some(text) = handoff.pending_text.as_deref() {
         // Text that arrived before the chat did.
         if deliver(
@@ -2355,6 +2436,41 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             emit(ctx, &agent);
         }
         return Poll::Finished;
+    }
+    // The person may have walked away: that its chat can't act is said as soon as it is known.
+    if handoff.live.reach == Some(crate::power::Reach::Production) {
+        let named = crate::power::its_own_chat(&Handoff {
+            agent: agent.clone(),
+            ..handoff.clone()
+        });
+        let why = match crate::power::harness_of(&meta) {
+            Some(harness) => Some(crate::power::runs_elsewhere(&harness)),
+            // The page names its chat right after it opens it.
+            None if !named
+                && now_ms() - handoff.asked_at_ms
+                    > ctx.secs(NO_SESSION_SECONDS).as_millis() as i64 =>
+            {
+                Some("Its chat was not opened by the worker or by the page, so nobody can say it is the one you started.".to_string())
+            }
+            None => None,
+        };
+        if let Some(why) = why
+            && let Some(note) = take_back(ctx, id, &why)
+        {
+            deliver(
+                ctx,
+                &session,
+                &format!(
+                    "{} · news\niii-cloud news: {note} {}",
+                    handoff.marker,
+                    crate::power::words(crate::power::Reach::Prepare)
+                ),
+                &format!("{}-taken-back-{}", handoff.id, new_id()),
+                &handoff.workspace_path,
+                handoff.agent.intent,
+            )
+            .await;
+        }
     }
     obs.status = meta
         .pointer("/meta/status")
@@ -2813,7 +2929,20 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // A stop that landed meanwhile stays. The agent's own progress is
             // kept as the agent last said it (a call may have landed during
             // this poll), minus the problems that left the newest check.
-            if h.agent.state != AgentPhase::Stopped {
+            // Another chat was named meanwhile: what was read is of the one before.
+            let of_another = h.agent.session_id != handoff.agent.session_id
+                || h.bound_session != handoff.bound_session;
+            if h.agent.state != AgentPhase::Stopped && !of_another {
+                // It was sent on meanwhile: what was read is from before that.
+                if agent.state == AgentPhase::Done
+                    && h.continue_at_ms.is_some()
+                    && h.continue_at_ms != handoff.continue_at_ms
+                {
+                    agent.state = AgentPhase::Working;
+                }
+                if agent.state == AgentPhase::Done && h.live.reach.is_some() {
+                    h.live.finished = true;
+                }
                 let (working_on, note) = (h.agent.working_on.clone(), h.agent.note.clone());
                 // A request that landed meanwhile may have widened or grown the scope, or changed
                 // what the person authorizes and where they are.

@@ -547,6 +547,9 @@ pub struct HandoffReachResponse {
     pub reach: crate::power::Reach,
     /// The agent heard it in its chat. It holds either way.
     pub told: bool,
+    /// What the person should know before they walk away: that nobody can say yet whether its chat can use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What the person authorized the agent to do now. The worker enforces it: the function policy of
@@ -754,6 +757,12 @@ pub struct HandoffResponse {
     /// the page's `text` (it would read as the answer): the person answers in the chat.
     #[serde(default)]
     pub asks: bool,
+    /// How far it goes now. Absent when nobody said: what its kind always could.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<crate::power::Reach>,
+    /// With `production`: what the person should know before they walk away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach_note: Option<String>,
 }
 
 /// `iii-cloud::handoff::stop` input.
@@ -928,6 +937,9 @@ pub struct AgentSent {
     /// `send`: what the turn may do, as the worker decided it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<Intent>,
+    /// `bind`: this chat can't act on production, so the hand-off prepares only. Why, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// `iii-cloud::handoff::bind` input: the chat the page opened for a hand-off, by the id the console gave it.

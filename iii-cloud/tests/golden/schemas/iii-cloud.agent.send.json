@@ -214,6 +214,13 @@
         ],
         "description": "`send`: what the turn may do, as the worker decided it."
       },
+      "note": {
+        "description": "`bind`: this chat can't act on production, so the hand-off prepares only. Why, in words.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }

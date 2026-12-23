@@ -611,6 +611,31 @@ pub fn stamp(session: Value) -> iii_sdk::InvocationCtx {
     }
 }
 
+/// A page of the ADE, as it connects to the engine.
+pub const SCREEN: &str = "browser:0a1b2c3d";
+
+/// A call from the connection of this name, as the engine says it. None: an engine too old to say.
+pub fn called_by(name: Option<&str>) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        caller: name.map(|name| iii_sdk::Caller {
+            worker_id: Some("w".into()),
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        metadata: None,
+        ..stamp(Value::Null)
+    }
+}
+
+pub async fn as_caller<T>(name: &str, call: impl Future<Output = T>) -> T {
+    iii_sdk::scope(Some(called_by(Some(name))), call).await
+}
+
+/// `call`, made by the person on a screen.
+pub async fn as_person<T>(call: impl Future<Output = T>) -> T {
+    as_caller(SCREEN, call).await
+}
+
 /// `call`, made by the agent of this chat.
 pub async fn as_agent<T>(session: &str, call: impl Future<Output = T>) -> T {
     iii_sdk::scope(Some(stamp(json!(session))), call).await
@@ -675,7 +700,8 @@ impl Setup {
     }
 
     pub async fn start(&self, r: HandoffRequest) -> HandoffResponse {
-        create(&self.h.ctx, r).await.unwrap()
+        // On the heap from the start, as the SDK has a handler's: a debug build copies it whole at every wrapper.
+        as_person(Box::pin(create(&self.h.ctx, r))).await.unwrap()
     }
 
     pub fn handoff(&self, id: &str) -> Handoff {

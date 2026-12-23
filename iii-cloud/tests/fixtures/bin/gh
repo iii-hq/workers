@@ -6,6 +6,8 @@ echo "$@" >> "$D/argv.log"
 case "$1 $2" in
   "pr view") cat "$D/view.json" ;;
   "pr merge") sh "$D/merge.sh" "$@" ;;
+  # `queue`: the branch has a merge queue. `queue.sh`: GitHub answers something else.
+  "api graphql") if [ -f "$D/queue.sh" ]; then sh "$D/queue.sh"; exit $?; fi; [ -f "$D/queue" ] && Q=true || Q=false; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"isMergeQueueEnabled\":$Q}}}}" ;;
   "pr list") cat "$D/list.json" 2>/dev/null || echo '[]' ;;
   # `opened.json`: what the list has once a pull request was made.
   "pr create") if [ -f "$D/create.sh" ]; then sh "$D/create.sh" "$@"; exit $?; fi; cp "$D/opened.json" "$D/list.json" 2>/dev/null; cat "$D/create.out" 2>/dev/null || { echo "gh: could not create the pull request" >&2; exit 1; } ;;

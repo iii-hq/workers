@@ -572,25 +572,17 @@ async fn between(
     Ok((commits, files))
 }
 
-struct Health {
-    status: Option<String>,
-    workers: Vec<WorkerHealth>,
-    events: Vec<HealthEvent>,
+pub(crate) struct Health {
+    pub status: Option<String>,
+    pub workers: Vec<WorkerHealth>,
+    pub events: Vec<HealthEvent>,
     details: Vec<MomentLine>,
     /// Which group each worker is in.
     groups: Vec<(String, String)>,
 }
 
-/// The restarts and health events of a window.
-pub(crate) async fn events(
-    ctx: &Ctx,
-    base: &str,
-    window: (DateTime<Utc>, DateTime<Utc>),
-) -> Res<Vec<HealthEvent>> {
-    Ok(health(ctx, base, window, &[]).await?.events)
-}
-
-async fn health(
+/// How the environment is now, and the restarts and health events of a window.
+pub(crate) async fn health(
     ctx: &Ctx,
     base: &str,
     window: (DateTime<Utc>, DateTime<Utc>),
@@ -650,6 +642,22 @@ async fn health(
                 })
             })
             .collect(),
+    })
+}
+
+/// The engine, as iii cloud has it now.
+pub(crate) struct Engine {
+    pub ready: bool,
+    pub restarted_at: Option<DateTime<Utc>>,
+}
+
+pub(crate) async fn engine(ctx: &Ctx, base: &str) -> Res<Engine> {
+    let body = ctx.call(&Req::get(format!("{base}/machines"))).await?;
+    let status =
+        text(&body, "/engine/status").ok_or_else(|| crate::home::unreadable("the engine"))?;
+    Ok(Engine {
+        ready: status == "ready",
+        restarted_at: text(&body, "/engine/restarted_at").and_then(|t| time(&t)),
     })
 }
 

@@ -8,7 +8,7 @@ use rand::RngCore;
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::power::{self, Act, Action, Caller, Standing};
+use crate::power::{self, Act, Action, Caller, For, Standing};
 use crate::types::*;
 
 /// The placeholder `fill` writes: plainly not a real value.
@@ -69,10 +69,10 @@ async fn send(ctx: &Arc<Ctx>, permit: &power::Permit, check_id: String) -> Res<D
 /// Write generated values and placeholders, as secrets, for names the app reads and iii cloud
 /// lacks. All refused before any is written.
 pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
-    let caller = Caller::now();
+    let caller = Caller::asking(ctx).await;
     // Never in production, whatever the hand-off's reach.
     let Standing { handoff: h, sel } =
-        power::stands(ctx, &request.handoff_id, &caller, true).await?;
+        power::stands(ctx, &request.handoff_id, &caller, For::Fill).await?;
     if h.mode != Some(AutoMode::Test) {
         return Err(CloudError::new(
             "NOT_TEST_MODE",
@@ -169,7 +169,7 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
         // made the environment production, or set the name, since the checks above.
         // ponytail: a change landing between these reads and the PUT still loses; iii cloud has no
         // conditional write, so the window is the one round trip.
-        match power::stands(ctx, &request.handoff_id, &caller, true).await {
+        match power::stands(ctx, &request.handoff_id, &caller, For::Fill).await {
             Ok(_) => {}
             Err(e) if e.code == "PRODUCTION_IS_THE_PERSONS" => {
                 return Err(stop(

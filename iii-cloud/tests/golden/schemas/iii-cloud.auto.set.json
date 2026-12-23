@@ -110,6 +110,13 @@
           "id": {
             "type": "string"
           },
+          "merge": {
+            "description": "The commit production's branch took a deploy's as: the pull request's merge.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "note": {
             "description": "What happened, when the outcome alone does not say it.",
             "type": [

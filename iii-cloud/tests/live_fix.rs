@@ -197,7 +197,9 @@ async fn a_source_that_cant_be_read_is_said_and_nothing_is_made_up() {
 async fn iii_cloud_down_starts_nothing() {
     let s = setup().await;
     s.cloud.lock().unwrap().down.insert("everything");
-    let e = create(&s.h.ctx, fix()).await.unwrap_err();
+    let e = as_person(Box::pin(create(&s.h.ctx, fix())))
+        .await
+        .unwrap_err();
     assert_eq!(e.code, "CLOUD_UNREADABLE");
     assert!(s.h.ctx.store.read(|s| s.handoffs.is_empty()));
     assert!(s.sent().is_empty());
@@ -219,7 +221,10 @@ async fn an_environment_id_that_tries_to_be_a_path_asks_iii_cloud_nothing() {
         let mut r = fix();
         r.environment_id = Some(id.into());
         assert_eq!(
-            create(&s.h.ctx, r).await.unwrap_err().code,
+            as_person(Box::pin(create(&s.h.ctx, r)))
+                .await
+                .unwrap_err()
+                .code,
             "INVALID_REQUEST",
             "{id}"
         );
@@ -263,7 +268,10 @@ async fn a_moment_that_is_not_one_is_refused() {
         ),
     ] {
         assert_eq!(
-            create(&s.h.ctx, r).await.unwrap_err().code,
+            as_person(Box::pin(create(&s.h.ctx, r)))
+                .await
+                .unwrap_err()
+                .code,
             "INVALID_REQUEST",
             "{what}"
         );
@@ -284,7 +292,9 @@ async fn without_the_code_here_a_fix_is_refused_by_name_and_a_question_is_not() 
             "https://github.com/acme/docs.git",
         ],
     );
-    let e = create(&s.h.ctx, fix()).await.unwrap_err();
+    let e = as_person(Box::pin(create(&s.h.ctx, fix())))
+        .await
+        .unwrap_err();
     assert_eq!(e.code, "NO_FOLDER");
     assert!(e.message.contains("acme/courier"));
     assert!(e.fix.unwrap().contains("add the folder"));
@@ -360,7 +370,10 @@ async fn its_copy_starts_from_what_is_on_the_branch_and_nothing_else() {
 #[tokio::test]
 async fn two_clicks_at_once_start_one_agent() {
     let s = setup().await;
-    let (a, b) = tokio::join!(create(&s.h.ctx, fix()), create(&s.h.ctx, fix()));
+    let (a, b) = tokio::join!(
+        as_person(Box::pin(create(&s.h.ctx, fix()))),
+        as_person(Box::pin(create(&s.h.ctx, fix())))
+    );
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!(a.id, b.id);
     assert!(a.reused != b.reused);
@@ -384,7 +397,10 @@ async fn another_problem_stops_the_agent_at_work_there_and_never_joins_its_chat(
     s.chats.lock().unwrap().stop_fails = true;
     other.moment.as_mut().unwrap().worker = None;
     assert_eq!(
-        create(&s.h.ctx, other).await.unwrap_err().code,
+        as_person(Box::pin(create(&s.h.ctx, other)))
+            .await
+            .unwrap_err()
+            .code,
         "AGENT_BUSY"
     );
     assert_eq!(s.chats.lock().unwrap().started, 2);
@@ -538,13 +554,13 @@ async fn the_brief_says_how_far_it_goes_and_what_that_means() {
     assert!(!step.contains("auto::rollback") && step.contains("Production is theirs"));
 
     let set = |reach: Reach| {
-        iii_cloud::power::reach(
+        as_person(iii_cloud::power::reach(
             &s.h.ctx,
             HandoffReachRequest {
                 handoff_id: made.id.clone(),
                 reach,
             },
-        )
+        ))
     };
     set(Reach::Production).await.unwrap();
     let b = s.brief(&made.id).await;

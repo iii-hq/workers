@@ -1,5 +1,5 @@
 {
-  "description": "Try a failed deployment of your hand-off's environment again. In production only when it is of the commit your newest check found ready, and it counts as a deployment. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.",
+  "description": "Try a failed deployment of your hand-off's environment again. In production only when it is of the commit your newest check found ready, or of its merge, and it counts as a deployment. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.",
   "function_id": "iii-cloud::auto::retry",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

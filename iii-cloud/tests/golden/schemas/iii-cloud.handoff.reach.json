@@ -1,5 +1,5 @@
 {
-  "description": "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.",
+  "description": "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. More than it had comes only from one of the person's screens (PERSON_ONLY else), and production only for a chat that can use it: one the worker started or the page named, in iii's own agent (CHAT_CANT_ACT, or a `note` when the chat is not there yet). Less is anybody's, always. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.",
   "function_id": "iii-cloud::handoff::reach",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -82,6 +82,13 @@
     "properties": {
       "handoff_id": {
         "type": "string"
+      },
+      "note": {
+        "description": "What the person should know before they walk away: that nobody can say yet whether its chat can use it.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "reach": {
         "$ref": "#/definitions/Reach"

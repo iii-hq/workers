@@ -47,7 +47,7 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
         // Merged already, by it or by the person: its deployment goes on from there.
         None => of(true).await?,
     };
-    let pull = match own {
+    let mut pull = match own {
         Some(p) => p,
         // The branch holds it and went on: deploying it now would take back what others merged since.
         None if landed => {
@@ -61,18 +61,8 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
         }
         None => {
             open(ctx, permit, &gh, ws, &repo, commit).await?;
-            // GitHub takes a moment to say which checks it starts: longer when the repository has some, so that a
-            // slow start is never read as none.
-            let expects = ws.join(".github/workflows").is_dir();
-            let mut found = None;
-            for _ in 0..if expects { 6 } else { 1 } {
-                tokio::time::sleep(ctx.secs(10)).await;
-                found = of(false).await?;
-                if found.as_ref().is_some_and(|p| p.checks != PrChecks::None) {
-                    break;
-                }
-            }
-            found.ok_or_else(|| {
+            tokio::time::sleep(ctx.secs(LOOK_SECONDS)).await;
+            of(false).await?.ok_or_else(|| {
                 CloudError::new(
                     "GH_FAILED",
                     "The pull request was opened, and GitHub does not list it yet. Try again in a moment.",
@@ -83,6 +73,29 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
     keep(ctx, permit, &pull);
     if pull.merged {
         return Ok(Some(pull.number));
+    }
+    // GitHub takes a moment to say which checks it starts, and lists them one by one. Until that moment is over, none
+    // is not none, and all that passed are not all: whoever opened the pull request, and however old it is.
+    let since = first_seen(ctx, &h.id, commit);
+    let wait = match has_workflows(ws, &env.branch).await {
+        true => WORKFLOWS_SECONDS,
+        false => LOOK_SECONDS,
+    };
+    let wait = ctx.secs(wait).as_millis() as i64;
+    while matches!(pull.checks, PrChecks::None | PrChecks::Passing)
+        && chrono::Utc::now().timestamp_millis() - since < wait
+    {
+        tokio::time::sleep(ctx.secs(LOOK_SECONDS)).await;
+        // Closed, merged or moved on meanwhile: the next call starts from what it is then.
+        pull = of(false).await?.ok_or_else(|| {
+            CloudError::new(
+                "GH_FAILED",
+                format!(
+                    "Pull request #{} changed while its checks were awaited, so it was not merged. Try again.",
+                    pull.number
+                ),
+            )
+        })?;
     }
     let n = pull.number;
     match pull.checks {
@@ -100,6 +113,98 @@ pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<
         )),
         PrChecks::Passing | PrChecks::None => Ok(Some(n)),
     }
+}
+
+/// How often it looks, and how long GitHub is given to list the checks of a commit in a repository without workflows.
+const LOOK_SECONDS: u64 = 10;
+/// And in one that has them.
+const WORKFLOWS_SECONDS: u64 = 60;
+
+/// When this worker first saw that commit on GitHub, for this hand-off: it was there by then at the latest. GitHub
+/// says when a commit was written, by the clock of whoever wrote it, and not when it arrived.
+fn first_seen(ctx: &Ctx, handoff: &str, commit: &str) -> i64 {
+    let now = chrono::Utc::now().timestamp_millis();
+    ctx.store.update(|s| {
+        let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff) else {
+            return now;
+        };
+        match &h.live.pushed {
+            Some((seen, at)) if seen == commit => *at,
+            _ => {
+                h.live.pushed = Some((commit.to_string(), now));
+                now
+            }
+        }
+    })
+}
+
+/// The branch it goes into has workflows, on GitHub. The agent's own copy says nothing of that: it may have just
+/// taken the folder out. Unreadable counts as yes. `is_ancestor` fetched the branch.
+async fn has_workflows(ws: &Path, branch: &str) -> bool {
+    tool::git(
+        ws,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/{branch}"),
+            "--",
+            ".github/workflows",
+        ],
+    )
+    .await
+    .map_or(true, |files| !files.trim().is_empty())
+}
+
+/// Whether the branch has a merge queue. There `gh pr merge` only puts the pull request in line and says yes: it is
+/// merged later, whatever was stopped since. An agent does not start that.
+pub(crate) async fn no_queue(gh: &str, ws: &Path, repo: &str, number: u64) -> Res<()> {
+    let (owner, name) = repo.split_once('/').unwrap_or_default();
+    let read = tool::gh(
+        gh,
+        ws,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { isMergeQueueEnabled } } }",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-F",
+            &format!("number={number}"),
+        ],
+    )
+    .await
+    .ok()
+    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    .and_then(|v| {
+        v.pointer("/data/repository/pullRequest/isMergeQueueEnabled")
+            .and_then(Value::as_bool)
+    });
+    match read {
+        Some(false) => Ok(()),
+        Some(true) => Err(ask_the_person(format!(
+            "The branch pull request #{number} goes into has a merge queue, so it is merged later, when its turn comes, and a stop would not end that."
+        ))),
+        None => Err(CloudError::new(
+            "GH_FAILED",
+            format!(
+                "GitHub did not say whether pull request #{number} would wait in a merge queue, so it was not merged. Try again."
+            ),
+        )),
+    }
+}
+
+/// `gh` said yes, and GitHub has not merged it.
+pub(crate) fn in_line(number: u64) -> CloudError {
+    CloudError::new(
+        "ASK_THE_PERSON",
+        format!(
+            "GitHub took the request to merge pull request #{number}, and it is still open: it may wait for its turn, and be merged and deployed later, also after a stop. Tell the person, who can take it out on GitHub."
+        ),
+    )
 }
 
 /// The pull request of this branch at exactly this commit, from the repository itself (never a fork's branch of the

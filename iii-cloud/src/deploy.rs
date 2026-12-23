@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -980,6 +980,9 @@ async fn send(
                             ),
                         ));
                     }
+                    if let Some(p) = permit {
+                        p.merged_as(&target);
+                    }
                     since = parse_time(
                         saved
                             .as_ref()
@@ -1013,6 +1016,9 @@ async fn send(
                     if let Some(to) = &switch {
                         set_manifest(ctx, &sel, to).await?;
                         switched = true;
+                    }
+                    if permit.is_some() {
+                        crate::pull::no_queue(&cfg.gh_bin, &sel.workspace, &repo, number).await?;
                     }
                     asked_again(permit).await?;
                     let refused = match tool::run(
@@ -1056,20 +1062,30 @@ async fn send(
                         }
                         Err(e) => Some(e),
                     };
-                    if let (Some(p), None) = (permit, &refused) {
-                        p.landed(format!(
-                            "Pull request #{number} is merged into {}, and iii cloud may deploy it.",
-                            sel.env.branch
-                        ));
-                    }
                     if let Some(e) = refused {
                         return Err(match &switch {
                             Some(to) => switch_back(ctx, &sel, current.as_deref(), to, e).await,
                             None => e,
                         });
                     }
-                    let (target, merged_at) =
-                        merge_commit(&cfg.gh_bin, &sel.workspace, &repo, &n).await?;
+                    let merged = merge_commit(ctx, &cfg.gh_bin, &sel.workspace, &repo, &n).await;
+                    let (target, merged_at) = match (permit, merged) {
+                        // `gh` said yes and GitHub has not merged it: said as it is.
+                        (Some(_), Err(_))
+                            if crate::pull::still_open(&cfg.gh_bin, &sel.workspace, &repo, &n)
+                                .await =>
+                        {
+                            return Err(crate::pull::in_line(number));
+                        }
+                        (_, merged) => merged?,
+                    };
+                    if let Some(p) = permit {
+                        p.landed(format!(
+                            "Pull request #{number} is merged into {}, and iii cloud may deploy it.",
+                            sel.env.branch
+                        ));
+                        p.merged_as(&target);
+                    }
                     landed = true;
                     since = parse_time(merged_at.as_deref());
                     // Saved right after the merge: a second deploy resumes from the pin.
@@ -1760,12 +1776,13 @@ async fn set_branch(
 
 /// The merge commit and the time of the merge, read until they appear (30 s).
 async fn merge_commit(
+    ctx: &Ctx,
     gh_bin: &str,
     ws: &Path,
     repo: &str,
     number: &str,
 ) -> Res<(String, Option<String>)> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + ctx.secs(30);
     loop {
         let out = gh(
             gh_bin,
@@ -1794,6 +1811,6 @@ async fn merge_commit(
                 "GitHub did not report the merge commit in 30 s.",
             ));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(ctx.secs(1)).await;
     }
 }

@@ -70,7 +70,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     let secrets = crate::handoff::env_values(ctx);
     let compose_files = compose_choices(ctx);
     let candidate_compose_files = candidate_choices(ctx);
-    Ok(ctx.store.read(|s| {
+    let out = ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
         let handoff = env
             .as_deref()
@@ -266,7 +266,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             compose_files,
             candidate_compose_files,
         }
-    }))
+    });
+    crate::history::hide(ctx, out)
 }
 
 /// A done hand-off whose last word is under 24 h old (its pull request's state is not known).

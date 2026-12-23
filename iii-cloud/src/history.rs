@@ -5,13 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::ctx::Ctx;
-use crate::error::Res;
+use crate::error::{CloudError, Res};
 use crate::measure::Measure;
 use crate::moment::clean;
-use crate::power::{ActOutcome, Acted, Caller, Reach};
+use crate::power::{ActOutcome, Acted, Caller, Given, Reach};
 use crate::store::State;
 use crate::types::*;
 use crate::verify::{Verify, VerifyState};
@@ -44,6 +44,15 @@ pub struct HandoffRow {
     pub question: Option<String>,
     /// How far it goes now.
     pub reach: Reach,
+    /// Why the worker took production back: its chat can't act there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach_note: Option<String>,
+    /// It was done, and what it could do in production ended with that. A screen that gives it again starts it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
+    /// Who said how far it goes, by the name they connect to the engine as, and when. Oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<Given>,
     /// What it did, oldest first.
     pub acts: Vec<Acted>,
     pub changed: Option<Changed>,
@@ -178,6 +187,9 @@ pub fn row(h: &Handoff) -> HandoffRow {
         last_activity_at: h.agent.last_activity_at.clone(),
         question: h.agent.question.clone(),
         reach: Reach::of(h),
+        reach_note: h.live.reach_note.clone(),
+        finished: h.live.finished,
+        given: h.live.given.clone(),
         acts: h.live.acts.clone(),
         changed: h.live.changed.clone(),
         measure: h.live.measure.clone(),
@@ -222,21 +234,11 @@ pub async fn handoffs(ctx: &Arc<Ctx>, request: HandoffsRequest) -> Res<Handoffs>
         !matches!(h.agent.state, AgentPhase::Stopped) || h.live.changed.is_none()
     })
     .await;
-    let caller = Caller::now();
     let project = request.project.as_deref().map(str::trim);
     let mut rows: Vec<HandoffRow> = ctx.store.read(|s| {
-        let blind = |h: &Handoff| matches!(caller, Caller::Agent(_)) && caller.is_another(h);
         s.handoffs
             .iter()
-            .map(|h| HandoffRow {
-                // An agent reads what others did, and gets no id it could act there with.
-                id: if blind(h) {
-                    String::new()
-                } else {
-                    h.id.clone()
-                },
-                ..row(h)
-            })
+            .map(row)
             .chain(s.past_handoffs.iter().cloned())
             .filter(|r| request.open.is_none_or(|open| r.open == open))
             .filter(|r| {
@@ -250,7 +252,52 @@ pub async fn handoffs(ctx: &Arc<Ctx>, request: HandoffsRequest) -> Res<Handoffs>
             .collect()
     });
     rows.sort_by_key(|r| std::cmp::Reverse(crate::moment::time(&r.started_at)));
-    Ok(Handoffs { handoffs: rows })
+    hide(ctx, Handoffs { handoffs: rows })
+}
+
+/// An agent reads what others do, and no id it could act there with: neither the whole one nor its first eight
+/// characters, which are in the hand-off's marker and in the name of its branch. Its own it knows. Every answer with
+/// a hand-off in it goes through here.
+pub(crate) fn hide<T: Serialize + DeserializeOwned>(ctx: &Ctx, answer: T) -> Res<T> {
+    let caller = Caller::now();
+    let session = match &caller {
+        Caller::Agent(session) => session.as_deref(),
+        Caller::Relay(_) | Caller::Observer(_) => None,
+        Caller::Screen(_) | Caller::Other(_) => return Ok(answer),
+    };
+    let others: Vec<String> = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .filter(|h| {
+                session.is_none()
+                    || ![h.live.chat.as_deref(), h.agent.session_id.as_deref()].contains(&session)
+            })
+            .map(|h| h.id.clone())
+            .collect()
+    });
+    if others.is_empty() {
+        return Ok(answer);
+    }
+    let lost = |_| CloudError::new("INTERNAL", "The answer could not be written.");
+    let mut value = serde_json::to_value(&answer).map_err(lost)?;
+    take_out(&mut value, &others);
+    serde_json::from_value(value).map_err(lost)
+}
+
+fn take_out(v: &mut serde_json::Value, ids: &[String]) {
+    match v {
+        serde_json::Value::String(t) => {
+            for id in ids {
+                let short = id.get(..8).unwrap_or(id);
+                if t.contains(short) {
+                    *t = t.replace(id.as_str(), "").replace(short, "another");
+                }
+            }
+        }
+        serde_json::Value::Array(all) => all.iter_mut().for_each(|v| take_out(v, ids)),
+        serde_json::Value::Object(all) => all.values_mut().for_each(|v| take_out(v, ids)),
+        _ => {}
+    }
 }
 
 /// Read again what these changed in the code, and keep it: their rows outlive their copies.

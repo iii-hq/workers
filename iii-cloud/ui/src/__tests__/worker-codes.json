@@ -36,6 +36,14 @@
     "message": "This hand-off is another chat's: only the agent the person gave it to can act with it."
   },
   {
+    "code": "CHAT_CANT_ACT",
+    "message": "This chat runs in Claude Code, and a call from there does not say which chat it is from, so its agent can't act on production by itself. It can prepare everything, and production stays yours. To let an agent act there, start it again from the page and keep its chat in iii's own agent."
+  },
+  {
+    "code": "NOT_KEPT",
+    "message": "The worker can't write down what it does (this machine's disk may be full), and in production it does nothing it can't write down. Nothing was sent. Tell the person."
+  },
+  {
     "code": "MOVED_ON",
     "message": "production serves #43 now (2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f, commit 3a4b5c6). That is not what you expected. Nothing was sent. Read it again, then decide."
   },

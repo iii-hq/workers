@@ -1,8 +1,10 @@
 //! What an agent may call, decided once: every function of the worker is in `PERSONS` or in `AGENTS`, and whoever else
 //! keeps a list (both policy files, `fp`, `code-runner`) says the same. A new function without a decision fails here.
 
+mod support;
+
 use iii_cloud::functions::catalog;
-use iii_cloud::handoff::function_policy;
+use iii_cloud::handoff::{LATER, function_policy};
 use iii_cloud::power::{AGENTS, Caller, PERSONS, persons_call};
 use iii_cloud::types::Intent;
 use serde_json::Value;
@@ -136,15 +138,45 @@ fn the_workers_that_call_for_an_agent_refuse_the_same() {
     }
 }
 
+/// Whoever calls a function later for an agent does it with nothing that says so, and the person's functions would run.
 #[test]
-fn the_worker_refuses_an_agent_what_nobody_decided() {
+fn nobody_calls_later_for_an_agent() {
+    let policy = function_policy(Intent::Fix);
+    let deny = policy["deny"].as_array().unwrap();
+    for id in LATER {
+        assert!(deny.iter().any(|x| x == id), "a turn: {id}");
+        for file in ["../fp/src/pipe.rs", "../code-runner/src/agent_dispatch.rs"] {
+            let named = text(file).contains(&format!("\"{id}\""));
+            let all = file.contains("fp") && id.starts_with("iii::");
+            assert!(named || all, "{file}: {id}");
+        }
+        // cron refuses an agent's schedule itself, unless the harness checked it.
+        if !id.starts_with("cron::") {
+            for file in FILES {
+                assert!(text(file).contains(&format!("- '!{id}'")), "{file}: {id}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_worker_refuses_an_agent_what_nobody_decided() {
+    let h = support::harness("http://127.0.0.1:9", std::sync::Arc::default());
     let agent = Caller::Agent(Some("a-chat".into()));
-    for id in PERSONS.iter().chain(&["iii-cloud::added::tomorrow"]) {
-        assert_eq!(persons_call(id, &agent).unwrap_err().code, "PERSON_ONLY");
-        persons_call(id, &Caller::Anybody).unwrap();
+    let less = ["iii-cloud::handoff::stop", "iii-cloud::handoff::reach"];
+    for id in PERSONS
+        .iter()
+        .filter(|id| !less.contains(id))
+        .chain(&["iii-cloud::added::tomorrow"])
+    {
+        let e = persons_call(&h.ctx, id, &agent).await.unwrap_err();
+        assert_eq!(e.code, "PERSON_ONLY");
+        persons_call(&h.ctx, id, &Caller::Other(None))
+            .await
+            .unwrap();
     }
     for id in AGENTS {
-        persons_call(id, &agent).unwrap();
+        persons_call(&h.ctx, id, &agent).await.unwrap();
     }
 }
 

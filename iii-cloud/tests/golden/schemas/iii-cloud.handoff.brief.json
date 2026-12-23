@@ -90,6 +90,13 @@
           "id": {
             "type": "string"
           },
+          "merge": {
+            "description": "The commit production's branch took a deploy's as: the pull request's merge.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "note": {
             "description": "What happened, when the outcome alone does not say it.",
             "type": [
@@ -870,6 +877,32 @@
           }
         ]
       },
+      "Restart": {
+        "description": "A restart the agent asked for.",
+        "properties": {
+          "asked_at": {
+            "type": "string"
+          },
+          "ready": {
+            "description": "It is ready again: the sign is read from `since` on. Until then, `since` is when it was asked for.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The group, or `engine`.",
+            "type": "string"
+          },
+          "went": {
+            "description": "It was seen going.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asked_at",
+          "ready",
+          "target"
+        ],
+        "type": "object"
+      },
       "RunFailure": {
         "description": "Why the hand-off's latest local run failed.",
         "properties": {
@@ -1118,6 +1151,17 @@
               "null"
             ]
           },
+          "restart": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Restart"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The restart that brought it."
+          },
           "since": {
             "description": "When what the agent changed went live.",
             "type": "string"
@@ -1141,8 +1185,20 @@
         "oneOf": [
           {
             "enum": [
-              "verifying",
-              "held",
+              "verifying"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The sign stayed away, and what runs there is well.",
+            "enum": [
+              "held"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The problem is there again, or what runs there is worse than before the change. `note` says which.",
+            "enum": [
               "came_back"
             ],
             "type": "string"

@@ -490,6 +490,21 @@ impl Store {
         out
     }
 
+    /// Change the state only when that reaches the disk: `Err` leaves it as it was, in memory too.
+    pub fn save<T, E>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, E>,
+    ) -> std::io::Result<Result<T, E>> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let out = f(&mut next);
+        if out.is_ok() {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(out)
+    }
+
     fn persist(&self, state: &State) -> std::io::Result<()> {
         if self.keep_original {
             return Err(std::io::Error::other("state.json is left as it is"));

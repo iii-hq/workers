@@ -13,9 +13,9 @@ use crate::history::Changed;
 use crate::home::{Home, Site};
 use crate::measure::Measure;
 use crate::moment::{Evidence, Moment};
-use crate::power::{Acted, Reach};
+use crate::power::{Acted, Given, Reach};
 use crate::types::*;
-use crate::verify::Verify;
+use crate::verify::{Baseline, Verify};
 
 /// What a hand-off about a running environment keeps beside the rest. One older than this has none of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -41,6 +41,22 @@ pub struct Live {
     /// carries its marker.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// Why the worker took production back: its chat can't act there. Gone once somebody says again how far it goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach_note: Option<String>,
+    /// Who said how far it goes, and when, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<Given>,
+    /// It was done, and what it could do in production ended with that, whatever wakes its chat later. Its problem
+    /// coming back gives it again, and so does the person.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
+    /// The commit of its pull request, and when this worker first saw it on GitHub (epoch ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<(String, i64)>,
+    /// How the environment was when it started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Baseline>,
     /// The person stopped it. What it could do is over, also when the harness did not stop its turn.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub withdrawn: bool,

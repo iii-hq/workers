@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.",
+  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. reach production comes only from one of the person's screens; `reach_note` says when nobody knows yet whether its chat can use it. Agents never call it.",
   "function_id": "iii-cloud::handoff",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -436,6 +436,34 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "description": "`iii-cloud::handoff` output.",
     "properties": {
       "asks": {
@@ -453,6 +481,24 @@
       "marker": {
         "description": "A short line the page puts at the top of the prompt; the worker finds the agent's session by it.",
         "type": "string"
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "How far it goes now. Absent when nobody said: what its kind always could."
+      },
+      "reach_note": {
+        "description": "With `production`: what the person should know before they walk away.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "reused": {
         "default": false,

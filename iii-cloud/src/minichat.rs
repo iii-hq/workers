@@ -307,6 +307,7 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
         return Ok(AgentSent {
             session_id,
             intent: Some(intent),
+            note: None,
         });
     }
     let h = match intent {
@@ -328,6 +329,7 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     Ok(AgentSent {
         session_id: session,
         intent: Some(intent),
+        note: None,
     })
 }
 
@@ -366,6 +368,7 @@ pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSen
     Ok(AgentSent {
         session_id: session,
         intent: None,
+        note: None,
     })
 }
 
