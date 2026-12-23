@@ -2514,6 +2514,7 @@ dependencies = [
  "iii-worker-paths",
  "libloading",
  "pulldown-cmark",
+ "regex-syntax",
  "reqwest",
  "schemars",
  "serde",

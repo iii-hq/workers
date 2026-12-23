@@ -229,7 +229,9 @@ impl Dictionary {
 }
 
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    // Include combining marks and join controls. Keep non-decimal numbers
+    // as part of the word too, as in m².
+    regex_syntax::is_word_character(c) || c.is_numeric()
 }
 
 fn same_letter(a: char, b: char) -> bool {
@@ -438,6 +440,20 @@ mod tests {
         assert_eq!(d.replace("triple,triple"), "iii,iii");
         assert_eq!(d.replace("(new\nyolk)"), "(New York)");
         assert_eq!(d.replace("ÄRGA!"), "Ärger!");
+    }
+
+    #[test]
+    fn dictionary_matches_do_not_split_combining_sequences() {
+        let d = Dictionary::from_reply(&json!([
+            {"word":"X", "replaces":["बस", "ते", "cafe", "m"]},
+            {"word":"cafe", "say":{"respell":"coffee"}}
+        ]))
+        .unwrap();
+        let intact = "बस्ती नमस्ते cafe\u{301} m²";
+        assert_eq!(d.replace(intact), intact);
+        assert_eq!(d.pronounce(intact, None), intact);
+        assert_eq!(d.replace("बस, ते (cafe)"), "X, X (X)");
+        assert_eq!(d.pronounce("cafe!", None), "coffee!");
     }
 
     #[test]
