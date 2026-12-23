@@ -132,13 +132,15 @@ export function Marks(props: {
   hue: Hue
   serving: string | null
   onMoment?: (at: number) => void
+  /** Side by side with its number, where a row has no room over it. */
+  small?: boolean
 }) {
   return (
-    <Box width={-1} height={36} testTag="marks">
+    <Box width={-1} height={props.small ? 16 : 36} testTag="marks">
       <For each={props.versions}>
         {(d) => (
           <AtMoment at={d.finishedAt ?? props.span.to} span={props.span}>
-            <Column gap={0} align="center">
+            <Flow small={props.small}>
               <Text
                 role="codeSmall"
                 tone={d.status === 'failed' ? 'danger' : 'muted'}
@@ -149,7 +151,7 @@ export function Marks(props: {
                 {`#${d.number}`}
               </Text>
               <Release
-                size={16}
+                size={props.small ? 14 : 16}
                 hue={props.hue}
                 state={
                   d.status === 'failed'
@@ -162,13 +164,21 @@ export function Marks(props: {
                 }
                 label={`#${d.number}`}
               />
-            </Column>
+            </Flow>
           </AtMoment>
         )}
       </For>
     </Box>
   )
 }
+
+const Flow = (props: { small?: boolean; children: JSX.Element }) => (
+  <Show when={props.small} fallback={<Column align="center">{props.children}</Column>}>
+    <Row gap={2} align="center">
+      {props.children}
+    </Row>
+  </Show>
+)
 
 /** The moment, in words and hours: `14:00 to 14:15`, or now. */
 export function MomentLine(props: { at: number | null; every: number; tone?: Tone; onNow?: () => void }) {

@@ -2,6 +2,7 @@
 
 import {
   type Accessor,
+  Button,
   Chart,
   Column,
   createMemo,
@@ -25,11 +26,10 @@ import {
 } from '@iii-dev/native-ui'
 import { page } from '../actions'
 import type { Env } from '../model/api'
-import { HOURS } from '../model/moment'
 import { inOrder } from '../model/versions'
-import { bytes, grouped, why } from '../model/words'
-import { toast, useWorld, type World } from '../store'
-import { Clocked, MomentLine } from '../ui/clock'
+import { bytes, lasting, why } from '../model/words'
+import { now, toast, useWorld, type World } from '../store'
+import { MomentLine } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import {
   ChangeCard,
@@ -41,13 +41,17 @@ import {
   hasSteps,
   LogCard,
   MemoryChart,
+  memoryTitle,
   type Place,
+  ProblemsChart,
+  problemsText,
   quickShare,
   quickTotal,
   RequestsChart,
   StateLine,
   Steps,
   usePlaceOf,
+  Walk,
   WorkersNow,
 } from '../ui/moment'
 import { EnvTag, huesOf, room, Silence } from '../ui/parts'
@@ -123,15 +127,38 @@ export function EnvPage(props: { params: JsonObject }) {
   )
 }
 
-const HoursPick = (props: { place: Place }) => (
-  <Segmented
-    testTag="hours"
-    compact
-    width={132}
-    options={HOURS.map((h) => `${h} h`)}
-    selected={HOURS.indexOf(props.place.hours() as (typeof HOURS)[number])}
-    onSelect={(i: number) => props.place.setHours(HOURS[i] ?? 3)}
-  />
+/** How much of the day a page shows, by the room it has. */
+const HOURS = { phone: [3, 24], fold: [3, 6, 24], desk: [3, 6, 12, 24] } as const
+
+function HoursPick(props: { place: Place }) {
+  const hours = (): readonly number[] => HOURS[room()]
+  return (
+    <Segmented
+      testTag="hours"
+      compact
+      width={66 * hours().length}
+      options={hours().map((h) => `${h} h`)}
+      selected={hours().indexOf(props.place.hours())}
+      onSelect={(i: number) => props.place.setHours(hours()[i] ?? 3)}
+    />
+  )
+}
+
+/** The moment as a clock on a page with room for it. */
+const BigTime = (props: { place: Place }) => (
+  <Show when={props.place.at()} fallback={<Text role="display">Now</Text>}>
+    {(at) => (
+      <Row gap={8} align="center" testTag="big-time">
+        <Timestamp at={at() === props.place.since() ? at() : props.place.moment().from} style="time" role="display" />
+        <Text role="small" tone="muted" maxLines={1} weight={1}>
+          {`${lasting(now() - at())} ago`}
+        </Text>
+        <Button testTag="to-now" kind="ghost" small onPress={() => props.place.setAt(null)}>
+          Now
+        </Button>
+      </Row>
+    )}
+  </Show>
 )
 
 /** One column: how it is, its day, what was true at the moment, then what a person can do, always in reach. */
@@ -142,9 +169,18 @@ export function MomentView(props: {
   at?: number | null
   named?: boolean
 }) {
-  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at }, () => false)
-  const group = createMemo(() => groupToShow(p))
+  /** A page to itself on a fold: the moment is read beside the workers, under the whole day. */
+  const wide = () => room() === 'fold' && !props.named
+  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at }, wide)
+  const group = createMemo(() => groupToShow(p.groups().value, p.usage().value, p.vitals().value, p.span()))
   const empty = () => !p.env().current
+  const Then = () => (
+    <>
+      <Figures place={p} />
+      <ChangeCard place={p} />
+      <LogCard place={p} most={6} />
+    </>
+  )
   return (
     <Column weight={1} testTag="moment-view">
       <Scroll weight={1}>
@@ -175,22 +211,42 @@ export function MomentView(props: {
                 <HoursPick place={p} />
               </Row>
               <DayMarks place={p} />
-              <RequestsChart place={p} height={112} />
+              <RequestsChart place={p} height={wide() ? 160 : 112} />
               <Show when={group()}>
                 {(g) => (
                   <Column gap={4} padding={[8, 0, 0, 0]}>
                     <Text role="small" tone="muted" maxLines={1}>
-                      {`Memory of ${g().workers.length === 1 ? g().workers[0] : g().name}${g().limit ? `, of ${bytes(g().limit as number)}` : ''}`}
+                      {memoryTitle(g())}
                     </Text>
                     <MemoryChart place={p} group={g()} height={56} />
                   </Column>
                 )}
               </Show>
+              <Show when={wide() && problemsText(p)}>
+                {(text) => (
+                  <Column gap={4} padding={[8, 0, 0, 0]}>
+                    <Text role="small" tone="muted" maxLines={1}>
+                      {`${text()} in the log`}
+                    </Text>
+                    <ProblemsChart place={p} height={36} />
+                  </Column>
+                )}
+              </Show>
               <DayAxis place={p} />
             </Column>
-            <Figures place={p} />
-            <ChangeCard place={p} />
-            <LogCard place={p} most={6} />
+            <Show when={wide()} fallback={<Then />}>
+              <Row gap={28} align="start" testTag="both">
+                <Column weight={2} gap={18}>
+                  <WorkersNow place={p} />
+                </Column>
+                <Column weight={3} gap={18}>
+                  <BigTime place={p} />
+                  <Then />
+                </Column>
+              </Row>
+              <Divider />
+              <Walk place={p} />
+            </Show>
           </Show>
         </Column>
       </Scroll>
@@ -257,13 +313,8 @@ function DayRow(props: { title: string; value?: string | null; children: JSX.Ele
 
 /** A desk has room for all of it: every row of the day on one clock, and the moment beside them. */
 function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; at?: number | null }) {
-  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at, hours: 24 })
+  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at })
   const groups = () => p.groups().value ?? []
-  const problems = createMemo(() => {
-    const h = p.problems().value
-    return h ? h.warn.map((w, i) => w + h.error[i]) : null
-  })
-  const problemTones = () => (p.problems().value?.error ?? []).map((n) => (n > 0 ? 'danger' : 'warning'))
   const quick = createMemo(() => quickShare(p.bars()))
   return (
     <Show
@@ -292,7 +343,7 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
             <DayMarks place={p} />
           </DayRow>
           <DayRow title="Requests" value={p.bars().asOf === null ? null : dayTotals(p.bars())}>
-            <RequestsChart place={p} height={120} />
+            <RequestsChart place={p} height={150} />
           </DayRow>
           <Show when={quickTotal(p.bars())}>
             {(q) => (
@@ -315,27 +366,14 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
           <For each={groups()}>
             {(g) => (
               <DayRow title={g.name} value={`${g.workers.join(', ')}${g.limit ? `, ${bytes(g.limit)}` : ''}`}>
-                <MemoryChart place={p} group={g} height={48} />
+                <MemoryChart place={p} group={g} height={56} />
               </DayRow>
             )}
           </For>
-          <Show when={problems()?.some((n) => n > 0) && problems()}>
-            {(rows) => (
-              <DayRow
-                title="Log problems"
-                value={`${grouped(rows().reduce((a, b) => a + b, 0))} warnings and errors`}
-                testTag="problems"
-              >
-                <Clocked at={p.at()} span={p.span()} height={40}>
-                  <Chart
-                    kind="bar"
-                    width={-1}
-                    height={40}
-                    series={rows()}
-                    tones={problemTones()}
-                    a11yLabel="Warnings and errors"
-                  />
-                </Clocked>
+          <Show when={problemsText(p)}>
+            {(text) => (
+              <DayRow title="Log problems" value={text()} testTag="log-problems">
+                <ProblemsChart place={p} height={40} />
               </DayRow>
             )}
           </Show>
@@ -348,12 +386,7 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
       <Column width={348} testTag="panel">
         <Scroll weight={1}>
           <Column gap={20} padding={20}>
-            <Column gap={4}>
-              <Show when={p.at() !== null} fallback={<Text role="display">Now</Text>}>
-                <Timestamp at={p.moment().from} style="time" role="display" />
-                <MomentLine at={p.at()} every={p.bars().every} onNow={() => p.setAt(null)} />
-              </Show>
-            </Column>
+            <BigTime place={p} />
             <Figures place={p} narrow />
             <ChangeCard place={p} />
             <LogCard place={p} most={6} />

@@ -1,8 +1,9 @@
 /**
  * A version as the "i" of iii: the dot over its stem, solid where it runs, a
- * dot over an empty stem on its way, only the empty stem where it is missing. The catalogue has no such drawing yet
- * (`Release` comes with catalogue 8): this file draws it from today's
- * pieces, and is the only one to change when it does.
+ * dot over an empty stem on its way, only the empty stem where it is missing.
+ * The catalogue has no such drawing yet (`Release` comes with catalogue 8):
+ * this file draws it from today's pieces, and is the only one to change when
+ * it does.
  */
 
 import { Column, type Hue, Meter, Row, Show, StatusDot, Text, type Tone } from '@iii-dev/native-ui'
@@ -57,6 +58,55 @@ export function Release(props: {
         tones={[tone()]}
       />
     </Column>
+  )
+}
+
+/**
+ * One commit of an environment's "i", drawn down a column: the dot and the
+ * top of the stem at the commit that serves, the stem at every older one, an
+ * empty stem where it is on its way, nothing where it is missing.
+ */
+export function Block(props: { part: 'top' | 'stem' | ReleaseState; hue?: Hue; label: string; testTag?: string }) {
+  return (
+    <Show
+      when={props.part === 'stem'}
+      fallback={
+        <Show
+          when={props.part !== 'missing'}
+          fallback={
+            <Column
+              width={12}
+              height={30}
+              align="center"
+              justify="center"
+              a11yLabel={props.label}
+              testTag={props.testTag}
+            >
+              <StatusDot size={3} tone="ink" />
+            </Column>
+          }
+        >
+          <Release
+            testTag={props.testTag}
+            state={props.part === 'top' ? 'live' : (props.part as ReleaseState)}
+            hue={props.hue}
+            size={30}
+            label={props.label}
+          />
+        </Show>
+      }
+    >
+      <Meter
+        testTag={props.testTag}
+        a11yLabel={props.label}
+        width={8}
+        height={30}
+        thickness={30}
+        values={[1]}
+        max={1}
+        hues={[props.hue ?? 'blue']}
+      />
+    </Show>
   )
 }
 

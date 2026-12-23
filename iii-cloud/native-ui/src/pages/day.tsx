@@ -26,14 +26,16 @@ import {
   isCounted,
   lastHours,
   type State,
+  slice,
   startOf,
   stories,
   sum,
+  thenSaid,
   WORST,
 } from '../model/day'
 import { failedText } from '../model/needs'
 import { servedAt } from '../model/versions'
-import { grouped, many } from '../model/words'
+import { grouped } from '../model/words'
 import { deploymentsAsk, useRead, useWorld, type World } from '../store'
 import { Axis, DayBars, MomentLine } from '../ui/clock'
 import { Gate } from '../ui/gate'
@@ -56,7 +58,7 @@ export function worstFirst(envs: readonly Env[], world: World): Env[] {
 export function DayPage() {
   const world = useWorld()
   const hue = createMemo(() => huesOf(world.projects()))
-  const [hours, setHours] = createSignal<6 | 24>(6)
+  const [hours, setHours] = createSignal<6 | 24>(24)
   const [at, setAt] = createSignal<number | null>(null)
   const envs = createMemo(() => worstFirst(world.envs(), world))
   const barsOf = (e: Env) => lastHours(world.bars(e), hours())
@@ -107,7 +109,13 @@ export function DayPage() {
           {(e) => (
             <Then
               env={e()}
-              bars={barsOf(e())}
+              said={thenSaid(
+                barsOf(e()),
+                envs()
+                  .filter((o) => o.id !== e().id)
+                  .map(barsOf),
+                at(),
+              )}
               at={at()}
               served={at() === null ? e().current : servedAt(versions().value ?? [], at() as number)}
               onOpen={() => openEnv(e(), at())}
@@ -182,8 +190,13 @@ export function Lane(props: {
   onMoment: (at: number) => void
   onOpen: () => void
 }) {
-  const failed = () => failedText(props.bars)
   const counted = () => isCounted(props.bars)
+  /** What its end says: of the whole time shown, or of the moment chosen. */
+  const told = () => {
+    const i = props.at === null ? null : indexAt(props.bars, props.at)
+    return i === null ? props.bars : slice(props.bars, startOf(props.bars, i), startOf(props.bars, i + 1))
+  }
+  const failed = () => failedText(told())
   return (
     <Column gap={4} testTag={`lane:${props.env.id}`}>
       <Row gap={8} align="center">
@@ -209,7 +222,7 @@ export function Lane(props: {
         >
           {failed() ??
             (counted()
-              ? grouped(sum(props.bars.requests))
+              ? grouped(sum(told().requests))
               : ['well', 'unread'].includes(props.state)
                 ? 'visits not counted'
                 : props.brief)}
@@ -231,14 +244,7 @@ export function Lane(props: {
 }
 
 /** The environment chosen, at the moment chosen: one line under everybody's day. */
-function Then(props: { env: Env; bars: Bars; at: number | null; served: Deployment | null; onOpen: () => void }) {
-  const i = () => (props.at === null ? props.bars.requests.length - 1 : indexAt(props.bars, props.at))
-  const said = (): string => {
-    const k = i()
-    if (!isCounted(props.bars) || k === null || k < 0) return 'Nothing was counted then'
-    const [requests, errors] = [props.bars.requests[k], props.bars.errors[k]]
-    return errors ? `${grouped(errors)} of ${grouped(requests)} failed` : `${many(requests, 'request')}, none failed`
-  }
+function Then(props: { env: Env; said: string; at: number | null; served: Deployment | null; onOpen: () => void }) {
   return (
     <Row gap={10} align="center" padding={[12, 16]} testTag="then">
       <Column weight={1} gap={2}>
@@ -248,8 +254,8 @@ function Then(props: { env: Env; bars: Bars; at: number | null; served: Deployme
           </Text>
           <EnvTag env={props.env} />
         </Row>
-        <Text role="small" tone="muted" maxLines={1} testTag="then-said">
-          {said()}
+        <Text role="small" tone="muted" maxLines={2} testTag="then-said">
+          {props.said}
         </Text>
       </Column>
       <Show when={props.served}>

@@ -1,7 +1,7 @@
 /** Requests over time: what a stretch of a day says, when something began, and what a moment held. */
 
 import type { Bars, Env, Vitals } from './api'
-import { HOUR, MINUTE } from './words'
+import { grouped, HOUR, MINUTE, many } from './words'
 
 /** A stretch where the requests failed. */
 export interface Bad {
@@ -131,6 +131,20 @@ export function stateOf(e: Env, bars: Bars = e.bars): State {
   if (e.health?.status === 'degraded') return 'part'
   if (!e.health && !isCounted(e.bars)) return 'unread'
   return 'well'
+}
+
+/** What the one chosen had at a moment, and whether it was alone: `67 of 667 failed. Nobody else failed.` */
+export function thenSaid(mine: Bars, others: readonly Bars[], at: number | null): string {
+  const read = (b: Bars): { requests: number; errors: number } | null => {
+    const i = at === null ? b.requests.length - 1 : indexAt(b, at)
+    return isCounted(b) && i !== null && i >= 0 ? { requests: b.requests[i], errors: b.errors[i] } : null
+  }
+  const me = read(mine)
+  const failing = others.map(read).filter((o) => o && isBad(o.requests, o.errors)).length
+  const rest = failing ? `${failing} more failed then.` : ''
+  if (!me) return ['Nothing was counted here.', rest].filter((x) => x).join(' ')
+  if (!me.errors) return [`${many(me.requests, 'request')}, none failed.`, rest].filter((x) => x).join(' ')
+  return `${grouped(me.errors)} of ${grouped(me.requests)} failed. ${rest || 'Nobody else failed.'}`
 }
 
 /** Whether anything was counted: a site of files is served elsewhere, and iii cloud counts none of its visits. */

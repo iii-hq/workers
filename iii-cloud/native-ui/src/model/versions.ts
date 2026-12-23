@@ -111,6 +111,14 @@ export function between(commits: readonly Commit[], from: string | null, to: str
   return { commits: end > at ? commits.slice(at, end) : [], more: false }
 }
 
+/** The environments before production that lack what production runs: it went up without passing there. */
+export function skipped(commits: readonly Commit[], project: Project): Env[] {
+  const [to, ...rest] = inOrder(project.envs)
+  const i = to?.production ? commits.findIndex((c) => c.sha === shaOf(to)) : -1
+  if (i < 0) return []
+  return rest.filter((e) => shaOf(e) !== null && placeOf(commits, i, e) === 'missing')
+}
+
 /** What a commit is in an environment. */
 export type Place = 'serves' | 'has' | 'coming' | 'missing' | 'failed' | 'unknown'
 

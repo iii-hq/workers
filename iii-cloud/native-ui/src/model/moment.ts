@@ -2,7 +2,7 @@
 
 import type { Bars, Deployment, Group, Line, Said, Usage, Vitals } from './api'
 import { indexAt, startOf } from './day'
-import { servedAt } from './versions'
+import { servedAt, wentLive } from './versions'
 import { percent } from './words'
 
 /** A group's memory across the span, a reading each `every`: null where there was none. */
@@ -120,5 +120,21 @@ export function foldLines(lines: readonly Line[], most: number): (Line & { count
   return [...by.values()].sort((a, b) => LOUD[a.level] - LOUD[b.level] || b.at - a.at).slice(0, most)
 }
 
-/** The day that a page of an environment shows: 3 hours, or all of it. */
-export const HOURS = [3, 24] as const
+/** Something that happened at one time: a version that went live, a worker that restarted. */
+export interface Happened {
+  at: number
+  text: string
+}
+/** What happened, oldest first: the steps a person walks through. */
+export function happenedIn(deployments: readonly Deployment[], vitals: Vitals | null, from: number, to: number) {
+  const versions = wentLive(deployments).map((d) => ({ at: d.finishedAt as number, text: `#${d.number} went live` }))
+  const restarts = (vitals?.events ?? [])
+    .filter((e) => e.type !== 'scale')
+    .map((e) => ({ at: e.at, text: `${e.worker ?? e.group ?? 'It'} restarted` }))
+  return [...versions, ...restarts].filter((h) => h.at >= from && h.at <= to).sort((a, b) => a.at - b.at)
+}
+/** The one before a moment and the one after it. */
+export function around(all: readonly Happened[], at: number): { before: Happened | null; after: Happened | null } {
+  const before = all.filter((h) => h.at < at)
+  return { before: before[before.length - 1] ?? null, after: all.find((h) => h.at > at) ?? null }
+}

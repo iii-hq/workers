@@ -7,6 +7,7 @@ import {
   Column,
   createMemo,
   createSignal,
+  Divider,
   For,
   type Hue,
   iii,
@@ -19,13 +20,14 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { isBusy, start, startKey } from '../actions'
-import type { Act, Commit, Env } from '../model/api'
+import type { Act, Commit, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
 import { failedText, goingOf, headline, type Need, needsOfAll } from '../model/needs'
-import { inOrder } from '../model/versions'
+import { inOrder, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
-import { activityAsk, useReads, type World } from '../store'
-import { Axis, DayBars } from '../ui/clock'
+import { activityAsk, groupsAsk, usageAsk, useRead, useReads, type World } from '../store'
+import { Axis, DayBars, Marks } from '../ui/clock'
+import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
 import { EnvName, Heading, HoldButton, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
@@ -48,7 +50,7 @@ export function Today(props: {
 }) {
   const w = () => props.world
   const [order, setOrder] = createSignal(0)
-  const [hours, setHours] = createSignal<number>(24)
+  const [hours, setHours] = createSignal<number>(6)
   const [at, setAt] = createSignal<number | null>(null)
   const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
   const head = createMemo(() => headline(needs(), w().projects(), w().state))
@@ -115,17 +117,20 @@ export function Today(props: {
               <Show when={g.title}>{(t) => <Heading title={t().toUpperCase()} />}</Show>
               <For each={g.envs}>
                 {(e) => (
-                  <EnvLine
-                    env={e}
-                    world={w()}
-                    hue={props.hue(e.projectId)}
-                    state={w().state(e)}
-                    need={needOf(e)}
-                    commits={props.waiting(e.projectId)}
-                    hours={hours()}
-                    at={at()}
-                    onMoment={setAt}
-                  />
+                  <>
+                    <Divider />
+                    <EnvLine
+                      env={e}
+                      world={w()}
+                      hue={props.hue(e.projectId)}
+                      state={w().state(e)}
+                      need={needOf(e)}
+                      commits={props.waiting(e.projectId)}
+                      hours={hours()}
+                      at={at()}
+                      onMoment={setAt}
+                    />
+                  </>
                 )}
               </For>
             </Column>
@@ -168,6 +173,19 @@ function EnvLine(props: {
   const going = () => goingOf(props.world.projects()).find((g) => g.env.id === props.env.id)
   const failed = () => failedText(bars())
   const current = () => props.env.current
+  const span = () => ({ from: bars().from, to: startOf(bars(), bars().requests.length) })
+  /** Its versions of these hours, from the summary where its list wasn't read. */
+  const marks = createMemo(() => {
+    const listed = props.world.known(props.env.id).deployments
+    const all = listed ?? [props.env.latest, props.env.current].filter((d): d is Deployment => d !== null)
+    return marksIn(all, span(), span().to)
+  })
+  // Where a worker restarts, its memory says the most: read for these rows only.
+  const vitals = () => props.world.known(props.env.id).vitals ?? null
+  const restarts = createMemo(() => props.state === 'failing' && !!vitals()?.workers.some((w) => w.looping))
+  const usage = useRead<Usage>(() => (restarts() ? usageAsk(props.env) : null))
+  const machines = useRead<readonly Machines[]>(() => (restarts() ? groupsAsk(props.env) : null))
+  const full = createMemo(() => (restarts() ? groupToShow(machines().value, usage().value, vitals(), span()) : null))
   return (
     <Row gap={20} align="center" padding={[4, 0]} testTag={`line:${props.env.id}`}>
       <Column width={NAME} gap={4}>
@@ -193,15 +211,38 @@ function EnvLine(props: {
             </Text>
           }
         >
-          <DayBars
-            testTag={`bars:${props.env.id}`}
-            bars={bars()}
-            hue={props.hue}
-            height={loud() ? 72 : 40}
-            at={props.at}
-            onMoment={props.onMoment}
-            label={`${props.env.project} ${props.env.name}, requests`}
-          />
+          <Column gap={2}>
+            <Show when={marks().length}>
+              <Marks small versions={marks()} span={span()} hue={props.hue} serving={current()?.id ?? null} />
+            </Show>
+            <DayBars
+              testTag={`bars:${props.env.id}`}
+              bars={bars()}
+              hue={props.hue}
+              height={loud() ? 72 : 40}
+              at={props.at}
+              onMoment={props.onMoment}
+              label={`${props.env.project} ${props.env.name}, requests`}
+            />
+            <Show when={full()}>
+              {(g) => (
+                <Column gap={2} padding={[6, 0, 0, 0]} testTag={`memory-of:${props.env.id}`}>
+                  <Text role="small" tone="muted" maxLines={1}>
+                    {memoryTitle(g())}
+                  </Text>
+                  <Memory
+                    usage={usage().value}
+                    vitals={vitals()}
+                    span={span()}
+                    at={props.at}
+                    hue={props.hue}
+                    group={g()}
+                    height={36}
+                  />
+                </Column>
+              )}
+            </Show>
+          </Column>
         </Show>
       </Column>
       <Column width={COUNT} gap={2}>
