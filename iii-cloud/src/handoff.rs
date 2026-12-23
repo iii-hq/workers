@@ -1988,6 +1988,8 @@ struct Local {
     other: HashSet<String>,
     watermark: Option<String>,
     steps: u32,
+    /// Since when this worker looks for the chat.
+    looks_since_ms: Option<i64>,
     /// Reads of the agent's chat that failed in a row.
     failed_reads: u32,
     seen_working: bool,
@@ -2193,6 +2195,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     else {
         return Poll::Finished; // replaced by a newer hand-off
     };
+    if ctx.store.read(|s| crate::queue::holds(s, id)) {
+        return Poll::Continue;
+    }
     // Only a stop ends it. Done is provisional: new activity or a pending question moves it back.
     if handoff.agent.state == AgentPhase::Stopped {
         if !awaiting_late_chat(&handoff) {
@@ -2229,14 +2234,18 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             }
             None => {
                 // Never `starting` forever: no chat after 90 s means the message did not land
-                // (30 min when it waits in a chat for the person to send it).
-                let waited = now_ms() - handoff.asked_at_ms;
+                // (30 min when it waits in a chat for the person to send it). While the worker was off
+                // nobody looked, and the harness may start after it: this one looks for 90 s too.
+                let now = now_ms();
+                let waited = now - handoff.asked_at_ms;
+                let looked = now - *local.looks_since_ms.get_or_insert(now);
+                let over = |ms: i64, limit: u64| ms > ctx.secs(limit).as_millis() as i64;
                 let limit = if handoff.agent.draft {
                     DRAFT_SECONDS
                 } else {
                     NO_SESSION_SECONDS
                 };
-                if waited > ctx.secs(limit).as_millis() as i64 {
+                if over(waited, limit) && over(looked, NO_SESSION_SECONDS) {
                     // Nobody is asked anything: the hand-off ends, the reason in `note`.
                     agent.state = AgentPhase::Stopped;
                     agent.note = Some(NO_CHAT_TEXT.to_string());

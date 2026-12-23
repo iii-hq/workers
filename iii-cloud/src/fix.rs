@@ -570,10 +570,10 @@ async fn join(
         }));
     }
     let Some((h, check)) = ctx.store.read(|s| {
-        let h = s
-            .handoffs
-            .iter()
-            .find(|h| h.environment_id == sel.env.id && h.agent.state != AgentPhase::Stopped)?;
+        // Its own goes on, whatever was said of it while it waited.
+        let there = |h: &&Handoff| h.id == id || h.agent.state != AgentPhase::Stopped;
+        let mut here = s.handoffs.iter().filter(|h| h.environment_id == sel.env.id);
+        let h = here.find(there)?;
         Some((h.clone(), own_checks(s, h).next().cloned()))
     }) else {
         return Ok(Joined::None);

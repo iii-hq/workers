@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use iii_activity::context::{BAGGAGE_STARTED_FROM, BAGGAGE_STARTED_FROM_REF};
 use iii_cloud::handoff::create;
+use iii_cloud::store::State;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::repo::{Repo, git, repo};
@@ -363,6 +364,13 @@ impl World {
             .ctx
             .store
             .update(|s| s.handoffs[0].agent.state = state);
+    }
+
+    /// The machine's default model. Null: it has none, and no fix begins.
+    fn model(&self, model: Value) {
+        self.h.fake.on("harness::chat-settings::get", move |_| {
+            Ok(json!({"settings": {"default_model": {"model": model}}}))
+        });
     }
 
     fn sent(&self) -> Vec<Value> {
@@ -1097,12 +1105,7 @@ async fn a_fix_with_nothing_left_to_fix_leaves_the_queue_and_says_why() {
 async fn a_fix_that_cannot_begin_yet_keeps_its_place() {
     let w = world(&["boom"]).await;
     let (_, _, queue) = a_queue(&w).await;
-    let model = |model: Value| {
-        w.h.fake.on("harness::chat-settings::get", move |_| {
-            Ok(json!({"settings": {"default_model": {"model": model}}}))
-        });
-    };
-    model(Value::Null);
+    w.model(Value::Null);
     w.agent.lock().unwrap().status = "completed".into();
     w.is(AgentPhase::Done).await;
     let first = w
@@ -1120,7 +1123,7 @@ async fn a_fix_that_cannot_begin_yet_keeps_its_place() {
         (FixState::Starting, Some((queue[0].clone(), 2)))
     );
     assert_eq!((ids(w.waiting()), w.sent().len()), (queue.clone(), 2));
-    model(json!("anthropic::claude"));
+    w.model(json!("anthropic::claude"));
     w.sends(3).await;
     assert_eq!(
         (w.handoff().id, ids(w.waiting())),
@@ -1128,12 +1131,12 @@ async fn a_fix_that_cannot_begin_yet_keeps_its_place() {
     );
 
     // One asked for between the end of an agent and the start of the next one goes behind them.
-    model(Value::Null);
+    w.model(Value::Null);
     w.agent.lock().unwrap().status = "completed".into();
     w.is(AgentPhase::Done).await;
     w.until("why", |f| f.handoff_id == queue[1] && f.why.is_some())
         .await;
-    model(json!("anthropic::claude"));
+    w.model(json!("anthropic::claude"));
     let last = w.ask(w.deploy_fix(FAILED)).await;
     assert!(last.waits, "{last:?}");
     assert_eq!(w.handoff().id, queue[1], "the one whose turn it was");
@@ -1141,10 +1144,19 @@ async fn a_fix_that_cannot_begin_yet_keeps_its_place() {
 }
 
 /// The worker starts again: with nothing begun, in the middle of a start, or on what an earlier version
-/// kept, each fix that waited begins once.
+/// kept, each fix that waited begins once. However long the worker was off (D-156), one that was cut is
+/// not given as stopped before the queue goes on with it, in the chat it had.
 #[tokio::test]
 async fn a_restart_neither_loses_nor_repeats_a_fix_that_waits() {
-    for case in ["it waits", "cut", "sent and cut", "of an earlier version"] {
+    for case in [
+        "it waits",
+        "cut",
+        "sent and cut",
+        "cut long ago",
+        "cut long ago, and the queue cannot go on yet",
+        "cut, and given as stopped by an earlier version",
+        "of an earlier version",
+    ] {
         let w = world(&["boom"]).await;
         let (first, _, queue) = a_queue(&w).await;
         let file = w.h.ctx.store.dir().join("state.json");
@@ -1156,12 +1168,18 @@ async fn a_restart_neither_loses_nor_repeats_a_fix_that_waits() {
         });
         let mut before = 2;
         match case {
-            "cut" | "sent and cut" => {
+            _ if case.contains("cut") => {
                 let mut mine = state["handoffs"][0].clone();
                 mine["id"] = json!(queue[0]);
                 mine["marker"] = json!(format!("iii-cloud hand-off {}", &queue[0][..8]));
                 mine["agent"]["session_id"] = Value::Null;
                 mine["agent"]["state"] = json!("starting");
+                if case != "cut" {
+                    mine["asked_at_ms"] = json!(now_ms() - 3_600_000);
+                }
+                if case.contains("given as stopped") {
+                    mine["agent"]["state"] = json!("stopped");
+                }
                 state["handoffs"] = json!([mine]);
                 state["fix_queue"][0]["chat"] = json!("chat-1");
                 if case == "sent and cut" {
@@ -1194,7 +1212,24 @@ async fn a_restart_neither_loses_nor_repeats_a_fix_that_waits() {
             3
         };
         assert_eq!(ids_now, queue[..kept], "{case}");
+        let held = case.contains("cannot go on yet");
+        if held {
+            w.model(Value::Null);
+        }
         iii_cloud::handoff::resume(&ctx);
+        if held {
+            let tried = |s: &State| s.fix_queue[0].why.is_some();
+            for _ in 0..400 {
+                if ctx.store.read(tried) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(ctx.store.read(tried), "{case}: the queue looked at it");
+            let state = ctx.store.read(|s| s.handoffs[0].agent.state);
+            assert_eq!(state, AgentPhase::Starting, "{case}: it still waits");
+            w.model(json!("anthropic::claude"));
+        }
         if !case.contains("cut") {
             ctx.store.update(|s| {
                 assert_eq!(s.handoffs[0].id, first);
@@ -1217,6 +1252,61 @@ async fn a_restart_neither_loses_nor_repeats_a_fix_that_waits() {
         assert_eq!((now.len(), &now[0].id), (1, &queue[0]), "{case}");
         assert_eq!(rest, queue[1..kept], "{case}");
         assert_eq!(w.sent().len(), before + 1, "{case}");
+    }
+}
+
+/// D-156: the worker comes back long after "Do it for me", or the check's button, was pressed, and the
+/// harness after it. The chat of the page is still to be found, and no other agent takes its place.
+#[tokio::test]
+async fn a_restart_looks_for_the_chat_of_the_page_before_it_gives_it_up() {
+    for kind in ["auto", "ready"] {
+        let w = world(&["boom"]).await;
+        let (_, _, queue) = a_queue(&w).await;
+        let file = w.h.ctx.store.dir().join("state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        w.h.ctx.store.update(|s| {
+            s.handoffs.clear();
+            s.fix_queue.clear();
+        });
+        let page = &mut state["handoffs"][0];
+        page["id"] = json!("page");
+        page["marker"] = json!("iii-cloud hand-off of-the-page");
+        (page["kind"], page["fix"]) = (json!(kind), Value::Null);
+        page["asked_at_ms"] = json!(now_ms() - 3_600_000);
+        page["agent"]["session_id"] = Value::Null;
+        (page["agent"]["state"], page["agent"]["draft"]) = (json!("starting"), json!(true));
+        std::fs::write(&file, state.to_string()).unwrap();
+        // The harness does not answer the first time the worker looks.
+        let looks = Mutex::new(0);
+        w.h.fake.on("session::list", move |_| {
+            let mut looks = looks.lock().unwrap();
+            *looks += 1;
+            match *looks {
+                1 => Err(iii_cloud::error::CloudError::new("TIMEOUT", "no answer")),
+                _ => {
+                    Ok(json!({"sessions": [{"session_id": "of-the-page", "created_at": now_ms()}]}))
+                }
+            }
+        });
+        w.h.fake.on("session::messages", |_| {
+            let text = "iii-cloud hand-off of-the-page\nDeploy it.";
+            let content = json!([{"type": "text", "text": text}]);
+            Ok(json!({"messages": [{"message": {"role": "user", "content": content}}]}))
+        });
+        let ctx = w.h.again().await;
+        iii_cloud::handoff::resume(&ctx);
+        let agent = |s: &State| s.handoffs[0].agent.clone();
+        for _ in 0..400 {
+            if ctx.store.read(agent).state != AgentPhase::Starting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let agent = ctx.store.read(agent);
+        assert_eq!(agent.state, AgentPhase::Working, "{kind}: {agent:?}");
+        assert_eq!(agent.session_id.as_deref(), Some("of-the-page"), "{kind}");
+        let waiting = ctx.store.read(|s| ids(s.fix_queue.clone()));
+        assert_eq!((waiting, w.sent().len()), (queue, 2), "{kind}");
     }
 }
 

@@ -30,6 +30,13 @@ pub(crate) fn waiting<'a>(s: &'a State, env: &'a str) -> impl Iterator<Item = &'
         .filter(move |q| q.environment_id == env && q.left_at_ms.is_none())
 }
 
+/// The hand-off of `id` is a start of the queue that a restart of the worker cut: until the queue goes
+/// on with it, nobody else says what became of it.
+pub(crate) fn holds(s: &State, id: &str) -> bool {
+    let mut waiting = s.fix_queue.iter().filter(|q| q.left_at_ms.is_none());
+    waiting.any(|q| q.id == id)
+}
+
 /// Puts a fix behind the ones that wait. Asked for again, it is the one that is there, in its place.
 /// `number` is of the deployment it is about.
 pub(crate) fn put(
