@@ -401,6 +401,7 @@ fn removed(ctx: &Ctx) {
         s.fleet.history_dirty = false;
         s.fleet.removed = sharing;
         s.fleet.removed_since = since;
+        crate::leave::withdraw(&mut s.handoffs, None);
     });
     if sharing {
         ctx.fleet.set(
@@ -1127,6 +1128,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             async move {
                 // The event only says "look again": what to send is read from the control plane.
                 ctx.fleet.wake();
+                crate::leave::check_orders(&ctx).await;
                 Ok::<Value, Error>(json!({ "ok": true }))
             }
         })

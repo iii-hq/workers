@@ -143,6 +143,12 @@ impl Platform for Fake {
         })
     }
 
+    /// By name: that the engine's word is behind it is `iii_activity::CallerCheck`'s to test.
+    fn control_plane_calls(&self) -> Fut<'_, bool> {
+        let by = iii_sdk::current_invocation().and_then(|call| call.caller?.worker_name);
+        Box::pin(async move { by.as_deref() == Some("control-plane") })
+    }
+
     fn emit(&self, event: ChangeEvent) {
         self.events.lock().unwrap().push(event);
     }

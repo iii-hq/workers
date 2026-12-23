@@ -815,6 +815,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-cloud"
 version = "0.2.20"
 dependencies = [
@@ -823,6 +838,7 @@ dependencies = [
  "clap",
  "futures-util",
  "hex",
+ "iii-activity",
  "iii-console-ui",
  "iii-helpers",
  "iii-open-files",

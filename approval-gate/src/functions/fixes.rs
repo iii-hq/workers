@@ -2,9 +2,9 @@
 //! last question of `approval::gate`, for a call that no rule, grant, floor or
 //! policy decided and that does not only read.
 //!
-//! A person who presses "Fix with your agent" on this machine reads beside the
-//! button what it lets the fix do: change the files of its own copy of the
-//! code ([`CHANGES`]) and send them to a branch of its own with its pull
+//! A person who presses "Fix with your agent" on this machine, or "Fix on
+//! <machine>" in iii cloud, lets the fix change the files of its own copy of
+//! the code ([`CHANGES`]) and send them to a branch of its own with its pull
 //! request ([`SENDS`]). Whether a call is that is for the worker that keeps
 //! the fix to say (`iii-cloud`): the gate tells it which session calls, by
 //! what the harness says, and asks. No answer in time, an error or no such

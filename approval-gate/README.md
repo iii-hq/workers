@@ -164,7 +164,8 @@ about one of these reads, list its function in `always_ask`.
 
 **What a fix the person began does not ask**, when nothing above decided the
 call and it does not only read. Decided on 23/12: the press of "Fix with your
-agent" on this machine is the OK for everything up to an open pull request.
+agent" on this machine, or of "Fix on <machine>" in iii cloud, is the OK for
+everything up to an open pull request.
 Two kinds of call are asked about, in the conversation's own namespace:
 
 - `coder::create-file`, `coder::update-file`, `coder::delete-file` and

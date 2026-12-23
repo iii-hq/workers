@@ -5,9 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use iii_activity::CallerCheck;
 use iii_sdk::{CallAction, CallRequest, IIIClient};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -55,11 +56,15 @@ pub trait Platform: Send + Sync {
     ) -> Fut<'a, Res<Value>> {
         self.call(function, payload)
     }
+    /// Whether this machine's control plane itself makes the call being served.
+    fn control_plane_calls(&self) -> Fut<'_, bool>;
 }
 
 pub struct IiiPlatform {
     pub iii: Arc<IIIClient>,
 }
+
+static CONTROL_PLANE: LazyLock<CallerCheck> = LazyLock::new(CallerCheck::control_plane);
 
 fn vault_error(e: iii_sdk::errors::Error) -> CloudError {
     match e {
@@ -137,6 +142,10 @@ impl Platform for IiiPlatform {
                 _ => CloudError::new("ENGINE_CALL_FAILED", format!("{function} did not answer")),
             })
         })
+    }
+
+    fn control_plane_calls(&self) -> Fut<'_, bool> {
+        Box::pin(CONTROL_PLANE.is_allowed(&self.iii))
     }
 
     fn emit(&self, event: ChangeEvent) {
@@ -337,6 +346,13 @@ impl Ctx {
             s.refresh_error = None;
             if terminal {
                 s.pending_device = None;
+            }
+            // iii cloud asks nothing of a machine that is signed out, nor of its fixes any more.
+            if matches!(
+                connection.status,
+                ConnStatus::SignedOut | ConnStatus::Expired
+            ) {
+                crate::leave::withdraw(&mut s.handoffs, None);
             }
             let mut changed_check = false;
             let shown = s.check.is_some();

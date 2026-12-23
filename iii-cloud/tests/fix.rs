@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iii_activity::context::{BAGGAGE_STARTED_FROM, BAGGAGE_STARTED_FROM_REF};
 use iii_cloud::handoff::create;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
@@ -1109,6 +1110,7 @@ async fn one_agent_works_on_an_environment_and_the_next_fix_waits_for_it() {
         .await;
     assert_eq!(waits.state, FixState::Starting);
     assert_eq!(waits.deployment_id.as_deref(), Some(OTHER_FAILED));
+    let asked_at = w.handoff().next.expect("it waits").leave.at_ms;
 
     // The first ends: the next begins in the same chat, by only reading.
     w.agent.lock().unwrap().status = "completed".into();
@@ -1118,6 +1120,8 @@ async fn one_agent_works_on_an_environment_and_the_next_fix_waits_for_it() {
     assert!(!may_change(&third));
     let now = w.until("it began", |f| f.handoff_id == next.id).await;
     assert_eq!(now.deployment_id.as_deref(), Some(OTHER_FAILED));
+    // What the person wrote while it waited came after they asked for it.
+    assert_eq!(w.leave().at_ms, asked_at);
     assert!(w.fixes().await.iter().all(|f| f.handoff_id != first.id));
 
     // A question of the agent's is not answered by asking for the fix again.
@@ -2581,17 +2585,78 @@ fn pressed(request: HandoffRequest) -> HandoffRequest {
 
 /// A fix the person began with the button of this machine, whose agent may change things.
 async fn fix_of_the_button() -> World {
+    fix_from(AskedFrom::Machine).await
+}
+
+/// The same, from the button given.
+async fn fix_from(button: AskedFrom) -> World {
     let w = world(&["boom"]).await;
     github(&w);
-    w.press(w.deploy_fix(FAILED)).await;
+    w.order(Some((true, true)));
+    w.begins(button, w.deploy_fix(FAILED)).await;
     w.ends(no_risk());
     w.sends(2).await;
     w
 }
 
+/// What holds for a fix begun with either button: a test of each.
+macro_rules! of_both_buttons {
+    ($test:ident) => {
+        mod $test {
+            use super::AskedFrom;
+            #[tokio::test]
+            async fn here() {
+                super::$test(AskedFrom::Machine).await;
+            }
+            #[tokio::test]
+            async fn in_iii_cloud() {
+                super::$test(AskedFrom::Cloud).await;
+            }
+        }
+    };
+}
+
+/// What goes with the whole chain of calls of this order of iii cloud.
+const ORDER: [(&str, &str); 2] = [
+    (BAGGAGE_STARTED_FROM, "cloud"),
+    (BAGGAGE_STARTED_FROM_REF, "work-1"),
+];
+
 impl World {
     async fn press(&self, request: HandoffRequest) -> HandoffResponse {
         iii_sdk::scope(call_of(PAGE, None), self.ask(pressed(request))).await
+    }
+
+    /// The person presses "Fix with your agent" here, or "Fix on Machine A" in iii cloud, whose
+    /// order this machine's control plane hands over.
+    async fn begins(&self, button: AskedFrom, request: HandoffRequest) -> HandoffResponse {
+        if button == AskedFrom::Machine {
+            return self.press(request).await;
+        }
+        let words = || Some("Fix #41 in production.".into());
+        let request = HandoffRequest {
+            text: request.text.clone().or_else(words),
+            ..request
+        };
+        let asks = iii_sdk::scope(call_of("control-plane", None), self.ask(request));
+        iii_helpers::observability::run_with_baggage(&ORDER, asks).await
+    }
+
+    /// What the control plane says of that order from now on: whether it took it, and whether the
+    /// person allows it. None: it does not answer.
+    fn order(&self, says: Option<(bool, bool)>) {
+        self.h
+            .fake
+            .on("control-plane::remote::order", move |asked| {
+                assert_eq!(
+                    asked,
+                    json!({ "work_id": "work-1", "project_id": "proj_1" })
+                );
+                let (accepted, permitted) = says.ok_or_else(|| {
+                    iii_cloud::error::CloudError::new("ENGINE_CALL_FAILED", "no answer")
+                })?;
+                Ok(json!({ "accepted": accepted, "permitted": permitted }))
+            });
     }
 
     async fn allows(&self, request: HandoffAllowsRequest) -> bool {
@@ -2650,9 +2715,9 @@ impl World {
 
 const EDIT: &str = "coder::update-file";
 
-#[tokio::test]
-async fn the_press_lets_a_fix_change_its_copy_and_send_it() {
-    let w = fix_of_the_button().await;
+of_both_buttons!(the_press_lets_a_fix_change_its_copy_and_send_it);
+async fn the_press_lets_a_fix_change_its_copy_and_send_it(button: AskedFrom) {
+    let w = fix_from(button).await;
     w.write("release.sh", "exit 1");
     let ws = w.worktree();
     for (function, arguments) in [
@@ -2707,12 +2772,14 @@ async fn the_press_lets_a_fix_change_its_copy_and_send_it() {
     }
 }
 
+#[cfg(unix)]
+of_both_buttons!(a_file_that_is_not_of_the_copy_asks);
+
 /// Every path of a call is a file of the copy, with its links followed, or the call asks.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_file_that_is_not_of_the_copy_asks() {
+async fn a_file_that_is_not_of_the_copy_asks(button: AskedFrom) {
     use std::os::unix::fs::symlink;
-    let w = fix_of_the_button().await;
+    let w = fix_from(button).await;
     let (ws, theirs) = (w.worktree(), w.repo.checkout.clone());
     w.write("release.sh", "exit 1");
     w.write("lib/a.ts", "");
@@ -2811,9 +2878,9 @@ async fn a_file_that_is_not_of_the_copy_asks() {
     assert!(w.may_edit().await);
 }
 
-#[tokio::test]
-async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on() {
-    let w = fix_of_the_button().await;
+of_both_buttons!(only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on);
+async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on(button: AskedFrom) {
+    let w = fix_from(button).await;
     let file = json!({ "path": "release.sh", "ops": [] });
     let from =
         |session: &str, parent: Option<&str>, call: HandoffAllowsRequest| HandoffAllowsRequest {
@@ -2863,10 +2930,10 @@ async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on() {
     assert_eq!(refused.unwrap_err().code, "NOT_AUTHORIZED");
 }
 
-/// The person answered for the button of this machine. A fix asked for in iii cloud, and one of
-/// which nobody knows, ask for each call: `goes_alone` is the line that says so.
+/// The fix began with something the person did that this machine took, or it asks for each call: an
+/// agent that asks for one on its own has no press of theirs, whatever its chat began with.
 #[tokio::test]
-async fn a_fix_that_did_not_start_at_the_button_of_this_machine_asks() {
+async fn a_fix_nobody_can_prove_the_person_asked_for_asks() {
     async fn asked(
         call: Option<iii_sdk::InvocationCtx>,
         carries: &[(&str, &str)],
@@ -2874,6 +2941,7 @@ async fn a_fix_that_did_not_start_at_the_button_of_this_machine_asks() {
     ) -> (AskedFrom, bool, bool) {
         let w = world(&["boom"]).await;
         github(&w);
+        w.order(Some((true, true)));
         let request = HandoffRequest {
             pressed,
             ..w.deploy_fix(FAILED)
@@ -2884,38 +2952,52 @@ async fn a_fix_that_did_not_start_at_the_button_of_this_machine_asks() {
         w.sends(2).await;
         (w.leave().from, w.may_edit().await, w.may_send().await)
     }
-    let page = || Some(call_of(PAGE, None));
-    let asks = |from| (from, false, false);
+    let by = |worker| Some(call_of(worker, None));
     assert_eq!(
-        asked(page(), &[], Some(true)).await,
+        asked(by(PAGE), &[], Some(true)).await,
         (AskedFrom::Machine, true, true)
     );
-    // "Fix on Machine A": the control plane of this machine asks on iii cloud's behalf.
-    let cloud = [("iii.started_from", "cloud")];
-    let control_plane = Some(call_of("control-plane", None));
+    // "Fix on Machine A": this machine's control plane hands the order over.
     assert_eq!(
-        asked(control_plane.clone(), &cloud, None).await,
-        asks(AskedFrom::Cloud)
+        asked(by("control-plane"), &ORDER, None).await,
+        (AskedFrom::Cloud, true, true)
     );
-    assert_eq!(
-        asked(page(), &cloud, Some(true)).await,
-        asks(AskedFrom::Cloud)
-    );
-    // Not the button, not the page, or an agent.
-    let session = [("iii.session.id", "chat-9")];
-    let stamp = json!({ "__harness_session": "chat-9" });
+
+    let stamp = || json!({ "__harness_session": "chat-9" });
+    let session = ("iii.session.id", "chat-9");
     for (call, carries, pressed) in [
-        (page(), &[][..], None),
-        (page(), &[][..], Some(false)),
-        (control_plane, &[][..], Some(true)),
-        (Some(call_of("iii-cli", None)), &[][..], Some(true)),
+        // Not the button, not the page, or an agent.
+        (by(PAGE), &[][..], None),
+        (by(PAGE), &[][..], Some(false)),
+        (by("control-plane"), &[][..], Some(true)),
+        (by("iii-cli"), &[][..], Some(true)),
         (None, &[][..], Some(true)),
-        (page(), &session[..], Some(true)),
-        (Some(call_of(PAGE, Some(stamp))), &[][..], Some(true)),
+        (by(PAGE), &[session][..], Some(true)),
+        (Some(call_of(PAGE, Some(stamp()))), &[][..], Some(true)),
+        // The chat of an order carries its mark in every call: its agent's, and what they set off.
+        (by("harness"), &ORDER[..], Some(true)),
+        (by("iii-cli"), &ORDER[..], Some(true)),
+        (by(PAGE), &ORDER[..], Some(true)),
+        (None, &ORDER[..], Some(true)),
+        // The control plane, for an agent that asked it.
+        (
+            by("control-plane"),
+            &[ORDER[0], ORDER[1], session][..],
+            Some(true),
+        ),
+        (
+            Some(call_of("control-plane", Some(stamp()))),
+            &ORDER[..],
+            Some(true),
+        ),
+        // Of no order in particular.
+        (by("control-plane"), &ORDER[..1], None),
+        (by("control-plane"), &ORDER[1..], None),
     ] {
         assert_eq!(
-            asked(call, carries, pressed).await,
-            asks(AskedFrom::Unknown)
+            asked(call.clone(), carries, pressed).await,
+            (AskedFrom::Unknown, false, false),
+            "{call:?} {carries:?} {pressed:?}"
         );
     }
     // A fix from before this was kept.
@@ -2927,11 +3009,120 @@ async fn a_fix_that_did_not_start_at_the_button_of_this_machine_asks() {
     assert!(!w.may_edit().await);
 }
 
-/// The same chat, used after the fix for something else, asks again, until the next press.
+/// What iii cloud may do on this machine is the person's to take back at any moment.
 #[tokio::test]
-async fn a_fix_that_ended_asks_again() {
+async fn a_fix_of_iii_cloud_asks_from_when_the_person_takes_its_permission_back() {
+    let w = fix_from(AskedFrom::Cloud).await;
+    let ctx = &w.h.ctx;
+    let goes = async || (w.may_edit().await, w.may_send().await);
+    assert_eq!(goes().await, (true, true));
+
+    // Nobody can say: it asks, and goes on once they can.
+    for says in [None, Some((false, true))] {
+        w.order(says);
+        assert_eq!(goes().await, (false, false), "{says:?}");
+        iii_cloud::leave::check_orders(ctx).await;
+        w.order(Some((true, true)));
+        assert_eq!(goes().await, (true, true));
+    }
+
+    // Taken back in the middle of the fix: it asks from there on, given back or not.
+    w.order(Some((true, false)));
+    assert_eq!(goes().await, (false, false));
+    w.order(Some((true, true)));
+    assert_eq!(goes().await, (false, false));
+    // Until they press again.
+    w.begins(AskedFrom::Cloud, w.deploy_fix(FAILED)).await;
+    assert_eq!(goes().await, (true, true));
+
+    // Taken back and given back between two calls, with another fix waiting for this one.
+    let other = HandoffRequest {
+        kind: HandoffKind::LiveFix,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    };
+    w.begins(AskedFrom::Cloud, other).await;
+    w.order(Some((true, false)));
+    iii_cloud::leave::check_orders(ctx).await;
+    w.order(Some((true, true)));
+    assert_eq!(goes().await, (false, false));
+    let next = w.handoff().next.expect("it waits");
+    assert_eq!((next.leave.from, next.leave.over), (AskedFrom::Cloud, true));
+
+    // They press for it here: what iii cloud may do is not of it any more, and what they said is.
+    w.begins(AskedFrom::Cloud, w.deploy_fix(FAILED)).await;
+    ctx.store.update(|s| s.handoffs[0].leave.said = true);
+    w.press(w.deploy_fix(FAILED)).await;
+    w.order(Some((true, false)));
+    iii_cloud::leave::check_orders(ctx).await;
+    assert_eq!(goes().await, (true, false));
+}
+
+/// The machine is not in iii cloud any more: nothing from there stands.
+#[tokio::test]
+async fn a_fix_of_iii_cloud_asks_once_the_machine_is_removed_or_signed_out() {
+    for (button, goes_on) in [(AskedFrom::Cloud, false), (AskedFrom::Machine, true)] {
+        let w = fix_from(button).await;
+        let ctx = &w.h.ctx;
+        // It is linked, and what it sends next finds nothing.
+        Mock::given(method("POST"))
+            .and(path("/api/v1/me/machines"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "machine-1" })))
+            .mount(&w.server)
+            .await;
+        w.h.fake.on("control-plane::federation::get", |_| {
+            Ok(json!({ "sharing": true, "machine_id": "m1", "public_key": "PK" }))
+        });
+        w.h.fake.on("control-plane::federation::view", |_| {
+            Ok(json!({ "revision": 1, "machine": {} }))
+        });
+        iii_cloud::fleet::reconcile(ctx).await;
+        assert!(ctx.store.read(|s| s.fleet.removed));
+        assert_eq!(w.may_edit().await, goes_on, "{button:?}");
+
+        // The same once it is signed out, here or there.
+        for status in [ConnStatus::SignedOut, ConnStatus::Expired] {
+            let w = fix_from(button).await;
+            let mut connection = w.h.ctx.conn().await;
+            assert!(w.may_edit().await);
+            connection.status = status;
+            w.h.ctx.set_connection(connection);
+            assert_eq!(w.leave().over, !goes_on, "{button:?} {status:?}");
+        }
+    }
+}
+
+/// "Fix on Machine A" writes its own words. Any other are the person's, for them to see followed.
+#[tokio::test]
+async fn an_order_with_words_of_its_own_makes_the_sending_ask() {
+    for (words, sends) in [
+        ("Fix #41 in production.", true),
+        ("Fix #41 in production. Open no pull request.", false),
+        ("Fix #41 in staging.", false),
+        ("Fix #41 and #42 in production.", false),
+        ("Fix # in production.", false),
+    ] {
+        let w = world(&["boom"]).await;
+        github(&w);
+        w.order(Some((true, true)));
+        let request = HandoffRequest {
+            text: Some(words.into()),
+            ..w.deploy_fix(FAILED)
+        };
+        w.begins(AskedFrom::Cloud, request).await;
+        w.ends(no_risk());
+        w.sends(2).await;
+        assert!(w.may_edit().await, "{words}");
+        assert_eq!(w.may_send().await, sends, "{words}");
+    }
+}
+
+of_both_buttons!(a_fix_that_ended_asks_again);
+
+/// The same chat, used after the fix for something else, asks again, until the next press.
+async fn a_fix_that_ended_asks_again(button: AskedFrom) {
     for end in [AgentPhase::Done, AgentPhase::Stopped] {
-        let w = fix_of_the_button().await;
+        let w = fix_from(button).await;
         assert!(w.may_edit().await);
         w.is(end).await;
         assert!(!w.may_edit().await && !w.may_send().await, "{end:?}");
@@ -2941,7 +3132,7 @@ async fn a_fix_that_ended_asks_again() {
         assert!(w.leave().over);
     }
     // Stopped by the person, on the page.
-    let w = fix_of_the_button().await;
+    let w = fix_from(button).await;
     let id = w.handoff().id;
     iii_cloud::handoff::stop(&w.h.ctx, HandoffStopRequest { id })
         .await
@@ -2949,7 +3140,7 @@ async fn a_fix_that_ended_asks_again() {
     assert!(!w.may_edit().await && !w.may_send().await);
     // They press again: a fix of its own, which only reads at first.
     w.agent.lock().unwrap().status = "completed".into();
-    w.press(w.deploy_fix(FAILED)).await;
+    w.begins(button, w.deploy_fix(FAILED)).await;
     assert!(!w.may_edit().await);
     w.ends(no_risk());
     w.sends(4).await;
@@ -2961,11 +3152,12 @@ async fn a_fix_that_ended_asks_again() {
     assert!(!w.allows(edit).await);
 }
 
+of_both_buttons!(the_turn_after_the_one_that_finished_the_fix_asks);
+
 /// With its pull request open and its check passed, the turn that ends is the last one of the fix,
 /// even before the worker sees it end.
-#[tokio::test]
-async fn the_turn_after_the_one_that_finished_the_fix_asks() {
-    let w = fix_of_the_button().await;
+async fn the_turn_after_the_one_that_finished_the_fix_asks(button: AskedFrom) {
+    let w = fix_from(button).await;
     w.write("worker-compose.yaml", APP);
     assert!(w.may_send().await);
     w.sends_it_with(true).await;
@@ -2977,17 +3169,18 @@ async fn the_turn_after_the_one_that_finished_the_fix_asks() {
     assert!(!w.may_edit().await, "it is over");
 }
 
-#[tokio::test]
-async fn a_fix_that_only_reads_or_that_the_person_paused_asks() {
+of_both_buttons!(a_fix_that_only_reads_or_that_the_person_paused_asks);
+async fn a_fix_that_only_reads_or_that_the_person_paused_asks(button: AskedFrom) {
     let w = world(&["boom"]).await;
     github(&w);
-    w.press(w.deploy_fix(FAILED)).await;
+    w.order(Some((true, true)));
+    w.begins(button, w.deploy_fix(FAILED)).await;
     assert!(!w.may_edit().await && !w.may_send().await, "the first turn");
     w.ends(hostile());
     w.until("a question", |f| f.state == FixState::Asking).await;
     assert!(!w.may_edit().await && !w.may_send().await, "a risk waits");
 
-    let w = fix_of_the_button().await;
+    let w = fix_from(button).await;
     // The person asks about it: the agent answers, and changes nothing until they say to go on.
     let to = |intent, said| {
         w.h.ctx.store.update(|s| {
@@ -3014,11 +3207,12 @@ async fn a_fix_that_only_reads_or_that_the_person_paused_asks() {
     assert!(!w.may_send().await, "paused in the middle");
 }
 
+of_both_buttons!(what_the_person_said_since_makes_the_sending_ask);
+
 /// The word of the person comes before the press: what they wrote since is for them to read in
 /// what is sent, whether it says "no pull request" or not.
-#[tokio::test]
-async fn what_the_person_said_since_makes_the_sending_ask() {
-    let w = fix_of_the_button().await;
+async fn what_the_person_said_since_makes_the_sending_ask(button: AskedFrom) {
+    let w = fix_from(button).await;
     let mut none = w.sending().await;
     none.arguments["pull_request"] = json!(false);
     assert!(!w.allows(none).await, "the agent says that they want none");
@@ -3069,7 +3263,7 @@ async fn what_the_person_said_since_makes_the_sending_ask() {
         "harness::status",
         "harness::ask::list",
     ] {
-        let w = fix_of_the_button().await;
+        let w = fix_from(button).await;
         w.h.fake.on(read, |_| {
             Err(iii_cloud::error::CloudError::new("TIMEOUT", "no answer"))
         });
@@ -3079,7 +3273,7 @@ async fn what_the_person_said_since_makes_the_sending_ask() {
             "its files are not what they spoke about"
         );
     }
-    let w = fix_of_the_button().await;
+    let w = fix_from(button).await;
     w.h.fake.on("session::messages-tail", |_| {
         let newest = json!({ "role": "assistant", "content": [], "timestamp": now_ms() });
         Ok(json!({ "messages": [{ "message": newest }], "has_more": true }))
@@ -3125,6 +3319,12 @@ async fn the_whole_way_asks_as_before() {
         w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
         assert!(!w.may_edit().await && !w.may_send().await, "{kind:?}");
     }
+    // The commits the person has not published yet are not what "Fix on Machine A" fixes.
+    let w = fix_from(AskedFrom::Cloud).await;
+    for (kind, goes_on) in [(HandoffKind::LiveFix, true), (HandoffKind::Ready, false)] {
+        w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
+        assert_eq!(w.may_edit().await, goes_on, "{kind:?}");
+    }
 }
 
 /// A fix that waits for the agent keeps where it was asked for, and one that is there takes the press.
@@ -3143,13 +3343,16 @@ async fn the_press_goes_with_its_own_fix() {
     };
     w.press(other).await;
     let next = w.handoff().next.expect("it waits");
-    assert_eq!(next.from, AskedFrom::Machine);
+    assert_eq!(next.leave.from, AskedFrom::Machine);
     assert!(!w.may_edit().await, "it was another fix they pressed for");
 
     // The same one, at work: now they did.
     w.press(w.deploy_fix(FAILED)).await;
     assert!(w.may_edit().await);
-    // And iii cloud asking for it takes nothing from them.
+    // And iii cloud asking for it takes nothing from them, nor puts it under what iii cloud may do.
     w.ask(w.deploy_fix(FAILED)).await;
+    w.begins(AskedFrom::Cloud, w.deploy_fix(FAILED)).await;
+    assert_eq!(w.leave().from, AskedFrom::Machine);
+    w.order(None);
     assert!(w.may_edit().await);
 }

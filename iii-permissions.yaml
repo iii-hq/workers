@@ -1007,9 +1007,9 @@ rules:
   - '!iii-cloud::on-stream'
   # Open to the agent. `iii-cloud::handoff::push` is left out on purpose: it commits, pushes and opens
   # a pull request in the person's name, so an agent's call waits for them, but for a fix they began
-  # with the page's button, which the gate asks `iii-cloud::handoff::allows` about. These rules can only
-  # allow or deny, and a call no rule matches is held: no rule here, nor a glob such as `iii-cloud::*`,
-  # may match it.
+  # with the button here or in iii cloud, which the gate asks `iii-cloud::handoff::allows` about. These
+  # rules can only allow or deny, and a call no rule matches is held: no rule here, nor a glob such as
+  # `iii-cloud::*`, may match it.
   - 'iii-cloud::agent::feed'
   - 'iii-cloud::alerts'
   - 'iii-cloud::api'

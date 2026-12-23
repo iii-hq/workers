@@ -1,5 +1,5 @@
 {
-  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. Agents never call it.",
+  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. Agents never call it.",
   "function_id": "iii-cloud::handoff::allows",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

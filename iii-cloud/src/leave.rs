@@ -1,14 +1,16 @@
 //! What a fix does with no OK of the person's, once they pressed "Fix with your agent" on this
-//! machine: it changes the files of its own copy, and sends them to its own branch with its pull
-//! request. `approval-gate` asks [`allows`] about a call that no rule, list, mode or policy decided.
+//! machine or "Fix on <machine>" in iii cloud: it changes the files of its own copy, and sends them
+//! to its own branch with its pull request. `approval-gate` asks [`allows`] about a call that no rule,
+//! list, mode or policy decided.
 //!
-//! What answers is this worker's record of the fix (who asked for it and where, its chat, its copy,
-//! whether it may change something now), never what the call says of itself. Whatever is not known
-//! is a no: the call asks, as any other.
+//! What answers is this machine's record of the fix (who asked for it and where, its chat, its copy,
+//! whether it may change something now, whether the order of iii cloud still stands), never what the
+//! call says of itself. Whatever is not known is a no: the call asks, as any other.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use iii_activity::ExecutionContext;
 use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
@@ -18,57 +20,123 @@ use crate::handoff::first_text;
 use crate::push::{callers, its_copy, own};
 use crate::types::*;
 
-/// The fixes that go on with no OK, by where they were asked for. A fix asked for in iii cloud asks
-/// for each call, and so does one nobody knows the origin of: to let iii cloud's go on as well, this
-/// line is what changes.
-fn goes_alone(from: AskedFrom) -> bool {
-    matches!(from, AskedFrom::Machine)
-}
-
 /// How the engine names the connection of a console's page (`iii-browser-sdk`).
 const PAGE: &str = "browser:";
+/// The control plane's word on an order of iii cloud, now.
+const ORDER_FN: &str = "control-plane::remote::order";
 
-/// Where this request comes from: read from who made the call that goes, and kept with the fix.
-pub(crate) fn asked_from(request: &HandoffRequest) -> AskedFrom {
-    let started = iii_helpers::observability::get_all_baggage().remove("iii.started_from");
-    if started.as_deref() == Some("cloud") {
-        return AskedFrom::Cloud;
+/// The press this request comes from: read from who made the call that goes, and kept with the fix.
+pub(crate) async fn pressed(ctx: &Ctx, request: &HandoffRequest) -> Leave {
+    let (from, order) = match ExecutionContext::current() {
+        // Everything that comes of an order carries its mark, the calls of its agent too: the order is
+        // only what the control plane itself hands over, in nobody's chat.
+        carried if carried.started_from.as_deref() == Some("cloud") => {
+            let order = carried.started_from_ref.zip(request.target.as_ref());
+            let order = order.and_then(|(work_id, target)| {
+                let project_id = target.project_id.clone()?;
+                Some(CloudOrder {
+                    work_id,
+                    project_id,
+                })
+            });
+            match order {
+                Some(order) if callers().is_empty() && ctx.plat.control_plane_calls().await => {
+                    (AskedFrom::Cloud, Some(order))
+                }
+                _ => (AskedFrom::Unknown, None),
+            }
+        }
+        _ if on_the_page() && callers().is_empty() && request.pressed == Some(true) => {
+            (AskedFrom::Machine, None)
+        }
+        _ => (AskedFrom::Unknown, None),
+    };
+    Leave {
+        from,
+        order,
+        at_ms: chrono::Utc::now().timestamp_millis(),
+        ..Leave::default()
     }
-    let page = iii_sdk::current_invocation().is_some_and(|call| {
+}
+
+fn on_the_page() -> bool {
+    iii_sdk::current_invocation().is_some_and(|call| {
         call.activation.is_none()
             && call.caller.is_some_and(|by| {
                 by.function_id.is_none() && by.worker_name.is_some_and(|n| n.starts_with(PAGE))
             })
-    });
-    match page && callers().is_empty() && request.pressed == Some(true) {
-        true => AskedFrom::Machine,
-        false => AskedFrom::Unknown,
-    }
+    })
 }
 
-impl Leave {
-    pub(crate) fn new(from: AskedFrom) -> Self {
-        Self {
-            from,
-            at_ms: chrono::Utc::now().timestamp_millis(),
-            ..Self::default()
-        }
-    }
+/// Whether an order says more than "Fix on <machine>" writes by itself ("Fix #41 in production."). The rest
+/// is the person's own words, and what they ask there about how it is sent comes before the press.
+pub(crate) fn says_more(text: Option<&str>, environment: &str) -> bool {
+    let words = text.unwrap_or_default().trim();
+    let number = words
+        .strip_prefix("Fix #")
+        .and_then(|rest| rest.strip_suffix(&format!(" in {environment}.")));
+    !words.is_empty()
+        && !number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The person pressed for a fix that is already there. One that goes on alone stays as it is, with
-/// what they said since.
-pub(crate) fn pressed_again(ctx: &Ctx, id: &str, from: AskedFrom) {
-    if from != AskedFrom::Machine {
-        return;
-    }
+/// what they said since; pressed for on this machine, it no longer hangs on what iii cloud may do.
+pub(crate) fn pressed_again(ctx: &Ctx, id: &str, press: Leave) {
     ctx.store.update(|s| {
-        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id)
-            && (h.leave.over || h.leave.from != from)
-        {
-            h.leave = Leave::new(from);
+        let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) else {
+            return;
+        };
+        if h.leave.over || h.leave.from == AskedFrom::Unknown {
+            h.leave = press;
+        } else if press.from == AskedFrom::Machine {
+            (h.leave.from, h.leave.order) = (press.from, None);
         }
     });
+}
+
+/// Whether the person still lets iii cloud ask this machine for the fix. None: it can't be told now.
+async fn stands(ctx: &Ctx, order: &CloudOrder) -> Option<bool> {
+    let answer = ctx.plat.call(ORDER_FN, json!(order)).await.ok()?;
+    match (
+        answer["accepted"].as_bool()?,
+        answer["permitted"].as_bool()?,
+    ) {
+        (_, false) => Some(false),
+        (accepted, true) => accepted.then_some(true),
+    }
+}
+
+/// The person took back what iii cloud may do here: the fixes it asked for ask for each call from now
+/// on, also once it is given back. Called at every change of it, so none passes between two calls.
+pub async fn check_orders(ctx: &Ctx) {
+    let mut orders: Vec<CloudOrder> = ctx.store.read(|s| {
+        let waiting = |h: &Handoff| h.next.as_ref().map(|next| next.leave.clone());
+        let leaves = s.handoffs.iter();
+        leaves
+            .flat_map(|h| [Some(h.leave.clone()), waiting(h)])
+            .flatten()
+            .filter(|leave| !leave.over)
+            .filter_map(|leave| leave.order)
+            .collect()
+    });
+    orders.dedup();
+    for order in orders {
+        if stands(ctx, &order).await == Some(false) {
+            ctx.store
+                .update(|s| withdraw(&mut s.handoffs, Some(&order)));
+        }
+    }
+}
+
+/// Ends what came with `order`, or with any order of iii cloud.
+pub(crate) fn withdraw(handoffs: &mut [Handoff], order: Option<&CloudOrder>) {
+    for h in handoffs {
+        let waiting = h.next.as_mut().map(|next| &mut next.leave);
+        for leave in [Some(&mut h.leave), waiting].into_iter().flatten() {
+            leave.over |=
+                leave.order.is_some() && (order.is_none() || leave.order.as_ref() == order);
+        }
+    }
 }
 
 /// How long the turn of a press may take to begin: until then its hand-off still reads as ended.
@@ -146,8 +214,21 @@ async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
                 .is_some_and(|files| files.iter().all(|file| is_its_file(&copy, root, file)))
         }
     };
+    if !covered {
+        return None;
+    }
+    if let Some(order) = &h.leave.order {
+        match stands(ctx, order).await {
+            Some(true) => {}
+            Some(false) => {
+                ctx.store.update(|s| withdraw(&mut s.handoffs, Some(order)));
+                return None;
+            }
+            None => return None,
+        }
+    }
     // The person may have stopped or paused it while the chat and the folder were read.
-    may().filter(|_| covered)?;
+    may()?;
     if new_turn {
         ctx.store.update(|s| {
             if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
@@ -158,14 +239,16 @@ async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
     Some(id)
 }
 
-/// A fix of the button's, which has not ended. "The whole way" (`auto`) is another button, with other
-/// words beside it.
+/// A fix of one of the two buttons, which has not ended. "The whole way" (`auto`) is another button, with
+/// other words beside it; and "Fix on <machine>" fixes what is deployed: commits of the person's own that
+/// never left their folder (`ready`) are theirs to send.
 fn goes_on(h: &Handoff) -> bool {
-    let fix = matches!(
-        h.kind,
-        HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::LiveFix
-    );
-    fix && goes_alone(h.leave.from) && !h.leave.over
+    let its_button = match h.kind {
+        HandoffKind::DeployFix | HandoffKind::LiveFix => h.leave.from != AskedFrom::Unknown,
+        HandoffKind::Ready => h.leave.from == AskedFrom::Machine,
+        _ => false,
+    };
+    its_button && !h.leave.over
 }
 
 /// The paths a call changes, as the `ide` worker reads its arguments. None: not a call that changes

@@ -450,7 +450,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if request.target.is_some() || request.kind == HandoffKind::LiveFix {
         return crate::fix::create(ctx, request).await;
     }
-    let from = crate::leave::asked_from(&request);
+    let press = crate::leave::pressed(ctx, &request).await;
     let sel = selected(ctx)?;
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
@@ -529,7 +529,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         && let Some(done) = join_active(ctx, &sel.env.id, &request).await
     {
         if done.delivered || done.sent == Some(true) {
-            crate::leave::pressed_again(ctx, &done.id, from);
+            crate::leave::pressed_again(ctx, &done.id, press);
         }
         return Ok(done);
     }
@@ -690,7 +690,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             }
         };
         if delivered {
-            crate::leave::pressed_again(ctx, &h.id, from);
+            crate::leave::pressed_again(ctx, &h.id, press);
         }
         return Ok(HandoffResponse {
             id: h.id,
@@ -741,7 +741,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         branch,
         candidate: request.candidate == Some(true),
         worktree_note,
-        leave: Leave::new(from),
+        leave: press,
         ..empty
     };
     // A follow-up goes into the chat the previous hand-off used, when it is still

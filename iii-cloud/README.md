@@ -181,14 +181,15 @@ they refuse the function, nothing is recorded. Every other call goes on asking.
 
 ## What a fix does without asking
 
-Decided on 23/12: one press of "Fix with your agent" on this machine is the OK for everything up to an open pull
-request. Beside the button the person reads what the press allows, and two kinds of call then go on without asking:
+Decided on 23/12: one press of "Fix with your agent" on this machine, or of "Fix on <machine>" in iii cloud, is the OK
+for everything up to an open pull request. Two kinds of call then go on without asking:
 
 - creating, changing, moving and deleting files of the fix's own copy of the code (`coder::create-file`,
   `coder::update-file`, `coder::move`, `coder::delete-file`);
 - `iii-cloud::handoff::push` of that fix, which opens its pull request.
 
-Each of these calls is in the activity's history as done by the fix, not as approved by the person.
+Each of these calls is in the activity's history as done by the fix, not as approved by the person. Beside the button of
+this machine the person reads what the press allows.
 
 A fix handed to a chat of Claude Code changes the files of its copy the same way; what it sends from its terminal asks.
 The other agents ask for everything: what they ask does not say, in a way this worker can check, which file changes.
@@ -211,8 +212,23 @@ from what the call says of itself. No answer, or one it is not sure of, means th
 - "The whole way", which has other words beside its button, and a fix nobody pressed for (the page starts one by itself
   after a failed check, or an agent asked for it).
 
-A fix asked for in iii cloud ("Fix on Machine A") asks for every call, and so does one whose origin is not known. The
-record keeps where each was asked for; `goes_alone` in `src/leave.rs` is the one line that decides.
+**Who pressed** is read from who makes the call that opens the fix, as the engine names them, and kept with it:
+
+- here, a page of this machine's console, in nobody's chat, that says the button was pressed;
+- in iii cloud, the control plane of this machine itself, handing over an order it took. The mark "started from iii
+  cloud" alone proves nothing: every call of the chat an order began carries it, so an agent that asks for a fix there
+  on its own would show it too.
+
+Anything else is a fix of unknown origin, and asks for every call.
+
+**An order of iii cloud** goes on only while the person allows it. Before each of its calls the worker asks the control
+plane (`control-plane::remote::order`) whether this machine took that order and whether iii cloud may still give agents
+work in that project: sharing, "Accept work", its kind and the project, as they are now. Once one of them is off, or the
+machine is removed there or signed out, the fix asks for every call from there on, also after it is turned on again,
+until the person presses again. While the control plane does not answer, it asks. Also for an order:
+
+- words other than the button's own ("Fix #41 in production.") are the person's, so the sending asks;
+- commits that never left the person's folder (`ready`) are not what that button fixes, so everything asks.
 
 The code reaches GitHub before the person reads it, on a branch of its own, and what the repository runs for a push runs
 then.

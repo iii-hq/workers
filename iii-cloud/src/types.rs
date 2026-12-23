@@ -1376,30 +1376,43 @@ pub struct Handoff {
 pub enum AskedFrom {
     /// The person pressed the button on this machine's console.
     Machine,
-    /// iii cloud asked for it ("Fix on <machine>").
+    /// The person pressed "Fix on <machine>" in iii cloud, and this machine's control plane took the order.
     Cloud,
-    /// Anything else, and every fix from before this was kept.
+    /// Anything else, and every fix from before this was kept. What an agent asks for on its own is
+    /// this, also in a chat that began with an order of iii cloud.
     #[default]
     Unknown,
 }
 
-/// What the press of "Fix with your agent" lets the fix do with no OK: change the files of its own
-/// copy, and send them to its own branch with its pull request (`leave.rs`).
+/// What the press of "Fix with your agent" (here) or "Fix on <machine>" (in iii cloud) lets the fix do
+/// with no OK: change the files of its own copy, and send them to its own branch with its pull
+/// request (`leave.rs`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Leave {
     pub from: AskedFrom,
+    /// The order of iii cloud, when it is from there: what it allows lasts while the order stands.
+    pub order: Option<CloudOrder>,
     /// When it was pressed, in milliseconds since epoch.
     pub at_ms: i64,
-    /// The fix ended. It stays so in the same chat until the person presses again.
+    /// The fix ended, or the person took back what let iii cloud ask for it. It stays so in the same
+    /// chat until the person presses again.
     pub over: bool,
-    /// The person wrote to the agent on the page since the press: how it is sent may be what they
-    /// wrote about, so sending it asks.
+    /// The person wrote to the agent with the order or on the page since the press: how it is sent may
+    /// be what they wrote about, so sending it asks.
     pub said: bool,
     /// The message the page left in a chat for the person to send: another one is their own words.
     pub draft: Option<String>,
     /// The newest turn of the fix's chat that went on with no OK.
     pub turn: Option<String>,
+}
+
+/// An order of iii cloud, as this machine's control plane knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudOrder {
+    pub work_id: String,
+    /// The project of this machine it is for.
+    pub project_id: String,
 }
 
 /// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.
@@ -1513,7 +1526,7 @@ pub struct NextFix {
     /// Why it could not start, once it was tried.
     pub why: Option<String>,
     #[serde(default)]
-    pub from: AskedFrom,
+    pub leave: Leave,
 }
 
 impl Handoff {

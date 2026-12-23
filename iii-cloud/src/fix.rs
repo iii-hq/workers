@@ -60,16 +60,16 @@ static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// `iii-cloud::handoff` with a `target`.
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     // Read before anything else runs: it is of the call that goes.
-    let asked = crate::leave::asked_from(&request);
+    let press = crate::leave::pressed(ctx, &request).await;
     let _one = STARTING.lock().await;
-    start(ctx, request, new_id(), asked).await
+    start(ctx, request, new_id(), press).await
 }
 
 async fn start(
     ctx: &Arc<Ctx>,
     request: HandoffRequest,
     id: String,
-    asked: AskedFrom,
+    mut press: Leave,
 ) -> Res<HandoffResponse> {
     let target = request
         .target
@@ -103,6 +103,8 @@ async fn start(
         )
     })?;
     let mut sel = at(ctx, &target, request.kind).await?;
+    press.said |=
+        press.order.is_some() && crate::leave::says_more(request.text.as_deref(), &sel.env.name);
     let project_id = match target.project_id.clone() {
         Some(id) => Some(id),
         None => project_of(ctx, &target.path, &sel.workspace).await,
@@ -111,7 +113,7 @@ async fn start(
         project_id,
         ..target
     };
-    let previous = match join(ctx, &sel, &request, &target, &id, asked).await? {
+    let previous = match join(ctx, &sel, &request, &target, &id, &press).await? {
         Joined::Answer(answer) => return Ok(answer),
         Joined::Chat(session) => Some(session),
         Joined::None => None,
@@ -149,7 +151,7 @@ async fn start(
         None => Intent::Fix,
     };
     handoff.deployment_id = request.deployment_id.clone();
-    handoff.leave = Leave::new(asked);
+    handoff.leave = press;
     handoff.workspace_path = worktree.path;
     handoff.branch = worktree.branch;
     handoff.worktree_note = worktree.conflict;
@@ -406,7 +408,7 @@ async fn join(
     request: &HandoffRequest,
     target: &HandoffTarget,
     id: &str,
-    asked: AskedFrom,
+    press: &Leave,
 ) -> Res<Joined> {
     let Some((h, check)) = ctx.store.read(|s| {
         let h = s
@@ -506,7 +508,7 @@ async fn join(
         }
         // Ready, there is nothing left for the press to begin.
         if busy {
-            crate::leave::pressed_again(ctx, &h.id, asked);
+            crate::leave::pressed_again(ctx, &h.id, press.clone());
         }
         return answer(&h.id, false);
     }
@@ -518,7 +520,7 @@ async fn join(
                     id: id.to_string(),
                     request: request.clone(),
                     why: None,
-                    from: asked,
+                    leave: press.clone(),
                 }));
             }
         });
@@ -557,7 +559,7 @@ pub(crate) async fn start_next(ctx: &Arc<Ctx>, id: &str) {
     });
     let Some(next) = next else { return };
     let _one = STARTING.lock().await;
-    if let Err(e) = start(ctx, next.request.clone(), next.id.clone(), next.from).await {
+    if let Err(e) = start(ctx, next.request.clone(), next.id.clone(), next.leave).await {
         let agent = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
             let n = h.next.as_mut().filter(|n| n.id == next.id)?;

@@ -527,6 +527,148 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
     );
 }
 
+/// A hand-off that ended, with its chat.
+fn previous() -> iii_cloud::types::Handoff {
+    use iii_cloud::types::*;
+    Handoff {
+        id: "prev".into(),
+        marker: "m".into(),
+        environment_id: "e".into(),
+        check_id: Some("chk".into()),
+        kind: HandoffKind::Ready,
+        deployment_id: None,
+        mode: None,
+        asked_at_ms: 0,
+        agent: AgentState {
+            handoff_id: "prev".into(),
+            kind: Some(HandoffKind::Ready),
+            session_id: Some("s1".into()),
+            state: AgentPhase::Done,
+            started_at: "t".into(),
+            last_activity_at: None,
+            steps: 0,
+            current: None,
+            question: None,
+            working_on: vec![],
+            note: None,
+            waiting_for: None,
+            question_source: None,
+            approval: None,
+            studying: false,
+            problem_ids: vec![],
+            draft: false,
+            unreachable: false,
+            chat_unsupported: false,
+            pr_open: None,
+            environment_id: None,
+            path: None,
+            cloud_project_id: None,
+            intent: Intent::Fix,
+            context: None,
+        },
+        checked: true,
+        pending_text: None,
+        workspace_path: String::new(),
+        branch: String::new(),
+        team_id: String::new(),
+        env: None,
+        candidate: false,
+        worktree_note: None,
+        continues: 0,
+        continue_at_ms: None,
+        continue_refused: false,
+        check_failures: 0,
+        waited_run: None,
+        person_check: None,
+        person_check_told: None,
+        person_check_sent: None,
+        bound_session: None,
+        fix: None,
+        next: None,
+        leave: Leave::default(),
+    }
+}
+
+/// What tells an order of iii cloud from what anybody else asks for, and a permission that was taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_control_plane_is_told_apart_and_a_change_of_its_permissions_is_heard() {
+    use iii_cloud::ctx::Platform;
+    use iii_cloud::types::{AskedFrom, CloudOrder};
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
+        return;
+    };
+    let iii = engine.client("iii-cloud").await;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        cloud_url: "http://cloud.test".into(),
+        data_dir: dir.path().join("data").to_string_lossy().into_owned(),
+        ..Config::default()
+    };
+    let store = Arc::new(Store::open(&cfg.data_path()));
+    let plat = Arc::new(IiiPlatform { iii: iii.clone() });
+    let ctx = Ctx::new(Arc::new(RwLock::new(Arc::new(cfg))), store, plat.clone());
+    register_all(&iii, &ctx);
+    iii.register_function(
+        "iii-cloud::by-control-plane",
+        RegisterFunction::new_async(move |_: Value| {
+            let plat = plat.clone();
+            async move { Ok::<Value, Error>(json!(plat.control_plane_calls().await)) }
+        }),
+    );
+
+    let control_plane = engine.client("control-plane").await;
+    fake_fn(&control_plane, "control-plane::status", |_| json!({}));
+    fake_fn(
+        &control_plane,
+        "control-plane::remote::order",
+        |order| json!({ "accepted": true, "permitted": order["work_id"] != "work-1" }),
+    );
+    let changed = "control-plane::on-federation-changed";
+    fake_fn(&control_plane, changed, |event| event);
+    let probe = engine.client("probe").await;
+    for id in [
+        "iii-cloud::by-control-plane",
+        "control-plane::status",
+        "control-plane::remote::order",
+        changed,
+    ] {
+        engine.function(&probe, id).await;
+    }
+    for (client, itself) in [(&control_plane, true), (&probe, false)] {
+        let by = call(client, "iii-cloud::by-control-plane", json!({})).await;
+        assert_eq!(by.unwrap(), json!(itself));
+    }
+
+    ctx.store.update(|s| {
+        for work_id in ["work-1", "work-2"] {
+            let mut h = previous();
+            h.id = work_id.into();
+            h.agent.state = iii_cloud::types::AgentPhase::Working;
+            h.leave.from = AskedFrom::Cloud;
+            h.leave.order = Some(CloudOrder {
+                work_id: work_id.into(),
+                project_id: "p1".into(),
+            });
+            s.handoffs.push(h);
+        }
+    });
+    let over = || -> Vec<bool> {
+        ctx.store
+            .read(|s| s.handoffs.iter().map(|h| h.leave.over).collect())
+    };
+    for _ in 0..50 {
+        call(&control_plane, changed, json!({ "revision": 1 }))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if over()[0] {
+            break;
+        }
+    }
+    assert_eq!(over(), [true, false], "only the order taken back");
+}
+
 /// A follow-up hand-off is sent into the existing chat with `harness::send`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_follow_up_handoff_is_delivered_with_harness_send() {
@@ -564,66 +706,7 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
     );
     let _repo = seed_selected(&ctx);
     // The previous hand-off already has its chat.
-    ctx.store.update(|s| {
-        use iii_cloud::types::*;
-        s.handoffs.push(Handoff {
-            id: "prev".into(),
-            marker: "m".into(),
-            environment_id: "e".into(),
-            check_id: Some("chk".into()),
-            kind: HandoffKind::Ready,
-            deployment_id: None,
-            mode: None,
-            asked_at_ms: 0,
-            agent: AgentState {
-                handoff_id: "prev".into(),
-                kind: Some(HandoffKind::Ready),
-                session_id: Some("s1".into()),
-                state: AgentPhase::Done,
-                started_at: "t".into(),
-                last_activity_at: None,
-                steps: 0,
-                current: None,
-                question: None,
-                working_on: vec![],
-                note: None,
-                waiting_for: None,
-                question_source: None,
-                approval: None,
-                studying: false,
-                problem_ids: vec![],
-                draft: false,
-                unreachable: false,
-                chat_unsupported: false,
-                pr_open: None,
-                environment_id: None,
-                path: None,
-                cloud_project_id: None,
-                intent: Intent::Fix,
-                context: None,
-            },
-            checked: true,
-            pending_text: None,
-            workspace_path: String::new(),
-            branch: String::new(),
-            team_id: String::new(),
-            env: None,
-            candidate: false,
-            worktree_note: None,
-            continues: 0,
-            continue_at_ms: None,
-            continue_refused: false,
-            check_failures: 0,
-            waited_run: None,
-            person_check: None,
-            person_check_told: None,
-            person_check_sent: None,
-            bound_session: None,
-            fix: None,
-            next: None,
-            leave: Leave::default(),
-        });
-    });
+    ctx.store.update(|s| s.handoffs.push(previous()));
     register_all(&iii, &ctx);
     let probe = engine.client("probe").await;
     for id in ["iii-cloud::handoff", "harness::send", "session::get"] {

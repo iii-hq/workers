@@ -19,6 +19,7 @@ path = "src/lib.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
+iii-activity = { path = "../crates/activity" }
 iii-console-ui = { path = "../crates/console-ui" }
 iii-open-files = { path = "../crates/open-files" }
 iii-secret-shapes = { path = "../crates/secret-shapes" }
