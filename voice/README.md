@@ -514,9 +514,10 @@ speech:
   when the router offers one for the model, typed otherwise), its fallback
   and tag, adds and removes languages and assigns each its preset, picks the
   language for unclear text, and sets the default speed. It follows
-  `voice::on-settings-changed` and refreshes when the browser reconnects
-  to the engine and periodically while visible. If you restored an older
-  record and restarted Voice, press Refresh to accept the lower version.
+  `voice::on-settings-changed` and refreshes on reconnect, when the tab
+  becomes visible and when it comes back online while visible. If the
+  subscription fails to start or you suspect a missed event, press Refresh.
+  Refresh also accepts a lower version after a restore and restart.
 - **Changes are live and announced.** `voice::settings::set` replaces the
   record and `voice::presets::set` / `remove` edit one preset; a write that
   changes something raises `version`, takes effect on the next call with no

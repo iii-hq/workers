@@ -122,7 +122,7 @@ export function VoicesSection({
   }, [host, refreshSignal])
 
   // A change made anywhere else (Settings, another tab, a device) shows here.
-  useSettingsChanged(host, () => {
+  const updatesUnavailable = useSettingsChanged(host, () => {
     void load()
   })
 
@@ -185,6 +185,8 @@ export function VoicesSection({
   // A failed read after the first still shows; the page keeps the record it has.
   const reloadFailed = loadError ? (
     <StatusPanel variant="alert" headline="voice::settings::get failed" detail={loadError} />
+  ) : updatesUnavailable ? (
+    <StatusPanel variant="alert" headline="Live updates unavailable" detail="Press Refresh to see changes made elsewhere." />
   ) : null
 
   /** Stop playback; a preview reply still on its way is dropped. */

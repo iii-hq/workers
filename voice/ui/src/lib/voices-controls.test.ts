@@ -69,6 +69,7 @@ it('refreshes on the browser reconnecting to the engine and removes the listener
   })
   useSettingsChanged({ iii: { on: () => vi.fn(), observe: () => vi.fn(), addConnectionStateListener: connect } } as unknown as Host, reload)
   const dispose = hooks.effects[0]()
+  expect(window.setInterval).not.toHaveBeenCalled()
   const change = connect.mock.calls[0][0]
   change('disconnected')
   expect(reload).not.toHaveBeenCalled()
@@ -76,6 +77,22 @@ it('refreshes on the browser reconnecting to the engine and removes the listener
   expect(reload).toHaveBeenCalledOnce()
   dispose?.()
   expect(off).toHaveBeenCalledOnce()
+})
+
+it('offers manual refresh if subscribing to changes fails', async () => {
+  const call = vi.fn().mockResolvedValue({ version: 1, speed: 1, presets: {}, languages: {}, modes: [], cleanup: {} })
+  const host = { iii: {
+    call, on: () => vi.fn(), observe: () => { throw new Error('offline') }, addConnectionStateListener: () => vi.fn(),
+  } } as unknown as Host
+  const view = () => {
+    hooks.cursor = 0
+    return elements(VoicesSection({ host, onNotice: vi.fn(), refreshSignal: 0 }))
+  }
+  view()
+  hooks.effects[0]()
+  hooks.effects[2]()
+  await Promise.resolve()
+  expect(view().some(({ props }) => props.headline === 'Live updates unavailable' && props.detail.includes('Refresh'))).toBe(true)
 })
 
 function section() {
