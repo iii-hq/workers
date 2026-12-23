@@ -20,6 +20,7 @@ vi.mock('react', async (original) => {
   const react = await original<typeof import('react')>()
   return { ...react,
     useId: () => 'voice-test',
+    useMemo: (fn: () => unknown) => fn(),
     useState(initial: any) {
       const i = hooks.cursor++
       if (!(i in hooks.values)) hooks.values[i] = typeof initial === 'function' ? initial() : initial
@@ -48,7 +49,15 @@ vi.mock('react', async (original) => {
     },
   }
 })
-vi.mock('@iii-dev/console-ui', () => ({ IconButton: 'button' }))
+vi.mock('@iii-dev/console-ui', () => ({
+  IconButton: 'button', PageShell: 'main', PageHeader: 'header', PageBody: 'div', PageMain: 'div',
+  PageSidebar: 'aside', WorkerConfigurationDialog: 'dialog', StatusDot: 'span', StatusPanel: 'div',
+}))
+vi.mock('./choices', async (original) => ({
+  ...await original<typeof import('./choices')>(),
+  useChoices: () => ({ choices: null, refresh: vi.fn() }),
+}))
+vi.mock('./progress', () => ({ useModelProgress: () => ({}) }))
 vi.mock('./capture', () => ({
   startCapture: vi.fn(),
   micUnavailableReason: () => null,
@@ -275,6 +284,45 @@ describe('chat read-aloud controls use current availability on every attempt', (
     page.dispatchEvent(new Event('pointerdown'))
     window.dispatchEvent(new Event('focus'))
     expect(reload).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps Refresh clickable during a blocked reading recheck', async () => {
+    const { VoicePage } = await import('../page')
+    const { useSettingsChanged: realHook } = await vi.importActual<typeof import('./settings-events')>('./settings-events')
+    vi.mocked(useSettingsChanged).mockImplementation(realHook)
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+    vi.stubGlobal('window', new EventTarget())
+    vi.stubGlobal('document', page)
+    const off = () => () => {}
+    const host = {
+      iii: { on: off, observe: off, addConnectionStateListener: off, call: vi.fn(async () => ({ sessions: [], models: [] })) },
+      uiClasses: {},
+    } as unknown as Host
+    const controller = { getState: () => ({ status: 'idle' }) } as unknown as DictationController
+    const button = () => {
+      const shell = render(() => VoicePage({ host, controller } as Parameters<typeof VoicePage>[0]))
+      const header = Children.toArray(shell.props.children)[0] as ReactElement<{ actions: ReactElement<any> }>
+      return header.props.actions.props
+    }
+    const blocked = { tts: { backend: 'off', available: false } } as DoctorResponse
+    try {
+      vi.mocked(doctor).mockResolvedValueOnce(blocked).mockResolvedValueOnce(blocked)
+      button()
+      await vi.waitFor(() => expect(host.iii.call).toHaveBeenCalledWith('voice::models::list', {}))
+      expect(button().disabled).toBe(false)
+      const pending = deferred<DoctorResponse>()
+      vi.mocked(doctor).mockReturnValueOnce(pending.promise)
+      page.dispatchEvent(new Event('pointerdown'))
+      expect(doctor).toHaveBeenCalledTimes(3)
+      const refresh = button()
+      expect(refresh.disabled).toBe(false)
+      refresh.onClick()
+      expect(doctor).toHaveBeenCalledTimes(4)
+      expect(button().disabled).toBe(true)
+      pending.resolve(blocked)
+    } finally {
+      vi.mocked(useSettingsChanged).mockReset()
+    }
   })
 
   it('does not observe settings or poll for a hidden chat row', async () => {

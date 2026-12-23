@@ -148,6 +148,10 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - **Nobody takes its place.** The router gives a model whose provider it does not
   know to whoever has one of that name, or to its default provider. A call with
   `agreed` names the provider beside the model, so it goes there or fails.
+- **Language and preset choices.** With `agreed`, Voice checks the final
+  recognizer selected for the language. A preset needs a qualified
+  `provider::model` and agreement for every reachable provider, including
+  fallbacks, before the first attempt. Side chats bypass presets.
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
@@ -689,7 +693,7 @@ speech:
   Voice refuses a bare ID before the first attempt because a catalog change
   can change its owner without changing the reading revision. Manual playback
   still accepts bare IDs without provider settings. Voice sends the provider
-  explicitly for qualified IDs even when there are no settings.
+  explicitly for qualified models in presets and queued router requests.
   A report showing only Host or Piper sets `local_only: true`, which
   refuses provider synthesis even if the version is unchanged. The worker
   checks these optional fields against the snapshot used for synthesis.
@@ -761,7 +765,13 @@ speech:
   only when the engine already has both the deployment and separate speech
   record. Voice will not seed either entry from defaults in this case.
   For a first installation or import, fix the file or omit the option.
-- **Upgrades and rollback.** The inline and preview imports are for
+- **Upgrades and rollback.** Before the first upgrade, fix or remove a
+  stale `--config`. Earlier versions ignored a broken seed. This version
+  stops with a broken seed if the speech record is missing, even if inline or
+  preview settings exist. For Voice chat, change any empty or bare
+  `tts.router.model` to `provider::model` if the router reads without a
+  preset. Manual playback can still use the router's choice.
+  The inline and preview imports are for
   people who ran preview builds of speech settings before their first
   release. A deployment upgrading from a version without speech settings
   has no presets to migrate.
@@ -1015,7 +1025,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
-| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
+| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. Voice chat needs `provider::model` when this route reads. A call's `language` and `speed` go to the router with the text. |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
