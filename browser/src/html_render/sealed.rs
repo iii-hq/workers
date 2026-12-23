@@ -10,6 +10,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -269,6 +270,8 @@ struct Running {
     _proxy: RenderProxy,
     /// The turn of the page it draws, which passes on when all this is gone.
     turn: Option<Turn>,
+    /// Held by who measures its processes.
+    measured: Arc<Mutex<()>>,
 }
 
 /// Ended when it drops, also when the launch gives up on it halfway.
@@ -293,6 +296,8 @@ impl Drop for Running {
         // SAFETY: signal 0 only asks whether the group has a process.
         #[cfg(unix)]
         until(|| unsafe { libc::kill(-self.group, 0) } != 0);
+        // Nor is it free while somebody still counts it.
+        let _done = self.measured.lock();
     }
 }
 
@@ -510,27 +515,53 @@ impl Sealed {
             && executable(config).is_ok_and(|resolved| resolved.path == self.executable)
     }
 
-    /// What its processes hold.
+    /// What its processes hold, what they share counted in each.
     pub(super) fn memory(&self) -> Option<u64> {
-        self.client.process_id().and_then(memory)
+        let group = self.client.process_id()?;
+        memory(group, false)
+    }
+
+    /// Whether its processes hold more than `most`, what they share counted
+    /// once: that takes the system some 25 ms a gigabyte, so it is asked only
+    /// when the cheap sum, which is never less, is over.
+    async fn is_over(&self, most: u64) -> bool {
+        let (Some(group), Some(running)) = (self.client.process_id(), &self.running) else {
+            return false;
+        };
+        let over = |held: Option<u64>| held.is_some_and(|held| held > most);
+        if !over(memory(group, false)) {
+            return false;
+        }
+        let measured = running.measured.clone();
+        let held = tokio::task::spawn_blocking(move || {
+            let _held = measured.lock();
+            memory(group, true)
+        });
+        over(held.await.ok().flatten())
     }
 
     /// Ends the browser when its processes hold more than [`room::MOST`], or
     /// only the tabs' memory is left, and says which.
     pub(super) async fn eats_too_much(&self, free: impl Fn() -> Option<u64>) -> String {
-        let mut looked = tokio::time::Instant::now();
-        let why = loop {
-            tokio::time::sleep(FREE_CHECK).await;
-            if room::is_gone(free()) {
-                break "the machine has hardly any left".to_string();
+        let gone = async {
+            loop {
+                tokio::time::sleep(FREE_CHECK).await;
+                if room::is_gone(free()) {
+                    break "the machine has hardly any left".to_string();
+                }
             }
-            if looked.elapsed() < MEMORY_CHECK {
-                continue;
+        };
+        let over = async {
+            loop {
+                tokio::time::sleep(MEMORY_CHECK).await;
+                if self.is_over(room::MOST).await {
+                    break format!("the page took over {} MiB", room::MOST / (1024 * 1024));
+                }
             }
-            looked = tokio::time::Instant::now();
-            if self.memory().is_some_and(|held| held > room::MOST) {
-                break format!("the page took over {} MiB", room::MOST / (1024 * 1024));
-            }
+        };
+        let why = tokio::select! {
+            why = gone => why,
+            why = over => why,
         };
         // At once: it takes on until it is gone.
         let _ = self.client.close();
@@ -556,6 +587,7 @@ impl Running {
             _profile: profile,
             _proxy: proxy,
             turn: Some(turn),
+            measured: Arc::default(),
         })
     }
 
@@ -593,6 +625,7 @@ impl Running {
             _profile: profile,
             _proxy: proxy,
             turn: Some(turn),
+            measured: Arc::default(),
         })
     }
 }
@@ -613,10 +646,11 @@ fn last_words(mut log: File) -> String {
 }
 
 /// The bytes a group of processes holds: its own and those it shares, not the
-/// files it has open (the browser itself, mapped in each). `None` where the
+/// files it has open (the browser itself, mapped in each). A big picture is
+/// mapped in three of them, and counts in each unless `once`. `None` where the
 /// system has no cheap way to say; the deadline still ends the page there.
 #[cfg(target_os = "linux")]
-fn memory(group: u32) -> Option<u64> {
+fn memory(group: u32, once: bool) -> Option<u64> {
     let mut kib = 0;
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
         let path = entry.path();
@@ -629,21 +663,24 @@ fn memory(group: u32) -> Option<u64> {
         if !in_group {
             continue;
         }
-        let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
-        kib += status
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("RssAnon:")
-                    .or(line.strip_prefix("RssShmem:"))
-            })
-            .filter_map(|held| held.trim().trim_end_matches(" kB").parse::<u64>().ok())
-            .sum::<u64>();
+        let held = |file, names: &[&str]| {
+            std::fs::read_to_string(path.join(file))
+                .ok()
+                .and_then(|list| room::kept(&list, names))
+        };
+        // Its part of what it shares. Chromium's older sandbox, the setuid
+        // one, hides it: all of it then, in each.
+        let part = once.then(|| held("smaps_rollup", &["Pss_Anon:", "Pss_Shmem:"]));
+        kib += part
+            .flatten()
+            .or_else(|| held("status", &["RssAnon:", "RssShmem:"]))
+            .unwrap_or(0);
     }
     Some(kib * 1024)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn memory(_group: u32) -> Option<u64> {
+fn memory(_group: u32, _once: bool) -> Option<u64> {
     None
 }
 
@@ -674,5 +711,61 @@ mod tests {
         // Where memory can't be told, the processes are.
         assert!(held(&[7], None).is_all_of(&held(&[7], None)));
         assert!(!held(&[7], None).is_all_of(&held(&[9], None)));
+    }
+
+    // Prevents: the biggest picture there may be ended for memory that was
+    // counted in each process it is mapped in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_processes_share_counts_once() {
+        const SHARED: usize = 256 << 20;
+        // SAFETY: the memory is this test's, and the children only read it and
+        // wait to be killed.
+        unsafe {
+            let shared = libc::mmap(
+                std::ptr::null_mut(),
+                SHARED,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(shared, libc::MAP_FAILED);
+            libc::memset(shared, 1, SHARED);
+            let mut children: [libc::pid_t; 3] = [0; 3];
+            for at in 0..children.len() {
+                let child = libc::fork();
+                if child == 0 {
+                    for byte in (0..SHARED).step_by(4096) {
+                        std::ptr::read_volatile(shared.cast::<u8>().add(byte));
+                    }
+                    loop {
+                        libc::pause();
+                    }
+                }
+                children[at] = child;
+                libc::setpgid(child, children[0]);
+            }
+            libc::munmap(shared, SHARED);
+            let group = children[0] as u32;
+            let mut held = 0;
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(50));
+                held = memory(group, true).unwrap() >> 20;
+                if held >= 256 {
+                    break;
+                }
+            }
+            // Once the others have read it too.
+            std::thread::sleep(Duration::from_millis(300));
+            held = held.max(memory(group, true).unwrap() >> 20);
+            let in_each = memory(group, false).unwrap() >> 20;
+            libc::kill(-children[0], libc::SIGKILL);
+            for child in children {
+                libc::waitpid(child, std::ptr::null_mut(), 0);
+            }
+            assert!((256..512).contains(&held), "{held} MiB");
+            assert!(in_each >= 768, "{in_each} MiB");
+        }
     }
 }
