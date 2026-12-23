@@ -26,9 +26,10 @@ use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Windo
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use super::{Btn, Grab};
+use super::{Btn, Grab, UNKNOWN_KEY};
 use crate::driver::DisplayInfo;
 use crate::driver::sandbox::MAX_WHEEL_NOTCHES;
+use crate::typed::key_in_error;
 
 pub const WAYLAND: &str = "this Linux desktop runs Wayland; screenshots and coordinate input \
                            need an X11 session (Xorg or Xvfb)";
@@ -617,11 +618,7 @@ fn keysym_for(name: &str) -> Result<u32, String> {
             match (chars.next(), chars.next()) {
                 (Some(c), None) => char_keysym(c),
                 _ => {
-                    return Err(format!(
-                        "unknown key '{other}' (a single character, or one of enter, tab, escape, \
-                         backspace, delete, space, up, down, left, right, home, end, pageup, \
-                         pagedown, f1-f12, cmd, ctrl, alt, shift)"
-                    ));
+                    return Err(UNKNOWN_KEY.to_string());
                 }
             }
         }
@@ -649,7 +646,7 @@ fn plan_text(text: &str, map: &Keymap, all_spare: bool) -> Result<Vec<Segment>, 
     for ch in text.replace("\r\n", "\n").chars() {
         let ks = char_keysym(ch);
         if ks == 0 {
-            return Err(format!("cannot type U+{:04X}", ch as u32));
+            return Err("cannot type one of these characters (a control character)".to_string());
         }
         if !all_spare && let Some(k) = map.find(ks) {
             cur.keys.push(k);
@@ -659,9 +656,10 @@ fn plan_text(text: &str, map: &Keymap, all_spare: bool) -> Result<Vec<Segment>, 
             Some(&(kc, _)) => kc,
             None => {
                 if free.is_empty() {
-                    return Err(format!(
-                        "no free keycode on this X keyboard map to type {ch:?}"
-                    ));
+                    return Err(
+                        "no free keycode on this X keyboard map to type one of these characters"
+                            .to_string(),
+                    );
                 }
                 if cur.bind.len() == free.len() {
                     segments.push(std::mem::replace(
@@ -843,7 +841,7 @@ pub fn keys(conn: &Conn, names: &[String]) -> Result<(), String> {
             // type_text does; bind it too if a real hotkey needs that.
             let (kc, needs_shift) = map
                 .find(*ks)
-                .ok_or_else(|| format!("key '{name}' is not on this X keyboard map"))?;
+                .ok_or_else(|| format!("{} is not on this X keyboard map", key_in_error(name)))?;
             if needs_shift {
                 codes.push(shift.ok_or("this X keyboard map has no Shift key")?);
             }

@@ -12,7 +12,10 @@ use llm_router::types::router::{
     ProviderReadyAck, RefreshModelsRequest, RefreshModelsResponse, RouterReadyEvent,
 };
 
+use llm_router::check::{CheckReply, CheckRequest};
+
 use crate::speech::{SpeakRequest, SpeakResponse, TranscribeRequest, TranscribeResponse};
+use crate::voices::{VoicesRequest, VoicesResponse};
 
 pub const TRANSCRIBE_ID: &str = "provider::elevenlabs::transcribe";
 pub const TRANSCRIBE_DESC: &str = "Speech to text on ElevenLabs Scribe behind router::transcribe: base64 audio in, text with \
@@ -21,6 +24,14 @@ pub const TRANSCRIBE_DESC: &str = "Speech to text on ElevenLabs Scribe behind ro
 pub const SPEAK_ID: &str = "provider::elevenlabs::speak";
 pub const SPEAK_DESC: &str = "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name \
      in, base64 audio out (mp3, wav, pcm16, opus).";
+
+pub const VOICES_ID: &str = "provider::elevenlabs::voices";
+pub const VOICES_DESC: &str = "The voices of the ElevenLabs account behind router::voices::list, its own and cloned ones \
+     among them, each with a sample that spends no credits when it has one.";
+
+pub const CHECK_ID: &str = "provider::elevenlabs::check";
+pub const CHECK_DESC: &str = "What the ElevenLabs key may do behind router::provider::check: signs in, reads aloud, \
+     writes speech, lists voices, shows credits. Spends nothing unless spend is true.";
 
 pub const REFRESH_MODELS_ID: &str = "provider::elevenlabs::refresh_models";
 pub const REFRESH_MODELS_DESC: &str = "Refresh the ElevenLabs catalog slice from GET /v1/models (text-to-speech models with their \
@@ -64,6 +75,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<TranscribeRequest, TranscribeResponse>(TRANSCRIBE_ID, TRANSCRIBE_DESC),
         spec::<SpeakRequest, SpeakResponse>(SPEAK_ID, SPEAK_DESC),
+        spec::<VoicesRequest, VoicesResponse>(VOICES_ID, VOICES_DESC),
+        spec::<CheckRequest, CheckReply>(CHECK_ID, CHECK_DESC),
         spec::<RefreshModelsRequest, RefreshModelsResponse>(REFRESH_MODELS_ID, REFRESH_MODELS_DESC),
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),
     ]

@@ -65,6 +65,9 @@ rules:
   - '!router::provider::resolve'
   - '!router::provider::register'
   - '!router::provider::update_credential'
+  # With `spend: true` it pays from the person's account, and it is they who
+  # check a key.
+  - '!router::provider::check'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -474,7 +477,17 @@ rules:
   - '!computer::screencast::start'
   - '!computer::screencast::stop'
   - '!computer::frame'
+  - '!computer::look'
   - '!computer::on-config-change'
+  # A person's own: the wheel (an agent holding it would lock the others out),
+  # the shape the desktop takes for whoever has it, the kept pictures of a
+  # screen, and how long they are kept. journal::list only reads (counts, never
+  # text), and run::stop ends only the caller's own runs (the worker refuses the
+  # others): both stay at the default.
+  - '!computer::sessions::hold'
+  - '!computer::resize'
+  - '!computer::journal::picture'
+  - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
   # consumer on a shared Mac). The device surface stays at needs_approval.

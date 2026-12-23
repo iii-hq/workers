@@ -241,6 +241,16 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .description(surface::PROVIDER_LIST_DESC),
     );
     iii.register_function(
+        surface::PROVIDER_CHECK_ID,
+        RegisterFunction::new_async(crate::check::make_provider_check(
+            iii.clone(),
+            config.clone(),
+            registry.clone(),
+            secrets.clone(),
+        ))
+        .description(surface::PROVIDER_CHECK_DESC),
+    );
+    iii.register_function(
         surface::ROUTE_ID,
         RegisterFunction::new_async(crate::routing::make_route(
             registry.clone(),

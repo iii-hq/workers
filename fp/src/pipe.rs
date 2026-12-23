@@ -647,6 +647,8 @@ fn forbidden_unprefixed_step(
                 | "computer::screencast::start"
                 | "computer::screencast::stop"
                 | "computer::frame"
+                | "computer::look"
+                | "computer::journal::picture"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -680,6 +682,13 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
+                // A person's own: who has the wheel and what shape the desktop
+                // takes for them, ending a run, and how long pictures of their
+                // screen are kept.
+                | "computer::sessions::hold"
+                | "computer::resize"
+                | "computer::run::stop"
+                | "computer::journal::keep"
         )
     {
         return Some(
@@ -1800,6 +1809,8 @@ mod tests {
             ("canvas::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
+            ("computer::look", "console UI"),
+            ("computer::journal::picture", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
@@ -1813,6 +1824,10 @@ mod tests {
             ("slack::events", "policy denies"),
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
+            ("computer::sessions::hold", "policy denies"),
+            ("computer::resize", "policy denies"),
+            ("computer::run::stop", "policy denies"),
+            ("computer::journal::keep", "policy denies"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");
