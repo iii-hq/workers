@@ -1259,7 +1259,9 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
-    /// (an answer with `__error` fails the call with it).
+    /// (an answer with `__error` fails the call with it; one with
+    /// `__wait_ms` comes that much later, and is then recorded as a call to
+    /// `<function>#answered`).
     pub fn reply(
         w: &Worker,
         function: &str,

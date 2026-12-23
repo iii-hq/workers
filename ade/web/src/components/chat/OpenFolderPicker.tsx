@@ -737,7 +737,7 @@ export function OpenFolderPicker({
         >
           {newFolder !== null && dir ? (
             <form
-              className="flex h-9 items-center gap-2.5 rounded-md bg-muted px-2.5"
+              className="mb-0.5 flex h-9 items-center gap-2.5 rounded-md bg-muted px-2.5"
               onSubmit={(event) => {
                 event.preventDefault()
                 void createFolder(newFolder)
@@ -812,7 +812,7 @@ export function OpenFolderPicker({
                 key={section.id}
                 role="group"
                 aria-label={section.label ?? undefined}
-                className="pb-1 last:pb-0"
+                className="space-y-0.5 pb-1 last:pb-0"
               >
                 {section.label ? (
                   <div className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">

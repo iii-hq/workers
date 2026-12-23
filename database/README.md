@@ -262,7 +262,7 @@ const { rows } = await iii.call({
 
 | Function | Purpose |
 |---|---|
-| `database::query` | Read SQL (in a read-only transaction). Returns `{ rows, row_count, columns, truncated, elapsed_ms }`. **`max_rows`** caps the rows returned: the worker stops reading after `max_rows + 1` (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping — the SQL is never rewritten) and `truncated` says whether more existed. `elapsed_ms` is the time the statement took, pool acquisition excluded. One statement per call: a sqlite read with a second statement after `;` is refused (`MULTI_STATEMENT`). |
+| `database::query` | Read SQL. Only a statement that starts with a reading keyword is sent, and it cannot write (see [What a read can still do](#what-a-read-can-still-do)). Returns `{ rows, row_count, columns, truncated, elapsed_ms }`. **`max_rows`** caps the rows returned: the worker stops reading after `max_rows + 1` (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping — the SQL is never rewritten) and `truncated` says whether more existed. `elapsed_ms` is the time the statement took, pool acquisition excluded. One statement per call: a sqlite read with a second statement after `;` is refused (`MULTI_STATEMENT`). |
 | `database::execute` | Write SQL. Returns `{ affected_rows, last_insert_id, returned_rows, elapsed_ms }`.<br>**`returned_rows`** come from a `RETURNING` clause written into the SQL (SQLite, Postgres — MySQL has none): `INSERT INTO t (n) VALUES (?) RETURNING id`. The `returning: [...]` option never adds the clause; SQLite rejects it without one, Postgres and MySQL ignore it.<br>**`last_insert_id` semantics:** SQLite/MySQL surface the engine's `last_insert_rowid()` / `LAST_INSERT_ID()` (only populated for INSERT). Postgres has no equivalent — `last_insert_id` is set from the **first column of the first RETURNING row** of an INSERT, so put your PK first: `RETURNING id, name`, not `RETURNING name, id`. |
 | `database::executeBatch` | Convenience form of `transaction`: statements may be bare SQL strings or `{ sql, params }` objects (use `params` for dynamic values instead of inlining them). Same envelope and semantics as `transaction` — atomic, rolls back on first failure, reports `failed_index`, supports `isolation`. |
 | `database::prepareStatement` | Pin a connection and return `{ handle: { id, expires_at } }`. |
@@ -297,7 +297,7 @@ const { rows } = await iii.call({
 
 | Function | Description |
 |---|---|
-| `database::browseTable` | Paged, sorted, filtered table read — no SQL from the caller. Filters are structured (`{ column, op, value }`) and compile to a parameterised `WHERE` for the driver in hand; `total` honours the same filters. Values compare as the column's type: on postgres each value (`value`, `value2`, every `values` entry) is bound as text and cast to the column's catalog type (`$n::text::<type>`), so `total gt 100` on a `numeric`, a date, a timestamptz, a uuid, an inet, a boolean, an enum or an int8 means what it says, numbers may be strings, and a value the type cannot read is an error (never a match-everything); a filter on a column the table does not have is `INVALID_PARAM`. Pattern operators (`contains`, `starts_with`, …) on a non-text column compare its text form. mysql and sqlite compare by their own coercion rules (numeric for number columns). Sorts accept a `mode` (`natural`, `length`, `absolute_value`, `random`) applied across the whole table, not just the page. To follow a foreign key, filter on equality with `page_size: 1`. A filter may instead be **`{ raw: "<SQL boolean expression>" }`**, ANDed in its own parentheses (`column`/`op` ignored). A raw filter can never write: it is refused when it could leave its parentheses (a `;`, a comment, an unbalanced `)`, a placeholder, or a backslash whose meaning depends on server settings — quotes, dollar quotes, backticks and sqlite brackets are lexed like the server lexes them), and it runs in a read-only transaction (postgres, mysql) or under `PRAGMA query_only` (sqlite) through the single-statement protocol. Returns `elapsed_ms` too. |
+| `database::browseTable` | Paged, sorted, filtered table read — no SQL from the caller. Filters are structured (`{ column, op, value }`) and compile to a parameterised `WHERE` for the driver in hand; `total` honours the same filters. Values compare as the column's type: on postgres each value (`value`, `value2`, every `values` entry) is bound as text and cast to the column's catalog type (`$n::text::<type>`), so `total gt 100` on a `numeric`, a date, a timestamptz, a uuid, an inet, a boolean, an enum or an int8 means what it says, numbers may be strings, and a value the type cannot read is an error (never a match-everything); a filter on a column the table does not have is `INVALID_PARAM`. Pattern operators (`contains`, `starts_with`, …) on a non-text column compare its text form. mysql and sqlite compare by their own coercion rules (numeric for number columns). Sorts accept a `mode` (`natural`, `length`, `absolute_value`, `random`) applied across the whole table, not just the page. To follow a foreign key, filter on equality with `page_size: 1`. A filter may instead be **`{ raw: "<SQL boolean expression>" }`**, ANDed in its own parentheses (`column`/`op` ignored). A raw filter is refused when it could leave its parentheses (a `;`, a comment, an unbalanced `)`, a placeholder, or a backslash whose meaning depends on server settings — quotes, dollar quotes, backticks and sqlite brackets are lexed like the server lexes them), and it runs with the same read-only guarantees as `database::query`, through the single-statement protocol. Returns `elapsed_ms` too. |
 | `database::distinctValues` | `{ table, schema?, column, search?, limit? }` → `{ values: [{ value, count }], truncated, elapsed_ms }`: a column's distinct values, most frequent first (`limit` 1–500, default 50; 0 is refused). `search` keeps values whose text form contains it, case-insensitively and literally. For filter pickers. |
 | `database::formatSql` | `{ sql, db?, driver?, uppercase?, indent? }` → `{ sql }`: pretty-printed for the driver's dialect — one of `db` or `driver` is required (literal and identifier quoting differ per dialect) (keywords uppercased by default, 2-space indent); statements and comments preserved — a block comment's interior byte for byte, a line comment after a statement's `;` on that line — and literal bytes (strings, quoted identifiers, dollar-quoted bodies, sqlite `[identifiers]`) never change. Refused: NUL bytes, parentheses nested more than 100 deep, and input that could format to more than 8 MB. Nothing runs. |
 | `database::explain` | The query plan as a tree with per-node cost, row estimates and warnings, instead of the driver's raw text. `analyze` collects real timings by **running** the statement, so it defaults to `false` and is refused for anything that is not a single read. |
@@ -479,10 +479,10 @@ making. What an event says is still what the database told the worker:
   (`returning` is the writer's projection), and `caller` says which function
   made it — filter on `caller` when it matters who wrote;
 - on `native` it is as trustworthy as access to the database: any session
-  that can run SQL there can raise a capture notification (Postgres
-  `pg_notify`, allowed even in a read-only transaction, so through
-  `database::query` too) or write the SQLite changelog, and the event
-  carries no caller.
+  that can write there can raise a capture notification (Postgres
+  `pg_notify`) or write the SQLite changelog, and the event carries no
+  caller. `database::query` cannot: its transaction is rolled back, and a
+  rolled-back transaction notifies nobody.
 
 With nobody observing the function, no event is built: the worker
 classifies no SQL (except an interactive transaction's statements, held
@@ -575,11 +575,74 @@ Worth knowing:
 
 ## Isolation between callers
 
-- **Postgres** pooled connections are reset when they come back to the pool (`RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temporary tables and sequences, open cursors), so one call's `set_config(…, false)` or advisory lock never reaches the next caller. Reads run in read-only transactions.
+- **Postgres** pooled connections are reset when the next call draws them (`RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temporary tables and sequences, open cursors), so one call's `set_config(…, false)` or advisory lock never reaches the next caller. A named `dblink` connection and the seed of `setseed()` are not reset: they stay on the pooled session. Until then a session lock that `database::execute` took still blocks other clients of the server. A read releases its locks when it ends. A read that timed out or was cancelled is cancelled on the server too, and its connection is closed.
+- **MySQL** pooled connections are reset (`COM_RESET_CONNECTION`) when they come back. A read that timed out or was cancelled closes its connection instead; the server may still finish that statement.
 - **Postgres prepared statements.** Session-level `PREPARE` / `EXECUTE` / `DEALLOCATE` are refused in every statement a call carries — `query`, `execute`, `transaction` / `executeBatch`, the interactive transaction calls and `prepareStatement` (`INVALID_PARAM`): a named statement would outlive the call on the pooled session (the reset cannot `DEALLOCATE ALL`: the driver's own cached statements live there too), where the next caller could run it. Use `prepareStatement` / `runStatement`, which pin a connection.
 - **SQLite** connections refuse `ATTACH` (and so `VACUUM`, which attaches underneath): a call can only ever see and write its own database file. They also refuse setting `writable_schema`, `schema_version`, `ignore_check_constraints`, `trusted_schema`, `legacy_alter_table`, `temp_store_directory` and `data_store_directory` (reading them is fine), and run with double-quoted string literals off, so `"name"` is always an identifier — a misspelt column is an error, not the string `'name'`.
 - **`saveConnection` is not bound to a server.** `testConnection` sends a stored credential only to that connection's own server, but `saveConnection` writes whatever entry it is given: a client allowed to call it can save an entry that points a `secret://` reference the `database` consumer can read at a server of its choosing, and the next connection attempt delivers it. That is the function's purpose (connection editors save new servers), so it is gated by permission instead: agents are denied `saveConnection`, `deleteConnection`, `getConnection` and `testConnection` (`iii-permissions.yaml`); grant them through RBAC only to clients you would let manage your connections, and share secrets with the `database` consumer only when every such client may use them.
 - **Observers.** `database::query`, `execute`, `browseTable`, `insertRow` and the other data functions are ordinary observable functions: an observer capturing `input` / `output` sees other clients' SQL and rows — the same reach as calling `database::query` itself, so grant `observe` on them as you would grant the call. `testConnection`, `saveConnection` and `getConnection` are registered with `observable: false`: observing them fails with `NOT_OBSERVABLE`.
+
+## What a read can still do
+
+`query`, `explain`, `browseTable`, `distinctValues`, `columnStats` and the
+catalog functions share one path:
+
+| | Postgres | MySQL, MariaDB | SQLite |
+|---|---|---|---|
+| First keyword | `SELECT` `WITH` `SHOW` `EXPLAIN` `TABLE` `VALUES` | the same, `DESCRIBE` `DESC` `CHECKSUM` `HELP` | `SELECT` `WITH` `VALUES` `EXPLAIN` `PRAGMA` |
+| Refused after it | | `INTO`, `/*! … */` (but not `/*!40001 SQL_NO_CACHE */`) | |
+| The server refuses writes | read-only transaction | read-only session and transaction | `query_only`; a pragma may only read |
+| After the read | rolled back, locks released | rolled back, session reset | |
+
+Anything else fails with `DRIVER_ERROR` and `inner_code: READ_ONLY`, also when
+it only reads. Run it with `database::execute`. On Postgres and SQLite it gives
+the rows in `returned_rows`. On MySQL and MariaDB it returns no rows: if you
+need them, use `database::prepareStatement` and `database::runStatement`.
+Examples of what is refused:
+
+- **Postgres**: `CALL`, `DO`, `SET`, `RESET`, `LISTEN`, `ANALYZE`,
+  `CHECKPOINT`, and `DECLARE` (a cursor needs `database::beginTransaction`).
+- **MySQL, MariaDB**: `CALL`, `DO`, `SET`, `SELECT … INTO @variable`. MariaDB
+  also: `USE`, `CHECK TABLE`, `ANALYZE SELECT` and `SET STATEMENT … FOR`. MySQL
+  refuses `USE` and `CHECK TABLE` in `execute` too (error 1295).
+- **SQLite**: a pragma that sets a value (`PRAGMA foreign_keys = ON`),
+  `PRAGMA optimize`, `PRAGMA wal_checkpoint`.
+
+On MySQL, `INTO` in a string, a quoted name or a comment is only text. If the
+server's `sql_mode` decides where a string ends (a `\` before its quote), the
+statement can be refused: send the value as a parameter.
+
+A server function that acts outside the transaction is not stopped, because
+only the server knows what a function does. The rights of the connection's user
+are the limit:
+
+- **Postgres**: `pg_terminate_backend` and `pg_cancel_backend` (any role, for
+  its own sessions); with a superuser or a role that was granted them,
+  `lo_export`, `pg_reload_conf`, replication slot functions, and functions in
+  untrusted languages.
+- **Postgres**, any role: `dblink`, when it is installed, opens a connection of
+  its own, with any login whose password the caller knows.
+- **Postgres**, any role: a read can call a `SECURITY DEFINER` function that
+  exists. It runs with the rights of its owner, and it can act outside the
+  read.
+- **Postgres**, any role: `pg_logical_emit_message(false, …)` writes a message
+  to the write-ahead log at once. Programs that read logical replication get
+  it, although the read is rolled back.
+- **MySQL, MariaDB**: loadable functions (UDFs) and functions of server
+  plugins. `GET_LOCK` holds its lock until the read ends.
+- **MySQL, MariaDB**, stored functions: a read cannot create one, but it can
+  call one that exists, and that function can act outside the read. It usually
+  runs with the rights of the user who created it, not of the user who calls it.
+
+So connect with a login that only reads and is no administrator:
+
+- **Postgres**: not a superuser, and no member of the `pg_*` server roles.
+  Grant `EXECUTE` only on functions that you have read. Postgres gives it to
+  everybody when a function is created: take it back with
+  `REVOKE EXECUTE ON FUNCTION … FROM PUBLIC`.
+- **MySQL, MariaDB**: `SELECT` on the tables it needs, no `FILE` and no
+  administrative privilege. Grant `EXECUTE` only on functions that you have
+  read.
 
 ## Errors
 

@@ -12,9 +12,10 @@
 //! 6. observe configuration updates LAST, so the handler closes over fully
 //!    built state; a config change drops the loaded recognizer so the next
 //!    call reloads it with the new model or endpointing
-//! 7. wait for a signal, close every session so observers see the end,
-//!    then shut the SDK down cleanly
+//! 7. wait for a signal, end every call and close every session so observers
+//!    see the end, then shut the SDK down cleanly
 
+use std::io::Write;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -23,12 +24,14 @@ use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
+use voice::call::driver::{self, Calls};
 use voice::config::WorkerConfig;
 use voice::configuration::ConfigCell;
 use voice::engine::{Engine, LoadKey};
 use voice::events::{self, Emitter, IiiDeliverer};
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
+use voice::steps::Steps;
 use voice::tts::Speaker;
 use voice::{configuration, manifest, ui};
 
@@ -85,9 +88,25 @@ unsafe fn disable_trace_payloads() {
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
 }
 
+/// Logs where a panic was, and its message only when it is a literal of the
+/// code: any other may quote what was said, as when a text is cut in the wrong
+/// place, and no word said goes to a log.
+fn keep_words_out_of_panics() {
+    std::panic::set_hook(Box::new(|panic| {
+        let place = panic.location().map(ToString::to_string);
+        let place = place.unwrap_or_default();
+        let literal = panic.payload().downcast_ref::<&'static str>();
+        let message = literal.unwrap_or(&"(message hidden: it may quote what was said)");
+        // Not `eprintln!`: it panics when nobody reads the log any more, and a
+        // panic in here ends the worker.
+        let _ = writeln!(std::io::stderr(), "voice panicked at {place}: {message}");
+    }));
+}
+
 fn main() -> anyhow::Result<()> {
     // SAFETY: runs first in main, before the runtime or any other thread.
     unsafe { disable_trace_payloads() };
+    keep_words_out_of_panics();
     let cli = Cli::parse();
     #[cfg(voice_accelerator)]
     if cli.sherpa_accelerator_worker {
@@ -102,6 +121,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
+        // It would panic at each line when neither output can be written.
+        .log_internal_errors(false)
         .init();
 
     if cli.manifest {
@@ -170,16 +191,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         emitter.clone(),
         cell.clone(),
     ));
+    let calls = Arc::new(Calls::default());
     let speaker = Arc::new(Speaker::new(emitter.clone()));
     let state = Arc::new(AppState {
         iii: iii.clone(),
         cfg: cell.clone(),
         engine: engine.clone(),
         sessions: sessions.clone(),
+        calls: calls.clone(),
         speaker: speaker.clone(),
         emitter,
+        steps: Steps::new(iii.clone()),
+        desk: Arc::default(),
     });
 
+    driver::register(&iii, calls.clone());
+    functions::follow_who_comes_and_leaves(&iii, state.steps.clone());
     functions::register_all(&iii, &state);
     ui::register(&iii);
 
@@ -198,36 +225,92 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         });
     });
 
-    sessions
-        .set_progress_sink(functions::catalog::progress_sink(&state))
-        .await;
     let sweep = sessions.spawn_sweep();
+    let unload = engine.spawn_unload(cell.clone());
+    let leftovers = engine.spawn_sweep(cell.clone());
 
+    let options = functions::choices::watch(&iii, &state);
+    let look_at_the_yes = |state: Arc<AppState>, begins| async move {
+        if let Err(error) = functions::choices::look_at_the_yes(&state, begins).await {
+            tracing::warn!(%error, "an old yes to live words is still in the settings");
+        }
+    };
+    look_at_the_yes(state.clone(), true).await;
     let reload_engine = engine.clone();
-    configuration::observe_config_changes(
-        &iii,
+    let on_reload: configuration::OnReload = Arc::new(move |cfg| {
+        // Another screen may have changed who listens or reads.
+        options.tell();
+        let engine = reload_engine.clone();
+        tokio::spawn(look_at_the_yes(state.clone(), false));
+        tokio::spawn(async move {
+            let now = LoadKey::from_config(&cfg);
+            if engine.live_key().await.is_some_and(|key| key != now) {
+                tracing::info!("speech model settings changed; the recognizer reloads on next use");
+                engine.invalidate().await;
+            }
+        });
+    });
+    configuration::observe_config_changes(&iii, cell.clone(), on_reload.clone());
+    let returns = tokio::spawn(configuration::register_at_each_return(
+        iii.clone(),
+        seed,
         cell.clone(),
-        Arc::new(move |cfg| {
-            let engine = reload_engine.clone();
-            tokio::spawn(async move {
-                if let Some(loaded) = engine.current().await
-                    && loaded.key != LoadKey::from_config(&cfg)
-                {
-                    tracing::info!(
-                        "speech model settings changed; the recognizer reloads on next use"
-                    );
-                    engine.invalidate().await;
-                }
-            });
-        }),
-    );
+        on_reload,
+    ));
 
     tracing::info!(url = %cli.url, "voice worker ready");
 
     wait_for_shutdown().await?;
     sweep.abort();
+    unload.abort();
+    leftovers.abort();
+    returns.abort();
+    calls.stop_all().await;
     sessions.stop_all().await;
     speaker.stop(None).await;
     iii.shutdown_async().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    /// A worker of its own that panics three times, run by the tests below.
+    #[test]
+    #[ignore = "run by the tests below, as another process"]
+    fn panics() {
+        keep_words_out_of_panics();
+        let said = String::from("the words that were said");
+        let _ = std::panic::catch_unwind(|| panic!("a literal of the code"));
+        let _ = std::panic::catch_unwind(|| panic!("{said}"));
+        let _ = std::panic::catch_unwind(|| said[..usize::MAX].len());
+    }
+
+    fn panicking(stderr: impl Into<Stdio>) -> std::process::Output {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::panics", "--ignored", "--nocapture"])
+            .stderr(stderr)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_panic_logs_its_place_and_no_words() {
+        let log = String::from_utf8(panicking(Stdio::piped()).stderr).unwrap();
+        assert_eq!(log.matches("voice panicked at src/main.rs").count(), 3);
+        assert!(log.contains("a literal of the code"), "{log}");
+        assert!(!log.contains("words that were"), "{log}");
+        assert_eq!(log.matches("hidden").count(), 2, "{log}");
+    }
+
+    #[test]
+    fn a_panic_that_cannot_be_logged_does_not_end_the_worker() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let ended = panicking(writer);
+        assert!(ended.status.success(), "{}", ended.status);
+    }
 }

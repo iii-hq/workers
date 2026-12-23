@@ -76,6 +76,15 @@ hides! {
     a_pass_in_single_quotes: "{ user: 'mira', pass: 'correct horse' }" => "correct horse";
     a_pass_in_a_header_by_index: "options.smtpPass = 'correct horse'" => "correct horse";
     a_pgp_key: "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQVYBGN0123abc\n=ab12\n-----END PGP PRIVATE KEY BLOCK-----" => "lQVYBGN0123abc";
+    a_password_after_a_flag: "mysql --password hunter2horse -h db" => "hunter2horse";
+    a_quoted_token_after_a_flag: "deploy --api-token 'any words' --force" => "any words";
+    a_password_given_to_curl: "curl -s -u admin:hunter https://api.acme.test" => "hunter";
+    a_password_given_to_mysql: "mysqldump -uroot -phunter shop" => "hunter";
+    a_password_in_sql: "ALTER USER app PASSWORD 'correct horse'" => "correct horse";
+    a_password_in_mysqls_sql: "CREATE USER app IDENTIFIED BY 'correct horse'" => "correct horse";
+    a_password_in_an_element: "<db:password>correct horse</db:password>" => "correct horse";
+    a_sendgrid_key: concat!("401 for SG", ".0123456789abcdefghij.0123456789abcdefghijklmnop") => "0123456789abcdefghij";
+    a_telegram_bot: concat!("https://api.telegram.org/bot123456789", ":AA0123456789abcdefghijklmnopqrstuvw/getMe") => "AA0123456789abcdef";
     a_password_on_the_line_below: "password:\n  hunter2horse\n" => "hunter2horse";
     a_password_after_the_word_basic: "auth=basic password=S3cr3t host=smtp" => "S3cr3t";
     a_token_on_the_line_after_bearer: "token_type: Bearer\nrefresh_token: S3cr3t" => "S3cr3t";
@@ -226,6 +235,22 @@ fn after_a_colon_only_what_looks_like_a_secret_goes() {
         "suite done: pass=1204 fail=2, strict pass=yes",
         "Invalid signature: expected 12 parts",
         "for (;;) { sig=run(a) }",
+    ] {
+        assert_eq!(redactor.redact(text), (text.to_string(), 0));
+    }
+}
+
+#[test]
+fn what_is_said_about_a_flag_or_a_user_stays() {
+    let redactor = Redactor::default();
+    for text in [
+        "the --token flag is missing",
+        "error: unexpected argument '--password' found",
+        "missing value for --api-key <KEY>",
+        "--secret arn:aws:secretsmanager:us-east-1:0123:secret:db-a1 was not found",
+        "docker run -u 1000:1000 acme/shop",
+        "ssh -p 2222 db.acme.test",
+        "password authentication failed for user 'shop'",
     ] {
         assert_eq!(redactor.redact(text), (text.to_string(), 0));
     }

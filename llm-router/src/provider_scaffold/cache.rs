@@ -120,6 +120,13 @@ impl ScaffoldCache {
         (stored_at.elapsed() <= RESOLVE_TTL).then(|| resolved.clone())
     }
 
+    /// Drop the cached resolve response alone, so that the next call reads the
+    /// key again. The token is this process's own and stays: it could only be
+    /// read back from iii-state, and nothing works while that is down.
+    pub fn forget_resolved(&self) {
+        *self.resolve.write().expect("resolve cache lock poisoned") = None;
+    }
+
     /// Drop the cached resolve response AND token. Call on `router::on-ready`
     /// (a restarted router may carry new config; the token survives but the
     /// re-declare path refreshes it anyway) and on upstream auth errors
@@ -169,6 +176,16 @@ mod tests {
         let stale = Instant::now() - (RESOLVE_TTL + Duration::from_secs(1));
         *cache.resolve.write().unwrap() = Some((resolved("https://a"), stale));
         assert!(cache.fresh_resolve().is_none());
+    }
+
+    #[test]
+    fn forgetting_the_key_keeps_the_token() {
+        let cache = ScaffoldCache::new();
+        *cache.token.write().unwrap() = Some("tok".into());
+        *cache.resolve.write().unwrap() = Some((resolved("https://a"), Instant::now()));
+        cache.forget_resolved();
+        assert!(cache.fresh_resolve().is_none());
+        assert_eq!(cache.token.read().unwrap().as_deref(), Some("tok"));
     }
 
     #[test]

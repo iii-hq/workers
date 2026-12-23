@@ -66,6 +66,24 @@ impl SessionLocks {
         }
     }
 
+    /// [`Self::guard`] without waiting: `None` while someone holds the lock.
+    pub fn try_guard(&self, session_id: &str) -> Option<LockGuard> {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        // Tried under the map's lock: a refused clone is gone before a holder's
+        // drop counts them, so that drop still removes the entry.
+        let guard = map
+            .entry(session_id.to_string())
+            .or_default()
+            .clone()
+            .try_lock_owned()
+            .ok()?;
+        Some(LockGuard {
+            guard: Some(guard),
+            key: session_id.to_string(),
+            map: self.map.clone(),
+        })
+    }
+
     /// Keys with an entry (held, waited for, or not yet cleaned).
     #[cfg(test)]
     fn len(&self) -> usize {
@@ -96,15 +114,15 @@ const STOP_KEPT_MS: i64 = 3_600_000;
 
 struct Cancel {
     fired: tokio::sync::watch::Sender<bool>,
-    /// When the latest `harness::stop` of the turn was asked for.
-    stopped_at: Option<i64>,
+    /// When each `harness::stop` of the turn was asked for.
+    stops: BTreeSet<i64>,
 }
 
 impl Default for Cancel {
     fn default() -> Self {
         Self {
             fired: tokio::sync::watch::channel(false).0,
-            stopped_at: None,
+            stops: BTreeSet::new(),
         }
     }
 }
@@ -166,12 +184,6 @@ impl TurnCancels {
         }
     }
 
-    /// When `session_id` was first asked to stop since `began`.
-    pub fn first_stop_since(&self, session_id: &str, began: i64) -> Option<i64> {
-        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        asked.get(session_id)?.range(began..).next().copied()
-    }
-
     /// When `session_id` was last asked to stop, if that came after a message
     /// with the stamp `written_at`.
     pub fn stopped_since(&self, session_id: &str, written_at: Option<i64>) -> Option<i64> {
@@ -184,14 +196,20 @@ impl TurnCancels {
     pub fn stop(&self, turn_id: &str, asked_at: i64) {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
         let cancel = map.entry(turn_id.to_string()).or_default();
-        cancel.stopped_at = cancel.stopped_at.max(Some(asked_at));
+        cancel.stops.insert(asked_at);
         cancel.fired.send_replace(true);
     }
 
     /// When the latest [`Self::stop`] of `turn_id` was asked for.
     pub fn stopped_at(&self, turn_id: &str) -> Option<i64> {
         let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(turn_id)?.stopped_at
+        map.get(turn_id)?.stops.last().copied()
+    }
+
+    /// When the first one was.
+    pub fn first_stopped_at(&self, turn_id: &str) -> Option<i64> {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(turn_id)?.stops.first().copied()
     }
 
     pub fn is_fired(&self, turn_id: &str) -> bool {
@@ -241,6 +259,19 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_knows_its_first_stop_and_its_last() {
+        let cancels = TurnCancels::default();
+        cancels.fire("t");
+        assert_eq!(cancels.first_stopped_at("t"), None);
+        for asked_at in [12, 10, 11] {
+            cancels.stop("t", asked_at);
+        }
+        assert_eq!(cancels.first_stopped_at("t"), Some(10));
+        assert_eq!(cancels.stopped_at("t"), Some(12));
+        assert_eq!(cancels.first_stopped_at("other"), None);
+    }
+
+    #[test]
     fn a_stop_is_about_what_came_before_it() {
         let cancels = TurnCancels::default();
         cancels.note_stop("s", 10);
@@ -259,8 +290,6 @@ mod tests {
         cancels.note_stop("s", 10);
         cancels.note_stop("s", 12);
         assert_eq!(cancels.stopped_since("s", Some(9)), Some(12));
-        assert_eq!(cancels.first_stop_since("s", 9), Some(10));
-        assert_eq!(cancels.first_stop_since("s", 13), None);
         cancels.forget_stop("s", 12);
         // One of another session long after lets it go.
         cancels.note_stop("other", 10 + STOP_KEPT_MS);
@@ -370,6 +399,22 @@ mod tests {
         drop(held);
         assert_eq!(locks.len(), 1, "kept while the waiter needs it");
         waiter.await.unwrap();
+        assert_eq!(locks.len(), 0);
+    }
+
+    /// Prevents: a refused try leaving an entry behind, or keeping the
+    /// holder's drop from removing it.
+    #[tokio::test]
+    async fn a_try_never_waits_and_leaves_no_entry() {
+        let locks = SessionLocks::new();
+        let held = locks.guard("s").await;
+        assert!(locks.try_guard("s").is_none());
+        drop(held);
+        assert_eq!(locks.len(), 0);
+        let tried = locks.try_guard("s");
+        assert!(tried.is_some());
+        assert!(locks.try_guard("s").is_none(), "a try holds the lock");
+        drop(tried);
         assert_eq!(locks.len(), 0);
     }
 

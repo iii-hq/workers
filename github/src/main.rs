@@ -27,8 +27,16 @@ struct Cli {
     url: String,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { github::disable_trace_payloads() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve())
+}
+
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -95,6 +103,7 @@ async fn main() -> Result<()> {
     // function calls a registered function.
     let called = github::events::register_on_called(&iii);
     register_all(&iii, &cell, &called);
+    github::reads::register_all(&iii, &cell);
 
     // Register the webhook interface even when disabled; only activation uses backends.
     github::webhooks::register(&iii, &cell).await;
@@ -102,8 +111,13 @@ async fn main() -> Result<()> {
     // Injectable console UI — after the github::* functions so the console can
     // attribute the assets.
     github::ui::register(&iii);
+    // The native UI of the iii app; the handle lives as long as the worker.
+    let _native_ui = github::native_ui::register(&iii);
 
-    tracing::info!("github worker ready: 33 typed functions + github::exec + github::api");
+    tracing::info!(
+        functions = github::functions::catalog().len(),
+        "github worker ready"
+    );
 
     wait_for_shutdown_signal().await?;
     tracing::info!("github worker shutting down");

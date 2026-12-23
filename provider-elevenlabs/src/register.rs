@@ -35,7 +35,7 @@ pub fn declaration() -> ProviderDeclaration {
         // Listing gates the router's refresh-on-config-change call, which
         // must fire so the live voices' models appear as soon as a key lands.
         supports_model_listing: Some(true),
-        supports_voice_listing: None,
+        supports_voice_listing: Some(true),
         // Speech only: no chat model to start with.
         default_models: None,
         default_thinking_level: None,
@@ -145,6 +145,18 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         );
     }
     {
+        let (iii_live, cache_live) = (iii.clone(), cache.clone());
+        iii.register_function(
+            surface::TRANSCRIBE_LIVE_ID,
+            RegisterFunction::new_async(move |req: crate::live::TranscribeLiveRequest| {
+                let (iii, cache) = (iii_live.clone(), cache_live.clone());
+                async move { crate::live::transcribe_live(&iii, &cache, req).await }
+            })
+            .description(surface::TRANSCRIBE_LIVE_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+    {
         let (iii_tts, http_tts, cache_tts, voices_tts) =
             (iii.clone(), http.clone(), cache.clone(), voices.clone());
         iii.register_function(
@@ -159,6 +171,35 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                 async move { crate::speech::speak(&iii, &http, &cache, &voices, req).await }
             })
             .description(surface::SPEAK_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+    {
+        let (iii_voices, http_voices, cache_voices) = (iii.clone(), http.clone(), cache.clone());
+        iii.register_function(
+            surface::VOICES_ID,
+            RegisterFunction::new_async(move |req: crate::voices::VoicesRequest| {
+                let (iii, http, cache) = (
+                    iii_voices.clone(),
+                    http_voices.clone(),
+                    cache_voices.clone(),
+                );
+                async move { crate::voices::voices(&iii, &http, &cache, req).await }
+            })
+            .description(surface::VOICES_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+    {
+        let (iii_check, http_check, cache_check) = (iii.clone(), http.clone(), cache.clone());
+        iii.register_function(
+            surface::CHECK_ID,
+            RegisterFunction::new_async(move |req: llm_router::check::CheckRequest| {
+                let (iii, http, cache) =
+                    (iii_check.clone(), http_check.clone(), cache_check.clone());
+                async move { crate::check::check(&iii, &http, &cache, req).await }
+            })
+            .description(surface::CHECK_DESC)
             .metadata(json!({ "internal": true })),
         );
     }
@@ -210,6 +251,7 @@ mod tests {
         );
         let models = d.models.expect("static slice");
         assert!(models.iter().all(|m| m.speech.is_some()));
-        assert!(models.iter().any(|m| m.id == "scribe_v1"));
+        assert!(models.iter().any(|m| m.id == "scribe_v3"));
+        assert_eq!(d.supports_voice_listing, Some(true));
     }
 }

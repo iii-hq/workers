@@ -40,4 +40,13 @@ rules:
   # Pinning is the user's: a pinned memory is untouchable by every automatic
   # path, and no turn may update or delete it.
   - '!memory::pin'
+  # A person's pages: moving a memory to another bank, taking a change of
+  # theirs back, and reading what every bank learnt and dropped by day.
+  - '!memory::move'
+  - '!memory::restore'
+  - '!memory::journal'
+  # Whether the memory's text may leave the machine is the person's to say.
+  - '!memory::local-only'
+  # The iii app's plumbing: the native app's bundle.
+  - '!memory::native-ui'
   # memory::conversations stays allowed, as memory::recall is: its gate is the bank filter, the in-turn own-bank rule and redaction; an operator who wants it gated adds '!memory::conversations'.

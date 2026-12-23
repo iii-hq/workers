@@ -650,6 +650,7 @@ pub async fn send(
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
+                voice: None,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -840,6 +841,7 @@ pub(crate) async fn delegate(
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
             turn_opts: Some(opts),
+            voice: None,
             queued_at: AgentMessage::now_ms(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -885,6 +887,7 @@ async fn queue_notification(
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -1616,7 +1619,9 @@ pub(crate) async fn finalize_locked(
 /// The end of one turn: its terminal record, the session status, the
 /// notices and `harness::on-turn-completed`. Answers the terminal record and
 /// the queued messages to start now, oldest first: none while the turn holds
-/// the queue ([`holds_queue`]). `None` when the turn is not the running one.
+/// the queue ([`holds_queue`]), and none when the queue cannot be read (its
+/// messages then start when the session's next turn ends). `None` when the
+/// turn is not the running one.
 async fn settle(
     deps: &Deps,
     session_id: &str,
@@ -1693,7 +1698,14 @@ async fn settle(
     let queued = if holds_queue(&done) {
         Vec::new()
     } else {
-        crate::state::list_queued(&deps.iii, session_id, timeout).await?
+        // Not `?`: the record already says ended, so an error here would
+        // leave the end unannounced for good (a resend is stale).
+        crate::state::list_queued(&deps.iii, session_id, timeout)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(session_id, %error, "could not read the queue of an ended turn; its messages wait for the session's next turn to end");
+                Vec::new()
+            })
     };
     let open_asks = crate::ask_store::open_count(deps, session_id)
         .await

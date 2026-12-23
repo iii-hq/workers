@@ -190,7 +190,9 @@ harness:
 one minified IIFE bundle. The build fails above 256 KiB, warns above
 128 KiB, and runs the bundle in the test harness first (it must send `ready`
 with a `root` page and mount `root` without an error); a bundle that fails
-is not written. The app refuses bundles above 1 MiB.
+is not written. An app that is really bigger passes `buildNativeUi` a
+`failBytes` of its own, with a line that says why, once what is there twice
+is gone. The app refuses bundles above 1 MiB.
 
 ## 3. Keep `native-ui/dist` fresh from `build.rs`
 

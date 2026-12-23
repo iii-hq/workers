@@ -1135,6 +1135,9 @@ pub struct QueuedMessage {
     /// session's turn options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_opts: Option<crate::functions::ext_turn::TurnOpts>,
+    /// The person said it aloud, in a side chat: what its send said of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     pub queued_at: i64,
 }
 
@@ -1856,6 +1859,7 @@ mod tests {
                 channel: None,
                 written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: at,
             }
         }

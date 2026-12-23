@@ -1,0 +1,71 @@
+# Store screenshots of the queue worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). Each comes from the iii app over a
+# made-up day of acme (41 emails and 3 stock syncs gave up, over 150 emails
+# wait), dark on black, without a status bar. A caption says what the person
+# gets, in up to 28 letters and without a period at its end.
+#
+# The phone's and the tablet's are still to come, and go before the computer's:
+# the first picture is the worker's cover, and a phone's can be read there.
+#
+# Before the first one: the worker has been up for over 5 minutes, so the
+# charts are full and say "last 5 min", not "counted since". Emails still wait.
+# Nothing of the Home: its header has the engine's address.
+#
+# What each shows:
+#   needs    the opening, from its title: 44 gave up in 2 queues, "Try one
+#            first" for the 3 syncs, "Put back 35" for the emails
+#   tried    the same page after "Try one first": one came back well, and the
+#            others are ready to go
+#   inside   the message that is not like the other 40: what it holds, and its
+#            tries
+#   fix      that message with its address put right: "Now it looks like the
+#            other 40", the diff and "Put back". The keyboard is closed
+#   wide     what gave up as a table, and the message picked beside it. On an
+#            unfolded phone the table has room for "sent" and "to"
+#   desk     every queue on one scale, emails picked beside them. On an iPad
+#            the 13-inch one on its side: the 11-inch has no room for the charts
+#   picked   the same table with "Pick the 35 that haven't expired" pressed:
+#            the last line says when they would be done
+#
+# - file: android-needs.webp
+#   platform: android
+#   caption: What gave up, and why
+# - file: android-tried.webp
+#   platform: android
+#   caption: Try one, then all of them
+# - file: android-inside.webp
+#   platform: android
+#   caption: Look inside a message
+# - file: android-fix.webp
+#   platform: android
+#   caption: Fix it, and put it back
+# - file: android-wide.webp
+#   platform: android
+#   caption: Side by side, unfolded
+# - file: iphone-needs.webp
+#   platform: iphone
+#   caption: What gave up, and why
+# - file: iphone-tried.webp
+#   platform: iphone
+#   caption: Try one, then all of them
+# - file: iphone-inside.webp
+#   platform: iphone
+#   caption: Look inside a message
+# - file: iphone-fix.webp
+#   platform: iphone
+#   caption: Fix it, and put it back
+# - file: ipad-desk.webp
+#   platform: ipad
+#   caption: Every queue on one scale
+# - file: ipad-wide.webp
+#   platform: ipad
+#   caption: Look inside a message
+- file: mac-desk.webp
+  platform: mac
+  caption: Every queue on one scale
+- file: mac-inside.webp
+  platform: mac
+  caption: Look inside a message
+- file: mac-picked.webp
+  platform: mac
+  caption: Put back what still matters

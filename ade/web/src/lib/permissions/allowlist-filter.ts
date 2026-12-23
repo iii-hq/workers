@@ -42,6 +42,9 @@ const HIDDEN_PREFIXES: ReadonlyArray<string> = [
  * lifecycle events under `agent::` do not).
  */
 const HIDDEN_EXACT: ReadonlySet<string> = new Set([
+  // The queue worker's own name for `iii::durable::publish`, hidden by prefix
+  // above.
+  'queue::publish',
   'agent::before_function_call',
   'agent::after_function_call',
   'agent::turn_end',
