@@ -40,7 +40,7 @@ import {
   restartsIn,
   tellingFirst,
 } from '../model/moment'
-import { partOf, troubleOf } from '../model/needs'
+import { partOf, pastOf, troubleOf } from '../model/needs'
 import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
 import {
   bytes,
@@ -251,7 +251,7 @@ export function StateLine(props: {
               onPress={() => openAgent(h().handoff)}
             >
               {isBack(h())
-                ? `${h().title}. ${proofOf(h(), 0)} See what the agent did`
+                ? `${pastOf(h())}. ${proofOf(h(), 0)} See what the agent did`
                 : `An agent has it. ${sentenceOf(h(), () => null)}`}
             </Text>
             <Show when={isBack(h())} fallback={<Icon name="chevron-right" size={14} tone="muted" />}>
@@ -291,14 +291,23 @@ export function RequestsChart(props: { place: Place; height: number }) {
 }
 
 export const MemoryChart = (props: { place: Place; group: Group; height: number }) => (
-  <Memory
-    usage={props.place.usage().value}
-    vitals={props.place.vitals().value}
-    span={props.place.span()}
-    at={props.place.at()}
-    group={props.group}
-    height={props.height}
-  />
+  <Show
+    when={props.place.usage().value || !props.place.usage().error}
+    fallback={
+      <Column height={props.height} justify="center">
+        <Small>not read</Small>
+      </Column>
+    }
+  >
+    <Memory
+      usage={props.place.usage().value}
+      vitals={props.place.vitals().value}
+      span={props.place.span()}
+      at={props.place.at()}
+      group={props.group}
+      height={props.height}
+    />
+  </Show>
 )
 
 /** `Memory of tracker, of 1 GiB`. */

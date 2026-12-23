@@ -2,6 +2,7 @@
 
 import { inflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
+import type { Hand } from '../src/model/agents'
 import {
   type Bars,
   type Deployment,
@@ -35,7 +36,7 @@ import {
 } from '../src/model/day'
 import { readLines } from '../src/model/logs-lines'
 import { around, foldLines, fullest, happenedIn, killedAt, momentAt } from '../src/model/moment'
-import { headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
+import { cameBack, headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
 import { picture } from '../src/model/png'
 import { BOX, edgeOf } from '../src/model/release'
 import { reuse } from '../src/model/same'
@@ -287,6 +288,16 @@ describe('what needs me', () => {
     expect(troubleOf(envOf(w, 'cour-prod'))).toBe('tracker keeps restarting')
     expect(troubleDetail(envOf(w, 'cour-prod'), {}, null)).not.toContain('It began')
   })
+  it.each([
+    ['tracker keeps running out of memory', 'tracker ran out of memory again'],
+    ['api and tracker keep restarting', 'api and tracker restarted again'],
+    ['tracker’s machine keeps filling up', 'tracker’s machine filled up again'],
+    ['It doesn’t answer', 'It stopped answering again'],
+    ['1 request in 12 fails', '1 request in 12 failed again'],
+    ['Every request fails', 'Every request failed again'],
+    // Anybody's own words stay theirs.
+    ['Orders arrive twice', 'Came back: Orders arrive twice'],
+  ])('tells what came back as what was: %s', (title, says) => expect(cameBack({ title } as Hand)).toBe(says))
   it('counts the well ones, and never those it could not read', () => {
     const w = world()
     const say = () => headline({ needs: needsOfAll(projectsOf(w), [], (id) => read(w, id)), projects: projectsOf(w) })

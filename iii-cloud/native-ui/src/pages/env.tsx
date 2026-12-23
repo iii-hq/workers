@@ -312,7 +312,11 @@ function DeskView(props: { place: Place }) {
           </Show>
           <For each={groups()}>
             {(g) => (
-              <DayRow title={g.name} value={`${g.workers.join(', ')}${g.limit ? `, ${bytes(g.limit)}` : ''}`}>
+              <DayRow
+                title={g.name}
+                value={`${g.workers.join(', ')}${g.limit ? `, ${bytes(g.limit)}` : ''}`}
+                testTag={`group:${g.name}`}
+              >
                 <MemoryChart place={p} group={g} height={56} />
               </DayRow>
             )}

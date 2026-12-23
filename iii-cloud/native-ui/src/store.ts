@@ -387,11 +387,14 @@ export function useRead<T>(ask: Accessor<Ask<T> | null>): Accessor<Kept<T>> {
   }
 }
 
-/** What is read of an environment, as a person calls it. What isn't here is told of in its own place. */
+/**
+ * What is read of an environment, as a person calls it. What isn't here is told of in its own place. How its workers
+ * are comes with the projects: these two are only what else is told of them.
+ */
 const PARTS: Record<string, string> = {
   traffic: 'its requests',
-  vitals: 'its workers',
-  usage: 'its memory',
+  vitals: 'when its workers restarted',
+  usage: 'how much memory they use',
   machines: 'its machines',
   groups: 'its machines',
   deployments: 'its deploys',
