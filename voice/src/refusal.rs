@@ -37,6 +37,14 @@ fn field(name: &str) -> &str {
     if name.len() < SHORT { name } else { "a field" }
 }
 
+/// Whether an item of `agreed` can be the id of a service, `address:<host>`
+/// at the longest. Those are in the refusals on purpose: an app keeps the yes
+/// under the id it reads there.
+fn is_an_id(item: &Value) -> bool {
+    let id = item.as_str().unwrap_or_default();
+    id.len() <= 261 && !id.contains(char::is_whitespace)
+}
+
 impl Sent {
     fn note(&mut self, name: &str, value: &Value) {
         match value {
@@ -50,7 +58,10 @@ impl Sent {
                     });
                 }
             }
-            Value::Array(items) => items.iter().for_each(|item| self.note(name, item)),
+            Value::Array(items) => items
+                .iter()
+                .filter(|item| name != "agreed" || !is_an_id(item))
+                .for_each(|item| self.note(name, item)),
             Value::Object(fields) => fields.iter().for_each(|(name, item)| self.note(name, item)),
             _ => {}
         }
@@ -387,6 +398,15 @@ mod tests {
         // Sent as the name of a field.
         let named = sent(json!({ (sound.clone()): sound }));
         assert_eq!(named.hide(format!("not `{sound}`")), "not `a field`");
+        // The id of a service that was agreed to is not a text of the person's.
+        let mira = "address:speech-of-mira.example.com";
+        let request = sent(json!({ "text": WORDS, "agreed": [mira] }));
+        for error in [mira.to_string(), format!("{mira}.internal")] {
+            assert_eq!(request.hide(error.clone()), error);
+        }
+        assert_eq!(request.hide(WORDS.into()), "text");
+        let words = sent(json!({ "agreed": [WORDS] }));
+        assert_eq!(words.hide(WORDS.into()), "agreed");
         let accents = "São Tomé e Príncipe, à tarde, às três".repeat(3);
         let error = format!("not `{accents}`");
         assert_eq!(sent(json!({ "text": accents })).hide(error), "not `text`");

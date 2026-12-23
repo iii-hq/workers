@@ -303,7 +303,7 @@ conversation in the Chat stops and removes its background session.
 ### iii functions in a session
 
 A session can call iii functions from its shell with the `iii` command line
-tool. The worker gives it two things:
+tool. The worker gives it three things:
 
 - **The engine address.** `III_URL` holds the address of the engine this
   worker is connected to, so `iii call` reaches that engine by default. When
@@ -314,6 +314,12 @@ tool. The worker gives it two things:
   default engine. The
   worker logs one warning at startup that does not show the URL. A secret in
   the host name cannot be recognised: set `iii_cli: false` there.
+- **Which conversation it is.** `III_SESSION_ID` holds the iii session id of
+  its conversation and `III_HARNESS_ID` its harness, `claude-code`, as
+  [`acp-client`](../acp-client/) gives its agents. A function that asks for a
+  conversation takes the first: `iii call harness::observe
+  session_id=$III_SESSION_ID …`. A session that already ran when you updated
+  the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, and what not to run. It is sent only
   when `iii` is on the PATH the worker gives `claude`. Your own
@@ -330,9 +336,34 @@ and local ones. To reach another engine for one call, use
 `env -u III_URL iii compose --up`: with `III_URL` set, `iii compose --up`
 joins the engine it names and starts none.
 
-Set `iii_cli: false` in the `harness` block to turn both off. The worker stops
-setting `III_URL` as soon as it restarts with the key off. A conversation that
-already has the note keeps it until it is compacted or you start a new one.
+Set `iii_cli: false` in the `harness` block to turn the address and the note
+off; the ids stay. The worker stops setting `III_URL` as soon as it restarts
+with the key off. A conversation that already has the note keeps it until it is
+compacted or you start a new one.
+
+The ids belong to the conversation. They are the same after Claude Code stops
+and starts again, after a change of model, which goes on in a copy with a new
+Claude session id, and after a move to another account. Claude Code's own
+sub-agents run in the same process and have the same ids; a conversation an iii
+agent started with `harness::spawn` has its own. Each conversation starts on a
+settings file of its own, because Claude Code's daemon hands its own
+environment to every session, and that may be another conversation's shell. It
+is `claude-settings/<session id>.json` in the worker's state folder, named by a
+hash of the id when that is empty, over 100 characters, or has anything but
+lowercase letters, digits, `_` and `-`. It is deleted with the conversation, or,
+while Claude Code still lists a session of it (one in a git worktree of its own,
+say), when the worker next starts after that session is gone.
+
+A conversation that already runs when you update the worker gets its ids the
+next time Claude Code starts for it. Until then it has none, or, when Claude
+Code's daemon was started from another conversation's shell, may have that
+conversation's: a function called with them would act on the other one. Its note
+doesn't mention them. One that works in a git worktree of its own gets its ids
+with its next change of model, effort or account.
+
+Unless permission questions are off, Claude Code asks before every command with
+a variable in it, even one that a rule allows. So the note tells the session to
+read the id once, with `printenv III_SESSION_ID`, and to write it out.
 
 This is not an access policy. A session has a shell on this computer, so it
 can reach any engine this computer can connect to and call any function there.
@@ -628,8 +659,8 @@ permission than the person's own conversations:
   `.claude/settings.json`, then the account's), become
   `--permission-mode default`; any other mode stays. The Chat's Skip
   permission prompts never applies to it, whatever its turns say.
-- It starts on its own settings file (`claude-settings-delegated.json` in
-  `state_dir`), the hooks' file plus `permissions.disableBypassPermissionsMode:
+- Its settings file (`claude-settings/<session id>.json` in `state_dir`) is the
+  one of any conversation plus `permissions.disableBypassPermissionsMode:
   "disable"`, and the rules screen never shows it in bypass. `--settings` and
   `--setting-sources` in `claude_args` are dropped for it.
 - Its permission questions are the same Chat cards, answered by the person
@@ -1143,10 +1174,11 @@ capability away, and the harness then refuses `/compact` with
 either way.
 
 The harness leaves the person's Claude Code settings untouched: each
-background session starts with `--settings <state_dir>/claude-settings.json`,
+background session starts with `--settings <state_dir>/claude-settings/<session id>.json`,
 which Claude Code merges with them, carrying the hooks for the cards and for
 a background task the person stopped (UserPromptSubmit, 10 s, never held
-through a restart), the proxy's environment and `III_URL`. On Windows the worker is the provider alone.
+through a restart), the proxy's environment, `III_URL` and the conversation's
+ids. On Windows the worker is the provider alone.
 
 ## Running
 

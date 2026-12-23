@@ -82,6 +82,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::zoom",
             "browser::pdf",
             "browser::render-pdf-page",
+            "browser::render-html",
             "browser::history::list",
             "browser::clear-data",
             "browser::clear-browser-data",

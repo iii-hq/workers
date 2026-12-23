@@ -180,10 +180,11 @@ impl Steps {
     /// a connection's first call after [`SETTLE`]. When the engine is slow to
     /// answer it asks again later: after up to [`LONGEST`], and the time of two
     /// answers.
-    pub async fn is_step(&self) -> Option<bool> {
+    pub fn is_step(&self) -> impl Future<Output = Option<bool>> + Send + 'static {
         let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
-        let ask = |function_id: &'static str, payload: Value| {
-            let iii = self.iii.clone();
+        let Self { iii, known } = self.clone();
+        let ask = move |function_id: &'static str, payload: Value| {
+            let iii = iii.clone();
             async move {
                 let request = CallRequest {
                     function_id: function_id.to_string(),
@@ -194,7 +195,7 @@ impl Steps {
                 iii.call(request).await.ok()
             }
         };
-        tell(caller, &self.known, ask).await
+        async move { tell(caller, &known, ask).await }
     }
 
     /// An error when the call that is being answered, of this worker's function
