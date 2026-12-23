@@ -106,6 +106,16 @@
 
 ### Fixed
 
+- **A permission card goes when Claude Code ends the call by itself.** Claude
+  Code's own safety check asks also with permissions skipped, refuses the call
+  after two minutes with no answer, and leaves the hook running. The card
+  stayed open then, "Needs you" with it, and the conversation read as done
+  while Claude Code went on. The worker now follows the card's call in
+  the transcript (a sub-agent's in the sub-agent's own). Once it has its
+  result, the card is withdrawn (`hook_gone`, or `answered_in_terminal` for a
+  call that ran or that the person refused there), the hook is let go, and a
+  Chat turn shows Claude Code at work. A hook does not name its call: with two
+  equal ones the card stays until both have ended.
 - **An answer from the Chat reaches the permission dialog of an MCP tool
   that has a title.** Claude Code 2.1.356 writes the title there, not the
   tool's name, so a tool that asks the person each time was said to be

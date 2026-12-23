@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::cli::config::{NS, PROVIDER};
+use crate::cli::ended::{Call, Ended};
 use crate::cli::hooks::Abort;
 use crate::cli::permission::{self, Decision, Place, Request};
 use crate::cli::sess::{CardAnswer, Pending};
@@ -43,6 +44,9 @@ pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Valu
 fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
 }
+const ANSWERED_IN_TERMINAL: &str = "Answered in the terminal.";
+const ENDED_BY_CLAUDE: &str =
+    "Claude Code stopped waiting for the permission, refused the call and went on.";
 pub const WITHDRAW_IN_TERMINAL: &str = "answered_in_terminal";
 pub const WITHDRAW_TURN_STOPPED: &str = "turn_stopped";
 pub const WITHDRAW_HOOK_GONE: &str = "hook_gone";
@@ -387,26 +391,29 @@ impl Worker {
             .await
     }
 
-    /// [`Self::open_card`]; with a `call` (a tool and its input), a
-    /// permission card that the person may answer in the terminal instead:
-    /// Claude Code shows its dialog while the hook waits, and goes on
-    /// without the hook's answer once the dialog is answered there
-    /// (2.1.346), so the dialog closing withdraws the card
-    /// (`answered_in_terminal`) and answers None.
+    /// [`Self::open_card`]; with a `call`, a permission card that the person
+    /// may answer in the terminal instead: Claude Code shows its dialog
+    /// while the hook waits, and goes on without the hook's answer once the
+    /// dialog is answered there (2.1.346), so the dialog closing withdraws
+    /// the card (`answered_in_terminal`) and answers None. So does the
+    /// call's result in the transcript, however it came (`ended.rs`):
+    /// `hook_gone` when Claude Code refused the call by itself.
     pub async fn open_card_watching(
         self: &Arc<Self>,
         id: &str,
         question: &str,
         request: Value,
         abort: Abort,
-        call: Option<(&str, &Value)>,
+        call: Option<Call<'_>>,
     ) -> Option<CardAnswer> {
         let mut asking_turn: Option<String> = None;
         let mut late = false;
+        let mut since = now_ms();
         let (tx, rx) = oneshot::channel();
         if let Some(open) = self.card_still_open(id, question).await {
             self.await_card(id, question, &request, tx)?;
             tracing::info!(%question, "question card picked up again");
+            since = open["asked_at"].as_u64().unwrap_or(since);
             // Its turn may still run (a worker from before this one kept it running).
             let current = self.with(id, |s| s.turn_id()).flatten();
             if current.is_some() && current.as_deref() == open["turn_id"].as_str() {
@@ -530,8 +537,14 @@ impl Worker {
             return answer;
         }
         let watch = async {
-            match call {
-                Some((tool, input)) => self.answered_in_terminal(id, tool, input).await,
+            match &call {
+                Some(call) => self.answered_in_terminal(id, call.tool, call.input).await,
+                None => std::future::pending().await,
+            }
+        };
+        let result = async {
+            match &call {
+                Some(call) => self.ended_without_hook(id, call, since).await,
                 None => std::future::pending().await,
             }
         };
@@ -554,6 +567,30 @@ impl Worker {
                     tracing::info!(%question, ?detail, "permission answered in the terminal");
                     self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, detail);
                     self.wake_after_terminal(id);
+                }
+                None
+            }
+            end = result => {
+                if self.settle(id, question, None) {
+                    tracing::info!(%question, ?end, "the call a card asked about ended without its answer");
+                    self.with(id, |s| s.asked.retain(|a| a.question != question));
+                    let stopped = self.stopped_lately(id);
+                    let (reason, detail) = match end {
+                        Ended::Ran => (WITHDRAW_IN_TERMINAL, Some("allowed")),
+                        _ if stopped => (WITHDRAW_TURN_STOPPED, None),
+                        Ended::Refused => (WITHDRAW_IN_TERMINAL, Some("denied")),
+                        Ended::ByClaude => (WITHDRAW_HOOK_GONE, None),
+                    };
+                    self.withdraw_card(id, question, reason, detail);
+                    // Unless its turn is over too (a card picked up late).
+                    if !stopped && !self.idle_in_transcript(id) {
+                        let why = if end == Ended::ByClaude {
+                            ENDED_BY_CLAUDE
+                        } else {
+                            ANSWERED_IN_TERMINAL
+                        };
+                        self.wake_after_card(id, why);
+                    }
                 }
                 None
             }
@@ -580,9 +617,13 @@ impl Worker {
     /// Claude Code goes on after an answer given in its terminal: a turn
     /// follows it when none runs (the asking turn ended when the card opened).
     pub fn wake_after_terminal(self: &Arc<Self>, id: &str) {
+        self.wake_after_card(id, ANSWERED_IN_TERMINAL);
+    }
+
+    fn wake_after_card(self: &Arc<Self>, id: &str, why: &'static str) {
         if self.with(id, |s| s.turn.is_none()) == Some(true) {
             let (me, id) = (self.clone(), id.to_string());
-            tokio::spawn(async move { me.wake(&id, "Answered in the terminal.").await });
+            tokio::spawn(async move { me.wake(&id, why).await });
         }
     }
 
@@ -857,7 +898,12 @@ impl Worker {
                 &question,
                 request.clone(),
                 abort,
-                Some((&tool, &req.input)),
+                Some(Call {
+                    tool: &tool,
+                    input: &req.input,
+                    id: req.tool_use_id.as_deref(),
+                    agent: event["agent_id"].as_str(),
+                }),
             )
             .await?;
         let decision = if answer.cancelled {
@@ -1951,5 +1997,214 @@ mod tests {
         let withdrawn = calls_to(&w, "harness::ask::withdraw");
         assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
         assert_eq!(withdrawn[0]["reason"], "turn_stopped");
+    }
+
+    /// A line of Claude Code's transcript written now: the call `call` of Bash.
+    fn call_line(call: &str, command: &str) -> Value {
+        json!({
+            "type": "assistant", "uuid": format!("u-{call}"), "timestamp": iso(now_ms()),
+            "message": { "id": format!("m-{call}"), "role": "assistant", "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": call, "name": "Bash", "input": { "command": command, "description": "Run the tests" } },
+            ] },
+        })
+    }
+
+    /// The result of `call`, as Claude Code 2.1.357 writes one: refused by
+    /// itself when `denial` names how, else what the command gave.
+    fn result_line(call: &str, denial: Option<&str>) -> Value {
+        let text = match denial {
+            Some("user-rejected") => "The user doesn't want to proceed with this tool use.",
+            Some(_) => {
+                "Permission for this command was denied by a built-in Claude Code safety check, not by the user."
+            }
+            None => "ok",
+        };
+        let mut line = json!({
+            "type": "user", "uuid": format!("r-{call}"), "timestamp": iso(now_ms()),
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": call, "content": text, "is_error": denial.is_some() },
+            ] },
+        });
+        if let Some(kind) = denial {
+            line["toolDenialKind"] = json!(kind);
+        }
+        line
+    }
+
+    fn iso(ms: u64) -> String {
+        let at = time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64).unwrap();
+        format!(
+            "{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second(),
+            ms % 1000
+        )
+    }
+
+    fn write_lines(file: &Path, lines: &[Value]) {
+        use std::io::Write;
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .unwrap();
+        for line in lines {
+            writeln!(f, "{line}").unwrap();
+        }
+    }
+
+    /// [`worker`], its transcript in a file of its own.
+    fn worker_with_transcript(root: &Path) -> (Arc<Worker>, std::path::PathBuf) {
+        let w = worker(root);
+        let file = root.join("u1.jsonl");
+        std::fs::write(&file, "").unwrap();
+        w.with("c1", |s| s.file = Some(file.clone()));
+        (w, file)
+    }
+
+    async fn ended(hook: tokio::task::JoinHandle<Option<Value>>) -> Option<Value> {
+        tokio::time::timeout(Duration::from_secs(5), hook)
+            .await
+            .expect("the hook is let go")
+            .unwrap()
+    }
+
+    async fn woken(w: &Worker) -> usize {
+        for _ in 0..50 {
+            if !calls_to(w, "harness::send").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        calls_to(w, "harness::send").len()
+    }
+
+    // Prevents: a card nobody can answer any more left open after Claude
+    // Code refused the call by itself (its safety check asks for 2 minutes,
+    // also in bypass mode, and leaves the hook running), with the
+    // conversation reading done while Claude Code goes on.
+    #[tokio::test]
+    async fn a_card_goes_when_claude_code_refuses_its_call_by_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, file) = worker_with_transcript(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        write_lines(&file, &[call_line("toolu_1", "npm test")]);
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        assert_eq!(w.with("c1", |s| s.turn.is_none()), Some(true));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+
+        write_lines(&file, &[result_line("toolu_1", Some("permission-rule"))]);
+        assert_eq!(ended(hook).await, None);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["question_id"], "cc_p_r1");
+        assert_eq!(withdrawn[0]["reason"], "hook_gone");
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(0));
+        assert_eq!(woken(&w).await, 1, "Claude Code goes on in a turn");
+    }
+
+    // Prevents: a call that ran, or that the person refused in the terminal,
+    // read as one Claude Code stopped asking about.
+    #[tokio::test]
+    async fn a_card_whose_call_ended_says_who_answered() {
+        for (denial, detail) in [(None, "allowed"), (Some("user-rejected"), "denied")] {
+            let root = tempfile::tempdir().unwrap();
+            let (w, file) = worker_with_transcript(root.path());
+            let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+            write_lines(&file, &[call_line("toolu_1", "npm test")]);
+            let hook = asked(&w, bash_event(&cwd, "r1")).await;
+            write_lines(&file, &[result_line("toolu_1", denial)]);
+            assert_eq!(ended(hook).await, None);
+            let withdrawn = calls_to(&w, "harness::ask::withdraw");
+            assert_eq!(withdrawn[0]["reason"], "answered_in_terminal");
+            assert_eq!(withdrawn[0]["detail"], detail);
+        }
+    }
+
+    // Prevents: another call's result taking the card: one of the same
+    // command from before it asked, one beside it, one of a sub-agent.
+    #[tokio::test]
+    async fn another_calls_result_leaves_the_card() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, file) = worker_with_transcript(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        write_lines(
+            &file,
+            &[
+                call_line("toolu_0", "npm test"),
+                result_line("toolu_0", None),
+            ],
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        write_lines(
+            &file,
+            &[
+                call_line("toolu_1", "npm test"),
+                call_line("toolu_2", "npm test"),
+                call_line("toolu_3", "npm run lint"),
+                result_line("toolu_3", None),
+                // One of two equal calls: which one the card is about is not known.
+                result_line("toolu_2", None),
+            ],
+        );
+        let mut child = Sess::new("c1-sub", &cwd);
+        child.parent = Some("c1".into());
+        child.agent_id = Some("a1".into());
+        let sub = root.path().join("u1/subagents/agent-a1.jsonl");
+        child.file = Some(sub.clone());
+        w.world().sessions.insert("c1-sub".into(), child);
+        w.world().by_agent.insert("a1".into(), "c1-sub".into());
+        write_lines(
+            &sub,
+            &[
+                call_line("toolu_9", "npm test"),
+                result_line("toolu_9", Some("permission-rule")),
+            ],
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+
+        write_lines(&file, &[result_line("toolu_1", Some("permission-rule"))]);
+        assert_eq!(ended(hook).await, None);
+        assert_eq!(calls_to(&w, "harness::ask::withdraw").len(), 1);
+    }
+
+    // Prevents: a sub-agent's card left open: its call is in the
+    // sub-agent's own transcript.
+    #[tokio::test]
+    async fn a_sub_agents_card_goes_with_its_own_call() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, file) = worker_with_transcript(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut child = Sess::new("c1-sub", &cwd);
+        child.parent = Some("c1".into());
+        child.agent_id = Some("a1".into());
+        let sub = root.path().join("u1/subagents/agent-a1.jsonl");
+        child.file = Some(sub.clone());
+        w.world().sessions.insert("c1-sub".into(), child);
+        w.world().by_agent.insert("a1".into(), "c1-sub".into());
+        write_lines(&sub, &[call_line("toolu_9", "npm test")]);
+        write_lines(&file, &[call_line("toolu_1", "npm test")]);
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        write_lines(&file, &[result_line("toolu_1", None)]);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+
+        write_lines(&sub, &[result_line("toolu_9", Some("permission-rule"))]);
+        assert_eq!(ended(hook).await, None);
+        assert_eq!(
+            calls_to(&w, "harness::ask::withdraw")[0]["reason"],
+            "hook_gone"
+        );
     }
 }

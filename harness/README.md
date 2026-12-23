@@ -1206,7 +1206,7 @@ question for the calling agent's own session. Agents cannot supply another
 session id. Use it as soon as later work makes the decision unnecessary. A
 harness worker withdrawing its own card says why: `reason` is
 `answered_in_terminal` (with `detail` `allowed` or `denied` when known),
-`turn_stopped` or `hook_gone`; a reason this harness does not know is kept as
+`turn_stopped` or `hook_gone` (the agent stopped asking); a reason this harness does not know is kept as
 `other`, so the card still closes. The entry keeps them as
 `withdraw: {reason, detail}` (`detail` at most 2,048 bytes). When the harness
 itself ends a worker's turn, it withdraws that turn's open cards (another
