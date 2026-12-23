@@ -772,7 +772,10 @@ the iii app. Everybody else gives `voice::models::download` the `id` and the
 another worker, another machine over the mesh, and a call the engine doesn't say
 whose it is. Without it, or with another size, the call brings nothing and
 answers `size_not_said` with what to repeat. `voice::setup::detect_language`
-brings its model for a screen only.
+brings its model for a screen only. The first call of a screen can come before
+the engine keeps its name. Voice then looks for it in `engine::workers::list`,
+for a quarter of a second at most: a connection still not in it, which leaves
+out who gives no process id, is a phone or a browser.
 
 **A step of `fp::pipe` or `fp::batch` runs as `fp`** and not as the agent, so a
 yes to the pipe would cover whatever is in it. This worker refuses these as
