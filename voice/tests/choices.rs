@@ -1617,6 +1617,9 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     );
     let (phone, step) = ([Some("ide-1"); 2], [Some("fp"); 2]);
     let (opened, ended) = ([step[0], phone[0]], [phone[0], step[0]]);
+    // It left before its first call, so nobody can tell what it was.
+    world.state.steps.left("c-gone");
+    let (gone_opened, gone_ended) = ([Some("gone"), phone[0]], [phone[0], Some("gone")]);
     let sent = || world.bus.asked("router::complete").len();
     // Whom the last call named, and whether only one of the engine will do.
     let named = || {
@@ -1683,7 +1686,11 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         (step, json!({})),
         (step, yes.clone()),
         (opened, yes.clone()),
-        (ended, yes),
+        (ended, yes.clone()),
+        (gone_opened, yes.clone()),
+        (gone_ended, yes),
+        (gone_opened, json!({})),
+        (gone_ended, json!({})),
     ] {
         let wrote = dictates(&world, who, json!({}), stop).await;
         assert_eq!(wrote["text"], SAID);
