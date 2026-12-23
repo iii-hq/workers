@@ -6,7 +6,9 @@
  */
 
 import { Flame, Sparkle, SquareFunction, Zap } from '@iii-workers/icons'
+import { splitForMiddleTruncation } from '../../lib/middleTruncate'
 import { getWorkerColor, SPAN_STATUS_COLORS } from '../../lib/traceColors'
+import { cn } from '../../ui/utils'
 import { MiddleTruncate } from '../MiddleTruncate'
 import type { TimelineSpan, TimelineSpanKind } from './layout'
 
@@ -69,16 +71,37 @@ export function ringFor(
 
 /**
  * The span name inside a bar, in the bar's own ink (it inherits the bar's
- * `color`). Reveals naturally as the bar grows (flex min-w-0 + overflow
- * clip); when it doesn't fit, the MIDDLE of the name gives way, Finder
+ * `color`). When it doesn't fit, the MIDDLE of the name gives way, Finder
  * style (`MiddleTruncate`), so the namespace and the function both stay
- * readable: `iii-dir…search_functions`.
+ * readable: `iii-dir…search_functions` — but only while the bar holds the
+ * whole tail and a few characters of head. Narrower, the head collapsed
+ * to a letter with its ellipsis clipped away, and names read as typos
+ * ("greceive", "dpublish"); there the name just ends in an ellipsis.
  */
-export function BarLabel({ text }: { text: string }) {
-  return (
-    <MiddleTruncate
-      text={text}
-      className="flex-1 font-mono text-xs font-semibold leading-none"
-    />
-  )
+export function BarLabel({
+  text,
+  availablePx,
+}: {
+  text: string
+  /** the label's room inside the bar; omit when unknown */
+  availablePx?: number
+}) {
+  const className = 'flex-1 font-mono text-xs font-semibold leading-none'
+  if (availablePx != null && !middleTruncationFits(text, availablePx)) {
+    return <span className={cn(className, 'min-w-0 truncate')}>{text}</span>
+  }
+  return <MiddleTruncate text={text} className={className} />
+}
+
+/** mono 12px semibold advance */
+const LABEL_CHAR_PX = 7.25
+/** head characters (with its ellipsis) a middle cut must keep to read */
+const MIN_HEAD_CHARS = 4
+
+/** Whether a middle cut leaves a readable head beside the whole tail. */
+export function middleTruncationFits(text: string, availablePx: number) {
+  const { tail } = splitForMiddleTruncation(text)
+  if (!tail) return true
+  if (text.length * LABEL_CHAR_PX <= availablePx) return true
+  return (tail.length + MIN_HEAD_CHARS) * LABEL_CHAR_PX <= availablePx
 }

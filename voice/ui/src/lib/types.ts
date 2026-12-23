@@ -59,6 +59,10 @@ export interface DictationStopResponse {
   raw_text?: string
   /** The `provider::model` that cleaned the text up. */
   cleanup_model?: string
+  /** Why part of the speech, or all of it, has no text. */
+  error?: string
+  /** What to know of it: a service that failed, or a dictation without a word in it. */
+  problem?: { code: string; message: string }
 }
 
 export interface DictationListEntry {
@@ -98,6 +102,7 @@ export interface SetupLanguageResponse {
 export type SpeakRequest = {
   if_speech_version?: number
   if_instance?: string
+  if_tts_revision?: number
   local_only?: boolean
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */
@@ -172,12 +177,13 @@ export interface DoctorResponse {
   /** Snapshot used for automatic speech routing. Absent on older workers. */
   speech_version?: number
   worker_instance?: string
+  tts_revision?: number
   /** Saved by Voice Setup after the selected models are ready. */
   setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
   fn_key?: { available: boolean; problem?: string }
   stt: {
-    backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
+    backend: 'local' | 'whisper_cpp' | 'openai' | 'router' | 'off'
     model: string
     dictation_model?: string
     installed: boolean

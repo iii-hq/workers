@@ -73,7 +73,7 @@ export function speak(iii: ExtensionIii, req: SpeakRequest, attempts = 1): Promi
 export function speakFromReport(
   iii: ExtensionIii,
   req: SpeakRequest,
-  report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance'>,
+  report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance' | 'tts_revision'>,
 ): Promise<SpeakResponse> {
   const route = readingRoute(report.tts)
   return speak(iii, {
@@ -81,6 +81,7 @@ export function speakFromReport(
     local_only: route.engineIsLocal && route.presetLanguages === 0,
     if_speech_version: report.speech_version,
     if_instance: report.worker_instance,
+    if_tts_revision: report.tts_revision,
   }, report.tts.presets?.max_attempts ?? 1)
 }
 
@@ -100,8 +101,9 @@ export function modelsDownload(iii: ExtensionIii, req: ModelsDownloadRequest = {
   return iii.call<ModelsDownloadResponse>('voice::models::download', req, { timeoutMs: DOWNLOAD_TIMEOUT_MS })
 }
 
-export function detectSetupLanguage(iii: ExtensionIii, pcm16Base64: string): Promise<SetupLanguageResponse> {
-  return iii.call<SetupLanguageResponse>('voice::setup::detect_language', { pcm16_base64: pcm16Base64 }, {
+/** `download`: the person's yes to the language detector's size, on the button that starts the recording. */
+export function detectSetupLanguage(iii: ExtensionIii, pcm16Base64: string, download: boolean): Promise<SetupLanguageResponse> {
+  return iii.call<SetupLanguageResponse>('voice::setup::detect_language', { pcm16_base64: pcm16Base64, download }, {
     timeoutMs: DOWNLOAD_TIMEOUT_MS,
   })
 }

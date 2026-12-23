@@ -72,6 +72,9 @@ pub struct ChatRequest {
     /// configured limit; zero disables retries. Can only reduce that limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_max: Option<u32>,
+    /// See [`ProviderStreamInput::local_only`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>, // namespaced by provider id
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +143,18 @@ pub struct AbortResponse {
     pub aborted: bool,
 }
 
+/// Where a provider runs the requests it gets, as far as the router can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderLocality {
+    /// On this machine: a loopback endpoint or an in-process model.
+    Local,
+    /// Somewhere else, a server on the local network included.
+    Remote,
+    /// The provider says nothing. Treat it as remote.
+    Unknown,
+}
+
 /// One `router::provider::list` entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderInfo {
@@ -177,6 +192,10 @@ pub struct ProviderInfo {
     /// declaration. Absent when the provider declared none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_overflow_hint: Option<String>,
+    /// Where the provider runs requests, from its effective `api_url` and its
+    /// declaration. Absent from an older router: read that as `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locality: Option<ProviderLocality>,
     /// Where the credential comes from and why it is unusable, if it is.
     #[serde(flatten)]
     pub credential: CredentialStatus,
@@ -259,6 +278,12 @@ pub struct ProviderDeclaration {
     /// key is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_optional: Option<bool>,
+    /// Where requests run when `api_url` cannot tell. `local`: on this machine
+    /// while no `api_url` is set. `remote`: always off this machine, whatever
+    /// `api_url` says (a CLI or an account service). Absent, a loopback
+    /// `api_url` is local, any other is remote, and none is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locality: Option<ProviderLocality>,
 }
 
 /// Upper bound the router accepts for [`ProviderDeclaration::icon_svg`].
@@ -394,6 +419,10 @@ pub struct ProviderStreamInput {
     pub model_meta: Option<Model>, // hint, never source of truth
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution_key: Option<String>,
+    /// Send this call only to an endpoint on this machine, and fail it
+    /// otherwise (`provider_scaffold::http::require_local`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
 }
 
 /// Output of a provider's `provider::<id>::stream` (spec § stream contract):

@@ -57,10 +57,15 @@
           "$ref": "#/definitions/DisplayInfo"
         },
         "type": "array"
+      },
+      "os": {
+        "description": "The system of the machine the worker runs on: `macos`, `windows` or `linux`.",
+        "type": "string"
       }
     },
     "required": [
-      "displays"
+      "displays",
+      "os"
     ],
     "title": "DisplaysOutput",
     "type": "object"

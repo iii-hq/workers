@@ -26,6 +26,7 @@ import {
   middleTruncate,
   narrowLevel,
   pageState,
+  panelServer,
   pathHeads,
   presentServer,
   processFacts,
@@ -1033,4 +1034,18 @@ describe('entryError', () => {
     const s = server({ state: 'config_error', error: err('invalid_config', '/mcpServers/linear/url: bad') })
     expect(presentServer(s, 0).panel?.headline).toBe('url: bad')
   })
+})
+
+it('panel context only selects an existing manual entry by its exact name', () => {
+  const config = { books: { url: 'https://example.org/mcp' } }
+  const row = server({ name: 'books', manual: true })
+  expect(panelServer({ server: 'books' }, [row], config)).toBe('books')
+  for (const value of [null, 'books', { server: 'book' }, { server: 'Books' }, { server: 'constructor' }])
+    expect(panelServer(value, [row], config)).toBeNull()
+  expect(panelServer({ server: 'books' }, [row], {})).toBeNull()
+  expect(panelServer({ server: 'books' }, [{ ...row, manual: false }], config)).toBeNull()
+})
+
+it('leaves managed account sign-in to its owner', () => {
+  expect(presentServer(server({ manual: false, state: 'needs_login' }), NOW).action).toBeNull()
 })

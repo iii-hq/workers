@@ -11,6 +11,7 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
@@ -90,6 +91,13 @@ async fn run_stream(
             return;
         }
     };
+    if let Err(refused) = require_local(input.local_only, &config.base_url) {
+        let _ = send_event(
+            sink,
+            &synthetic_error(&model, refused, ErrorKind::Permanent),
+        );
+        return;
+    }
 
     let mut warnings = Vec::new();
     if input.thinking_level.is_some() {

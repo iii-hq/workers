@@ -886,6 +886,25 @@
               }
             ],
             "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options."
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SpokenMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person said it aloud, in a side chat: what its send said of it."
+          },
+          "written_at": {
+            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1096,6 +1115,23 @@
           "function_result",
           "user"
         ],
+        "type": "object"
+      },
+      "SpokenMessage": {
+        "description": "The message was said aloud, and its reply will be read aloud.",
+        "properties": {
+          "heard": {
+            "description": "The person cut the last reply short: the end of what they heard of it, empty when they heard nothing. Omit when they heard it all.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returnable": {
+            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "StatusReport": {

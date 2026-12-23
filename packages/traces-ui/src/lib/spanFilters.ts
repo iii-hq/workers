@@ -49,6 +49,12 @@ export interface SpanFilterPrefs extends SpanFilterSelection {
 
 /** Selection plus the mutations the funnel menu needs. */
 export interface SpanFilterControls extends SpanFilterSelection {
+  /**
+   * The selection with none of the user's own picks: producer-default
+   * hidden groups and every internal family hidden. What a surface uses to
+   * tell rows the USER hid from rows hidden by default (bookkeeping).
+   */
+  defaults?: SpanFilterSelection
   toggleGroup: (key: string) => void
   toggleWorker: (key: string) => void
   /** Toggle one internal family between hidden (default) and shown. */

@@ -1,0 +1,74 @@
+{
+  "args_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "The args of `computer::on-frame-changed` and `computer::on-frame-event`. `session_id` is required: a viewer follows one desktop; the engine refuses unknown keys.",
+    "properties": {
+      "session_id": {
+        "description": "The computer session whose frames to follow.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "FrameArgs",
+    "type": "object"
+  },
+  "description": "A new frame of one computer's live screen, the picture inside: { session_id, epoch, frame_seq, frame (base64), mime, width, height, timestamp }. Args: { session_id } (required). Called only while the screen is captured (computer::screencast::start) and somebody observes this session's; the newest frame is also read with computer::frame. Each observer's target receives the event itself, one at a time: a slow viewer gets the newest frame next and skips those between. Not for agents: computer::screenshot.",
+  "event_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What an observer of `computer::on-frame-event` receives: one frame.",
+    "properties": {
+      "epoch": {
+        "description": "As in `computer::on-frame-changed`.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "frame": {
+        "description": "The picture, in base64.",
+        "type": "string"
+      },
+      "frame_seq": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "height": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "mime": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "timestamp": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "width": {
+        "description": "The computer's screen in pixels: the coordinate space of `computer::act`.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "epoch",
+      "frame",
+      "frame_seq",
+      "height",
+      "mime",
+      "session_id",
+      "timestamp",
+      "width"
+    ],
+    "title": "FrameEvent",
+    "type": "object"
+  },
+  "function_id": "computer::on-frame-event",
+  "private": true
+}

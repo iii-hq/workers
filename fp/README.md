@@ -169,7 +169,8 @@ fp::batch { calls: [
   are refused, fail-closed. A path-access rejection inside a pipe just fails
   the step; only a direct call offers the access-grant ladder.
 - Statically refused as steps: `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
-  control; agents observe through `harness::observe`), nested pipes, and every class the
+  control; agents observe through `harness::observe`), `engine::workers::register` (it would give
+  fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
   metadata reads `list`/`get`/`status`/`detect` (credentials),
@@ -177,10 +178,12 @@ fp::batch { calls: [
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn
   control), `workflow::start` (the harness hook stamps the caller's session
-  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
+  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks
-  (any id whose last segment starts `on-` or `on_`), terminals and console UI
+  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check` and
+  `voice::voices::sample` (who hears the person, and what may spend from their account),
+  `voice::models::download`/`remove`, terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and

@@ -297,11 +297,20 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer. Installed by the pre-build.
+      # renderer; canvas: the page, the cards and the scenes. Installed by the
+      # pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'canvas'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
+
+      # What a canvas holds asks no other server until the person taps: the
+      # built page in a real browser. Playwright is ade/web's.
+      - name: UI browser test (canvas)
+        if: matrix.worker == 'canvas'
+        run: |
+          (cd ../ade/web && pnpm exec playwright install --with-deps chromium)
+          (cd ui && pnpm test:browser)
 
       - name: UI lint (iii-cloud)
         if: matrix.worker == 'iii-cloud'
@@ -1912,8 +1921,8 @@ jobs:
 
       - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
         id: e2e
-        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml.
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@3d1c3566d116882f4efdb07a9c445d9b662fe9c0
+        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml and keeps the OpenAI key out of the memory stacks.
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
         with:
           token: ${{ steps.app.outputs.token }}
           comment-token: ${{ github.token }}
@@ -2032,6 +2041,15 @@ jobs:
         if: hashFiles(format('{0}/tests/**', matrix.worker)) != ''
         working-directory: ${{ matrix.worker }}
         run: npm test
+
+      # What a wiki page holds asks no other site until the person taps: the
+      # real page in a real browser.
+      - name: Browser test (openwiki)
+        if: matrix.worker == 'openwiki'
+        working-directory: openwiki
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
 
   # ──────────────────────────────────────────────────────────────
   # Python per-worker lint (ruff) + test (pytest)

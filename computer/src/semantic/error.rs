@@ -22,6 +22,8 @@ pub enum Code {
     UnsupportedSession,
     BackendError,
     EffectUnknown,
+    /// A person's tap was made on a picture the screen no longer looks like.
+    ScreenChanged,
 }
 
 impl Code {
@@ -36,6 +38,7 @@ impl Code {
             Code::UnsupportedSession => "unsupported_session",
             Code::BackendError => "backend_error",
             Code::EffectUnknown => "effect_unknown",
+            Code::ScreenChanged => "screen_changed",
         }
     }
 
@@ -65,6 +68,8 @@ impl Code {
             Code::EffectUnknown => {
                 "do not repeat the action; observe first to see whether it happened"
             }
+            // Shown to a person as it is, on the new picture.
+            Code::ScreenChanged => "",
         }
     }
 }
@@ -86,9 +91,13 @@ impl SemanticError {
     /// A refusal with its own recovery hint instead of the code's generic
     /// one (a session without coordinates must not be told to act by them).
     pub fn with_recovery(code: Code, what: impl Into<String>, recovery: &str) -> Self {
+        let what = what.into();
         Self {
             code,
-            message: format!("{}; {recovery}", what.into()),
+            message: match recovery {
+                "" => what,
+                recovery => format!("{what}; {recovery}"),
+            },
             app_missing: false,
         }
     }
@@ -358,6 +367,7 @@ mod tests {
             (Code::UnsupportedSession, "unsupported_session"),
             (Code::BackendError, "backend_error"),
             (Code::EffectUnknown, "effect_unknown"),
+            (Code::ScreenChanged, "screen_changed"),
         ];
         for (c, s) in wire {
             assert_eq!(c.as_str(), s);

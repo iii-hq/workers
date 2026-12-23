@@ -1,5 +1,5 @@
 {
-  "description": "List the voices router::speak can use: {provider?, model?, language?} to {voices: [{provider, model?, id, name, languages, gender?, description?}], errors?}, gathered from provider::<id>::voices on providers that declare supports_voice_listing.",
+  "description": "List the voices router::speak can use: {provider?, model?, language?, search?} to {voices: [{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors?, more?}, gathered from provider::<id>::voices on providers that declare supports_voice_listing.",
   "function_id": "router::voices::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -27,6 +27,14 @@
           "string",
           "null"
         ]
+      },
+      "search": {
+        "default": null,
+        "description": "Only voices this text is found in: the name, the description, the languages or the category, or whatever the provider searches.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "title": "VoicesListRequest",
@@ -38,6 +46,13 @@
       "Voice": {
         "description": "One voice `router::speak` can be given as `voice` (with this `provider`).",
         "properties": {
+          "category": {
+            "description": "As the provider names it, e.g. `premade` or `cloned`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "description": {
             "description": "The provider's own description of the voice.",
             "type": [
@@ -75,6 +90,20 @@
             "description": "Display name; the id when the provider gives none.",
             "type": "string"
           },
+          "own": {
+            "description": "The caller's account made this voice (cloned or designed it). Absent when the provider does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "preview_url": {
+            "description": "`https` address of a recorded sample: hearing it there costs nothing. Without one, hearing the voice takes a `router::speak`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provider": {
             "description": "The provider that serves the voice; pass it to `router::speak` too.",
             "type": "string"
@@ -111,6 +140,13 @@
         "description": "Providers whose voices are missing; see [`VoiceListingFailure`].",
         "items": {
           "$ref": "#/definitions/VoiceListingFailure"
+        },
+        "type": "array"
+      },
+      "more": {
+        "description": "Providers that have more voices than they listed: `search` finds the others.",
+        "items": {
+          "type": "string"
         },
         "type": "array"
       },

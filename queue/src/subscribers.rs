@@ -27,6 +27,7 @@ use crate::adapter::{QueueAdapter, SwappableAdapter};
 use crate::boot::ConfigCell;
 use crate::config::DEFAULT_SUBSCRIBER_RETENTION_MS;
 use crate::on_message::{ON_MESSAGE_FN, SUBSCRIBER_METADATA_KEY};
+use crate::steps::Steps;
 use crate::subscriber_config::SubscriberQueueConfig;
 
 /// Queue-delivered functions may run for many minutes (e.g. streaming an LLM
@@ -51,6 +52,18 @@ const GROUP_KEY_PREFIX: char = '@';
 const SUBSCRIPTION_KEY_ESCAPE: char = '\\';
 /// Starts the subscription key of an observer outside a group.
 const OBSERVER_KEY_PREFIX: &str = "observer:";
+
+/// The topic of a store queue (`<topic>::<subscription key>`), and the queue's
+/// own name when no subscription's key is in it: a named queue, or what was
+/// published while nobody listened.
+pub(crate) fn topic_of(queue_name: &str) -> &str {
+    let observer = queue_name.find(&format!("::{OBSERVER_KEY_PREFIX}"));
+    let group = queue_name.find(&format!("::{GROUP_KEY_PREFIX}"));
+    match observer.into_iter().chain(group).min() {
+        Some(end) if end > 0 => &queue_name[..end],
+        _ => queue_name,
+    }
+}
 
 /// The engine's boot identity: the earliest `connected_at_ms` among its
 /// in-process (`runtime == "engine"`) workers, which attach once at engine
@@ -131,6 +144,16 @@ impl EngineChanges {
         Self { rx: None }
     }
 
+    /// Whether at least one change happened since the subscription was taken
+    /// or since it was last asked.
+    pub fn take(&mut self) -> bool {
+        self.rx.as_mut().is_some_and(|rx| {
+            let changed = rx.has_changed().unwrap_or(false);
+            rx.mark_unchanged();
+            changed
+        })
+    }
+
     /// Resolve once at least one change has happened since the subscription
     /// was taken or since the previous `changed` returned (bursts coalesce).
     /// Never resolves on an unbound or closed feed.
@@ -146,9 +169,9 @@ impl EngineChanges {
 
 /// What the engine-change target receives: the activation envelope of an
 /// `engine::on-functions-changed` / `engine::on-workers-changed` call, the
-/// change as its `output` (`capture: ['output']`). Only the advisory event
-/// tag is read; the larger fields (`functions`, `worker_id`) are ignored
-/// because a change is only a cue to re-check.
+/// change as its `output` (`capture: ['output']`). A change is only a cue to
+/// re-check, so its `functions` are ignored; who came and who left is told to
+/// [`Steps`].
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EngineChangeEvent {
     #[serde(default)]
@@ -160,12 +183,30 @@ pub struct EngineChangeEvent {
 pub struct EngineChange {
     #[serde(default)]
     pub event: Option<String>,
+    /// The connection a change of `engine::on-workers-changed` is about.
+    #[serde(default)]
+    pub worker_id: Option<String>,
 }
 
 impl EngineChangeEvent {
     /// The change's advisory tag, when the envelope carries one.
     pub fn event(&self) -> Option<&str> {
         self.output.as_ref()?.event.as_deref()
+    }
+
+    /// The connection a change of [`WORKERS_CHANGED_FN`] is about.
+    fn connection(&self) -> Option<&str> {
+        self.output.as_ref()?.worker_id.as_deref()
+    }
+
+    /// Passes on who has said its name, and has its functions by then, and who
+    /// left.
+    fn tell(&self, came: impl FnOnce(&str), left: impl FnOnce(&str)) {
+        match (self.event(), self.connection()) {
+            (Some("worker_metadata_updated"), Some(connection)) => came(connection),
+            (Some("worker_disconnected"), Some(connection)) => left(connection),
+            _ => {}
+        }
     }
 }
 
@@ -182,18 +223,19 @@ pub struct EngineChangeAck {
 
 /// Register the internal [`ENGINE_CHANGE_FN_ID`] handler and observe
 /// `engine::on-functions-changed` and `engine::on-workers-changed` with it,
-/// returning the feed it drives. Call once per client. The observers stay
-/// `pending` until the engine hosts the sources; held deliveries then wait
-/// for their own invocation timeout.
-pub fn observe_engine_events(iii: &IIIClient) -> EngineEvents {
+/// returning the feed it drives. `steps` hears who comes and goes. Call once per
+/// client. The observers stay `pending` until the engine hosts the sources; held
+/// deliveries then wait for their own invocation timeout.
+pub fn observe_engine_events(iii: &IIIClient, steps: Steps) -> EngineEvents {
     let events = EngineEvents::default();
     let handler_events = events.clone();
     iii.register_function(
         ENGINE_CHANGE_FN_ID,
         RegisterFunction::new_async(move |event: EngineChangeEvent| {
-            let events = handler_events.clone();
+            let (events, steps) = (handler_events.clone(), steps.clone());
             async move {
                 tracing::debug!(event = ?event.event(), "engine registry changed");
+                event.tell(|who| steps.came(who), |who| steps.left(who));
                 events.notify();
                 Ok::<_, Error>(EngineChangeAck { ok: true })
             }
@@ -504,6 +546,8 @@ pub struct RegisteredSubscriber {
     /// The `queue::on-message` observer's id.
     pub id: String,
     pub spec: SubscriberSpec,
+    /// The function its messages go to.
+    pub target: Option<String>,
 }
 
 impl RegisteredSubscriber {
@@ -756,6 +800,22 @@ impl Subscribers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_store_queue_says_its_topic() {
+        for (queue, topic) in [
+            ("orders::observer:shop", "orders"),
+            ("orders::observer:a::observer:b", "orders"),
+            ("shop::paid::@billing", "shop::paid"),
+            // A named queue, a topic nobody listened to, and what nobody can
+            // tell apart: their own names.
+            ("emails", "emails"),
+            ("shop::paid", "shop::paid"),
+            ("::observer:x", "::observer:x"),
+        ] {
+            assert_eq!(super::topic_of(queue), topic, "{queue}");
+        }
+    }
+
     use super::*;
     use crate::adapter::TopicInfo;
     use crate::store::TopicStats;
@@ -791,6 +851,20 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(event.event(), Some("function_registered"));
+        for (change, told) in [
+            // Before it says its name: it may still get its functions.
+            ("worker_connected", None),
+            ("worker_metadata_updated", Some("c came")),
+            ("worker_disconnected", Some("c left")),
+        ] {
+            let event: EngineChangeEvent =
+                serde_json::from_value(json!({ "output": { "event": change, "worker_id": "c" } }))
+                    .unwrap();
+            let heard = std::cell::RefCell::new(None);
+            let hear = |who: &str, what| *heard.borrow_mut() = Some(format!("{who} {what}"));
+            event.tell(|who| hear(who, "came"), |who| hear(who, "left"));
+            assert_eq!(heard.into_inner().as_deref(), told, "{change}");
+        }
         let empty: EngineChangeEvent =
             serde_json::from_value(json!({ "status": "error" })).unwrap();
         assert_eq!(empty.event(), None);
@@ -961,6 +1035,7 @@ mod tests {
         RegisteredSubscriber {
             id: id.to_string(),
             spec: serde_json::from_value(args).unwrap(),
+            target: None,
         }
     }
 

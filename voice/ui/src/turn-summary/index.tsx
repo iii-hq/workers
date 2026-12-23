@@ -40,14 +40,16 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     }, [refresh])
     useEffect(() => { if (failed) refresh() }, [failed, refresh])
     const shown = report !== null && report.chat_controls !== false
-    useSettingsChanged(host, refresh, shown)
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
-    const [autoSession, setAutoSession] = useState<{ id: string; local: boolean; instance?: string } | null>(null)
+    const [autoSession, setAutoSession] = useState<{ id: string; via: string; instance?: string; revision?: number } | null>(null)
     const [autoError, setAutoError] = useState<string | null>(null)
     const route = report && readingRoute(report.tts)
-    const local = route?.engineIsLocal === true && route.presetLanguages === 0
-    const autoRead = autoSession?.id === sessionId && autoSession.local === local && autoSession.instance === report?.worker_instance
+    // Where the text goes: a session never follows it to somewhere else by itself.
+    const presetsRead = (route?.presetLanguages ?? 0) > 0
+    const via = `${route?.engineIsLocal ? 'local' : report?.tts.backend}${presetsRead ? ' after presets' : ''}`
+    const autoRead = autoSession?.id === sessionId && autoSession.via === via && autoSession.instance === report?.worker_instance
+      && (via === 'local' || autoSession.revision === report?.tts_revision)
       && report?.chat_controls !== false && route !== null && route.state !== 'off'
     // A refresh must neither resubscribe mid-reply nor silently take a local
     // session to a provider. Only future chunks use the refreshed version.
@@ -59,6 +61,17 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         onStop()
       }
     }, [autoRead, autoSession, report, onStop])
+    useSettingsChanged(host, (choice) => {
+      // The report does not name the service behind llm-router, so a new choice
+      // may be another one: ask again before more text goes there.
+      if (choice?.for === 'reading' && choice.state === 'chosen' && autoRead && via !== 'local') {
+        streamReport.current = null
+        setAutoSession(null)
+        setAutoError('The voice choice changed. Turn Voice chat on again to go on.')
+        onStop()
+      }
+      refresh()
+    }, shown)
     const replyRef = useRef(lastReply)
     replyRef.current = lastReply
     const hasReply = lastReply !== null
@@ -138,7 +151,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
           title="Read replies as they arrive."
           disabled={route?.state === 'off'}
-          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, local, instance: report.worker_instance }); if (autoRead) onStop() }}>
+          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, via, instance: report.worker_instance, revision: report.tts_revision }); if (autoRead) onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
         </button>

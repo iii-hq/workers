@@ -9,7 +9,7 @@ use iii_sdk::errors::Error;
 
 use crate::catalog::store::CatalogStore;
 use crate::config::state::{ConfigCell, snapshot};
-use crate::registry::resolve::{referenced_secrets, resolve_provider_config};
+use crate::registry::resolve::{provider_locality, referenced_secrets, resolve_provider_config};
 use crate::registry::store::RegistryStore;
 use crate::secrets::SecretCache;
 
@@ -67,6 +67,7 @@ pub fn make_provider_list(
                     default_model,
                     default_thinking_level: rec.declaration.default_thinking_level,
                     context_overflow_hint: rec.declaration.context_overflow_hint.clone(),
+                    locality: Some(provider_locality(&config, &rec.declaration)),
                     credential: resolved.status,
                 });
             }
@@ -556,6 +557,7 @@ mod tests {
             default_model: None,
             default_thinking_level: None,
             context_overflow_hint: None,
+            locality: None,
             credential,
         }
     }

@@ -61,7 +61,7 @@ describe('catalogue', () => {
       const thumb = thumbOf(t.name)
       expect(thumb, t.name).toBeDefined()
       if (!thumb) continue
-      // A piece the web port doesn't draw yet (catalogue 5) has a static card made of pieces it does draw.
+      // A piece the web port doesn't draw yet (catalogue 5 on) has a static card made of pieces it does draw.
       if (webDraws(t.name)) expect(types(thumb.tree), t.name).toContain(t.name)
       else expect(types(thumb.tree).every(webDraws), t.name).toBe(true)
       expect(thumb.place, t.name).toBe(thumb.tree.type === 'Page' ? 'page' : 'inline')

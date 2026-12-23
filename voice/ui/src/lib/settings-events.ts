@@ -1,16 +1,19 @@
 /**
  * `useSettingsChanged(host, onChange)` calls `onChange` whenever the worker
- * announces `voice::on-settings-changed`, received through `host.iii.on` +
- * `host.iii.observe` like the model progress, so an open page follows a
- * change made anywhere else. Returns true if observer setup threw.
+ * announces `voice::on-settings-changed` (the speech settings) or
+ * `voice::on-choice` (who listens or reads aloud, with the event), received
+ * through `host.iii.on` + `host.iii.observe` like the model progress, so an
+ * open page follows a change made anywhere else. The progress of a download
+ * changes nothing yet and is left out. Returns true if observer setup threw.
  */
 
 import type { Host } from '@iii-dev/console-ui'
 import { useEffect, useId, useRef, useState } from 'react'
+import type { ChoiceEvent } from './choices'
 
 const CHANGED_FN = 'iii::voice-ui::settings-changed'
 
-export function useSettingsChanged(host: Host, onChange: () => void, enabled = true): boolean {
+export function useSettingsChanged(host: Host, onChange: (choice?: ChoiceEvent) => void, enabled = true): boolean {
   const [unavailable, setUnavailable] = useState(false)
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   const latest = useRef(onChange)
@@ -32,14 +35,18 @@ export function useSettingsChanged(host: Host, onChange: () => void, enabled = t
     subscribing = false
     window.addEventListener('online', visible)
     document.addEventListener('visibilitychange', visible)
-    let offHandler: (() => void) | null = null
-    let offObserver: (() => void) | null = null
+    const offs: Array<() => void> = []
     // Even hidden rows need a way back after chat controls are enabled.
     // Keep the browser lifecycle listeners but skip the engine observer.
     try {
       if (enabled) {
-        offHandler = host.iii.on<{ version: number }>(localFn, reload)
-        offObserver = host.iii.observe('voice::on-settings-changed', `${localFn}::${host.iii.browserId}`)
+        offs.push(host.iii.on<{ version: number }>(localFn, reload))
+        offs.push(host.iii.observe('voice::on-settings-changed', `${localFn}::${host.iii.browserId}`))
+        const choiceFn = `${localFn}::choice`
+        offs.push(host.iii.on<ChoiceEvent>(choiceFn, (event) => {
+          if (event.state !== 'getting') latest.current(event)
+        }))
+        offs.push(host.iii.observe('voice::on-choice', `${choiceFn}::${host.iii.browserId}`))
       }
       setUnavailable(false)
     } catch {
@@ -49,8 +56,7 @@ export function useSettingsChanged(host: Host, onChange: () => void, enabled = t
       window.removeEventListener('online', visible)
       document.removeEventListener('visibilitychange', visible)
       offConnection()
-      offObserver?.()
-      offHandler?.()
+      for (const off of offs.reverse()) off()
     }
   }, [host, instance, enabled])
   return enabled && unavailable

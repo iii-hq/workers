@@ -236,6 +236,12 @@ describe('chat read-aloud controls use current availability on every attempt', (
     expect(observe).toHaveBeenCalledWith('voice::on-settings-changed', on.mock.calls[0][0] + '::tab')
     on.mock.calls[0][1]()
     expect(reload).toHaveBeenCalledOnce()
+    expect(observe).toHaveBeenCalledWith('voice::on-choice', on.mock.calls[1][0] + '::tab')
+    const onChoice = on.mock.calls[1][1] as (event: object) => void
+    onChoice({ for: 'reading', state: 'getting', received_bytes: 1 })
+    expect(reload).toHaveBeenCalledOnce()
+    onChoice({ for: 'reading', state: 'chosen' })
+    expect(reload).toHaveBeenLastCalledWith({ for: 'reading', state: 'chosen' })
     observe.mockImplementationOnce(() => { throw new Error('offline') })
     const offline = { ...host }
     render(() => realHook(offline, reload))
@@ -251,7 +257,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
       addEventListener: vi.fn(), removeEventListener: vi.fn(), setInterval: timer, clearInterval: vi.fn(),
     })
     const listen = vi.fn((_handler: (state: string) => void) => () => {})
-    const host = { iii: { on, observe: vi.fn(), addConnectionStateListener: listen } } as unknown as Host
+    const host = { iii: { on, observe: vi.fn(() => () => {}), addConnectionStateListener: listen } } as unknown as Host
     const component = createVoiceTurnSummary(host).render as (props: SessionTurnSummaryProps) => ReactNode
     vi.mocked(doctor).mockResolvedValueOnce({ chat_controls: false, tts: { backend: 'host' } } as DoctorResponse)
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
@@ -264,7 +270,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
       listen.mock.calls.at(-1)![0]('connected')
       await Promise.resolve(); await Promise.resolve()
       expect(view()).not.toBeNull()
-      expect(on).toHaveBeenCalledOnce()
+      expect(on).toHaveBeenCalledTimes(2)
     } finally {
       vi.mocked(useSettingsChanged).mockReset()
     }
@@ -308,6 +314,57 @@ describe('chat read-aloud controls use current availability on every attempt', (
     expect(toggle().props['aria-pressed']).toBe(false)
     expect(playback.stop).toHaveBeenCalled()
     expect(playback.enqueue).not.toHaveBeenCalled()
+  })
+
+  const voiceChat = async (first: object) => {
+    vi.mocked(doctor).mockResolvedValueOnce(first as DoctorResponse)
+    const registration = createVoiceTurnSummary({ iii: { call: vi.fn() } } as unknown as Host)
+    const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
+    const toggle = () => all(view()).find((node) => isValidElement(node)
+      && (node.props as any)['aria-pressed'] !== undefined) as ReactElement<any>
+    view(); await Promise.resolve(); await Promise.resolve()
+    toggle().props.onClick()
+    expect(toggle().props['aria-pressed']).toBe(true)
+    const change = async (choice?: object, next = first) => {
+      vi.mocked(doctor).mockResolvedValueOnce(next as DoctorResponse)
+      vi.mocked(useSettingsChanged).mock.calls.at(-1)![1](choice as any)
+      await Promise.resolve(); await Promise.resolve()
+    }
+    return { view, toggle, change }
+  }
+  const through = (backend: string) => ({ chat_controls: true, speech_version: 2, tts: { backend, available: true, playing: 0 } })
+
+  it('stops automatic reading when the service changes behind the same router', async () => {
+    const first = { ...through('router'), tts_revision: 1 }
+    const { toggle, change } = await voiceChat(first)
+    await change(undefined, { ...first, tts_revision: 2 })
+    expect(toggle().props['aria-pressed']).toBe(false)
+    expect(playback.stop).toHaveBeenCalled()
+  })
+
+  it('sends no more of a reply once another service may be the one that reads', async () => {
+    const { view, toggle, change } = await voiceChat(through('router'))
+    const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
+    await change({ for: 'listening', state: 'chosen', option: 'off' })
+    expect(toggle().props['aria-pressed']).toBe(true)
+    await change({ for: 'reading', state: 'chosen', option: 'service:other' })
+    stream.onChunk('Not for the other service.')
+    expect(playback.enqueue).not.toHaveBeenCalled()
+    expect(toggle().props['aria-pressed']).toBe(false)
+    expect(all(view())).toContain('The voice choice changed. Turn Voice chat on again to go on.')
+  })
+
+  it('ends when the settings move reading to another kind of provider', async () => {
+    const { toggle, change } = await voiceChat(through('router'))
+    await change(undefined, through('openai'))
+    expect(toggle().props['aria-pressed']).toBe(false)
+  })
+
+  it('goes on when one voice of the engine takes over from another', async () => {
+    const { toggle, change } = await voiceChat(through('host'))
+    await change({ for: 'reading', state: 'chosen', option: 'engine:piper' }, through('piper'))
+    expect(toggle().props['aria-pressed']).toBe(true)
   })
 
   it('queues prepared streaming prose without replaying the final reply', async () => {

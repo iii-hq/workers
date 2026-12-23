@@ -1,5 +1,5 @@
 {
-  "description": "List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories.",
+  "description": "List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories; with the default bank, how many pinned memories a chat is told, and whether recall goes by meaning too.",
   "function_id": "memory::bank::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -77,6 +77,31 @@
           "rules"
         ],
         "type": "object"
+      },
+      "Embedding": {
+        "description": "The model that compares texts by meaning, and where it runs: every question asked by meaning, and every memory, goes there to be embedded.",
+        "properties": {
+          "here": {
+            "description": "True for the engine's own model, which `iii-directory` runs, and for any one that answers in local-only mode: no text leaves this machine. Of another one only `memory::providers` can tell.",
+            "type": "boolean"
+          },
+          "model": {
+            "description": "As its provider reports it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The router's name for the provider; null when it gave none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "here",
+          "model"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -85,10 +110,43 @@
           "$ref": "#/definitions/BankInfo"
         },
         "type": "array"
+      },
+      "default_bank": {
+        "description": "The bank read under every repository's: what is about the user.",
+        "type": "string"
+      },
+      "embedding": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Embedding"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Which model, and where; null while `semantic` is false."
+      },
+      "learns": {
+        "description": "Whether it is set to learn from conversations (`extraction_enabled`). False: it keeps only what is saved into it. Whether a model can do it now, and which: `memory::providers`.",
+        "type": "boolean"
+      },
+      "pinned_limit": {
+        "description": "Pinned memories a chat is told first, at most.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "semantic": {
+        "description": "Whether recall also goes by meaning: an embedding model answered since this worker started. False: by words and labels alone.",
+        "type": "boolean"
       }
     },
     "required": [
-      "banks"
+      "banks",
+      "default_bank",
+      "learns",
+      "pinned_limit",
+      "semantic"
     ],
     "title": "BankListResponse",
     "type": "object"

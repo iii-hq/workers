@@ -20,6 +20,8 @@ const CONSOLE: &str = "11111111-1111-1111-1111-111111111111";
 const ROUTER: &str = "22222222-2222-2222-2222-222222222222";
 const INTRUDER: &str = "33333333-3333-3333-3333-333333333333";
 const FOREIGN_ROUTER: &str = "44444444-4444-4444-4444-444444444444";
+/// What the test puts in `manager.token`, as an earlier start left it.
+const TOKEN: &str = "boot-test-manager-token-0123456789";
 
 struct Worker(Child);
 impl Drop for Worker {
@@ -29,13 +31,17 @@ impl Drop for Worker {
     }
 }
 
+/// A call whose engine names `caller`. The payload carries another worker's
+/// id, which must decide nothing.
 fn invocation(step: u32, function_id: &str, mut data: Value, caller: &str) -> Value {
-    data["_caller_worker_id"] = json!(caller);
+    let sent = if caller == ROUTER { INTRUDER } else { ROUTER };
+    data["_caller_worker_id"] = json!(sent);
     json!({
         "type": "invokefunction",
         "invocation_id": format!("00000000-0000-0000-0000-{step:012}"),
         "function_id": function_id,
         "data": data,
+        "caller": {"worker_id": caller},
     })
 }
 
@@ -46,7 +52,7 @@ fn steps() -> Vec<Value> {
         invocation(
             1,
             "secrets::set",
-            json!({"name":"ANTHROPIC_API_KEY","value":VALUE,"consumers":["llm-router"],"description":"Anthropic"}),
+            json!({"name":"ANTHROPIC_API_KEY","value":VALUE,"consumers":["llm-router"],"description":"Anthropic","manager_token":TOKEN}),
             CONSOLE,
         ),
         invocation(2, "secrets::list", json!({}), CONSOLE),
@@ -78,7 +84,7 @@ fn steps() -> Vec<Value> {
         invocation(
             8,
             "secrets::import",
-            json!({"name":"OPENAI_API_KEY","source":"dotenv","consumers":["llm-router"]}),
+            json!({"name":"OPENAI_API_KEY","source":"dotenv","consumers":["llm-router"],"manager_token":TOKEN}),
             CONSOLE,
         ),
         invocation(9, "secrets::get", json!({"name":"OPENAI_API_KEY"}), CONSOLE),
@@ -107,7 +113,41 @@ fn steps() -> Vec<Value> {
             }),
             FOREIGN_ROUTER,
         ),
+        // Made by an observer: the router only hosts the call.
+        with(
+            invocation(
+                14,
+                "secrets::resolve",
+                json!({"ref":"secret://ANTHROPIC_API_KEY"}),
+                ROUTER,
+            ),
+            "activation",
+            json!({"observer_id":"o-1","activation_id":"a-1"}),
+        ),
+        // The engine names no caller.
+        with(
+            invocation(
+                15,
+                "secrets::resolve",
+                json!({"ref":"secret://ANTHROPIC_API_KEY"}),
+                CONSOLE,
+            ),
+            "caller",
+            Value::Null,
+        ),
+        // The console's name is no proof without the token.
+        invocation(
+            16,
+            "secrets::access",
+            json!({"name":"ANTHROPIC_API_KEY","consumers":["harness"]}),
+            CONSOLE,
+        ),
     ]
+}
+
+fn with(mut frame: Value, field: &str, value: Value) -> Value {
+    frame[field] = value;
+    frame
 }
 
 fn reply(frame: &Value, result: Value) -> Value {
@@ -140,6 +180,9 @@ async fn check(signal: Option<&str>) {
     )
     .unwrap();
     let xdg = root.path().join("xdg");
+    let token_file = xdg.join("iii/secrets/manager.token");
+    std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
+    std::fs::write(&token_file, TOKEN).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     let mut script = steps().into_iter();
@@ -196,6 +239,7 @@ async fn check(signal: Option<&str>) {
         .env("RUST_LOG", "debug")
         .env("OTEL_ENABLED", "false")
         .env_remove("III_SECRETS_KEY")
+        .env_remove("III_SECRETS_MANAGER_TOKEN")
         .env_remove("III_CONFIG_NAME")
         .env_remove("SHELL")
         .env_remove("OPENAI_API_KEY")
@@ -333,6 +377,8 @@ async fn check(signal: Option<&str>) {
         "another namespace's router is not ours"
     );
     assert_eq!(error(6)["code"], "INVALID_REFERENCE");
+    assert_eq!(error(14)["code"], "SECRET_FORBIDDEN", "{}", results[&14]);
+    assert_eq!(error(15)["code"], "SECRET_FORBIDDEN", "{}", results[&15]);
 
     let detected = result(7);
     let openai = &detected["results"][0];
@@ -363,6 +409,13 @@ async fn check(signal: Option<&str>) {
     assert_eq!(result(11), json!({"swapped":true}));
     assert_eq!(result(12), json!({"swapped":false}));
     assert_eq!(error(13)["code"], "SECRET_FORBIDDEN");
+    assert_eq!(error(16)["code"], "SECRET_FORBIDDEN");
+    assert_eq!(
+        status["manager"],
+        json!({"token_source":"file","token_file":token_file.display().to_string()})
+    );
+    // Nothing the worker says carries the token.
+    assert!(!frames.iter().any(|f| f.to_string().contains(TOKEN)));
     let key_path = std::path::PathBuf::from(status["key_path"].as_str().unwrap());
     assert!(
         key_path.starts_with(xdg.join("iii/secrets")),
@@ -403,6 +456,8 @@ async fn check(signal: Option<&str>) {
         assert_eq!(mode(&vault_path), 0o600);
         assert_eq!(mode(vault_path.parent().unwrap()), 0o700);
         assert_eq!(mode(&key_path), 0o600);
+        // Written readable by others above; the worker narrows it.
+        assert_eq!(mode(&token_file), 0o600);
         assert_eq!(mode(key_path.parent().unwrap()), 0o700);
     }
 

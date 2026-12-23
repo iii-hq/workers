@@ -1,30 +1,6 @@
 import { DEFAULTS, type JsonObject, setPath } from './config'
 import { isTranscriptionModel, supportsLanguage, useModelConfig } from './models'
-import type { DoctorResponse, ModelInfo, SetupLanguageResponse } from './types'
-
-/**
- * Whether Voice already works, by the guided setup or by hand. Models
- * picked in the Models section or the configuration count: without this,
- * someone who set Voice up there landed on Setup every time the page opened.
- * A fresh install (the default local models, not downloaded) does not.
- */
-export function voiceIsSetUp(report: Pick<DoctorResponse, 'setup_completed' | 'stt'>): boolean {
-  if (report.setup_completed) return true
-  const { stt } = report
-  // Dictation always streams through the local live model, whatever does the final pass.
-  if (!stt.live_installed) return false
-  switch (stt.backend) {
-    case 'openai':
-    case 'router':
-      return true
-    case 'whisper_cpp':
-      return stt.installed
-    default:
-      // `off` is a live-only setup (no second pass), not a missing model;
-      // `unknown` (a final model the catalog does not know) is not ready.
-      return stt.final_state === 'off' || stt.final_state === 'installed' || stt.final_state === 'loaded'
-  }
-}
+import type { ModelInfo, SetupLanguageResponse } from './types'
 
 /**
  * Setup offers a Piper voice only over the default read-aloud (the system

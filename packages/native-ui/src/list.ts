@@ -8,7 +8,9 @@
 
 import { createRenderEffect, createSignal, type JSX, onCleanup, untrack } from 'solid-js'
 import { applyProps, applySlots } from './components'
-import { ENUMS, type EnumName, LIMITS, OP, type ValueKind } from './generated/catalog'
+import { ENUMS, type EnumName, OP, type Tone, type ValueKind } from './generated/catalog'
+import { EVENTS } from './generated/events'
+import * as LIMITS from './generated/limits'
 import type { DataGridBaseProps, ListBaseProps } from './generated/props'
 import { insert } from './renderer'
 import { diffItems, sameJson } from './runtime/diff'
@@ -21,11 +23,12 @@ import {
   nodeById,
   propSpecOf,
   ROW_BINDING,
+  resendProp,
   setNamedProp,
   slotContainer,
   warnOnce,
 } from './runtime/tree'
-import { push } from './runtime/wire'
+import { isVmStop, push, reportError } from './runtime/wire'
 import type { Bound, GridSummary, JsonValue, Prop, ValueOption } from './types'
 
 export interface ListSource<T extends object> {
@@ -68,7 +71,11 @@ export function createList<T extends object>(options: {
     if (next.length > LIMITS.maxListItems) warnOnce(`a List has more than ${LIMITS.maxListItems} items`)
     items = next
     index = null
-    for (const node of views) if (node.live) push([OP.listSplice, node.id, start, deleteCount, wireOf(node, added)])
+    for (const node of views) {
+      if (!node.live) continue
+      if (node.list?.splice) node.list.splice(start, deleteCount, added)
+      else push([OP.listSplice, node.id, start, deleteCount, wireItems(node, added)])
+    }
     return removed
   }
   const changed = () => bump((v) => v + 1)
@@ -245,11 +252,6 @@ function wireItems(node: ElementNode, items: readonly unknown[]): unknown[] {
   })
 }
 
-/** What a view's host gets for `items`: a DataGrid's rows, or a List's items. */
-function wireOf(node: ElementNode, items: readonly unknown[]): unknown[] {
-  return node.list?.wire ? node.list.wire(items) : wireItems(node, items)
-}
-
 function withWireForm(value: unknown, keys: string[], form: EnumName | typeof BOXED, path: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
   const [key, ...rest] = keys
@@ -338,11 +340,18 @@ export interface GridColumn<T extends object = any> {
   summary?: GridSummary
   /**
    * The row's cell, from the row alone (no signals: it runs again only for
-   * the rows that change); missing = the field named `id`. Declare it once,
-   * outside the component: a new function makes the grid go over every row
-   * again.
+   * the rows that change); missing = the field named `id`. Declare the
+   * columns once, outside the component: a new function makes the grid go
+   * over every row again.
    */
   value?: (row: T) => JsonValue | undefined
+  /**
+   * Catalogue 6: the cell's colour in this row, from the row alone as
+   * `value` is; null = its usual ink. For a tone that depends on more (the
+   * time, a limit the person sets) give a new function when that changes.
+   * Never the colour alone: the cell's words say what is wrong.
+   */
+  tone?: (row: T) => Tone | null | undefined
 }
 
 export interface DataGridProps<T extends object> extends DataGridBaseProps {
@@ -353,6 +362,14 @@ export interface DataGridProps<T extends object> extends DataGridBaseProps {
 }
 
 type Cell = string | number | boolean | null
+
+/** A row as the host reads it. */
+interface GridRow {
+  key: unknown
+  cells: Cell[]
+  /** Only when a cell has one. */
+  tones?: (Tone | null)[]
+}
 
 /** A row's value as a cell: a scalar, a list's length, an object's keys in one line. */
 function cellOf(value: unknown): Cell {
@@ -374,7 +391,9 @@ const GRID_OWN = new Set(['source', 'columns'])
  * spread in a wide window, cards in a compact one. The rows come from a
  * `createList` source, so a change sends only the rows that changed;
  * `onSort(column)` and `onFilter(column, value)` ask, and the script sorts
- * and filters the source.
+ * and filters the source. With `checked` (catalogue 6) each row has a box:
+ * keep the keys in a signal that `onCheck(keys)` updates, or the boxes go
+ * back to it.
  */
 export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element {
   const node = createNode('DataGrid')
@@ -383,43 +402,86 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
   applyProps(node, props as unknown as Record<string, unknown>, GRID_OWN)
 
   let columns: readonly GridColumn<T>[] = []
-  const project = (from: readonly GridColumn<T>[]) => (item: unknown) => ({
-    key: (item as Record<string, unknown>)[source.keyField],
-    cells: from.map((c) => cellOf(c.value ? c.value(item as T) : (item as Record<string, unknown>)[c.id])),
-  })
+  /** The columns that every row the host has went out with; null before the first. */
+  let asked: typeof columns | null = null
+  /** The rows the host has: a column's function may see more than the row, so running it again can't tell them. */
+  let rows: GridRow[] = []
+  /** Where a column's function throws the cell is empty, and the first error of the lot is reported: the row and the others still go out. */
+  const project = (items: readonly unknown[]): GridRow[] => {
+    let threw = false
+    const ask = <R>(item: unknown, fn?: (item: T) => R): R | undefined => {
+      try {
+        return fn?.(item as T)
+      } catch (err) {
+        if (isVmStop(err)) throw err
+        if (!threw) reportError(err)
+        threw = true
+      }
+    }
+    return untrack(() =>
+      items.map((item) => {
+        const row: GridRow = {
+          key: (item as Record<string, unknown>)[source.keyField],
+          cells: columns.map((c) => cellOf(c.value ? ask(item, c.value) : (item as Record<string, unknown>)[c.id])),
+        }
+        const tones = columns.map((c) => ask(item, c.tone) ?? null)
+        if (tones.some(Boolean)) row.tones = tones
+        return row
+      }),
+    )
+  }
+  const send = (start: number, deleteCount: number, added: GridRow[]) => {
+    push([OP.listSplice, node.id, start, deleteCount, added])
+  }
+  /** Asks every row again; those that changed go out. */
+  const askAll = () => {
+    const next = project(source[RAW]())
+    for (const splice of diffItems(rows, next, (row) => row.key)) send(...splice)
+    rows = next
+    asked = columns
+  }
   createRenderEffect(() => {
     const given = props.columns
     const next = (Array.isArray(given) ? given : []) as readonly GridColumn<T>[]
     if (next.length > LIMITS.maxGridColumns) warnOnce(`a DataGrid has more than ${LIMITS.maxGridColumns} columns`)
-    const before = columns
     columns = next.slice(0, LIMITS.maxGridColumns)
     setNamedProp(
       node,
       'columns',
-      columns.map(({ value: _, ...shown }) => shown),
+      columns.map(({ value: _, tone: __, ...shown }) => shown),
     )
-    const same =
-      before.length === columns.length && before.every((c, i) => c.id === columns[i].id && c.value === columns[i].value)
-    if (same || !node.live) return
-    untrack(() => {
-      const items = source[RAW]()
-      const splices = diffItems(items.map(project(before)), items.map(project(columns)), (row) => row.key)
-      for (const [start, del, added] of splices) push([OP.listSplice, node.id, start, del, added])
-    })
+    const same = (c: GridColumn<T>, i: number) =>
+      c.id === columns[i].id && c.value === columns[i].value && c.tone === columns[i].tone
+    if (node.live && !(asked?.length === columns.length && asked.every(same))) askAll()
   })
 
   node.list = {
     snapshot: source[RAW],
     get: (key) => source.get(key),
     detach: () => source[VIEWS].delete(node),
-    wire: (items) => untrack(() => items.map(project(columns))),
+    splice(start, deleteCount, added) {
+      const next = project(added)
+      send(start, deleteCount, next)
+      rows.splice(start, deleteCount, ...next)
+    },
   }
   node.onLive = () => {
-    const items = source[RAW]()
-    if (items.length) push([OP.listSplice, node.id, 0, 0, wireOf(node, items)])
+    rows = []
+    askAll()
+  }
+  const checked = node.spec.props.checked[0]
+  node.afterEvent = (event, [keys]) => {
+    if (event === EVENTS.check && !sameKeys(node.props.get(checked), keys)) resendProp(node, checked)
   }
   source[VIEWS].add(node)
   onCleanup(() => source[VIEWS].delete(node))
   applySlots(node, props as unknown as Record<string, unknown>)
   return node as unknown as JSX.Element
+}
+
+/** The same keys, in any order. */
+function sameKeys(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  const has = new Set(a)
+  return b.every((key) => has.has(key))
 }

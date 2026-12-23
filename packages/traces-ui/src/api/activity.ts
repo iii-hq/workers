@@ -40,30 +40,75 @@ export function extractTraceActivityIds(payload: unknown): string[] {
   return ids.filter((id): id is string => typeof id === 'string')
 }
 
+interface SharedFeed {
+  listeners: Set<(traceIds: string[]) => void>
+  stop: () => void
+}
+
+/**
+ * One handler and one observer per client, however many surfaces listen.
+ * The list, the groups and the strip each subscribe; registering an
+ * observer per subscriber made the engine deliver every event once per
+ * observer, and `on()` fans each delivery out to every listener of the
+ * function id, so each surface saw each event three times.
+ */
+const feeds = new WeakMap<EngineClient, SharedFeed>()
+
+function openFeed(client: EngineClient): SharedFeed {
+  const listeners = new Set<(traceIds: string[]) => void>()
+  const off = client.on(TRACE_ACTIVITY_FN, (payload: unknown) => {
+    const ids = extractTraceActivityIds(payload)
+    if (ids.length === 0) return
+    for (const listener of [...listeners]) listener(ids)
+  })
+  // `on()` registers under `<fn>::<browserId>`; the observer targets that id.
+  const target = `${TRACE_ACTIVITY_FN}::${client.browserId}`
+  let offObserver: () => void
+  try {
+    offObserver = client.observe(ON_SPAN_FN, target)
+  } catch (error) {
+    off()
+    throw error
+  }
+  return {
+    listeners,
+    stop: () => {
+      off()
+      try {
+        offObserver()
+      } catch {
+        // SDK already disposed; nothing to do.
+      }
+    },
+  }
+}
+
 /**
  * Subscribe to the engine's global span activity: `onTraceIds` receives the
  * batch of trace ids whose (non-internal) spans landed in each coalesce
- * window. Returns a cleanup that drops the handler and disposes the observer.
+ * window. Subscribers on one client share a single observer. Returns a
+ * cleanup that drops this subscriber, and the observer with the last one.
  */
 export function startTraceActivityFeed(
   client: EngineClient,
   onTraceIds: (traceIds: string[]) => void,
 ): () => void {
-  const off = client.on(TRACE_ACTIVITY_FN, (payload: unknown) => {
-    const ids = extractTraceActivityIds(payload)
-    if (ids.length > 0) onTraceIds(ids)
-  })
-
-  // `on()` registers under `<fn>::<browserId>`; the observer targets that id.
-  const target = `${TRACE_ACTIVITY_FN}::${client.browserId}`
-  const offObserver = client.observe(ON_SPAN_FN, target)
-
+  let feed = feeds.get(client)
+  if (!feed) {
+    feed = openFeed(client)
+    feeds.set(client, feed)
+  }
+  const shared = feed
+  // A wrapper, so one callback subscribed twice still counts twice.
+  const listener = (ids: string[]) => onTraceIds(ids)
+  shared.listeners.add(listener)
+  let active = true
   return () => {
-    off()
-    try {
-      offObserver()
-    } catch {
-      // SDK already disposed; nothing to do.
-    }
+    if (!active) return
+    active = false
+    shared.listeners.delete(listener)
+    if (shared.listeners.size > 0) return
+    if (feeds.get(client) === shared) feeds.delete(client)
+    shared.stop()
   }
 }

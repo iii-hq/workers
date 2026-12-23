@@ -1,3 +1,5 @@
+import { catalog } from './catalog'
+
 /** What a component page says beyond its props: how the host treats it, and what trips apps up. Markdown. */
 export const NOTES: Record<string, string> = {
   Column: `
@@ -12,31 +14,43 @@ export const NOTES: Record<string, string> = {
 - For content of a modest, known size. A long or growing collection belongs in a [List](/list), which is virtualized.
 - \`onRefresh\` arms pull to refresh: the host shows the spinner at once and keeps it until the script sets \`refreshing\` false.
 - A vertical Scroll inside another vertical scroller doesn't scroll on its own: it is drawn whole.
+- \`snap\` (catalogue 6) makes a drag come to rest at a child, at its start or in the middle, and \`onSelect(index)\` says which, once, when it is another one than before (where the last children all rest at the end of the content, the last of them). \`at\` moves it to a child from the script; giving it the index \`onSelect\` gave is fine.
 `,
   Text: `
 - \`role\` picks one of the app's type styles; \`micro\` is the app's small uppercase label, faint unless a tone says otherwise.
 - \`overflow="middle"\` cuts a path or an address in the middle, on one line.
 - Text that isn't inside a \`Text\` (or one of the components whose children are their text) is not shown.
+- \`size\` (catalogue 6) is for a figure larger than \`display\`: 16 to 120 dp, in the face and weight of \`role\`. It grows with the person's text size, wraps, and never shrinks to fit: leave it room.
 `,
   Icon: `
 - \`name\` is one of the [catalogue's icons](/icons); another name draws a neutral square and logs once.
 `,
   Image: `
-- Only a data URI (\`data:image/png|jpeg|webp;base64,…\`) of at most 512 KiB decoded: no URLs, nothing fetched. Fetch bytes in the worker and send the data URI.
+- Only a data URI (\`data:image/png|jpeg|webp;base64,…\`) of at most 512 KiB decoded: no URLs.
+- **A picture the worker has goes in \`file\`** (catalogue 6): \`{ fn, payload?, key? }\`, a function of your namespace that the app itself calls for the bytes, part by part (\`{ offset, length }\` in, \`{ data, size, mime }\` out, \`data\` in base64), up to 8 MiB. The script never holds them. With a \`key\` (a hash, a commit) the app keeps them on the device for up to ${catalog.limits.fileKeepDays} days: the same \`fn\`, \`payload\` and \`key\` must be the same bytes for ever. **No \`key\` for a picture that shows private things**: then nothing is kept. With \`src\` too, \`src\` is drawn until the file is there.
+- When \`file\` changes, the picture it has stays until the new one is there. For something else's picture draw a new Image (\`<Show keyed>\`), or the old one stands for it meanwhile.
+- \`aspect\` (width over height, always the whole picture's) is the room it takes before its picture is there: without it the page jumps.
+- \`region\` is a part of the picture, \`[x, y, w, h]\` in fractions of the whole from its top left; \`regionAround(x, y, w)\` makes one around a point and keeps it inside. \`point\` draws a pointer, in the same fractions.
+- \`onPress(x, y)\` is where in the picture it was pressed; a press on the bars beside it is nothing. In a List template the place comes after the item: use \`itemHandler\`.
+- \`zoom\` lets the person enlarge and move it, and \`onRegion\` says what is in view once it rests. Where they left it holds until \`region\` is set again. To go back to the same place, listen to \`onRegion\` and keep the region in a signal of its own that speaks each time it is set: \`createSignal(null, { equals: false })\`. One that is computed goes out only when it changes, so a render never pulls the picture back; never feed it what \`onRegion\` says. Ignored in a widget and in a List template.
+- \`anchor="top"\` (catalogue 6) with \`fit="cover"\` keeps the top edge and cuts the bottom: a phone's screen in a small frame. \`region\` and \`zoom\` win over it.
 `,
   Markdown: `
 - The host draws CommonMark and GFM (tables, task lists, strikethrough, autolinks). Raw HTML is shown as text.
 - **A link never opens by itself.** A tap is \`onLink(href)\`, with the href as the text wrote it (worker data, so \`javascript:\` too). Route your own scheme to \`iii.nav.push\` and hand the rest to \`iii.openUrl\`, which takes only http, https and mailto and asks first. Without \`onLink\`, links do nothing.
 - Past 200,000 characters the host draws the start and a note.
+- **Pictures** (catalogue 6): \`images\` gives one per address, exactly as the text writes it: \`{ src }\` or \`{ file }\`, with \`w\` and \`h\` for its shape before it is there, \`play\` for a video's still. An address with no entry is its alt text, and nothing is fetched from it. \`onOpen(address)\` makes each a button.
 `,
   CodeView: `
 - The host colours the code in the app's editor theme for the \`language\` given (unknown or null: plain), and draws \`diff\` itself.
 - \`select\` sends the line tapped, numbered from \`startLine\`.
+- \`numbers\` (catalogue 6, with \`lineNumbers\`) gives each line the number to show, or null for none: a pull request's patch then shows the file's own lines. \`select\` and \`highlight\` still count from \`startLine\`.
 - Past 200,000 characters the host cuts at a line end and says so.
 `,
   Timestamp: `
 - The VM has no \`Intl\` and no clock that ticks for the screen: the host formats the time in the person's locale and keeps it current (every second for \`elapsed\`, every minute for relative times).
 - \`at\` is milliseconds since the epoch; null draws nothing.
+- \`size\` (catalogue 6) makes \`elapsed\` a large clock that counts up: its digits' size, 16 to 120, shrunk to fit the width, as [Countdown](/countdown)'s. The other styles ignore it.
 `,
   Avatar: `
 - With no \`hue\`, the colour comes from the name: the same name is always the same colour, on every host.
@@ -52,6 +66,7 @@ const [url, setUrl] = createSignal('')
 - A single-line field with no \`imeAction\` submits on Enter (Done).
 - \`iii.ui.focus(ref)\` gives it the focus; \`autofocus\` takes it once, when it first shows on the top card.
 - A TextField can't sit in a List template.
+- \`role\` (catalogue 6) writes the text in that role, over a plain line, with no box: a name edited in place. Label, hint and error stay.
 `,
   Switch: `
 - The person's change shows at once; if the app doesn't take it (\`checked\` stays), the SDK sends the app's value back.
@@ -90,8 +105,10 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
 `,
   ListRow: `
-- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle.
+- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle; any other subtitle is cut at its end.
+- \`subtitleTone\` (catalogue 6) gives the subtitle a colour, for the reason under a name: "1 check failed" in danger. The words say it too, never the colour alone.
 - \`leading\` replaces the icon; \`trailing\` holds badges, buttons or a timestamp.
+- \`titleLines\` (catalogue 6) lets a title that is a sentence take up to three lines before it is cut.
 `,
   Card: `
 - \`tone\` (catalogue 3) draws the edge and a faint fill in that tone: attention for a question waiting, danger for a failure, success, accent.
@@ -106,7 +123,9 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - Pressing or dragging along the plot shows the readout (with a mouse, hovering does); letting go sends \`select [index]\`.
 - \`series\` is \`number[]\` or \`number[][]\`; \`null\` values are gaps. Past 8 series or 512 points the host keeps the first series and the last points.
 - \`curve\` (catalogue 4) is how a line or an area joins its points: \`smooth\` (the default) is a monotone curve through every point that never overshoots them, so a flat run stays flat and a peak stays where the data is; \`straight\` is segments. A gap breaks the curve, a lone point is a dot, and bars ignore it.
+- \`ahead\` (catalogue 6, bars) has the points still to come, in the shape of \`series\`: hollow bars after a line at now, on the same scale. \`onSelect\` counts them after those of \`series\`. With \`live\`, a bar turns solid when its time comes, by the host's clock; move it into \`series\` when you next send them.
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
+- \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0. A bar that isn't 0 is then at least 3 dp tall, so that one error among sixty still shows. With \`live\`, the empty points that time adds have no tick until you send a 0 there.
 `,
   Stat: `
 - The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
@@ -123,14 +142,17 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 `,
   Steps: `
 - \`select\` sends the step tapped. Horizontal steps scroll sideways and keep the active one in view.
+- \`end\` in an item (catalogue 6) is a few words at the end of its title's line, a time as \`14:22\`, in the vertical form that isn't \`compact\`.
 `,
   Waveform: `
 - With \`onSelect\`, a tap or a drag moves the playhead; letting go sends \`select [fraction]\`, 0 to 1.
+- \`source="mic"\` (catalogue 6) draws the app's own recording while it runs ([iii.mic](/api#the-microphone)): \`peaks\`, \`progress\`, \`markers\` and \`onSelect\` are ignored, and with no recording it is a row of dots.
 `,
   Page: `
 - A Page is a page as a card's root (or a ListDetail's detail): the top bar has the chevron on a pushed page, an X on a modal one, nothing at the root.
 - \`top\` and \`bottom\` stay put while the body scrolls: a search field, a composer.
 - Elsewhere a Page draws only its body.
+- \`shortcuts\` (catalogue 6) are keys for whoever has a keyboard: \`[{ id, keys, label }]\`, \`keys\` as \`j\`, \`shift+j\`, \`mod+enter\` (\`mod\` is Cmd on Apple's systems, Ctrl elsewhere), and \`onShortcut(id)\`. A key is the character it writes in the person's layout, and one without \`mod\` or \`alt\` does nothing while a field has the focus. A press counts once: a key held down doesn't repeat it, but for the bare arrows (\`arrowdown\`), which move. With a [ListDetail](/list-detail) side by side, those of the Page around it and of the detail's Page both work, the detail's first. A phone shows nothing of them: never the only way to do something.
 `,
   ListDetail: `
 - **Wide**: the list (360 wide) beside the detail, or \`emptyDetail\` while nothing is open. With \`listFill\` the list takes the whole width until a detail opens.
@@ -138,6 +160,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 `,
   Sheet: `
 - Shown while \`open\`; the person closing it is \`onDismiss\` (set \`open\` false there). It opens again only on a later \`open\`.
+- The host brings the inset at the sides: a content with a padding of its own there sits further in than the title.
 `,
   Widget: `
 A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
@@ -177,12 +200,18 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 \`\`\`
 
 - An invalid \`sizes\` fails the build: it must be a non-empty list of the widget's sizes, in S M L XL order, without repeats. So does a \`when\` that leads back to its own parameter.
+- **A widget asks nothing.** Home draws no dialog: \`iii.ui.confirm\`, \`actionMenu\` and \`prompt\`, \`iii.openUrl\`, \`iii.share\` and \`iii.saveFile\` from a widget are \`forbidden\` at once, in every catalogue. Open a page that asks (\`open\`, or \`iii.nav.push\` in an app of catalogue 6), or ask on the button itself: the first press turns its text into the question, the second says yes. A request is a widget's when no page of the app is open. The one question a widget may lead to is the app's own about the microphone, before [iii.mic](/api#the-microphone) records.
 - The same widget can be on Home several times with other parameters: each one is its own mount.
 - The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
 - A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.
 `,
   RemoteScreen: `
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
+- \`region\`, \`point\` and \`zoom\` (catalogue 6) are the [Image](/image)'s, on the device only: the remote notices nothing. A tap still goes to the place it touches.
+- With \`mode="view"\` and no \`zoom\`, in an app of catalogue 6 on, it takes no touch unless it has \`onLongPress\`: a drag scrolls the page and a tap is its Card's press.
+- When the worker refuses a gesture, the app shows its words: the same ones at most once in 5 s, other ones at once, in the place of the last.
+- **What the person does reaches the worker in the order it was done**, from the iii app that draws catalogue 6 on, as does the next point. Keys and text wait for the answer of everything before them; a press, a long press or a scroll for that of the keys and text before it. So a function of \`input\` answers as soon as the act is done, not when its page has loaded.
+- **An \`input\` answers with an error only when the act didn't happen**: an error throws away everything that already waits behind it, or what was typed after a press on a field would land in another one. An act that never left does the same: nothing goes out more than 15 s after the person did it, and a long press so late isn't told. The app says so once, and what the person does from then on goes as ever. The error is one that the function itself answers, its own \`timeout\` too. A call that got no answer in 15 s, lost its connection once it had left or was ended by the engine may have happened: the app says that once, and it counts as answered and drops nothing.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
@@ -196,12 +225,15 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Sentence: `
 - A gap is \`{ id, text, label? }\`; a tap on it is \`onSelect(id)\`. Open your editor under the Sentence (chips, a TimePicker) and set \`active\` to the gap being edited.
 - Without \`onSelect\` it is text to read, with the gaps underlined.
+- It wraps at spaces, inside a slot too. Write a slot that is to stay whole with no-break spaces (\`\\u00a0\`).
 `,
   DataGrid: `
 - Its rows come as a List's do: a \`createList\` as \`source\`, so only what changed travels. A column's \`value(row)\` reads its cell (default: the field \`id\`); a list is drawn as how many items it has, an object as its keys.
 - The script sorts (\`onSort(column)\`, then the \`sort\` prop) and filters (\`onFilter(column, value)\`, then the summary's \`selected\`), on the worker when it holds more rows than the app.
 - **A compact window has no header**: each row is a card with the first three columns. Put the sort and the filters above the grid (a Meter, a menu) when \`iii.env.windowClass\` is \`compact\`.
 - Not for a List template.
+- \`checked\` (catalogue 6) has the keys of the rows marked: give an array, empty at first, and each row has a box. A box shows at once, then \`onCheck(keys)\` has all of them, also those a filter hides: set \`checked\` to what you keep. Shift and a click mark a range; the header's box marks what is loaded (a wide window).
+- \`tone(row)\` in a column (catalogue 6) gives the cell a colour, from the row alone as \`value\` does. When it depends on more, a limit the person sets or the time, give a new function when that changes: every row is asked again and only the ones that changed go out. Columns made anew with the same functions ask no row. The cell's words say what is wrong, never the colour alone.
 `,
   Countdown: `
 - **Send the moment, not the text.** \`until\` is epoch ms; the host counts down on its own clock, only while the node is on screen and the app in front, and works it out again when the app comes back.
@@ -212,6 +244,8 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - A schedule too frequent to draw takes \`band: { every }\`, with only its failures as marks.
 - Times of day and days are the \`zone\`'s (an IANA name; none = the device's). **Don't work out a day's start in the script**: the VM has no time zones, so ask the worker, with \`iii.env.timeZone\`.
 - \`labelWidth\` lines the lanes up with a Chart under them.
+- \`muted: true\` on a track (catalogue 6) draws all of it in the muted ink, whatever its hue: a job that is switched off, a monitor that is silenced. Say so in its \`detail\` too: a screen reader doesn't.
+- \`nowLabel\` (catalogue 6) puts words in now's chip in place of the time, and \`detailTone\` on a track colours its detail, for the lane that asks for attention.
 `,
   Dial: `
 - \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
@@ -227,10 +261,12 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`onEdit(path, value)\` gives a path as an array of keys and indexes (a key may hold a dot); \`withValueAt(value, path, next)\` applies it and \`valueAt(value, path)\` reads a place. The value keeps the JSON type it had.
 - The host never guesses a date or a choice: say so with \`hints\` (\`kind: 'time'\`, \`options\`, \`decimals\`, \`note\`); \`null\` in a hint's path is every item of a list.
 - No keys or items are added or removed here: give the person a button for that.
+- \`tone\` in a hint (catalogue 6) colours the value while it is read, not while it is edited: put what is wrong in its \`note\`.
 `,
   Diff: `
 - The host finds the changes: send both values whole. Not set on one side is a key created or deleted; \`null\` is a value.
 - \`max\` lines, then how many more; \`path\` compares only what is under it.
+- \`kind="words"\` (catalogue 6) is for texts people wrote: one text with what went struck through and what came marked, word by word, in the size \`role\` gives. Where the new word comes right after the old one, the host draws a space between them that neither text has. Past 2,000 words of difference, all of the old goes and all of the new comes.
 `,
   Treemap: `
 - The layout is squarified, the same on every host. An item of value 0 has no tile but stays in what a screen reader reads.
@@ -245,7 +281,36 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Divider: `
 - \`now\` (catalogue 5) is the line of the present between the rows of a schedule, with the current time in a chip, kept current by the host.
 `,
+  Button: `
+- \`onHold(phase)\` (catalogue 6) is for a button that works while it is held: \`start\` after 250 ms, \`out\` when the finger slides away (letting go now cancels), \`back\`, and at the end \`release\` or \`cancel\`, always one of them. A shorter press is \`onPress\`, as always; a held one sends neither \`onPress\` nor \`onLongPress\`.
+- With a keyboard, Enter or Space held does the same, and Escape cancels; a screen reader has Hold, then Let go and Cancel, as actions.
+- When the button leaves the page while it is held, hides (\`visible\`), loses its row or stops listening, the handler gets its \`cancel\` all the same.
+- \`keys\` (catalogue 6) writes the key that does the same at the button's end, on the desktop only. It is a hint: the Page's [shortcuts](/page) do the work.
+`,
+  IconButton: `
+- \`onHold\` (catalogue 6) works as on [Button](/button#notes): a round button to hold and talk is an IconButton with a \`size\`.
+`,
+  Video: `
+- \`src\` is a file of the worker, as [Image](/image#notes)'s \`file\`: \`{ fn, payload?, key? }\`, up to 100 MiB, asked for by the app in parts and in any order (a bar moved along skips ahead). MP4 with H.264 plays everywhere; WebM where the device does.
+- **Nothing is fetched before the person taps it**, or before \`at\` asks for a moment: give a \`poster\` (a data URI) and \`seconds\`, so they know what it is.
+- \`marks\` are the moments worth going to, ticks on the bar: \`{ at, label?, tone? }\`, in seconds.
+- \`at\` goes to a moment, loading the recording if it never played. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches. For the same mark twice, listen to \`onTime\` and keep it in a \`createSignal(null, { equals: false })\`.
+- One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
+`,
+  HtmlView: `
+- **Sealed**: the page's own script and style run, and nothing else: no connection to anywhere, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
+- \`onLink(href)\` is a link the person pressed, as the page wrote it; it goes nowhere by itself. Hand it to \`iii.openUrl\`, which asks first. A link to a place in the same page (\`#costs\`) scrolls there and says nothing.
+- \`html\` for a page the script has, \`src\` (a file of the worker) for one it doesn't need to read: at most ${catalog.limits.maxHtmlChars.toLocaleString('en-US')} characters either way.
+- \`onError\` says \`stopped\` when the page doesn't answer and \`crashed\` when it died: the app goes on, with a Try again in the box.
+- **A page can go and come back.** Six live at once in view, in the whole app; one more shows its \`label\` and Show. Up to two more live on out of view, the last two seen, and a device may let go of them after a minute; one let go of opens again as new. Nothing should live only in the page.
+- **Out of sight it is silent**, whatever its script starts, Web Audio too, and what sounded goes on when it is back. No page has \`speechSynthesis\`, and on an iPhone or an iPad a frame inside the page has no Web Audio.
+- **Its history is its own**: \`pushState\` and \`replaceState\` keep their state, also with a query or a place as the address (\`?tab=2\`, \`#costs\`; another path isn't promised), and back and forward go along them. On an iPhone or an iPad \`location\` stays \`about:blank\`: a report with tabs reads where it is from \`history.state\`.
+- It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
+- **Don't count on typing in it**: on Android a page can still have a name looked up, which could carry a word out, so there it takes no text from the person. Buttons and filters by taps work everywhere; what the person writes goes in a [TextField](/text-field).
+- For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.
+`,
   Meter: `
 - With \`onSelect\` (catalogue 5) a tap on a segment, or on its legend entry, sends its index, also for the one already selected: the script decides whether that takes the filter off. \`selected\` keeps its colour and dims the others.
+- \`tones\` (catalogue 6) puts a segment in a tone over its hue, its dot in the legend too.
 `,
 }

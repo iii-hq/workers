@@ -79,9 +79,9 @@ export function routeSummary(route: ReadingRoute, tts: Tts, engine: string): str
 
 /** Why Speak is unavailable, or null when a request can go. */
 export function blockedDetail(tts: Tts): string | null {
-  if (tts.backend === 'off') return 'Choose a read-aloud engine in the voice configuration. Off blocks presets too.'
+  if (tts.backend === 'off') return 'Choose who reads aloud on Setup. Off blocks presets too.'
   if (readingRoute(tts).canSpeak) return null
-  const engine = tts.problem ?? 'Install the selected speech engine on the worker and download its voice in Models.'
+  const engine = tts.problem ?? 'Setup says what the chosen voice still needs.'
   const presets = tts.presets && tts.presets.languages > 0 ? ` Presets: ${tts.presets.problem ?? 'not available.'}` : ''
   return engine + presets
 }

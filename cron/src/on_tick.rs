@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::scheduler::{Scheduler, Ticker};
+use crate::titles;
 
 pub const ON_TICK_FN: &str = "cron::on-tick";
 
@@ -86,6 +87,7 @@ pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>, changed: Changed) ->
         ON_TICK_FN,
         RegisterFunction::new(on_tick)
             .description(ON_TICK_DESCRIPTION)
+            .metadata(titles::metadata(ON_TICK_FN))
             .args_format::<CronArgs>()
             .private(),
     )

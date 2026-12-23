@@ -15,8 +15,8 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::access::is_authorized;
 use crate::api::{
-    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, SecretMeta,
-    StatusResponse, StoreKind,
+    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, ManagerInfo,
+    SecretMeta, StatusResponse, StoreKind,
 };
 use crate::backend::{Caller, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, Target};
 use crate::config::SecretsConfig;
@@ -213,7 +213,17 @@ struct Write<'a> {
     value: &'a SecretString,
     consumers: Option<Vec<String>>,
     description: Option<Option<String>>,
+    /// The worker that creates it with `secrets::compare-and-set`, kept
+    /// as `created_by` on a new record.
+    created_by: Option<&'a str>,
+    /// Refuses the write on the record as it is under the vault lock
+    /// (`None` when there is none), checked again at the commit.
+    check: Option<&'a RecordCheck<'a>>,
 }
+
+/// A caller check on a record as it is under the vault lock.
+pub type RecordCheck<'f> =
+    dyn Fn(Option<&SecretRecord>) -> Result<(), SecretsError> + Send + Sync + 'f;
 
 /// An item a worker keeps that no record points at, to drop once the vault
 /// lock is released.
@@ -255,7 +265,12 @@ fn commit_write(
         value,
         consumers,
         description,
+        created_by,
+        check,
     } = write;
+    if let Some(check) = check {
+        check(state.vault()?.secrets.get(name))?;
+    }
     let new_item = match &placed {
         Placed::Kept(remote) => Some(remote.clone()),
         Placed::Sealed => None,
@@ -302,6 +317,7 @@ fn commit_write(
                 updated_at: at.clone(),
                 last_resolved_at: None,
                 last_resolved_by: None,
+                created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
                 fingerprint: fingerprint.clone(),
                 nonce: String::new(),
@@ -710,6 +726,21 @@ impl Store {
         consumers: Option<Vec<String>>,
         description: Option<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.set_checked(name, value, consumers, description, &|_| Ok(()))
+            .await
+    }
+
+    /// [`Store::set`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none): before a worker is
+    /// asked, and again at the commit.
+    pub async fn set_checked(
+        &self,
+        name: &str,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        description: Option<String>,
+        check: &RecordCheck<'_>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         let consumers = consumers.map(normalize_consumers).transpose()?;
@@ -719,9 +750,12 @@ impl Store {
             value,
             consumers,
             description,
+            created_by: None,
+            check: Some(check),
         };
         for _ in 0..ATTEMPTS {
             let mut guard = self.state.lock().await;
+            check(guard.vault()?.secrets.get(name))?;
             let configured = guard.backend.clone();
             let current = guard.vault()?.secrets.get(name).cloned();
             let values = Values::at(current.as_ref(), self.remotes(&configured));
@@ -762,6 +796,23 @@ impl Store {
         caller: Option<&str>,
         started: Instant,
     ) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.compare_and_set_checked(name, expected, value, consumers, caller, false, started)
+            .await
+    }
+
+    /// [`Store::compare_and_set`]; with `sole_creator`, a new secret's
+    /// consumers must be the caller alone, checked under the same lock.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn compare_and_set_checked(
+        &self,
+        name: &str,
+        expected: Option<&SecretString>,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        caller: Option<&str>,
+        sole_creator: bool,
+        started: Instant,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         if let Some(expected) = expected {
@@ -790,6 +841,12 @@ impl Store {
             if !is_authorized(grants, caller) {
                 return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
             }
+            if sole_creator && current.is_none() && grants.len() != 1 {
+                return Err(SecretsError::new(
+                    codes::SECRET_FORBIDDEN,
+                    "a worker creates a secret with itself as its only consumer; naming others takes the manager token",
+                ));
+            }
             let expected = match (current.as_ref(), expected) {
                 (None, None) => None,
                 (Some(record), Some(expected)) => Some((record, expected)),
@@ -801,6 +858,10 @@ impl Store {
                 value,
                 consumers: current.is_none().then(|| consumers.clone()).flatten(),
                 description: None,
+                created_by: (sole_creator && current.is_none())
+                    .then_some(caller)
+                    .flatten(),
+                check: None,
             };
             let values = Values::at(current.as_ref(), remotes);
             if let Values::File = values {
@@ -913,6 +974,17 @@ impl Store {
         name: &str,
         consumers: Vec<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.access_checked(name, consumers, |_| Ok(())).await
+    }
+
+    /// [`Store::access`], refused when `check` refuses the record as it is
+    /// under the vault lock.
+    pub async fn access_checked(
+        &self,
+        name: &str,
+        consumers: Vec<String>,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         let consumers = normalize_consumers(consumers)?;
         let mut guard = self.state.lock().await;
@@ -922,6 +994,7 @@ impl Store {
             .secrets
             .get_mut(name)
             .ok_or_else(|| SecretsError::not_found(name))?;
+        check(Some(record))?;
         let at = now();
         record.consumers = consumers;
         record.updated_at = at.clone();
@@ -938,9 +1011,20 @@ impl Store {
 
     /// `None` when there was nothing to delete.
     pub async fn delete(&self, name: &str) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.delete_checked(name, |_| Ok(())).await
+    }
+
+    /// [`Store::delete`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none).
+    pub async fn delete_checked(
+        &self,
+        name: &str,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
+        check(state.vault()?.secrets.get(name))?;
         if !state.vault()?.secrets.contains_key(name) {
             return Ok(None);
         }
@@ -1120,7 +1204,7 @@ impl Store {
         Ok(DetectResponse { results })
     }
 
-    pub async fn status(&self) -> Result<StatusResponse, SecretsError> {
+    pub async fn status(&self, manager: ManagerInfo) -> Result<StatusResponse, SecretsError> {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let (vault_id, count, version) = {
@@ -1147,6 +1231,7 @@ impl Store {
                 .map(|path| path.display().to_string()),
             env_count,
             key,
+            manager,
         })
     }
 
@@ -1798,7 +1883,10 @@ mod tests {
                 .expose(),
             VALUE
         );
-        let status = reopened.status().await.unwrap();
+        let status = reopened
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.count, 1);
         assert_eq!(status.version, crate::vault::VAULT_VERSION);
         assert_eq!(status.key_source, KeySourceKind::File);
@@ -1827,7 +1915,11 @@ mod tests {
             .join(".iii/secrets.key");
         paths.key_file = Some(inside.clone());
         let store = Store::new(paths.clone(), EnvKey::default());
-        let key = store.status().await.unwrap().key;
+        let key = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         // The fix creates the vault's default key file, outside the project,
         // named literally.
         let outside = fx.paths.key_path(&vault_id(&fx)).unwrap();
@@ -1875,7 +1967,14 @@ mod tests {
             let mut fixed = paths;
             fixed.key_file = Some(outside.clone());
             let store = Store::new(fixed, EnvKey::default());
-            assert!(store.status().await.unwrap().key.ok);
+            assert!(
+                store
+                    .status(crate::manager::ManagerToken::default().info())
+                    .await
+                    .unwrap()
+                    .key
+                    .ok
+            );
             store.set("A", &VALUE.into(), None, None).await.unwrap();
         }
 
@@ -1890,7 +1989,7 @@ mod tests {
                 .join(".home/.config/iii/secrets"),
         );
         let key = Store::new(paths, EnvKey::default())
-            .status()
+            .status(crate::manager::ManagerToken::default().info())
             .await
             .unwrap()
             .key;
@@ -1910,7 +2009,14 @@ mod tests {
         let file = fx.paths.key_path(&vault_id(&fx)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let fresh = Store::new(fx.paths.clone(), EnvKey::default());
-        assert!(fresh.status().await.unwrap().key.ok);
+        assert!(
+            fresh
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o644);
         fresh.set("B", &VALUE.into(), None, None).await.unwrap();
         assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o600);
@@ -1921,7 +2027,11 @@ mod tests {
         // A vault that has never sealed anything: no key file yet, not a fault.
         let fx = fixture();
         let fresh = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = fresh.status().await.unwrap().key;
+        let key = fresh
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!(key.reason, Some(KeyReason::NoMasterKey));
         assert_eq!(key.fix, None);
@@ -1937,7 +2047,10 @@ mod tests {
             .unwrap();
         std::fs::remove_file(&expected).unwrap();
         let lost = Store::new(fx.paths.clone(), EnvKey::default());
-        let status = lost.status().await.unwrap();
+        let status = lost
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.count, 1);
         assert!(!status.key.ok);
         assert_eq!(status.key.reason, Some(KeyReason::Missing));
@@ -1946,7 +2059,11 @@ mod tests {
         // A malformed key file.
         std::fs::write(&expected, "not-a-key\n").unwrap();
         let malformed = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = malformed.status().await.unwrap().key;
+        let key = malformed
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Malformed));
         assert_eq!(key.fix, None);
 
@@ -1955,7 +2072,11 @@ mod tests {
         let mut paths = fx.paths.clone();
         paths.key_dir = None;
         let homeless = Store::new(paths, EnvKey::default());
-        let key = homeless.status().await.unwrap().key;
+        let key = homeless
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::NoLocation));
         assert_eq!(key.key_file, None);
         assert_eq!(key.fix, None);
@@ -1969,7 +2090,11 @@ mod tests {
             .unwrap();
         let other = MasterKey::generate().unwrap().to_base64().to_string();
         let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)));
-        let key = wrong.status().await.unwrap().key;
+        let key = wrong
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!(key.reason, None);
         assert_eq!(key.fix, None);
@@ -1980,13 +2105,24 @@ mod tests {
         let fx = fixture();
         let env_key = MasterKey::generate().unwrap().to_base64().to_string();
         let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(env_key)));
-        let before = store.status().await.unwrap().key;
+        let before = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(
             serde_json::to_value(&before).unwrap(),
             serde_json::json!({"ok": true, "env_var": "III_SECRETS_KEY"})
         );
         store.set("A", &VALUE.into(), None, None).await.unwrap();
-        assert!(store.status().await.unwrap().key.ok);
+        assert!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
 
         // A malformed III_SECRETS_KEY is reported as such, with no key file.
         let fx = fixture();
@@ -1994,7 +2130,11 @@ mod tests {
             fx.paths.clone(),
             EnvKey::from_value(Some("dG9vIHNob3J0".into())),
         );
-        let key = bad.status().await.unwrap().key;
+        let key = bad
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Malformed));
         assert_eq!(key.key_file, None);
     }
@@ -2015,7 +2155,10 @@ mod tests {
             .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
             .await
             .unwrap();
-        let status = store.status().await.unwrap();
+        let status = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.key_source, KeySourceKind::Env);
         assert!(status.key_path.is_none());
         assert!(
@@ -2323,7 +2466,12 @@ mod tests {
         );
         assert!(!std::fs::read_to_string(&path).unwrap().contains("E="));
         assert_eq!(
-            store.status().await.unwrap().env_file.as_deref(),
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .env_file
+                .as_deref(),
             staging.to_str()
         );
     }
@@ -2376,7 +2524,14 @@ mod tests {
         );
         let on_disk = std::fs::read_to_string(fx.paths.vault_path()).unwrap();
         assert!(!on_disk.contains("\"env\""), "{on_disk}");
-        assert_eq!(store.status().await.unwrap().env_count, 0);
+        assert_eq!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .env_count,
+            0
+        );
     }
 
     #[tokio::test]

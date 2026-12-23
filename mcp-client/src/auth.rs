@@ -94,6 +94,9 @@ pub fn login_error_text(error: &AuthError) -> String {
         | AuthError::AuthorizationServersUnavailable { .. }
         | AuthError::HttpError(_)
         | AuthError::UrlError(_) => METADATA,
+        AuthError::CredentialStoreError(reason) if reason == crate::credential_store::SCOPE_REFUSED => {
+            "sign-in refused: the provider granted more scopes than the entry permits"
+        }
         AuthError::CredentialStoreError(_) => {
             "the sign-in session could not be saved: the secrets worker did not answer"
         }
@@ -200,6 +203,16 @@ impl<S> PendingLogins<S> {
                 expires_at,
             },
         );
+    }
+
+    /// Select the account lock before consuming the state. Cancellation
+    /// while waiting still wins when take_if checks the state again.
+    pub(crate) fn server_for(&self, state: &str) -> Option<String> {
+        self.by_state
+            .lock()
+            .unwrap()
+            .get(state)
+            .map(|p| p.server.clone())
     }
 
     /// The server and session `state` started; once.

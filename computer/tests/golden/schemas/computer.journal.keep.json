@@ -1,0 +1,65 @@
+{
+  "description": "Say what the journal keeps: picture_days on the disk of the worker's machine (0 deletes those there and keeps pictures in memory only), and enabled (false forgets everything). Changes the worker's configuration. For people, not agents.",
+  "function_id": "computer::journal::keep",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "enabled": {
+        "default": null,
+        "description": "False forgets everything and stops remembering; true starts again.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "picture_days": {
+        "default": null,
+        "description": "Days to keep the pictures on the disk of the machine the worker runs on; 0 deletes the ones there and keeps them in memory alone.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "KeepInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What the journal keeps, and for how long.",
+    "properties": {
+      "days": {
+        "description": "Days the acts are kept.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "enabled": {
+        "description": "False when nothing is kept.",
+        "type": "boolean"
+      },
+      "picture_days": {
+        "description": "Days the pictures are kept on disk; 0 keeps them in memory only, until the worker stops or newer ones take their place.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "picture_mb": {
+        "description": "The most the pictures take on disk (MB).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "days",
+      "enabled",
+      "picture_days",
+      "picture_mb"
+    ],
+    "title": "Keeps",
+    "type": "object"
+  }
+}

@@ -1,5 +1,8 @@
 //! `voice::speak` and `voice::speak::stop` — read text aloud.
 
+use std::borrow::Cow;
+use std::sync::{Mutex, PoisonError};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +11,7 @@ use base64::Engine as _;
 use super::AppState;
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::preset_speech::{self, Ask, Resolved};
+use crate::problem::{self, Problem, Side};
 use crate::router::Speech;
 use crate::speech_settings::check_speed;
 use crate::tts::Spoken;
@@ -16,16 +20,17 @@ pub const ID: &str = "voice::speak";
 pub const DESC: &str = "Synthesize text and return audio_base64 plus mime to the requesting caller. \
                         Every backend (host, piper, openai, router) returns audio for client-side playback; \
                         nothing plays on the worker machine. Markdown formatting is omitted by default; \
-                        set text_format=plain for literal text. With presets in the speech settings, \
+                        set text_format=plain for literal text. host uses say/espeak; piper uses a local neural voice, \
+                        the one in voice or an installed one of language. With presets in the speech settings, \
                         the preset (given, else the language's, detected when not given) is read \
                         through router::speak, falling back along its chain; the reply names the \
-                        preset and whether it fell back.";
+                        preset and whether it fell back. duration_secs is the length of the audio.";
 
 pub const STOP_ID: &str = "voice::speak::stop";
 pub const STOP_DESC: &str = "Legacy server-playback stop (returns stopped=0). Audio is now returned \
                             to the caller; stop its local audio element to stop browser playback.";
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct Request {
     /// What to say. Markdown is converted to prose before tts.max_speak_chars is applied.
     pub text: String,
@@ -37,15 +42,20 @@ pub struct Request {
     #[serde(default)]
     pub preset: Option<String>,
     /// Voice name for the configured backend, bypassing presets; empty uses
-    /// the configured default. Not together with `preset`.
+    /// the configured default. Not together with `preset`. On Piper, the id
+    /// of a voice in `voice::models::list`, refused with that voice to
+    /// download when it is not installed.
     #[serde(default)]
     pub voice: Option<String>,
     /// Speaking rate in words per minute (host backend).
     #[serde(default)]
     pub rate_wpm: Option<u32>,
-    /// BCP-47 language of the text: picks the language's preset and reaches
-    /// multilingual voices as a hint. Detected among the configured
-    /// languages when absent.
+    /// BCP-47 language of the text: picks the language's preset, and reaches
+    /// the provider as a hint for multilingual voices. Detected among the
+    /// configured languages when absent. Without a preset for it, Piper keeps
+    /// the configured voice when it speaks the language, else reads with an
+    /// installed one that does, and refuses with the voice to download when
+    /// there is none.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
@@ -62,6 +72,9 @@ pub struct Request {
     /// The worker_instance from voice::doctor or voice::settings::get.
     #[serde(default)]
     pub if_instance: Option<String>,
+    /// The reading configuration revision from voice::doctor.
+    #[serde(default)]
+    pub if_tts_revision: Option<u64>,
     /// Never send this text to a provider, even if a language preset matches.
     #[serde(default)]
     pub local_only: bool,
@@ -81,6 +94,9 @@ fn speed_for(req: &Request, cfg: &WorkerConfig) -> Option<f64> {
 
 fn spoken(speech: Speech) -> Spoken {
     Spoken {
+        duration_secs: speech
+            .duration_secs
+            .or_else(|| crate::audio::encoded_secs(&speech.audio)),
         backend: "router".into(),
         speech_id: format!("s_{}", uuid::Uuid::new_v4().simple()),
         played: false,
@@ -89,7 +105,6 @@ fn spoken(speech: Speech) -> Spoken {
         provider: Some(speech.provider),
         model: Some(speech.model),
         voice: speech.voice,
-        duration_secs: speech.duration_secs,
         words: speech.words,
         characters_billed: speech.characters_billed,
         ..Spoken::default()
@@ -104,6 +119,9 @@ fn check_route(
     resolved: Option<&Resolved>,
 ) -> Result<(), String> {
     super::settings::check_instance(req.if_instance.as_deref())?;
+    if req.if_tts_revision.is_some_and(|v| v != cfg.tts_revision) {
+        return Err("The reading configuration changed. Refresh before reading.".into());
+    }
     if req
         .if_speech_version
         .is_some_and(|v| v != cfg.speech.version)
@@ -126,6 +144,17 @@ fn check_route(
     Ok(())
 }
 
+/// The configuration as the text leaves by it: a preset reads through the
+/// router whatever `tts.backend` is, so it may cost where the backend does not.
+fn as_routed<'a>(cfg: &'a WorkerConfig, resolved: Option<&Resolved>) -> Cow<'a, WorkerConfig> {
+    if resolved.is_none() {
+        return Cow::Borrowed(cfg);
+    }
+    let mut routed = cfg.clone();
+    routed.tts.backend = TtsBackend::Router;
+    Cow::Owned(routed)
+}
+
 pub async fn handle(state: &AppState, mut req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
     if let Some(speed) = req.speed {
@@ -140,27 +169,78 @@ pub async fn handle(state: &AppState, mut req: Request) -> Result<Response, Stri
     };
     let resolved = preset_speech::resolve(&cfg.speech, ask, &text)?;
     check_route(&req, &cfg, resolved.as_ref())?;
+    if cfg.tts.backend == TtsBackend::Off {
+        return Err(Problem::off(Side::Reading).into());
+    }
+    let routed = as_routed(&cfg, resolved.as_ref());
+    state.refuse_paid_step(ID, &routed, Side::Reading).await?;
     if let Some(resolved) = resolved {
-        if cfg.tts.backend == TtsBackend::Off {
-            return Err("read-aloud is disabled (tts.backend is off)".to_string());
-        }
         return speak_preset(state, &cfg, &req, &text, resolved).await;
     }
+    let say = Say {
+        text: &text,
+        voice: req.voice.as_deref(),
+        language: req.language.as_deref(),
+        speed: speed_for(&req, &cfg),
+        rate_wpm: req.rate_wpm,
+        words: req.words,
+    };
+    say_with(state, &cfg, say).await
+}
+
+/// One text, ready to be read.
+pub(super) struct Say<'a> {
+    pub text: &'a str,
+    pub voice: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub speed: Option<f64>,
+    pub rate_wpm: Option<u32>,
+    /// Ask the router for per-word timings.
+    pub words: bool,
+}
+
+/// Read it with the voice that `cfg` names, whatever presets there are.
+pub(super) async fn say_with(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    req: Say<'_>,
+) -> Result<Spoken, String> {
+    let text = req.text;
     if cfg.tts.backend == TtsBackend::Router {
         let opts = crate::router::SpeakOptions {
-            voice: req.voice.as_deref(),
-            language: req.language.as_deref(),
-            speed: speed_for(&req, &cfg),
+            voice: req.voice,
+            language: req.language,
+            speed: req.speed,
             words: req.words,
             ..crate::router::SpeakOptions::default()
         };
-        let speech = crate::router::speak(&state.iii, &cfg, &text, opts).await?;
+        let speech = crate::router::speak(&state.iii, cfg, text, opts).await?;
         return Ok(spoken(speech));
     }
+    let cfg = match cfg.tts.backend {
+        TtsBackend::Piper => {
+            let language = crate::language_choice::tag(req.language)?;
+            crate::language_choice::reader(cfg, req.voice, language.as_deref())?
+        }
+        _ => crate::address::with_key(&state.iii, cfg, Side::Reading).await?,
+    };
     state
         .speaker
-        .speak(&cfg, &text, req.voice.as_deref(), req.rate_wpm)
+        .speak(&cfg, text, req.voice, req.rate_wpm)
         .await
+}
+
+/// What a preset that did not read answers: every failure in words, in one
+/// object a client can act on. The preset's own voice comes first, so what to
+/// do is about the first service that failed.
+fn preset_failure(error: String, first: Option<Problem>) -> String {
+    match first {
+        Some(problem) => String::from(Problem {
+            message: error,
+            ..problem
+        }),
+        None => error,
+    }
 }
 
 /// Read `text` with the resolved preset, entry by entry through the router.
@@ -182,6 +262,8 @@ async fn speak_preset(
     let speed = speed_for(req, cfg);
     let language = resolved.language.as_deref();
     let words = req.words;
+    let first_problem = Mutex::new(None);
+    let problems = &first_problem;
     let walked = preset_speech::walk(preset, |entry| {
         let text = if first.is_some_and(|f| std::ptr::eq(f, entry)) {
             tagged.as_str()
@@ -198,10 +280,22 @@ async fn speak_preset(
                 settings: entry.settings.as_ref(),
                 words,
             };
-            crate::router::speak(&state.iii, cfg, text, opts).await
+            let spoken = crate::router::speak(&state.iii, cfg, text, opts).await;
+            spoken.map_err(|error| {
+                let (words, problem) = problem::told(&error);
+                if let Some(problem) = problem {
+                    let mut first = problems.lock().unwrap_or_else(PoisonError::into_inner);
+                    first.get_or_insert(problem);
+                }
+                words
+            })
         }
     })
-    .await?;
+    .await;
+    let first_problem = first_problem
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    let walked = walked.map_err(|error| preset_failure(error, first_problem))?;
     let voice = walked
         .output
         .voice
@@ -271,8 +365,64 @@ mod tests {
         allowed.if_instance = Some("previous".into());
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
         allowed.if_instance = Some(crate::functions::settings::instance().to_owned());
+        allowed.if_tts_revision = Some(cfg.tts_revision + 1);
+        assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
+        allowed.if_tts_revision = Some(cfg.tts_revision);
+        assert!(check_route(&allowed, &cfg, route.as_ref()).is_ok());
         cfg.speech.version += 1;
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
+    }
+
+    #[test]
+    fn a_preset_leaves_through_the_router_on_any_backend() {
+        let resolved = Resolved {
+            preset: "reader".into(),
+            language: None,
+        };
+        for backend in [TtsBackend::Host, TtsBackend::Piper, TtsBackend::Openai] {
+            let mut cfg = WorkerConfig::default();
+            cfg.tts.backend = backend;
+            assert_eq!(as_routed(&cfg, None).tts.backend, backend);
+            let routed = as_routed(&cfg, Some(&resolved));
+            assert_eq!(routed.tts.backend, TtsBackend::Router);
+            assert!(routed.tts.backend.is_elsewhere());
+        }
+    }
+
+    #[test]
+    fn the_length_is_what_the_router_says_else_measured() {
+        let speech = Speech {
+            audio: crate::audio::encode_wav(&[0.0; 16_000], 16_000).unwrap(),
+            mime: "audio/wav".into(),
+            provider: "edge".into(),
+            model: "edge".into(),
+            voice: None,
+            duration_secs: Some(1.5),
+            words: Some(serde_json::json!([{ "text": "Hi" }])),
+            characters_billed: Some(2),
+        };
+        let told = spoken(speech.clone());
+        assert_eq!(told.duration_secs, Some(1.5));
+        assert_eq!(told.words.unwrap()[0]["text"], "Hi");
+        assert_eq!(told.characters_billed, Some(2));
+        let measured = spoken(Speech {
+            duration_secs: None,
+            ..speech
+        });
+        assert_eq!(measured.duration_secs, Some(1.0));
+    }
+
+    #[test]
+    fn a_failed_preset_is_one_object_with_every_failure_in_words() {
+        use crate::problem::{Fault, Service};
+        let first = Problem::service(Side::Reading, Service::of("elevenlabs"), Fault::KeyMissing);
+        let words = "every preset attempt failed: chain entry 1: no key; chain entry 2: offline";
+        let error = preset_failure(words.into(), Some(first.clone()));
+        let problem = Problem::of(&error).expect("one object");
+        assert_eq!(problem.message, words);
+        assert_eq!(problem.code, first.code);
+        assert_eq!(problem.ways_out, first.ways_out);
+        assert_eq!(preset_failure("plain".into(), None), "plain");
     }
 
     #[test]

@@ -8,6 +8,7 @@ const source = "voice::on-settings-changed";
 const target = "test::speech-change";
 const observer = crypto.randomUUID();
 const write = crypto.randomUUID();
+const register = crypto.randomUUID();
 const socket = new WebSocket(url);
 const send = (message) => socket.send(JSON.stringify(message));
 let sent = false;
@@ -20,6 +21,12 @@ const deadline = setTimeout(() => {
 socket.addEventListener("message", ({ data }) => {
   const msg = JSON.parse(data);
   if (msg.type === "workerregistered") {
+    send({
+      type: "invokefunction", function_id: "engine::workers::register", invocation_id: register,
+      namespace: "default", data: { runtime: "node", name: "voice-test", namespace: "default", pid: process.pid },
+    });
+  } else if (msg.type === "invocationresult" && msg.invocation_id === register) {
+    assert.ok(!msg.error, JSON.stringify(msg.error));
     send({ type: "registerfunction", id: target, request_format: null, response_format: null });
     send({
       type: "observe", id: observer,

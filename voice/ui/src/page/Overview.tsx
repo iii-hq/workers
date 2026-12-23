@@ -72,7 +72,9 @@ export function Overview({
   const selected = stt.backend === 'local' ? stt.final_model || NONE : stt.backend === 'whisper_cpp' ? stt.model : REMOTE_MODEL
   const selectedModel = transcriptionModels.find((model) => model.id === selected)
   const transcriptionOptions = modelOptions(transcriptionModels, selected !== NONE && selected !== REMOTE_MODEL ? selected : '')
-  if (selected === REMOTE_MODEL) transcriptionOptions.unshift({ value: REMOTE_MODEL, label: stt.dictation_model ?? stt.model, description: 'New dictation sessions' })
+  if (selected === REMOTE_MODEL) transcriptionOptions.unshift(stt.backend === 'off'
+    ? { value: REMOTE_MODEL, label: 'Off', description: 'Nothing listens' }
+    : { value: REMOTE_MODEL, label: stt.dictation_model ?? stt.model, description: 'New dictation sessions' })
   transcriptionOptions.push({ value: NONE, label: 'Live model only', description: 'English · fast · no punctuation' })
   const routerStt = useRouterSpeechModels(host.iii, 'stt', stt.backend === 'router')
   const routerTts = useRouterSpeechModels(host.iii, 'tts', tts.backend === 'router')
@@ -204,11 +206,11 @@ export function Overview({
               label="Default model"
               hint={
                 <>
-                  Language settings can override this default. Live words stay local.{' '}
+                  Language settings can override this default.{' '}
                   {(stt.dictation_model ?? stt.model) === 'router picks'
                     ? 'The router chooses a provider for each finished sentence in new sessions.'
                     : `New dictation sessions send finished sentences to ${stt.dictation_model ?? stt.model}.`}{' '}
-                  Open sessions keep their original route.
+                  The provider's key lives in the router's Settings. Open sessions keep their original route.
                 </>
               }
             >

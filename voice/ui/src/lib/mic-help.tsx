@@ -1,16 +1,22 @@
 /**
  * What to do when the microphone cannot open, said where the person is
  * looking. The mic's error used to live in a hover tooltip, which a phone
- * never shows: a blocked microphone looked like a dead button. Two cases
- * have a way forward, so each gets the exact steps for this browser:
+ * never shows: a blocked microphone looked like a dead button. Three cases
+ * have a way forward, so each gets its steps:
  *
  * - `denied`: the prompt was refused (or a saved site setting refuses it).
  *   Only the person can lift it, in the browser's site settings.
  * - `insecure`: the page is not a secure context (a LAN `http://` address),
  *   so the browser offers no microphone and never prompts. Only an https://
  *   (or localhost) address fixes it.
+ * - `setup`: Voice cannot listen as it is set now, a model nobody downloaded
+ *   for one. The worker says what is missing; its page is where it is set.
+ *
+ * `MicHelp` is drawn once for the whole console, above whatever is on
+ * screen, so a dictation a key started in a code editor explains itself too.
  */
 import {
+  type Host,
   ShadcnButton,
   ShadcnDialog,
   ShadcnDialogContent,
@@ -19,8 +25,10 @@ import {
   ShadcnDialogHeader,
   ShadcnDialogTitle,
 } from '@iii-dev/console-ui'
-
-export type MicHelpKind = 'denied' | 'insecure'
+import { X } from '@iii-workers/icons'
+import { useEffect, useSyncExternalStore } from 'react'
+import { micUnavailableReason } from './capture'
+import type { DictationController, MicHelpKind } from './dictation'
 
 export type Browser = 'ios' | 'safari' | 'other'
 
@@ -70,15 +78,70 @@ export function IosMicPromptHint({ className }: { className?: string }) {
   )
 }
 
+const TITLES: Record<MicHelpKind, string> = {
+  denied: 'Allow the microphone',
+  insecure: 'The microphone needs a secure page',
+  setup: 'Voice is not ready to listen',
+}
+
+/** Start, unless this page can never reach the microphone: then explain. */
+export function startOrExplain(controller: DictationController): void {
+  if (micUnavailableReason()) controller.explain('insecure')
+  else void controller.start()
+}
+
+export function MicHelp({ host, controller }: { host: Host; controller: DictationController }) {
+  const { help, error } = useSyncExternalStore(controller.subscribe, controller.getState)
+  return (
+    <MicHelpDialog
+      kind={help ?? null}
+      says={error}
+      onClose={controller.dismissHelp}
+      onRetry={() => {
+        controller.dismissHelp()
+        startOrExplain(controller)
+      }}
+      onSetup={() => {
+        controller.dismissHelp()
+        host.panels?.open({ pageId: 'voice', context: { action: 'setup' } })
+      }}
+    />
+  )
+}
+
+const NOTICE_MS = 12_000
+
+/** What a dictation came to when no text says it: nothing was understood, or a service did not write. */
+export function DictationNotice({ controller }: { controller: DictationController }) {
+  const { notice } = useSyncExternalStore(controller.subscribe, controller.getState)
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(controller.dismissNotice, NOTICE_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice, controller])
+  if (!notice) return null
+  return (
+    <div className="voice-said-bar voice-notice-bar" role="status">
+      <span className="voice-said-notice">{notice}</span>
+      <button type="button" className="voice-turn-action" aria-label="Close" onClick={controller.dismissNotice}><X size={16} /></button>
+    </div>
+  )
+}
+
 export function MicHelpDialog({
   kind,
+  says,
   onClose,
   onRetry,
+  onSetup,
 }: {
   kind: MicHelpKind | null
+  /** The worker's own words, for `setup`. */
+  says?: string
   onClose: () => void
   /** Ask again: a tap here is a fresh gesture, so the browser can prompt. */
   onRetry: () => void
+  onSetup: () => void
 }) {
   const browser = browserKind()
   const steps = kind === 'denied' ? deniedSteps(browser) : []
@@ -86,11 +149,9 @@ export function MicHelpDialog({
     <ShadcnDialog open={kind !== null} onOpenChange={(open) => { if (!open) onClose() }}>
       <ShadcnDialogContent className="voice-mic-help">
         <ShadcnDialogHeader>
-          <ShadcnDialogTitle>
-            {kind === 'insecure' ? 'The microphone needs a secure page' : 'Allow the microphone'}
-          </ShadcnDialogTitle>
+          <ShadcnDialogTitle>{kind ? TITLES[kind] : ''}</ShadcnDialogTitle>
           <ShadcnDialogDescription>
-            {kind === 'insecure'
+            {kind === 'setup' ? says : kind === 'insecure'
               ? 'Browsers only share the microphone with pages opened over HTTPS or on localhost. Open this page with its https:// address, then tap the mic again.'
               : `${browser === 'other' ? 'The browser' : 'Safari'} blocked the microphone for this page. To dictate:`}
           </ShadcnDialogDescription>
@@ -113,6 +174,7 @@ export function MicHelpDialog({
           {kind === 'denied' ? (
             <ShadcnButton onClick={onRetry}>Try again</ShadcnButton>
           ) : null}
+          {kind === 'setup' ? <ShadcnButton onClick={onSetup}>Open Voice's setup</ShadcnButton> : null}
         </ShadcnDialogFooter>
       </ShadcnDialogContent>
     </ShadcnDialog>

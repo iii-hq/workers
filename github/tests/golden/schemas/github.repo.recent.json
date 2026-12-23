@@ -1,0 +1,80 @@
+{
+  "description": "Read-only. The repositories the signed-in person works in, the last pushed to first, with how many pull requests and issues are open in each.",
+  "function_id": "github::repo::recent",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "limit": {
+        "description": "How many at most (30 by default, 100 at most).",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "RecentRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RecentRepo": {
+        "description": "A repository of `github::repo::recent`.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open_issues": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "open_prs": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "pushed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "`owner/name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "open_issues",
+          "open_prs",
+          "private",
+          "repo"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::repo::recent` response.",
+    "properties": {
+      "repos": {
+        "items": {
+          "$ref": "#/definitions/RecentRepo"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "repos"
+    ],
+    "title": "RecentResponse",
+    "type": "object"
+  }
+}
