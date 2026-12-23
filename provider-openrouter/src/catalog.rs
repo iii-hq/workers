@@ -180,6 +180,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         thinking_budgets: None,
         pricing: if has_pricing { Some(pricing) } else { None },
         speeds: None,
+        inputs: None,
         speech: None,
     })
 }
