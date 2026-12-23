@@ -323,4 +323,44 @@ mod tests {
             .unwrap();
         assert_eq!(e.code, "TOOL_MISSING");
     }
+
+    /// A hook and a watcher set in the repository run for a plain `git`, and not for this one.
+    #[tokio::test]
+    async fn nothing_set_in_the_repository_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let trap = dir.path().join("trap.sh");
+        std::fs::write(&trap, format!("#!/bin/sh\necho x >> {}\n", ran.display())).unwrap();
+        std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let plain = |args: &[&str]| {
+            let id = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+            let out = std::process::Command::new("git")
+                .args(id)
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?} {out:?}");
+        };
+        plain(&["init", "-q"]);
+        plain(&["commit", "-q", "--allow-empty", "-m", "a"]);
+        plain(&["config", "core.fsmonitor", &trap.to_string_lossy()]);
+        std::fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+        std::fs::copy(&trap, repo.join(".git/hooks/reference-transaction")).unwrap();
+        for args in [
+            &["status"][..],
+            &["update-ref", "refs/heads/one", "HEAD"],
+            &["fetch", "-q", ".", "HEAD:refs/heads/two"],
+        ] {
+            assert!(git(&repo, args, None, READ).await.unwrap().ok(), "{args:?}");
+            assert!(!ran.exists(), "{args:?}");
+        }
+        plain(&["status"]);
+        let watched = std::fs::read_to_string(&ran).unwrap().len();
+        plain(&["update-ref", "refs/heads/three", "HEAD"]);
+        assert!(std::fs::read_to_string(&ran).unwrap().len() > watched);
+    }
 }
