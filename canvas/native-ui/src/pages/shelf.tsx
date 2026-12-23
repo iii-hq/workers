@@ -61,7 +61,7 @@ export function ShelfPage(props: { params: JsonObject }) {
           empty={
             <EmptyState
               testTag="none"
-              icon={away ? 'archive' : 'layout-grid'}
+              icon={away ? 'archive' : 'layout-dashboard'}
               title={away ? 'Nothing is put away' : 'No canvas here any more'}
             />
           }

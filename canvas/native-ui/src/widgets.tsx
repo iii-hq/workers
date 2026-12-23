@@ -338,7 +338,7 @@ function CanvasRow(props: { canvas: Canvas }) {
       subtitle={homeLine(props.canvas, clock(), now())}
       subtitleTone={momentOf(props.canvas) === 'asks' ? 'attention' : 'muted'}
       leading={
-        <For each={picture()} fallback={<Icon name="layout-grid" size={18} tone="muted" />}>
+        <For each={picture()} fallback={<Icon name="layout-dashboard" size={18} tone="muted" />}>
           {(one) => (
             <Column width={THUMB} height={THUMB} justify="center">
               <Shot picture={one} radius={7} />

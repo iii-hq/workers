@@ -57,7 +57,7 @@ const Gone = () => (
   <Page title="Canvas">
     <EmptyState
       testTag="gone"
-      icon="layout-grid"
+      icon="layout-dashboard"
       title="This canvas is gone"
       description="Somebody deleted it."
       actions={<Button onPress={() => iii.nav.popToRoot()}>All canvases</Button>}
@@ -185,7 +185,7 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
 const NoScreens = (props: { desk: Desk }) => (
   <EmptyState
     testTag="no-screens"
-    icon="layout-grid"
+    icon="layout-dashboard"
     title="No screens yet"
     description={
       props.desk.underWay()

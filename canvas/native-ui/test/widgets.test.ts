@@ -153,6 +153,15 @@ describe('what is going on', () => {
     await host.setWidgetParams(inst, { show: 'any' })
     expect(text('current-title')).toBe('Nothing waits for you')
   })
+  it('is about the last one that changed when several are at the same', async () => {
+    const calm = (id: string, updated: number) => ({ ...checkout('calm'), id, title: id, updated })
+    await home(
+      'current',
+      'S',
+      world({ canvases: [calm('Older', NOW - 9000), calm('Last', NOW), calm('Old', NOW - 5000)] }),
+    )
+    expect(frame('current').title).toBe('Last')
+  })
   it('lets what is new speak before what is drawn, and that before the notes', async () => {
     const w = world({ canvases: acme('draft') })
     await home('current', 'M', w)

@@ -140,7 +140,7 @@ export function NoCanvas() {
   return (
     <EmptyState
       testTag="empty"
-      icon="layout-grid"
+      icon="layout-dashboard"
       title="No canvas yet"
       description="Ask an agent to draw the screens of what you have in mind. They come here, side by side, and you write on them what should change."
       actions={

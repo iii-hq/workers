@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
-import { type Group, groupsOf, recent, strip, tight } from '../src/model/library'
+import { type Group, goesOn, groupsOf, recent, strip, tight } from '../src/model/library'
 import { firstLook } from '../src/model/look'
 import { boardId, canvasOf, tableOf as drawn, planOf, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
@@ -177,5 +177,35 @@ describe('an answer this app doesn’t know all of', () => {
     one.boards.push({ id: 'odd', state: 'melting' }, {})
     expect(readDrawing(one).boards.length).toBeGreaterThanOrEqual(8)
     expect(() => readListing(null)).not.toThrow()
+  })
+})
+
+describe('a row that scrolls', () => {
+  const row = (widths: number[], edge: number) => {
+    const given = goesOn(
+      widths.map((w) => (most: number) => Math.min(w, most)),
+      300,
+      { start: 16, gap: 18, edge },
+    )
+    let at = 16
+    return widths.map((w, i) => {
+      const from = at
+      at += Math.min(w, given[i]) + 18
+      return [from, at - 18]
+    })
+  }
+  const cut = (all: number[][], edge: number) => all.some(([from, to]) => from <= edge - 20 && to >= edge + 10)
+  it('never ends whole at the window’s end, whatever its things measure', () => {
+    for (let a = 140; a <= 300; a += 7)
+      for (let b = 140; b <= 300; b += 7)
+        for (const edge of [360, 390, 412])
+          expect(cut(row([a, b, 300, 300], edge), edge), JSON.stringify([a, b, edge])).toBe(true)
+  })
+  it('is left alone when one is cut already, and when there is no other', () => {
+    expect(row([240, 300], 390)).toEqual([
+      [16, 256],
+      [274, 574],
+    ])
+    expect(row([300], 330)).toEqual([[16, 316]])
   })
 })

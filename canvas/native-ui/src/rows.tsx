@@ -178,7 +178,7 @@ export function CanvasList(props: {
             title={r.title}
             subtitle={r.line}
             selected={r.selected}
-            icon="layout-grid"
+            icon="layout-dashboard"
             onPress={press}
             onLongPress={menu}
           />

@@ -176,7 +176,8 @@ describe('a screen that goes out', () => {
     await host.press('surface', 'pay')
     await host.press('copy-it')
     await host.press('share')
-    await host.mount('root')
+    await host.press('agent')
+    expect(host.pending.size).toBe(1)
     expect(host.toasts).toEqual([])
   })
   it('waits for another press when it took longer to make than a touch lasts', async () => {

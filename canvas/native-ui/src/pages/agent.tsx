@@ -277,7 +277,7 @@ export function AgentPage(props: { params: JsonObject }) {
             when={canvas.gone()}
             fallback={<Waiting what="this canvas" error={canvas.error()} retry={() => void canvas.reload()} />}
           >
-            <EmptyState icon="layout-grid" title="This canvas is gone" description="Somebody deleted it." />
+            <EmptyState icon="layout-dashboard" title="This canvas is gone" description="Somebody deleted it." />
           </Show>
         }
       >

@@ -82,6 +82,8 @@ describe('seen again', () => {
     expect(cursor()).toBeNull()
     await host.tick(1100)
     expect(states()).toEqual(['drawing', 'planned', 'planned', 'planned'])
+    // The lines go over nothing: its picture isn't there yet.
+    expect((host.prop('surface', 'boards') as { files?: unknown[] }[]).every((b) => !b.files?.length)).toBe(true)
     expect(cursor()).toBe('cart')
     await host.tick(1100)
     expect(states()).toEqual(['picture', 'planned', 'planned', 'planned'])
