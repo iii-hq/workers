@@ -1,7 +1,7 @@
 /** What an environment keeps, on screen: the vaults, one of them, its password, its copies and the file with all of it. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, hold, paths, read, tagged, type Worker, worker } from './fake'
 import { giveInside, type Inside, inside, SECRET } from './inside'
 import { bucket, kept, postgres, queue, store } from './machines'
 import { aFile, LINK, nights } from './stores'
@@ -333,7 +333,10 @@ describe('the file with all of it', () => {
     await host.press('export')
     await host.tick(200)
     expect(host.opened).toEqual([LINK])
-    expect(sent()).toEqual([])
+    // By the person's own function: what an agent may read gives no link to all of a database.
+    expect(sent()).toEqual([['GET', 'store-main/exports/file-1/download', undefined]])
+    expect(called(host, 'iii-cloud::api::write')[0]).not.toHaveProperty('idempotency_key')
+    expect(paths(host).filter((p) => p.endsWith('/download'))).toEqual([])
   })
   it('says why it failed in its own words, and that it is gone after its hour', async () => {
     await open(at('failed', { reason: { code: 'too_large', message: 'Pay for a bigger plan' } }))
