@@ -2560,6 +2560,7 @@ struct Linked {
     live: Arc<Mutex<Value>>,
     handoff: Arc<Mutex<Scripted>>,
     deploy: Arc<Mutex<Scripted>>,
+    stop: Arc<Mutex<Scripted>>,
     function: iii_sdk::runtime::FunctionRef,
 }
 
@@ -2625,6 +2626,7 @@ impl Rig {
         let serving = live.clone();
         let handoff = Scripted::register(&self.cloud, "iii-cloud::handoff", subject.to_owned());
         let deploy = Scripted::register(&self.cloud, "iii-cloud::deploy", subject.to_owned());
+        let stop = Scripted::register(&self.cloud, "iii-cloud::handoff::stop", subject.to_owned());
         let (who, made, sink) = (account.clone(), commits.clone(), asked.clone());
         let (repository, branch, subject, served) = (
             repository.to_owned(),
@@ -2688,6 +2690,7 @@ impl Rig {
             live,
             handoff,
             deploy,
+            stop,
             function,
         }
     }
@@ -3098,9 +3101,10 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
     let id = session_id("s1");
     let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&id].clone());
 
+    let waits_for = json!({ "handoff_id": "h1", "position": 1, "asks": true, "risk": null });
     let answer = Ok(
         json!({ "id": "h2", "marker": "[m]", "delivered": false, "session_id": "s1",
-        "reused": true, "sent": false, "asks": true, "waits": true }),
+        "reused": true, "sent": false, "asks": true, "waits": true, "waits_for": waits_for }),
     );
     answers_with("iii-cloud.handoff", &answer);
     linked.handoff.lock().unwrap().answer = answer;
@@ -3120,9 +3124,41 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
         .await;
     let entry = told(&first).unwrap()[0].clone();
     assert_eq!(
-        (&entry["state"], &entry["deployment_id"]),
-        (&json!("asking"), &json!(FAILED))
+        (
+            &entry["state"],
+            &entry["deployment_id"],
+            &entry["waits_for"]
+        ),
+        (&json!("asking"), &json!(FAILED), &waits_for)
     );
+
+    // The person takes it back from there: only out of the queue, and never by stopping an agent.
+    let take_back = async |id: &str| {
+        let (_, answer) = w.chat("cancel_fix", json!({ "handoff_id": id })).await;
+        answer
+    };
+    linked.stop.lock().unwrap().answer = Ok(json!({ "id": "h2", "stopping": false }));
+    let answer = take_back("h2").await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    {
+        let stop = linked.stop.lock().unwrap();
+        assert_eq!(stop.asked, [json!({ "id": "h2", "waiting": true })]);
+        fits("iii-cloud.handoff.stop", "/request_schema", &stop.asked[0]);
+    }
+    // It began a moment before; a worker of an earlier version does not know the question.
+    for (code, refused) in [
+        ("NOT_WAITING", "not_waiting"),
+        ("invocation_failed", "failed"),
+    ] {
+        linked.stop.lock().unwrap().answer = Err(code);
+        assert_eq!(reason(&take_back("h2").await), refused);
+    }
+    let asked = linked.stop.lock().unwrap().asked.len();
+    assert_eq!(reason(&take_back("h9").await), "not_found");
+    w.share(json!({ "remote_commands": "off" })).await;
+    assert_eq!(reason(&take_back("h2").await), "grant_off");
+    w.chat_on().await;
+    assert_eq!(linked.stop.lock().unwrap().asked.len(), asked);
 
     // From then on it is what the worker says: it waits, and it starts.
     for state in ["asking", "starting"] {
@@ -3257,8 +3293,8 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
         .await;
     assert_eq!(
         told(&starting).unwrap(),
-        json!([{ "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
-            "state": "starting", "why": null, "files": 0, "checked_at": null, "pull_url": null, "risk": null }])
+        json!([{ "handoff_id": "h1", "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
+            "worker": "api", "state": "starting", "why": null, "files": 0, "checked_at": null, "pull_url": null, "risk": null }])
     );
     answers.push(starting);
     let deploy = || {

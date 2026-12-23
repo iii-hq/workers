@@ -381,6 +381,29 @@ pub struct FixStatus {
     /// When `ready`, the commit that passed.
     #[serde(default)]
     pub commit: Option<String>,
+    /// The worker of the app it is about, when it was asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// Another agent it waits for: it is in the queue of its environment, and nothing of it began.
+    /// Absent: it is its turn, it goes, or it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<WaitsFor>,
+}
+
+/// What a fix in the queue waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitsFor {
+    /// The hand-off whose agent is before it: of another fix, or of a check, which is not in the list
+    /// of fixes.
+    pub handoff_id: String,
+    /// Its place, from 1: the first begins when that agent ends.
+    pub position: u32,
+    /// That agent waits for the person's answer, and the queue with it.
+    pub asks: bool,
+    /// With `asks`, the risk that agent asks about, as `FixStatus` says one. It is of that agent, and
+    /// not of the fix that waits.
+    #[serde(default)]
+    pub risk: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -955,6 +978,9 @@ pub struct HandoffResponse {
     /// With `asks`, that is after the person's answer.
     #[serde(default)]
     pub waits: bool,
+    /// With `waits`: the agent it waits for, and its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<WaitsFor>,
 }
 
 /// `iii-cloud::handoff::stop` input.
@@ -963,6 +989,10 @@ pub struct HandoffResponse {
 pub struct HandoffStopRequest {
     #[serde(alias = "handoff_id")]
     pub id: String,
+    /// Only take a fix out of the queue: one that began is refused with `NOT_WAITING`, and no agent
+    /// is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<bool>,
 }
 
 /// `iii-cloud::agent::feed` input.

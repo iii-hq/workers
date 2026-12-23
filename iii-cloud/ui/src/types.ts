@@ -613,7 +613,21 @@ export type HandoffResult = {
   asks?: boolean
   /** The fix is kept: it starts by itself when that agent ends what it is on (with `asks`, after the answer). */
   waits?: boolean
+  /** With `waits`: the agent it waits for, and its place in the queue of the environment. */
+  waits_for?: WaitsFor
   session_id?: string | null
+}
+
+/** What a fix in the queue waits for. */
+export type WaitsFor = {
+  /** The hand-off whose agent is before it. */
+  handoff_id: string
+  /** From 1: the first begins when that agent ends. */
+  position: number
+  /** That agent waits for the person's answer, and the queue with it. */
+  asks: boolean
+  /** With `asks`: the risk that agent asks about. It is not of the fix that waits. */
+  risk?: string | null
 }
 
 export type BriefProblem = {

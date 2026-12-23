@@ -2388,7 +2388,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         .update(|s| s.fix_queue.retain(|q| !envs.contains(&q.environment_id)));
     // The agent first: it must not write into a worktree being deleted.
     for id in working {
-        let _ = crate::handoff::stop(ctx, HandoffStopRequest { id }).await;
+        let _ = crate::handoff::stop(ctx, HandoffStopRequest { id, waiting: None }).await;
     }
     // Then the local runs going in its folders (a run's slot is its folder), whose teardown (containers, ports,
     // set-aside files) ends before the worktrees go. ponytail: one 30 s deadline for all, so the page's call (60 s)

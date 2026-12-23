@@ -246,6 +246,7 @@ pub(crate) async fn start(
         sent: None,
         asks: false,
         waits: false,
+        waits_for: None,
     })
 }
 
@@ -461,20 +462,20 @@ pub(crate) fn at_work(h: &Handoff) -> bool {
 
 /// What whoever asked for a fix that waits is told.
 fn waits(ctx: &Ctx, env: &str, id: &str) -> HandoffResponse {
-    let h = ctx.store.read(|s| {
-        let mut all = s.handoffs.iter();
-        all.find(|h| h.environment_id == env).cloned()
-    });
-    HandoffResponse {
-        id: id.to_string(),
-        marker: crate::handoff::marker_of(id),
-        delivered: false,
-        session_id: h.as_ref().and_then(|h| h.agent.session_id.clone()),
-        reused: true,
-        sent: Some(false),
-        asks: h.as_ref().is_some_and(asks_the_person),
-        waits: true,
-    }
+    ctx.store.read(|s| {
+        let agent = s.handoffs.iter().find(|h| h.environment_id == env);
+        HandoffResponse {
+            id: id.to_string(),
+            marker: crate::handoff::marker_of(id),
+            delivered: false,
+            session_id: agent.and_then(|h| h.agent.session_id.clone()),
+            reused: true,
+            sent: Some(false),
+            asks: agent.is_some_and(asks_the_person),
+            waits: true,
+            waits_for: queue::waits_for(s, env, id),
+        }
+    })
 }
 
 enum Joined {
@@ -982,7 +983,7 @@ pub(crate) fn asks_the_person(h: &Handoff) -> bool {
 }
 
 /// What the first turn of a fix found, while the person has not said to go on.
-fn risk_of(h: &Handoff) -> Option<String> {
+pub(crate) fn risk_of(h: &Handoff) -> Option<String> {
     let study = h.fix.as_ref()?.study.as_ref().filter(|_| studying(h))?;
     study.risk.as_ref().map(|r| r.kind.clone())
 }
@@ -1456,6 +1457,8 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             checked_at: ready.as_ref().map(|c| c.checked_at.clone()),
             commit: ready.as_ref().map(|c| c.commit.clone()),
             check_id: ready.map(|c| c.id),
+            worker: fix.worker.clone(),
+            waits_for: None,
         });
     }
     ctx.store.read(|s| {
@@ -1468,13 +1471,14 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
 
 /// A fix that waits, or left with nothing begun.
 fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
+    let waits = q.left_at_ms.is_none();
+    let waits_for = queue::waits_for(s, &q.environment_id, &q.id);
+    // Its turn may have come and gone with something missing: behind an agent again, it only waits.
+    let why = q.why.clone().filter(|_| waits_for.is_none());
     let agent = s
         .handoffs
         .iter()
         .find(|h| h.environment_id == q.environment_id);
-    let waits = q.left_at_ms.is_none();
-    // The answer it waits for is given in the chat of that agent.
-    let asked = agent.filter(|h| waits && q.why.is_none() && asks_the_person(h));
     let chat = agent.and_then(|h| h.agent.session_id.clone());
     FixStatus {
         handoff_id: q.id.clone(),
@@ -1482,25 +1486,28 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         environment_id: q.environment_id.clone(),
         deployment_id: q.request.deployment_id.clone(),
         incident_id: q.request.incident_id.clone(),
-        state: match q.why.as_deref() {
-            None if !waits => FixState::Stopped,
+        state: match (why.as_deref(), &waits_for) {
+            (None, _) if !waits => FixState::Stopped,
             // Nobody has anything left to do about it.
-            Some("already_fixed" | "not_failed" | "not_found") => FixState::Stopped,
-            Some(_) => FixState::Failed,
-            None if asked.is_some() => FixState::Asking,
-            None => FixState::Starting,
+            (Some("already_fixed" | "not_failed" | "not_found"), _) => FixState::Stopped,
+            (Some(_), _) => FixState::Failed,
+            // For who does not read `waits_for`: the question is there, in the same chat. A risk is
+            // answered on the fix it is of, never on this one.
+            (None, Some(w)) if w.asks && w.risk.is_none() => FixState::Asking,
+            (None, _) => FixState::Starting,
         },
-        why: q.why.clone(),
+        why,
         files: 0,
         checked_at: None,
         pull_url: None,
         about: about_request(&q.request),
         cause: None,
-        // What the person answers there is about that risk.
-        risk: asked.and_then(risk_of),
+        risk: None,
         check_id: None,
         pull_request: None,
         commit: None,
+        worker: q.request.worker.clone(),
+        waits_for,
     }
 }
 

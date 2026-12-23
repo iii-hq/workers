@@ -358,6 +358,7 @@ async fn join_active(
         sent: Some(sent),
         asks: false,
         waits: false,
+        waits_for: None,
     };
     let scope = &active.agent.problem_ids;
     if ids.is_empty() {
@@ -653,6 +654,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 sent: Some(false),
                 asks: true,
                 waits: false,
+                waits_for: None,
             });
         }
         // Another failed deployment sent into this agent: its brief is about that one now (the
@@ -703,6 +705,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             sent: Some(sent),
             asks: false,
             waits: false,
+            waits_for: None,
         });
     }
     let (mut workspace_path, mut branch, checkout, source) = ctx.store.read(|s| {
@@ -822,6 +825,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         sent: None,
         asks: false,
         waits: false,
+        waits_for: None,
     })
 }
 
@@ -961,6 +965,7 @@ async fn ask_live(
         sent: Some(sent),
         asks: false,
         waits: false,
+        waits_for: None,
     })
 }
 
@@ -1648,6 +1653,12 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
             id: request.id,
             stopping: false,
         });
+    }
+    if request.waiting == Some(true) {
+        return Err(CloudError::new(
+            "NOT_WAITING",
+            "This fix does not wait: its agent has it, or nobody asked for it.",
+        ));
     }
     let handoff = ctx
         .store

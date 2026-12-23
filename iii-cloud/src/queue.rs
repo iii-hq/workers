@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::fix::{STARTING, asks_the_person, at_work, is_it, start};
+use crate::fix::{STARTING, asks_the_person, at_work, is_it, risk_of, start};
 use crate::store::State;
 use crate::types::*;
 
@@ -137,14 +137,39 @@ pub(crate) fn adopt(s: &mut State) {
     }
 }
 
-/// The environment is free for the first that waits: nobody works there, nor waits for the person.
-fn is_free(s: &State, env: &str) -> bool {
-    let Some(first) = waiting(s, env).next() else {
-        return false;
-    };
-    let agent = s.handoffs.iter().find(|h| h.environment_id == env);
+/// The agent the queue of an environment waits for: it works there, or waits for the person.
+fn ahead<'a>(s: &'a State, env: &str) -> Option<&'a Handoff> {
+    let first = waiting(s, env).next()?;
+    let mut agents = s.handoffs.iter().filter(|h| h.environment_id == env);
     // Its own hand-off is a start that a restart of the worker cut: it goes on.
-    agent.is_none_or(|h| h.id == first.id || !at_work(h) && !asks_the_person(h))
+    agents.find(|h| h.id != first.id && (at_work(h) || asks_the_person(h)))
+}
+
+/// The environment is free for the first that waits.
+fn is_free(s: &State, env: &str) -> bool {
+    waiting(s, env).next().is_some() && ahead(s, env).is_none()
+}
+
+/// What the fix of `id` waits for. None: it is its turn, or it is not in the queue.
+pub(crate) fn waits_for(s: &State, env: &str, id: &str) -> Option<WaitsFor> {
+    let place = waiting(s, env).position(|q| q.id == id)? as u32;
+    let Some(agent) = ahead(s, env) else {
+        // The first is about to begin: the others wait for it.
+        let first = waiting(s, env).next().filter(|_| place > 0)?;
+        return Some(WaitsFor {
+            handoff_id: first.id.clone(),
+            position: place,
+            asks: false,
+            risk: None,
+        });
+    };
+    let asks = asks_the_person(agent);
+    Some(WaitsFor {
+        handoff_id: agent.id.clone(),
+        position: place + 1,
+        asks,
+        risk: risk_of(agent).filter(|_| asks),
+    })
 }
 
 /// Refused for now, and not for what the fix is about: it keeps its place and is tried again.

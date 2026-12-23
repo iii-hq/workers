@@ -21,10 +21,13 @@ use crate::ctx::Ctx;
 
 const HANDOFF_FN: &str = "iii-cloud::handoff";
 const DEPLOY_FN: &str = "iii-cloud::deploy";
+const STOP_FN: &str = "iii-cloud::handoff::stop";
 /// The worker makes a worktree, which fetches the repository, before it answers.
 const HANDOFF_TIMEOUT_MS: u64 = 120_000;
 /// A deploy merges a pull request and waits for iii cloud to take the push.
 const DEPLOY_TIMEOUT_MS: u64 = 10 * 60_000;
+/// Taking a fix back waits for one that begins at that moment.
+const CANCEL_TIMEOUT_MS: u64 = 30_000;
 /// How long the person's request waits for a refusal before it is only "accepted".
 const REFUSAL: Duration = Duration::from_secs(5);
 /// How long a fix is told of, and how many of one conversation.
@@ -88,14 +91,22 @@ impl Ask {
     }
 
     /// The `about` of its row.
-    fn key(&self) -> &str {
+    fn key(&self) -> String {
         let about = &self.about;
         match (&about.deployment_id, &about.incident_id) {
-            (Some(id), _) | (None, Some(id)) => id,
-            _ if about.unpublished => "unpublished",
-            _ => "errors",
+            (Some(id), _) | (None, Some(id)) => id.clone(),
+            _ if about.unpublished => "unpublished".into(),
+            _ => errors_of(self.worker.as_deref()),
         }
     }
+}
+
+const ERRORS: &str = "errors";
+
+/// The `about` of a row for the errors of a worker: the ones of two workers are two fixes, and may wait
+/// in the same conversation.
+fn errors_of(worker: Option<&str>) -> String {
+    worker.map_or_else(|| ERRORS.into(), |worker| format!("{ERRORS}:{worker}"))
 }
 
 /// The worker's code as iii cloud and the page read codes.
@@ -103,7 +114,10 @@ pub(crate) fn code_of(code: &str) -> String {
     match code {
         "function_not_found" => "worker_missing".into(),
         "INVALID_REQUEST" => "invalid_input".into(),
-        "NOT_CONNECTED" | "NEEDS_BROWSER_SIGN_IN" => "signed_out".into(),
+        // An answer has them as they are, and a fix says them in lowercase.
+        "NOT_CONNECTED" | "NEEDS_BROWSER_SIGN_IN" | "not_connected" | "needs_browser_sign_in" => {
+            "signed_out".into()
+        }
         code => code
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -170,15 +184,24 @@ pub(super) async fn start(
             .into_iter()
             .find(|r| r.last.handoff_id == handoff)
         {
-            Some(row) => row.last,
+            Some(row) => {
+                forget(conn, &row)?;
+                row.last
+            }
             None => Last {
                 handoff_id: handoff.to_owned(),
                 state: "starting".into(),
                 ..Last::default()
             },
         };
-        // Its agent, or the one it waits for, has a question open: nothing starts before the answer.
-        if answer["asks"] == true {
+        last.worker = ask.worker.clone();
+        last.waits_for = serde_json::from_value(answer["waits_for"].clone())
+            .ok()
+            .map(WaitsFor::known);
+        let risk = last.waits_for.as_ref().and_then(|w| w.risk.as_ref());
+        // Its agent, or the one it waits for, has a question open: nothing starts before the answer. What
+        // that one asks about a risk is not answered here.
+        if answer["asks"] == true && risk.is_none() {
             last.state = "asking".into();
         }
         put(
@@ -186,7 +209,7 @@ pub(super) async fn start(
             &Row {
                 activity: activity.clone(),
                 environment: ask.environment_id.clone(),
-                about: ask.key().to_owned(),
+                about: ask.key(),
                 at: now,
                 last,
             },
@@ -203,6 +226,31 @@ pub(super) async fn start(
 }
 
 // --- how it goes ---------------------------------------------------------------------------------
+
+/// What a fix in the queue of its environment waits for, as the worker says it: another agent, and what
+/// that one asks. A browser is told the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WaitsFor {
+    handoff_id: String,
+    /// From 1: the first begins when that agent ends.
+    position: u32,
+    asks: bool,
+    /// Of that agent, and not of the fix that waits.
+    risk: Option<String>,
+}
+
+impl WaitsFor {
+    fn known(mut self) -> Self {
+        self.risk = known_risk(self.risk);
+        self
+    }
+}
+
+/// A risk that iii cloud has words for.
+fn known_risk(risk: Option<String>) -> Option<String> {
+    risk.filter(|risk| super::names::RISKS.contains(&risk.as_str()))
+}
 
 /// One fix, as `iii-cloud::project::status` says it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -225,6 +273,9 @@ pub struct Told {
     pub commit: Option<String>,
     /// Whether the agent found what broke: `found` or `not_found`. Null when nobody said.
     pub cause: Option<String>,
+    pub worker: Option<String>,
+    /// Absent when nothing is before it, and from a worker that does not say it.
+    pub waits_for: Option<WaitsFor>,
 }
 
 /// What is kept of a fix in `fixes.last`.
@@ -241,6 +292,8 @@ struct Last {
     /// The commit that is ready: live, it closes the fix whoever deployed it.
     commit: Option<String>,
     cause: Option<String>,
+    worker: Option<String>,
+    waits_for: Option<WaitsFor>,
     deploy: Option<Deploy>,
 }
 
@@ -314,6 +367,14 @@ fn put(
     .map(|_| ())
 }
 
+fn forget(conn: &Connection, row: &Row) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM fixes WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3",
+        params![row.activity, row.environment, row.about],
+    )
+    .map(|_| ())
+}
+
 fn set_last(
     conn: &Connection,
     row: &Row,
@@ -372,15 +433,18 @@ pub(super) fn keep(
             files: fix.files,
             checked_at: fix.checked_at.clone(),
             pull_url: fix.pull_url.clone(),
-            risk: fix
-                .risk
-                .clone()
-                .filter(|risk| super::names::RISKS.contains(&risk.as_str())),
+            risk: known_risk(fix.risk.clone()),
             commit: fix.commit.clone(),
             cause: fix
                 .cause
                 .clone()
                 .filter(|cause| ["found", "not_found"].contains(&cause.as_str())),
+            // An earlier version of the worker does not say it.
+            worker: fix
+                .worker
+                .clone()
+                .or_else(|| before.and_then(|b| b.last.worker.clone())),
+            waits_for: fix.waits_for.clone().map(WaitsFor::known),
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -402,16 +466,13 @@ pub(super) fn keep(
                 }
                 if let Some(b) = before {
                     // It waited for one conversation and began in another.
-                    conn.execute(
-                        "DELETE FROM fixes WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3",
-                        params![b.activity, b.environment, b.about],
-                    )?;
+                    forget(conn, b)?;
                 }
                 let row = Row {
                     activity,
                     environment: fix.environment_id.clone(),
                     about: match fix.about.as_str() {
-                        "" => "errors".into(),
+                        "" | ERRORS => errors_of(fix.worker.as_deref()),
                         about => about.to_owned(),
                     },
                     at: before.map_or(began, |b| b.at),
@@ -449,6 +510,7 @@ pub(super) fn keep(
         } else if gone && !matches!(last.state.as_str(), "failed" | "stopped") {
             // Another one took its place in that environment.
             (last.state, last.why) = ("stopped".into(), Some("replaced".into()));
+            last.waits_for = None;
         }
         if last != row.last {
             set_last(conn, &row, &last, closed)?;
@@ -477,6 +539,8 @@ fn live<'a>(seen: &'a BTreeMap<String, cloud::Status>, row: &Row) -> Option<&'a 
 /// What a browser is told of a fix, sealed (§6.2.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Entry {
+    /// What `waits_for` points to, and what takes it out of the queue.
+    handoff_id: String,
     environment_id: String,
     deployment_id: Option<String>,
     incident_id: Option<String>,
@@ -490,12 +554,19 @@ pub(super) struct Entry {
     pull_url: Option<String>,
     /// Why it asks: the log gives orders. Null for an ordinary question.
     risk: Option<String>,
+    /// The worker of the app it is about, when the order named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
+    /// While it is in the queue behind another agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waits_for: Option<WaitsFor>,
     /// Absent until the person asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     deploy: Option<Deploy>,
 }
 
-/// The fixes of the last 14 days by the work of the shared projects, the newest first.
+/// The fixes of the last 14 days by the work of the shared projects, the newest first. Of one
+/// conversation, the last ten and every one that waits: a queue has no hole in it.
 pub(super) fn shown(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
@@ -532,13 +603,19 @@ pub(super) fn shown(
                 out.len() - 1
             }
         };
-        if out[at].1.len() == TOLD_MAX {
+        let last = row.last;
+        let others = out[at].1.iter().filter(|e| e.waits_for.is_none()).count();
+        if last.waits_for.is_none() && others == TOLD_MAX {
             continue;
         }
-        let last = row.last;
+        let about = match row.about.starts_with(ERRORS) {
+            true => ERRORS.into(),
+            false => row.about,
+        };
         out[at].1.push(Entry {
+            handoff_id: last.handoff_id,
             environment_id: row.environment,
-            about: (deployment_id.is_none() && incident_id.is_none()).then_some(row.about),
+            about: (deployment_id.is_none() && incident_id.is_none()).then_some(about),
             deployment_id,
             incident_id,
             state: last.state,
@@ -547,10 +624,54 @@ pub(super) fn shown(
             checked_at: last.checked_at,
             pull_url: last.pull_url,
             risk: last.risk,
+            worker: last.worker,
+            waits_for: last.waits_for,
             deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
         });
     }
     Ok(out)
+}
+
+// --- taking one back -----------------------------------------------------------------------------
+
+/// The conversation where a fix is told.
+pub(super) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<String> {
+    ctx.store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT activity_id FROM fixes WHERE json_extract(last, '$.handoff_id') = ?1",
+                [handoff],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+}
+
+/// Takes a fix out of the queue of its environment. One that began is refused, and no agent is stopped:
+/// for that there is the stop of the conversation.
+pub(super) async fn cancel(ctx: &Ctx, handoff: &str) -> Result<(), &'static str> {
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: STOP_FN.into(),
+            payload: json!({ "id": handoff, "waiting": true }),
+            action: None,
+            timeout_ms: Some(CANCEL_TIMEOUT_MS),
+        })
+        .await;
+    // Asked again also when it was refused: what the browser shows of it is not so any more.
+    ctx.federation.cloud.kick();
+    match answer {
+        Ok(_) => Ok(()),
+        Err(Error::Remote { code, .. }) => Err(match code_of(&code).as_str() {
+            "not_waiting" => "not_waiting",
+            "worker_missing" => "worker_missing",
+            _ => "failed",
+        }),
+        Err(_) => Err("failed"),
+    }
 }
 
 // --- "Deploy the fix" -------------------------------------------------------------------------------
@@ -719,7 +840,7 @@ mod tests {
             (json!({ "unpublished": true }), "ready", "unpublished"),
         ] {
             let ask = read(about.clone(), Value::Null).unwrap_or_else(|| panic!("{about}"));
-            assert_eq!((ask.kind(), ask.key()), (kind, key));
+            assert_eq!((ask.kind(), ask.key().as_str()), (kind, key));
         }
         for about in [
             json!({}),
@@ -739,7 +860,9 @@ mod tests {
     #[test]
     fn a_code_of_the_worker_is_only_a_code() {
         assert_eq!(code_of("VALUES_CHANGED"), "values_changed");
-        assert_eq!(code_of("NOT_CONNECTED"), "signed_out");
+        for code in ["NOT_CONNECTED", "not_connected", "needs_browser_sign_in"] {
+            assert_eq!(code_of(code), "signed_out");
+        }
         assert_eq!(code_of("function_not_found"), "worker_missing");
         assert_eq!(code_of("no file /home/ada/shop"), "nofilehomeadashop");
     }
@@ -877,6 +1000,114 @@ mod tests {
             .unwrap();
     }
 
+    /// D-120: a browser reads for whom each one waits and in which place, and the risk as the other's; the
+    /// errors of two workers are two fixes of the same conversation.
+    #[test]
+    fn a_fix_that_waits_says_for_whom_until_it_begins_or_leaves() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let waits = |position: u32, asks: bool, risk: Option<&str>| WaitsFor {
+                    handoff_id: "h1".into(),
+                    position,
+                    asks,
+                    risk: risk.map(str::to_owned),
+                };
+                let errors = |handoff: &str, worker: &str, position: u32| Told {
+                    deployment_id: None,
+                    about: "errors".into(),
+                    worker: Some(worker.into()),
+                    waits_for: Some(waits(position, true, Some("prompt_injection"))),
+                    ..told(handoff, "s1", "starting")
+                };
+                let mut first = told("h1", "s1", "asking");
+                first.risk = Some("prompt_injection".into());
+                let queue = [first, errors("h2", "api", 1), errors("h3", "web", 2)];
+                assert!(keep(c, &queue, &none, now)?);
+                assert!(!keep(c, &queue, &none, now)?);
+                let of = |c: &Connection, handoff: &str| {
+                    let said = all(c)["s1"].clone();
+                    let all = said.as_array().unwrap();
+                    all.iter().find(|f| f["handoff_id"] == handoff).cloned()
+                };
+                assert_eq!(
+                    of(c, "h2").unwrap(),
+                    json!({
+                        "handoff_id": "h2", "environment_id": ENV, "deployment_id": null, "incident_id": null,
+                        "about": "errors", "worker": "api", "state": "starting", "why": null, "files": 0,
+                        "checked_at": null, "pull_url": null, "risk": null,
+                        "waits_for": { "handoff_id": "h1", "position": 1, "asks": true, "risk": "prompt_injection" },
+                    })
+                );
+                assert_eq!(of(c, "h3").unwrap()["waits_for"]["position"], 2);
+                // A risk without words here is only a question.
+                let odd = Told {
+                    waits_for: Some(waits(1, true, Some("rm -rf"))),
+                    ..errors("h2", "api", 1)
+                };
+                keep(c, &[queue[0].clone(), odd, queue[2].clone()], &none, now)?;
+                assert_eq!(
+                    of(c, "h2").unwrap()["waits_for"],
+                    json!({ "handoff_id": "h1", "position": 1, "asks": true, "risk": null })
+                );
+
+                // It can't begin yet, on its turn; then a worker that says nothing of it any more.
+                let turn = Told {
+                    waits_for: None,
+                    why: Some("not_connected".into()),
+                    state: "failed".into(),
+                    ..errors("h2", "api", 1)
+                };
+                keep(c, &[turn, queue[2].clone()], &none, now + 1)?;
+                let second = of(c, "h2").unwrap();
+                assert_eq!(
+                    (&second["why"], second.get("waits_for")),
+                    (&json!("signed_out"), None)
+                );
+                keep(c, &[], &none, now + 1)?;
+                let gone = of(c, "h3").unwrap();
+                assert_eq!(
+                    (&gone["state"], gone.get("waits_for")),
+                    (&json!("stopped"), None)
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn the_list_of_a_conversation_is_cut_and_its_queue_never_is() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let now = now_ms();
+                let fix = |n: usize, waits: bool| Told {
+                    deployment_id: None,
+                    incident_id: Some(format!("i{n}")),
+                    about: format!("i{n}"),
+                    waits_for: waits.then(|| WaitsFor {
+                        handoff_id: "h0".into(),
+                        position: n as u32,
+                        ..WaitsFor::default()
+                    }),
+                    ..told(&format!("h{n}"), "s1", "starting")
+                };
+                let old: Vec<Told> = (100..115).map(|n| fix(n, false)).collect();
+                let queue: Vec<Told> = (1..=15).map(|n| fix(n, true)).collect();
+                keep(c, &[queue, old].concat(), &BTreeMap::new(), now)?;
+                let said = all(c)["s1"].clone();
+                let (waiting, others): (Vec<_>, Vec<_>) = said
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .partition(|f| f.get("waits_for").is_some());
+                assert_eq!((waiting.len(), others.len()), (15, TOLD_MAX));
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// D-92: after another check the fix still said why the one before was refused.
     #[test]
     fn a_refusal_ends_with_the_check_it_was_for() {
@@ -986,7 +1217,10 @@ mod tests {
                 environment_id: ENV.into(),
                 deployment_id: None,
                 incident_id: None,
+                handoff_id: "h1".into(),
                 about: entry["about"].as_str().map(str::to_owned),
+                worker: None,
+                waits_for: None,
                 state: "ready".into(),
                 why: None,
                 files: 0,
@@ -998,7 +1232,10 @@ mod tests {
                     ..deploy.clone()
                 }),
             });
-            assert_eq!(fields(&said), fields(entry));
+            // It came after the fixture, which the web has too: a page that does not know it ignores it.
+            let mut keys = fields(&said);
+            keys.retain(|k| k != "handoff_id");
+            assert_eq!(keys, fields(entry));
             if entry.get("deploy").is_some() {
                 assert_eq!(fields(&said["deploy"]), fields(&entry["deploy"]));
             }

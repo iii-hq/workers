@@ -48,6 +48,10 @@
     "message": "The deployment is not waiting for action."
   },
   {
+    "code": "NOT_WAITING",
+    "message": "This fix does not wait: its agent has it, or nobody asked for it."
+  },
+  {
     "code": "NOT_TEST_MODE",
     "message": "Only the person's \"just test the deploy\" choice lets the worker fill names. Ask the person for the rest, with `iii-cloud::secret`."
   },

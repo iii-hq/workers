@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.",
+  "description": "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. A fix that waits for its turn is taken out of the queue instead, and no agent is stopped; with waiting: true it only does that. Agents never call it.",
   "function_id": "iii-cloud::handoff::stop",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -8,6 +8,13 @@
     "properties": {
       "id": {
         "type": "string"
+      },
+      "waiting": {
+        "description": "Only take a fix out of the queue: one that began is refused with `NOT_WAITING`, and no agent is stopped.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [

@@ -724,6 +724,7 @@ async fn stop_with_no_chat_yet_ends_the_hand_off_without_the_harness() {
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -754,6 +755,7 @@ async fn a_stopped_agent_is_no_longer_unreachable() {
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -776,10 +778,16 @@ async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
     assert_eq!(
-        stop(&h.ctx, HandoffStopRequest { id: "nope".into() })
-            .await
-            .unwrap_err()
-            .code,
+        stop(
+            &h.ctx,
+            HandoffStopRequest {
+                id: "nope".into(),
+                waiting: None
+            }
+        )
+        .await
+        .unwrap_err()
+        .code,
         "INVALID_REQUEST"
     );
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
@@ -792,6 +800,7 @@ async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -1361,9 +1370,15 @@ async fn no_continue_while_the_agent_works_is_observing_or_asks_or_after_a_stop(
     *rows.lock().unwrap() = vec![];
     *w.status.lock().unwrap() = "working".into();
     until(&h, "working", |a| a.state == AgentPhase::Working).await;
-    stop(&h.ctx, HandoffStopRequest { id: created.id })
-        .await
-        .unwrap();
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id,
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     idle_for(&w, 400).await;
     assert!(sent(&h).is_empty(), "the hand-off was stopped");
     assert_eq!(
@@ -1395,6 +1410,7 @@ async fn stop_marks_the_hand_off_stopped_before_the_harness_stops_and_restores_i
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -1409,9 +1425,15 @@ async fn stop_marks_the_hand_off_stopped_before_the_harness_stops_and_restores_i
     // A stop that is accepted: nothing goes into the chat afterwards.
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
-    stop(&h.ctx, HandoffStopRequest { id: created.id })
-        .await
-        .unwrap();
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id,
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     idle_for(&w, 400).await;
     assert!(sent(&h).is_empty());
 }
@@ -1851,7 +1873,9 @@ async fn the_agent_says_what_it_works_on_and_it_clears_when_the_problems_go() {
     );
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
-    stop(&h.ctx, HandoffStopRequest { id }).await.unwrap();
+    stop(&h.ctx, HandoffStopRequest { id, waiting: None })
+        .await
+        .unwrap();
     let agent = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap()
@@ -4215,9 +4239,15 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
     // by the next poll while the fake session still works.
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
-    stop(&h.ctx, HandoffStopRequest { id: a.id.clone() })
-        .await
-        .unwrap();
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: a.id.clone(),
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     until(&h, "stopped", |x| x.state == AgentPhase::Stopped).await;
     let b = create(&h.ctx, fix.clone()).await.unwrap();
     assert_ne!(b.id, a.id);
@@ -4233,7 +4263,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
     let id = h.ctx.store.read(|s| s.handoffs[0].id.clone());
-    let _ = stop(&h.ctx, HandoffStopRequest { id }).await;
+    let _ = stop(&h.ctx, HandoffStopRequest { id, waiting: None }).await;
     h.ctx
         .store
         .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);

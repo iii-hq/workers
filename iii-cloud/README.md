@@ -168,15 +168,18 @@ later check corrects it (`cause_found`).
 
 One agent works on an environment at a time. A fix asked for while it works waits for it to end, and one asked for while
 it waits for the person's answer waits for that too. Nothing is written in the chat that waits: it would read as the
-answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer is missing, and `iii-cloud::project::status`
-says `asking`, in the chat where the person gives it.
+answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer is missing. There and in
+`iii-cloud::project::status`, `waits_for` says for which agent it waits (`handoff_id`), its place in the queue
+(`position`, from 1), whether that agent waits for the person (`asks`) and, when it asks about a risk, which
+(`risk`): the fix's own `risk` stays null. The `state` is then `asking` for an ordinary question and `starting`
+otherwise. With no `waits_for`, it is its turn.
 
 The fixes that wait are a queue of the environment, in the order they were asked for, however many. Asked for again, a fix
 keeps its place. They begin by themselves, one after the other, when the agent that is there ends or is stopped. On its
 turn a fix with nothing left to fix leaves without beginning, and `iii-cloud::project::status` says why for 14 days: a newer
 deployment is live, or the environment is gone. One that can't begin yet keeps its place and is tried again: iii cloud
 doesn't answer, or the machine is signed out or has no default model. `iii-cloud::handoff::stop` with the id of one takes
-back that one only. The queue is kept with the worker's records, so another agent on the environment, or a restart, loses
+back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue is kept with the worker's records, so another agent on the environment, or a restart, loses
 and repeats nothing.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and

@@ -660,7 +660,7 @@ async fn a_fix_that_waits_for_an_answer_never_gets_stuck() {
     w.until("asking", |f| f.state == FixState::Asking).await;
     let stop = |id: &str| {
         let id = id.to_owned();
-        iii_cloud::handoff::stop(&w.h.ctx, HandoffStopRequest { id })
+        iii_cloud::handoff::stop(&w.h.ctx, HandoffStopRequest { id, waiting: None })
     };
 
     // Taken back: the one that asks stays as it is.
@@ -736,6 +736,7 @@ async fn the_fixes_that_wait_begin_one_after_the_other_in_the_order_they_were_as
     // One is taken back: the others keep their places.
     let stop = HandoffStopRequest {
         id: queue[1].clone(),
+        waiting: None,
     };
     iii_cloud::handoff::stop(&w.h.ctx, stop).await.unwrap();
     assert_eq!(ids(w.waiting()), [queue[0].clone(), queue[2].clone()]);
@@ -755,6 +756,103 @@ async fn the_fixes_that_wait_begin_one_after_the_other_in_the_order_they_were_as
     let told = w.fixes().await;
     let of = |id: &String| told.iter().filter(|f| f.handoff_id == *id).count();
     assert_eq!([of(&queue[1]), of(&queue[2])], [1, 1]);
+}
+
+/// D-120: a fix that waits says for which agent, whether that one waits for the person, and its place. A
+/// risk is said as the other's. Each answer at the button says the same as the list.
+#[tokio::test]
+async fn a_fix_that_waits_says_for_whom_and_in_which_place() {
+    let w = world(&["boom"]).await;
+    let (first, asked, queue) = a_queue(&w).await;
+    let waits = |ahead: &str, position: u32, asks: bool, risk: Option<&str>| WaitsFor {
+        handoff_id: ahead.into(),
+        position,
+        asks,
+        risk: risk.map(str::to_owned),
+    };
+    let told = async || {
+        let all = w.fixes().await;
+        let of = |id: &String| all.iter().find(|f| f.handoff_id == *id).unwrap();
+        let waits: Vec<_> = queue.iter().map(|id| of(id).waits_for.clone()).collect();
+        waits
+    };
+    let behind = |asks: bool, risk: Option<&str>| {
+        let all = (1..=3).map(|n| Some(waits(&first, n, asks, risk)));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(told().await, behind(false, None));
+    let ours: Vec<_> = w.fixes().await.into_iter().map(|f| f.worker).collect();
+    let of = |worker: &str| Some(worker.to_owned());
+    assert_eq!(ours, [None, None, of("api"), of("web")]);
+    let again = w.press(asked[2].clone()).await;
+    assert_eq!(again.waits_for, Some(waits(&first, 3, false, None)));
+
+    // Its agent waits for the person: the queue waits with it, and says so in the same chat.
+    let items = w.holds_a_call(now_ms());
+    w.until("asking", |f| {
+        f.handoff_id == first && f.state == FixState::Asking
+    })
+    .await;
+    assert_eq!(told().await, behind(true, None));
+    let states = async || {
+        let all = w.fixes().await;
+        all.into_iter()
+            .map(|f| (f.state, f.risk))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states().await, vec![(FixState::Asking, None); 4]);
+    items.lock().unwrap().clear();
+
+    // Its turn: the next one asks about a risk, which is its own and of nobody behind it.
+    w.agent.lock().unwrap().status = "completed".into();
+    w.is(AgentPhase::Done).await;
+    w.sends(3).await;
+    w.agent.lock().unwrap().unread = false;
+    w.ends(hostile());
+    w.until("the risk", |f| f.handoff_id == queue[0] && f.risk.is_some())
+        .await;
+    let risk = Some("prompt_injection");
+    let now = [
+        None,
+        Some(waits(&queue[0], 1, true, risk)),
+        Some(waits(&queue[0], 2, true, risk)),
+    ];
+    assert_eq!(told().await, now);
+    let (asking, starting) = (FixState::Asking, FixState::Starting);
+    assert_eq!(
+        states().await,
+        [
+            (asking, risk.map(str::to_owned)),
+            (starting, None),
+            (starting, None)
+        ]
+    );
+}
+
+/// iii cloud only takes back what waits: one that began a moment before goes on.
+#[tokio::test]
+async fn taking_back_a_fix_that_began_stops_no_agent() {
+    let w = world(&["boom"]).await;
+    let (first, _, queue) = a_queue(&w).await;
+    let take_back = async |id: &str| {
+        let request = HandoffStopRequest {
+            id: id.into(),
+            waiting: Some(true),
+        };
+        iii_cloud::handoff::stop(&w.h.ctx, request).await
+    };
+    for id in [first.as_str(), "nobody's"] {
+        assert_eq!(take_back(id).await.unwrap_err().code, "NOT_WAITING");
+    }
+    for _ in 0..2 {
+        assert!(
+            !take_back(&queue[0]).await.unwrap().stopping,
+            "twice is once"
+        );
+    }
+    assert_eq!(ids(w.waiting()), queue[1..]);
+    assert!(!w.agent.lock().unwrap().stopped);
+    assert_eq!(w.handoff().agent.state, AgentPhase::Working);
 }
 
 /// On its turn there is nothing left to fix: it does not begin, says why, and the next one does.
@@ -825,6 +923,13 @@ async fn a_fix_that_cannot_begin_yet_keeps_its_place() {
     assert_eq!(
         (first.state, first.why.as_deref()),
         (FixState::Failed, Some("no_default_model"))
+    );
+    assert_eq!(first.waits_for, None, "it is its turn");
+    let behind = w.until("behind", |f| f.handoff_id == queue[2]).await;
+    let ahead = behind.waits_for.map(|w| (w.handoff_id, w.position));
+    assert_eq!(
+        (behind.state, ahead),
+        (FixState::Starting, Some((queue[0].clone(), 2)))
     );
     assert_eq!((ids(w.waiting()), w.sent().len()), (queue.clone(), 2));
     model(json!("anthropic::claude"));
@@ -1052,10 +1157,11 @@ async fn another_fix_waits_for_what_the_person_says_of_a_risk() {
         let next = w.ask(w.deploy_fix(OTHER_FAILED)).await;
         assert!(next.asks && next.waits && next.id != first.id);
         let waits = w.until("it waits", |f| f.handoff_id == next.id).await;
+        let of_the_other = waits.waits_for.and_then(|w| w.risk);
         assert_eq!(
-            (waits.state, waits.risk.as_deref()),
-            (FixState::Asking, Some("prompt_injection")),
-            "what they answer there is about that risk"
+            (waits.state, waits.risk, of_the_other.as_deref()),
+            (FixState::Starting, None, Some("prompt_injection")),
+            "what they answer there is about that risk, which is not of this one"
         );
         w.answered("answered", json!({"other": "what does that line do?"}));
         w.ends(Value::Null);
@@ -3664,7 +3770,7 @@ async fn a_fix_that_ended_asks_again(button: AskedFrom) {
     // Stopped by the person, on the page.
     let w = fix_from(button).await;
     let id = w.handoff().id;
-    iii_cloud::handoff::stop(&w.h.ctx, HandoffStopRequest { id })
+    iii_cloud::handoff::stop(&w.h.ctx, HandoffStopRequest { id, waiting: None })
         .await
         .unwrap();
     assert!(!w.may_edit().await && !w.may_send().await);
