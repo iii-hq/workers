@@ -13,7 +13,21 @@ import { pressAllows } from '../model'
 import { PressNote } from '../parts'
 import type { Status } from '../types'
 import { fakeHost } from './host'
-import { btn, click, cloudAnswers, ctx, flush, mount, PRESS, root, text, usePage, withProduction } from './util'
+import {
+  btn,
+  click,
+  cloudAnswers,
+  ctx,
+  flush,
+  mount,
+  PRESS,
+  root,
+  TO_AUTO,
+  text,
+  usePage,
+  withAuto,
+  withProduction,
+} from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
@@ -27,16 +41,37 @@ const sentBy = (h: { calls: { id: string; payload: unknown }[] }) =>
 
 describe('what the press of a fix allows', () => {
   it('names the pull request only for production, where one is opened', () => {
-    expect(pressAllows(withProduction(base, ENV.id, true), ENV.id)).toBe(PRESS.production)
-    expect(pressAllows(withProduction(base, ENV.id, false), ENV.id)).toBe(PRESS.other)
+    expect(pressAllows(withProduction(base, ENV.id, true), 'ready', ENV.id)).toBe(PRESS.production)
+    expect(pressAllows(withProduction(base, ENV.id, false), 'ready', ENV.id)).toBe(PRESS.other)
   })
 
   it('takes an environment it does not know for production, as the worker does', () => {
     const dev = withProduction(base, ENV.id, false)
-    expect(pressAllows(dev, 'gone')).toBe(PRESS.production)
-    expect(pressAllows({ ...base, project: null })).toBe(PRESS.production)
+    expect(pressAllows(dev, 'ready', 'gone')).toBe(PRESS.production)
+    expect(pressAllows({ ...base, project: null }, 'ready')).toBe(PRESS.production)
     const unsaid = { ...dev.project!, environment: null, environments: [{ id: ENV.id, name: 'dev' }] }
-    expect(pressAllows({ ...base, project: unsaid } as unknown as Status, ENV.id)).toBe(PRESS.production)
+    expect(pressAllows({ ...base, project: unsaid } as unknown as Status, 'ready', ENV.id)).toBe(PRESS.production)
+  })
+
+  it('is of the agent that is there when "Do it for me" takes the request', () => {
+    for (const production of [true, false]) {
+      const s = withProduction(base, ENV.id, production)
+      const [taken, own] = production
+        ? [TO_AUTO.production(ENV.name), PRESS.production]
+        : [TO_AUTO.other(ENV.name), PRESS.other]
+      // The worker puts a request of the check into the one that starts, works or waits (`handoff::create`).
+      for (const state of ['starting', 'working', 'waiting'] as const)
+        expect(pressAllows(withAuto(s, ENV.id, state), 'ready', ENV.id)).toBe(taken)
+      // Any other state, kind of agent or environment: a fix of its own begins.
+      for (const state of ['waiting_for_you', 'stalled', 'done', 'stopped'] as const)
+        expect(pressAllows(withAuto(s, ENV.id, state), 'ready', ENV.id)).toBe(own)
+      expect(pressAllows(withAuto(s, DEV.id), 'ready', ENV.id)).toBe(own)
+      const ready = withAuto(s, ENV.id)
+      expect(pressAllows({ ...ready, agent: { ...ready.agent!, kind: 'ready' } }, 'ready', ENV.id)).toBe(own)
+      // And a fix of a deployment, or of what is live, waits for that agent and is its own (`fix::join`).
+      for (const kind of ['deploy_fix', 'live_fix'] as const)
+        expect(pressAllows(withAuto(s, ENV.id), kind, ENV.id)).toBe(own)
+    }
   })
 
   const places = [
@@ -79,7 +114,7 @@ describe('what the press of a fix allows', () => {
   })
 
   it('is not said where this console has no chat to start the agent in', async () => {
-    await act(async () => root.render(<PressNote host={{} as Host} status={base} envId={ENV.id} />))
+    await act(async () => root.render(<PressNote host={{} as Host} status={base} kind="ready" envId={ENV.id} />))
     expect(text()).toBe('')
   })
 })

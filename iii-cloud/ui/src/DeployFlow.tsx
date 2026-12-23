@@ -1345,7 +1345,7 @@ function Follow({
                     >
                       {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
                     </Button>
-                    <PressNote host={host} status={status} envId={d.environment_id} />
+                    <PressNote host={host} status={status} kind="deploy_fix" envId={d.environment_id} />
                   </>
                 )}
                 <Button size="sm" variant="secondary" onClick={checkHere}>

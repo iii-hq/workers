@@ -933,13 +933,32 @@ export function followUp(s: Status, kind: HandoffKind): boolean {
 }
 
 /**
+ * "Do it for me" is at work on this environment and the request goes into its chat: the worker starts no other agent
+ * (`handoff::create`). Only the check's problems do: a fix of a deployment, or of what is live, waits for that agent
+ * and then begins as its own (`fix::join`).
+ */
+const goesToAuto = (s: Status, kind: HandoffKind, envId: string | undefined): boolean => {
+  const a = s.agent
+  return (
+    kind === 'ready' &&
+    !!a &&
+    (a.kind ?? s.handoff_brief?.kind) === 'auto' &&
+    (a.environment_id ?? s.project?.environment?.id) === envId &&
+    ['starting', 'working', 'waiting'].includes(a.state)
+  )
+}
+
+/**
  * What the press of a fix of this environment lets it do, said beside the button (`PressNote`). Outside production no
  * pull request is opened; an environment that is not known counts as production, as in the worker (`leave.rs`). iii
- * cloud says the same beside "Fix on <machine>" (`reachWords`).
+ * cloud says the same beside "Fix on <machine>" (`reachWords`). What goes to the automatic agent is under that button's
+ * words, not these: it asks as any chat, and deploys what is not production (`auto::deploy`).
  */
-export const pressAllows = (s: Status, envId = s.project?.environment?.id): string => {
+export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.environment?.id): string => {
   const p = s.project
   const env = p?.environments.find((e) => e.id === envId) ?? (p?.environment?.id === envId ? p?.environment : null)
+  if (goesToAuto(s, kind, envId))
+    return `This goes to the agent already working on ${env?.name ?? 'this environment'}. It asks for your OK as any chat here does${env?.production === false ? ', and deploys when the check passes.' : '. Nothing goes live.'}`
   const sends =
     env?.production === false
       ? ' and pushes it to a branch of its own'

@@ -1851,7 +1851,9 @@ export function CheckStage(props: CheckStageProps) {
             {asked && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
               ? " Answer your agent's question in the chat first, then press this again."
               : ''}
-            {agentRun && agentActs.length && !agentAsks(s) ? <PressNote host={host} status={s} envId={envId} /> : null}
+            {agentRun && agentActs.length && !agentAsks(s) ? (
+              <PressNote host={host} status={s} kind="ready" envId={envId} />
+            ) : null}
           </>
         ),
         // The agent's to fix: its hand-off first; running again repeats the failure. Another failure: Run again, and
@@ -2805,7 +2807,7 @@ export function CheckStage(props: CheckStageProps) {
                 {s.agent?.kind === 'ask' ? 'Fix this issue' : sendLabel(s, 'ready', 'Ask your agent to fix it')}
               </Button>
               {acts}
-              <PressNote host={host} status={s} envId={envId} />
+              <PressNote host={host} status={s} kind="ready" envId={envId} />
               <span className="iii-cloud-desc">
                 {`fix in ${p?.workspace?.mode === 'checkout' ? 'your folder' : 'the repo'} · ${r.group === 'lock' ? 'Deploy waits for it' : "deploying doesn't wait for it"}`}
               </span>

@@ -7,8 +7,9 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { clearAsked } from '../asked'
 import { CloudPage } from '../CloudPage'
 import { type Board, boards } from '../fixtures'
+import { agent } from '../fixtures/base'
 import { clearHubStore } from '../hub'
-import type { Status } from '../types'
+import type { AgentRun, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost, push } from './host'
 
@@ -21,6 +22,20 @@ export const PRESS = {
   other:
     'Your agent edits a copy of your code, runs it on this machine and pushes it to a branch of its own, without asking. Your CI runs on that push. Nothing goes live.',
 }
+/** The same press while "Do it for me" works on the environment: the request goes to its agent. */
+export const TO_AUTO = {
+  production: (env: string) =>
+    `This goes to the agent already working on ${env}. It asks for your OK as any chat here does. Nothing goes live.`,
+  other: (env: string) =>
+    `This goes to the agent already working on ${env}. It asks for your OK as any chat here does, and deploys when the check passes.`,
+}
+/** The same status with "Do it for me" at work on this environment. */
+export const withAuto = (s: Status, envId: string, state: AgentRun['state'] = 'working'): Status => ({
+  ...s,
+  auto_fix: false,
+  agent: { ...agent(state), kind: 'auto', environment_id: envId, question: null, problem_ids: [] },
+  handoff_brief: null,
+})
 /** The same status with this environment production or not, and every other one the other way. */
 export const withProduction = (s: Status, envId: string, production: boolean): Status => {
   const p = s.project as NonNullable<Status['project']>

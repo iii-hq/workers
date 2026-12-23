@@ -51,16 +51,26 @@ import {
   whoName,
 } from './model'
 import type { PathItem, Route } from './route'
-import type { Deploy, Project, Status, WorkerError } from './types'
+import type { Deploy, HandoffKind, Project, Status, WorkerError } from './types'
 
 /**
  * Beside every button that starts a fix with `pressed`: what the press lets it do without asking. The worker holds the
- * fix to these words (`iii-cloud::handoff::allows`), so they change together. `envId`: the environment the button is
- * about.
+ * fix to these words (`iii-cloud::handoff::allows`), so they change together. `kind` and `envId`: what the button hands
+ * off, and the environment it is about.
  */
-export function PressNote({ host, status, envId }: { host: Host; status: Status; envId: string | undefined }) {
+export function PressNote({
+  host,
+  status,
+  kind,
+  envId,
+}: {
+  host: Host
+  status: Status
+  kind: HandoffKind
+  envId: string | undefined
+}) {
   return host.chat?.compose ? (
-    <span className="iii-cloud-desc iii-cloud-pressnote">{pressAllows(status, envId)}</span>
+    <span className="iii-cloud-desc iii-cloud-pressnote">{pressAllows(status, kind, envId)}</span>
   ) : null
 }
 

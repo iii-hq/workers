@@ -210,8 +210,9 @@ from what the call says of itself. No answer, or one it is not sure of, means th
   again begins again;
 - sending, once the person wrote anything to the agent since the press, changed the draft before sending it, or said no
   to a pull request. The fix goes on changing its copy, and what it sends waits for them;
-- "The whole way", which has other words beside its button, and a fix nobody pressed for (the page starts one by itself
-  after a failed check, or an agent asked for it).
+- "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
+  works goes to it, and the button says so: outside production it deploys;
+- a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
 
 **Who pressed** is read from who makes the call that opens the fix, as the engine names them, and kept with it:
 

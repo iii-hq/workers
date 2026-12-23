@@ -144,7 +144,7 @@ export function FixButton({
         {icon}
         {sendLabel(status, kind, label)}
       </Button>
-      <PressNote host={host} status={status} envId={live?.env ?? deploy?.environment_id} />
+      <PressNote host={host} status={status} kind={kind} envId={live?.env ?? deploy?.environment_id} />
       {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
     </>
   )

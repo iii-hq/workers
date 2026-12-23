@@ -32,9 +32,11 @@ import {
   lastCall,
   PRESS,
   root,
+  TO_AUTO,
   text,
   type,
   usePage,
+  withAuto,
   withProduction,
 } from './util'
 
@@ -380,6 +382,20 @@ describe('Your agent', () => {
     )
     await fire(h, ended(found))
     expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS.production)
+  })
+
+  it('while "Do it for me" works, the button of a problem says that its agent gets it, and what that agent does', async () => {
+    const env = found.environment_id
+    const s = { ...B('deploy-problems'), secrets: [] }
+    for (const [production, words] of [
+      [false, TO_AUTO.other('dev')],
+      [true, TO_AUTO.production('dev')],
+    ] as const) {
+      await stage(withAuto(withProduction(s, env, production), env), marker)
+      const beside = btn('Send to your agent')?.parentElement?.textContent
+      expect(beside).toContain(words)
+      expect(beside).not.toContain('without asking')
+    }
   })
 
   it('Do it for me asks how far to go and opens the chat with the message ready, not sent', async () => {
@@ -2568,6 +2584,16 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     const st = owned('agent')
     await stageRun(withProduction(st, st.check!.environment_id, true))
     expect(stop()?.textContent).toContain(PRESS.production)
+  })
+
+  it('the button of the failed run says that the agent of "Do it for me" gets it, while that one waits', async () => {
+    const st = owned('agent')
+    const env = st.check!.environment_id
+    const name = st.project!.environments.find((e) => e.id === env)!.name
+    await stageRun(withAuto(st, env, 'waiting'))
+    expect(buttonsOf()).toContain('Fix with your agent')
+    expect(stop()?.textContent).toContain(TO_AUTO.other(name))
+    expect(stop()?.textContent).not.toContain('Nothing goes live')
   })
 
   it("person: a tool missing on this machine is the person's, no count; the agent can still be asked about it", async () => {
