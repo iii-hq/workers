@@ -747,8 +747,12 @@ async fn an_observer_is_whoever_made_it() {
     }
     made_by("my-worker");
     ask().await.unwrap();
-    // One that took another name before it made it.
+    // One that took another name before it made it, and one that is gone.
     s.hosts(&["engine::queue::enqueue"]);
+    assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
+    s.h.fake.on("engine::workers::info", |_| {
+        Err(CloudError::new("ENGINE_CALL_FAILED", "no such worker"))
+    });
     assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
 }
 
