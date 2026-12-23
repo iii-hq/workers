@@ -44,9 +44,10 @@
 
 - **A yes can be given to a server with a long address.** The refusal of a call with
   `agreed` could name the service "agreed" in the place of its id.
-- **A dictation starts and stops at once for a caller without a name**, a client
-  without an SDK. It waited 5 seconds at each to learn who calls; now only a text
-  that would go to a service waits.
+- **A dictation no longer makes a caller without a name wait 5 seconds** at its
+  start and again at its end. Such a caller is a client without an SDK. Now it
+  starts within a quarter of a second, and only a text that would go to a service
+  waits at the end.
 - **The settings can be saved after the engine alone starts again.** The engine
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,

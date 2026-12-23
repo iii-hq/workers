@@ -12,6 +12,8 @@
 //! an empty composer. So does a reply with a difference that
 //! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
 
+use std::time::Duration;
+
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use iii_sdk::CallRequest;
@@ -127,8 +129,8 @@ impl Tidier {
 }
 
 /// Whether a call came from a step, or from somebody the engine can't tell from
-/// one. It is asked while the caller is there to be told, and waited for only
-/// where the answer changes something: a connection without a name takes 5 s.
+/// one. It is asked while the caller is there to be told. Who needs the answer
+/// waits for it where it changes something: a connection without a name takes 5 s.
 pub type ByAStep = Shared<BoxFuture<'static, bool>>;
 
 /// Asks `steps` about the call that is being answered.
@@ -137,6 +139,23 @@ pub fn by_a_step(steps: &Steps) -> ByAStep {
     async move { step.await.ok().flatten() != Some(false) }
         .boxed()
         .shared()
+}
+
+/// How long an answer waits for a caller without a name. One that called before
+/// its name was sent says it within a few ms, and is told some 60 ms later; one
+/// that has none would take 5 s.
+const NAMED_SOON: Duration = Duration::from_millis(250);
+
+/// Waits for `step`, about the call that is being answered, before an answer its
+/// caller may leave with, as every `iii call` does: one that left can't be told
+/// any more.
+pub async fn told_before_it_leaves(step: ByAStep) {
+    let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
+    if caller.is_some_and(|caller| caller.worker_name.is_some()) {
+        step.await;
+    } else {
+        let _ = tokio::time::timeout(NAMED_SOON, step).await;
+    }
 }
 
 /// Who may get the text of a dictation.
@@ -267,7 +286,7 @@ pub async fn polish(
     if raw.is_empty() {
         return Err("nothing to clean up".into());
     }
-    let budget = std::time::Duration::from_millis(cfg.stt.cleanup.timeout_ms);
+    let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
     let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
     let remaining = budget

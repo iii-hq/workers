@@ -14,7 +14,7 @@ use iii_sdk::{InitOptions, InvocationCtx, register_worker};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, mpsc, oneshot};
 use voice::agreed::Agreed;
 use voice::call::driver::Calls;
 use voice::config::WorkerConfig;
@@ -31,7 +31,11 @@ const KEY: &str = "sk-demo-key-of-nobody-0000000000000000";
 const SOUND: &[u8] = b"RIFF of a sound that costs";
 
 #[derive(Default)]
-struct Heard(Mutex<Vec<Value>>);
+struct Heard(Mutex<Vec<Value>>, Mutex<Option<Began>>);
+
+/// Hears of a dictation that began: its id, and what `voice::dictation::start`
+/// waits for until it is dropped.
+type Began = mpsc::UnboundedSender<(String, oneshot::Sender<()>)>;
 
 #[async_trait]
 impl EventDeliverer for Heard {
@@ -44,6 +48,13 @@ impl EventDeliverer for Heard {
         tokio::time::sleep(Duration::from_millis(5)).await;
         if function_id == "voice::on-choice" {
             self.0.lock().unwrap().push(payload);
+        } else if function_id == "voice::on-session-started" {
+            let (goes_on, ended) = oneshot::channel();
+            let id = payload["session_id"].as_str().unwrap().to_string();
+            let began = self.1.lock().unwrap().clone();
+            if began.is_some_and(|began| began.send((id, goes_on)).is_ok()) {
+                let _ = ended.await;
+            }
         }
     }
 }
@@ -103,14 +114,14 @@ impl Downloads {
     }
 }
 
-/// A connection that never says its name.
+/// How the connections begin that have no name when they call.
 const NAMELESS: &str = "nameless";
 
 /// Runs a handler as the engine does for a call of the worker `who`.
 async fn called_by<T>(who: Option<&str>, handler: impl Future<Output = T>) -> T {
     let caller = who.map(|name| Caller {
         worker_id: Some(format!("c-{name}")),
-        worker_name: (name != NAMELESS).then(|| name.to_string()),
+        worker_name: (!name.starts_with(NAMELESS)).then(|| name.to_string()),
         ..Caller::default()
     });
     let invocation = InvocationCtx {
@@ -1566,30 +1577,41 @@ async fn dictates(
     start: Value,
     stop: Value,
 ) -> Value {
+    let session = opened_by(world, opens, start).await;
+    ended_by(world, ends, session, stop).await
+}
+
+/// The session `who` opens.
+#[cfg(unix)]
+async fn opened_by(world: &World, who: Option<&str>, start: Value) -> String {
     let mut request = json!({ "output_function_id": "app::words" });
     request
         .as_object_mut()
         .unwrap()
         .extend(start.as_object().unwrap().clone());
     let request = serde_json::from_value(request).unwrap();
-    let started = called_by(opens, dictation::start(&world.state, request))
-        .await
-        .unwrap();
+    let started = called_by(who, dictation::start(&world.state, request)).await;
+    started.unwrap().session_id
+}
+
+/// What `who` gets for one sentence said in `session`.
+#[cfg(unix)]
+async fn ended_by(world: &World, who: Option<&str>, session: String, stop: Value) -> Value {
     let tone = (0..16_000).map(|i| 0.1 * (i as f32 * 0.09).sin());
     let pcm: Vec<u8> = tone
         .flat_map(|s| ((s * 32_767.0) as i16).to_le_bytes())
         .collect();
-    let push = json!({ "session_id": started.session_id, "seq": 1,
+    let push = json!({ "session_id": session, "seq": 1,
                        "pcm16_base64": base64::engine::general_purpose::STANDARD.encode(pcm) });
     let push = serde_json::from_value(push).unwrap();
     dictation::push(&world.state, push).await.unwrap();
-    let mut request = json!({ "session_id": started.session_id });
+    let mut request = json!({ "session_id": session });
     request
         .as_object_mut()
         .unwrap()
         .extend(stop.as_object().unwrap().clone());
     let request = serde_json::from_value(request).unwrap();
-    let stopped = called_by(ends, dictation::stop(&world.state, request)).await;
+    let stopped = called_by(who, dictation::stop(&world.state, request)).await;
     serde_json::to_value(stopped.unwrap()).unwrap()
 }
 
@@ -1687,6 +1709,38 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     assert_eq!(sent(), 2);
     assert_eq!(names(), ["router::complete"]);
 
+    // Who opened it leaves with the answer, as every `iii call` does. It was
+    // told while it was there: by the name it came with, or by one that came a
+    // little later. For that one there is a quarter of a second, which a busy
+    // machine may need, so it tries again.
+    let shell = ["iii-cli:call"];
+    let scripts = [1, 2, 3, 4, 5].map(|n| format!("{NAMELESS}-{n}"));
+    let there = shell.iter().copied().chain(scripts.iter().map(|id| &**id));
+    let there =
+        there.map(|id| json!({ "id": format!("c-{id}"), "name": "a name", "function_count": 0 }));
+    let mut there: Vec<_> = there.collect();
+    let late_fp = format!("{NAMELESS}-fp");
+    there.push(json!({ "id": format!("c-{late_fp}"), "name": "fp", "function_count": 2 }));
+    world
+        .bus
+        .answer("engine::workers::list", json!({ "workers": there }));
+    let leaves = async |who: &str| {
+        let named = async { world.state.steps.came(&format!("c-{who}")) };
+        let opened = opened_by(&world, Some(who), json!({}));
+        let (session, ()) = tokio::join!(opened, named);
+        world.state.steps.left(&format!("c-{who}"));
+        let yes = json!({ "agreed": ["demoai"] });
+        ended_by(&world, phone[1], session, yes).await
+    };
+    let wrote = leaves(shell[0]).await;
+    assert_eq!(wrote["text"], TIDY, "{}", wrote["cleanup_error"]);
+    let mut tidied = false;
+    for script in &scripts {
+        tidied = tidied || leaves(script).await["text"] == TIDY;
+    }
+    assert!(tidied, "a script whose name came after its call");
+    assert_eq!(sent(), 4);
+
     // A step has a yes to the pipe alone, whatever it says.
     let yes = json!({ "cleanup": true, "agreed": ["demoai"] });
     for (who, stop) in [
@@ -1704,7 +1758,24 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         let error = wrote["cleanup_error"].as_str().unwrap();
         assert!(error.contains("a step opened"), "{error}");
     }
-    assert_eq!(sent(), 2);
+    // Also when the phone ends it as it hears that it began, ahead of the
+    // answer to an fp that hasn't said its name yet.
+    let (began, mut hears) = mpsc::unbounded_channel();
+    *world.heard.1.lock().unwrap() = Some(began);
+    let hasty = async {
+        let (session, start_goes_on) = hears.recv().await.unwrap();
+        let yes = json!({ "agreed": ["demoai"] });
+        let wrote = ended_by(&world, phone[1], session, yes).await;
+        drop(start_goes_on);
+        wrote
+    };
+    let opened = opened_by(&world, Some(&late_fp), json!({}));
+    let (_, wrote) = tokio::join!(opened, hasty);
+    *world.heard.1.lock().unwrap() = None;
+    assert_eq!(wrote["text"], SAID);
+    let error = wrote["cleanup_error"].as_str().unwrap();
+    assert!(error.contains("a step opened"), "{error}");
+    assert_eq!(sent(), 4);
     // A model on the engine's own machine: nothing leaves.
     provider("local");
     for (who, stop) in [(step, json!({})), (phone, json!({ "agreed": [] }))] {
@@ -1720,7 +1791,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     let began = std::time::Instant::now();
     let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
     assert_eq!(wrote["text"], TIDY);
-    assert_eq!(sent(), 6);
+    assert_eq!(sent(), 8);
     let nobody_tidies = json!({ "providers": [] });
     world.bus.answer("router::provider::list", nobody_tidies);
     let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;

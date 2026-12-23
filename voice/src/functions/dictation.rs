@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{AppState, agreed_to};
 use crate::agreed::Agreed;
 use crate::audio::TARGET_SAMPLE_RATE;
-use crate::cleanup::by_a_step;
+use crate::cleanup::{by_a_step, told_before_it_leaves};
 use crate::engine::Segment;
 use crate::problem::{Problem, Side};
 use crate::rewrite::FEW_WORDS;
@@ -89,11 +89,16 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
         .await?;
     let agreed = Agreed::from(req.agreed);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
-    let step = Some(by_a_step(&state.steps));
-    let handle = state
+    let step = by_a_step(&state.steps);
+    let output = req.output_function_id;
+    let opened = state
         .sessions
-        .start_with(cfg, req.output_function_id, language, agreed, step)
-        .await?;
+        .start_with(cfg, output, language, agreed, Some(step.clone()));
+    let told = async {
+        told_before_it_leaves(step).await;
+        Ok(())
+    };
+    let (handle, ()) = tokio::try_join!(opened, told)?;
     let session = handle.lock().await;
     Ok(StartResponse {
         session_id: session.id.clone(),
