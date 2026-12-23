@@ -18,9 +18,9 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Canvas, type Listing, readChange, readListing } from './model/api'
+import { type Canvas, type Listing, type Pictures, readChange, readListing, readPictures } from './model/api'
 import { type Kept, readKept, withHues } from './model/hues'
-import { type Clock, MINUTE } from './model/time'
+import { type Clock, MINUTE, SECOND } from './model/time'
 import { why } from './model/words'
 
 export const FN = {
@@ -37,6 +37,10 @@ export const FN = {
   rounds: 'canvas::rounds::list',
   round: 'canvas::rounds::get',
   bringBack: 'canvas::rounds::bring-back',
+  agents: 'canvas::agents',
+  hand: 'canvas::hand',
+  agreed: 'canvas::agreed::read',
+  pictures: 'canvas::pictures',
   onChange: 'canvas::on-change',
 } as const
 
@@ -282,6 +286,48 @@ export function useCanvases(): void {
       stop = null
       following = false
     })
+  })
+}
+
+// ── What makes the pictures ─────────────────────────────────────────────────
+
+const [pictures, setPictures] = createSignal<Pictures | null>(null)
+
+/** The browser that makes them, once somebody asked for it; null before that. */
+export { pictures }
+
+/** Between two looks at an install. */
+const LOOK = 2 * SECOND
+
+async function askPictures(payload: JsonObject): Promise<void> {
+  const before = untrack(pictures)
+  try {
+    const said = readPictures(await read(FN.pictures, payload))
+    setPictures(said)
+    // The worker says so to each canvas as well; this one is here already.
+    if (said.state === 'ready' && before?.state === 'installing') setFollowed((n) => n + 1)
+  } catch (e) {
+    if (payload.install) setPictures({ state: 'missing', progress: null, why: why(e) })
+    // One look that fails says nothing of what is on its way: the next one is as near.
+    else if (before) setPictures({ ...before })
+  }
+}
+
+/** Downloads what makes them: it goes on when nobody looks. */
+export const installPictures = (): Promise<void> => {
+  setPictures({ state: 'installing', progress: null, why: null })
+  return askPictures({ install: true })
+}
+
+/** In a view that says there are none: how far it is, for as long as it is on its way and somebody looks. */
+export function usePictures(missing: Accessor<boolean>): void {
+  createEffect(() => {
+    if (missing()) void untrack(() => askPictures({}))
+  })
+  createEffect(() => {
+    if (pictures()?.state !== 'installing' || !iii.env.visible) return
+    const timer = setTimeout(() => void askPictures({}), LOOK)
+    onCleanup(() => clearTimeout(timer))
   })
 }
 

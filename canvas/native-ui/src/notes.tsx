@@ -198,22 +198,32 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
           detail={
             agent()
               ? `${agentName(agent())} may be stopped or busy with something else.`
-              : 'This canvas has no agent. Ask one to read them.'
+              : 'This canvas has no agent. Give it to one, and it reads them.'
           }
           action={
-            <Button
-              testTag="tell-again"
-              small
-              onPress={() =>
-                void (agent()
-                  ? round().status === 'sent'
-                    ? tellAgain(desk.id, round().round, agentName(agent()))
-                    : iii.chat.open(agent()?.session as string)
-                  : iii.chat.start(readThem(desk)))
-              }
-            >
-              {agent() ? (round().status === 'sent' ? 'Tell it again' : 'Open the chat') : 'Ask an agent'}
-            </Button>
+            <Row gap={8} wrap>
+              <Button
+                testTag="tell-again"
+                small
+                onPress={() =>
+                  void (agent()
+                    ? round().status === 'sent'
+                      ? tellAgain(desk.id, round().round, agentName(agent()))
+                      : iii.chat.open(agent()?.session as string)
+                    : iii.nav.push('agent', { id: desk.id }))
+                }
+              >
+                {agent() ? (round().status === 'sent' ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
+              </Button>
+              <Button
+                testTag="hand"
+                small
+                visible={!!agent()}
+                onPress={() => void iii.nav.push('agent', { id: desk.id })}
+              >
+                Give it to another
+              </Button>
+            </Row>
           }
         />
       </Show>
@@ -238,6 +248,3 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
     </Column>
   )
 }
-
-const readThem = (desk: Desk): string =>
-  `Read the notes on the canvas “${desk.drawing()?.head.title ?? ''}” (${desk.id}) with canvas::notes::read, and draw what they ask. `

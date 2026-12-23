@@ -268,7 +268,7 @@ function Pill(props: {
       <Show
         when={!props.bare}
         fallback={
-          <Card padding={0}>
+          <Card padding={2}>
             <IconButton
               testTag="show"
               icon="chevron-down"

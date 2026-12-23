@@ -126,8 +126,6 @@ describe('on a phone', () => {
     )
     expect(words(host)).toContain('1 folder can’t be read')
     expect(words(host)).toContain('The screens have no pictures yet')
-    await host.press('install')
-    expect(JSON.stringify(host.chats[0])).toContain('browser::chromium::install')
   })
   it('asks once for several changes that come together', async () => {
     await library()

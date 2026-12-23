@@ -15,7 +15,7 @@ export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 export const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const among = <T extends string>(v: unknown, of: readonly T[]): T | null => (of.includes(v as T) ? (v as T) : null)
-const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
+export const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
   list(v).flatMap((entry) => {
     const o = obj(entry)
     const one = o && read(o)
@@ -200,7 +200,7 @@ export interface Agent {
   harness: string | null
 }
 
-function readAgent(v: unknown): Agent | null {
+export function readAgent(v: unknown): Agent | null {
   const o = obj(v)
   const session = str(o?.session_id)
   if (!session) return null
@@ -291,6 +291,20 @@ export interface NoPictures {
 function readNoPictures(v: unknown): NoPictures | null {
   const o = obj(v)
   return o ? { code: str(o.code) ?? '', why: str(o.why) ?? '' } : null
+}
+
+/** What makes the pictures, and how far it is on its way. */
+export interface Pictures {
+  state: 'ready' | 'installing' | 'missing' | 'off'
+  /** 0 to 1; null: nobody can say. */
+  progress: number | null
+  why: string | null
+}
+
+export function readPictures(v: unknown): Pictures {
+  const o = obj(v)
+  const state = among(o?.state, ['ready', 'installing', 'missing', 'off'] as const) ?? 'off'
+  return { state, progress: num(o?.progress), why: str(o?.why) }
 }
 
 export function readClock(v: unknown): Clock | null {

@@ -360,8 +360,8 @@ function OnShelf(props: { canvas: Canvas }) {
   )
 }
 
-/** Who hears the notes of a canvas, with the way to talk to it. */
-export function AgentRow(props: { canvas: Pick<Canvas, 'agent'>; line: string; inset: number }) {
+/** Who hears the notes of a canvas, with the way to talk to it, or to give the canvas to another. */
+export function AgentRow(props: { canvas: Pick<Canvas, 'id' | 'agent'>; line: string; inset: number }) {
   const agent = () => props.canvas.agent
   return (
     <Column padding={[0, props.inset]}>
@@ -370,8 +370,8 @@ export function AgentRow(props: { canvas: Pick<Canvas, 'agent'>; line: string; i
         leading={<Avatar name="" icon="bot" size={28} />}
         title={agentName(agent())}
         subtitle={props.line}
-        chevron={!!agent()}
-        onPress={agent() ? () => void iii.chat.open(agent()?.session as string) : undefined}
+        chevron
+        onPress={() => void iii.nav.push('agent', { id: props.canvas.id })}
       />
     </Column>
   )

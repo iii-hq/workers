@@ -110,8 +110,7 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
                 testTag="agent"
                 icon="bot"
                 label={`${agentName(head().agent)}, ${agentLine(head().agent)}`}
-                visible={!!head().agent}
-                onPress={() => void iii.chat.open(head().agent?.session as string)}
+                onPress={() => void iii.nav.push('agent', { id: desk.id })}
               />
               <IconButton testTag="more" icon="ellipsis" label="More for this canvas" onPress={more} />
             </>

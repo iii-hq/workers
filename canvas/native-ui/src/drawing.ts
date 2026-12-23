@@ -121,3 +121,30 @@ export function useRound(id: string, round: Accessor<number | null>, version: Ac
     (n) => read(FN.round, { canvas_id: id, round: n }).then(readRoundView),
   )
 }
+
+/** What `ask` answers, read when the page is shown and again when it comes back. What was there stays when it fails. */
+export function useAnswer<T>(ask: () => Promise<T>): Read<T> {
+  const shown = useContext(OnScreen)
+  const [value, setValue] = createSignal<T | null>(null)
+  const [error, setError] = createSignal('')
+  const [again, setAgain] = createSignal(0)
+  let generation = 0
+  createEffect(() => {
+    again()
+    followed()
+    if (!shown() || !iii.env.visible) return
+    const mine = ++generation
+    ask().then(
+      (answer) => {
+        if (mine !== generation) return
+        setValue(() => answer)
+        setError('')
+      },
+      (e) => {
+        if (mine === generation) setError(why(e))
+      },
+    )
+  })
+  onCleanup(() => generation++)
+  return { value, error, retry: () => setAgain((n) => n + 1) }
+}

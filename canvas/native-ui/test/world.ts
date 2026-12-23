@@ -91,6 +91,23 @@ export interface Canvas {
   rounds: Round[]
   /** The last round the person saw. */
   seen: number
+  /** What was settled, a line each. */
+  agreed?: string[]
+}
+
+/** An open conversation. */
+export interface Talk {
+  session_id: string
+  title: string
+  harness: string
+  busy: boolean
+  updated_at: number
+}
+export interface Harness {
+  id: string
+  name: string
+  trouble?: string
+  accounts?: { id: string; name: string; default: boolean }[]
 }
 
 export interface World {
@@ -103,6 +120,10 @@ export interface World {
   unreadable?: Json[]
   /** Nobody hears the notes, and why. */
   deaf?: string
+  talks: Talk[]
+  harnesses: Harness[]
+  /** The browser that makes the pictures. */
+  browser: { state: 'ready' | 'installing' | 'missing' | 'off'; progress?: number; why?: string }
   /** A picture's bytes, and a page's. */
   bytes: (img: string, page: boolean) => Uint8Array | Promise<Uint8Array>
 }
@@ -291,6 +312,11 @@ export function checkout(stage: Stage = 'draft'): Canvas {
     drafts: stage === 'draft' ? noted('draft').slice(0, 2) : [],
     rounds: now ? [...rounds, now] : rounds,
     seen: 3,
+    agreed: [
+      'One green, #1C5B43, only on what moves forward.',
+      'Prices in Newsreader, everything else in Instrument Sans.',
+      'No screen asks what the postcode already says.',
+    ],
   }
 }
 
@@ -502,6 +528,23 @@ export const world = (more: Partial<World> = {}): World => ({
   canvases: acme(),
   broken: {},
   lost: new Set(),
+  talks: [
+    { ...claude('Fix the stock sync'), busy: true, updated_at: at(0, 14, 31) },
+    { ...claude('Checkout redesign'), busy: false, updated_at: at(0, 14, 12) },
+    { ...claude('Brand book'), busy: false, updated_at: at(4, 9, 40) },
+  ].map(({ harness_name: _, ...talk }) => talk),
+  harnesses: [
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      accounts: [
+        { id: 'personal', name: 'Personal', default: false },
+        { id: 'studio', name: 'Studio', default: true },
+      ],
+    },
+    { id: 'codex', name: 'Codex', accounts: [{ id: 'client', name: 'Client', default: true }] },
+  ],
+  browser: { state: 'ready' },
   bytes: (img, page) => new TextEncoder().encode(page ? `<!doctype html><p>${img}` : `RIFF ${img}`),
   ...more,
 })
@@ -715,7 +758,7 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         more_rounds: c.rounds.length > 30,
         ...(of ? { shown: of.round } : {}),
         ...(news ? { news } : {}),
-        agreed: 0,
+        agreed: c.agreed?.length ?? 0,
         ...(w.noPictures ? { no_pictures: w.noPictures } : {}),
       }
     },
@@ -839,13 +882,63 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         const boards = c.scene.flatMap((b) => {
           const words = WORDS[b.img ?? ''] ?? b.title
           if (c.updated < NOW - 30 * DAY || !words.toLowerCase().includes(text)) return []
-          return [{ board: b.id, title: b.title, excerpt: words.slice(0, 60), files: pictures(c.id, b).slice(0, 2) }]
+          return [
+            {
+              board: b.id,
+              title: b.title,
+              w: b.w,
+              h: b.h,
+              excerpt: words.slice(0, 60),
+              files: pictures(c.id, b).slice(0, 2),
+            },
+          ]
         })
         return boards.length
           ? [{ canvas_id: c.id, title: c.title, ...(c.project ? { project: c.project } : {}), boards }]
           : []
       })
       return { canvases, found: canvases.reduce((n, c) => n + c.boards.length, 0), more: false }
+    },
+    'canvas::agents': () => {
+      const words = String(payload.text ?? '').toLowerCase()
+      const talks = w.talks.filter((t) => t.title.toLowerCase().includes(words))
+      const mine = payload.canvas_id ? find(payload.canvas_id).agent : undefined
+      return {
+        ...(mine ? { now: mine } : {}),
+        conversations: talks.slice(0, 50),
+        more: talks.length > 50,
+        harnesses: w.harnesses,
+      }
+    },
+    'canvas::hand': () => {
+      const c = find(payload.canvas_id)
+      const to = payload.to as { session_id?: string; harness?: string; account?: string }
+      const talk = w.talks.find((t) => t.session_id === to.session_id)
+      if (to.session_id && !talk) throw new Refused('not_found', 'there is no such conversation any more')
+      const harness = w.harnesses.find((h) => h.id === (talk?.harness ?? to.harness))
+      if (!harness || (!talk && harness.trouble)) throw new Refused('not_found', `there is no harness "${to.harness}"`)
+      const made = talk ?? { session_id: `s-new-${w.talks.length}`, title: c.title, busy: false }
+      if (!talk) w.talks.unshift({ ...made, harness: harness.id, updated_at: now })
+      c.agent = { session_id: made.session_id, title: made.title, harness: harness.id, harness_name: harness.name }
+      const open = c.rounds.find((r) => r.status === 'drawing')
+      if (open) {
+        open.status = 'stopped'
+        open.after = c.scene
+        c.scene = c.scene.map(({ state: _, ...b }) => b)
+      }
+      return {
+        agent: c.agent,
+        notes: w.deaf ? { reach_you: false, why_not: w.deaf } : { reach_you: true },
+        ...(open ? { stopped: open.round } : {}),
+      }
+    },
+    'canvas::agreed::read': () => {
+      const lines = find(payload.canvas_id).agreed ?? []
+      return { lines, text: lines.map((line) => `- ${line}`).join('\n') }
+    },
+    'canvas::pictures': () => {
+      if (payload.install && w.browser.state === 'missing') w.browser = { state: 'installing', progress: 0 }
+      return w.browser
     },
     'canvas::export': () => {
       const c = find(payload.canvas_id)

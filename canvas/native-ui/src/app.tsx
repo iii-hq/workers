@@ -9,6 +9,7 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { AgentPage } from './pages/agent'
 import { CanvasPage } from './pages/canvas'
 import { RootPage } from './pages/library'
 import { PlayPage } from './pages/play'
@@ -28,5 +29,6 @@ defineApp({
     play: { component: screen(PlayPage), fullScreen: true },
     rounds: screen(RoundsPage),
     round: screen(RoundPage),
+    agent: screen(AgentPage),
   },
 })

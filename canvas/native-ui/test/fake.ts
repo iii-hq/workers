@@ -18,6 +18,10 @@ const CALLS = [
   'canvas::notes::edit',
   'canvas::notes::remove',
   'canvas::notes::send',
+  'canvas::agents',
+  'canvas::hand',
+  'canvas::agreed::read',
+  'canvas::pictures',
 ]
 
 /** What was said between the app and the worker that the worker's schemas don't have: `calm` fails with it. */

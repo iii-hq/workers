@@ -348,13 +348,13 @@ describe('sending them', () => {
     expect(called(host, 'canvas::notes::send')).toEqual([{ canvas_id: 'checkout', round: 4 }])
     expect(lastToast()).toBe('Told Checkout redesign again')
   })
-  it('asks another agent when the canvas has none', async () => {
+  it('has the way to choose an agent when the canvas has none', async () => {
     const w = only(checkout('waiting'))
     theOne(w).agent = undefined
     await canvas(w)
     expect(words(host)).toContain('Nobody hears your notes')
     await host.press('tell-again')
-    expect(JSON.stringify(host.chats[0])).toContain('canvas::notes::read')
+    expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'agent', params: { id: 'checkout' } })
   })
   it('takes notes while a round is drawn: they are the next one', async () => {
     const w = await at('sent')
@@ -546,10 +546,10 @@ describe('the window', () => {
     expect(host.prop('words', 'value')).toBe('Smaller')
     expect(has('strip')).toBe(false)
   })
-  it('opens the conversation of its agent', async () => {
+  it('has the way to its agent', async () => {
     await at('draft')
     await host.press('agent')
-    expect(host.chats).toEqual([{ session: 's-checkout-redesign' }])
+    expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'agent', params: { id: 'checkout' } })
   })
 })
 

@@ -23,7 +23,7 @@ import {
 import { ask } from './actions'
 import type { NoPictures } from './model/api'
 import type { Picture } from './model/library'
-import { OnScreen, useCanvases, usePlace } from './store'
+import { installPictures, OnScreen, pictures, useCanvases, usePictures, usePlace } from './store'
 
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
@@ -153,38 +153,45 @@ export function NoCanvas() {
 }
 
 /** Said over screens that have no pictures: the canvas works, only they are missing. */
-export function NoPicturesNotice(props: { why: NoPictures | null }) {
-  const missing = () => props.why?.code === 'chromium_missing'
+export const NoPicturesNotice = (props: { why: NoPictures | null }) => (
+  <Show when={props.why}>{(said: Accessor<NoPictures>) => <NoPicturesNow why={said()} />}</Show>
+)
+
+function NoPicturesNow(props: { why: NoPictures }) {
+  const missing = () => props.why.code === 'chromium_missing'
+  usePictures(missing)
+  const coming = () => missing() && pictures()?.state === 'installing'
+  const headline = () => {
+    if (coming()) return 'Getting the browser that draws the pictures'
+    return missing() ? 'The screens have no pictures yet' : 'Some pictures can’t be made now'
+  }
+  const detail = () => {
+    if (coming()) {
+      const far = pictures()?.progress
+      return `${typeof far === 'number' ? `${Math.floor(far * 100)}% so far. ` : ''}It goes on when you leave.`
+    }
+    if (missing()) return pictures()?.why ?? 'The engine needs a browser to draw them with, about 200 MB.'
+    return props.why.why || 'The browser that draws them doesn’t answer.'
+  }
   return (
-    <Show when={props.why}>
-      {(said: Accessor<NoPictures>) => (
-        <StatusPanel
-          testTag="no-pictures"
-          variant="warn"
-          icon="image"
-          padding={[10, 16]}
-          headline={missing() ? 'The screens have no pictures yet' : 'Some pictures can’t be made now'}
-          detail={
-            missing()
-              ? 'The engine has no Chromium to draw them with. An agent can install it.'
-              : said().why || 'The browser that draws them doesn’t answer.'
-          }
-          action={
-            <Button
-              testTag="install"
-              small
-              visible={missing()}
-              onPress={() =>
-                void iii.chat.start(
-                  'Install Chromium on this engine with browser::chromium::install: the canvas worker needs it to draw the screens. ',
-                )
-              }
-            >
-              Ask for it
-            </Button>
-          }
-        />
-      )}
-    </Show>
+    <StatusPanel
+      testTag="no-pictures"
+      variant={coming() ? 'info' : 'warn'}
+      icon="image"
+      padding={[10, 16]}
+      headline={headline()}
+      detail={detail()}
+      action={
+        <Button
+          testTag="install"
+          small
+          visible={missing() && !coming() && pictures()?.state !== 'off'}
+          enabled={iii.env.online}
+          onPress={() => void installPictures()}
+        >
+          {pictures()?.why ? 'Try again' : 'Install it'}
+        </Button>
+      }
+    />
   )
 }

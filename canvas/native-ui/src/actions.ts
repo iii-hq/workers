@@ -1,6 +1,7 @@
 /** What a person does to a canvas. Each says how it went; the worker's event brings the change to every view. */
 
 import { type HostFile, iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
+import { type Choice, type Handed, readHanded } from './model/agents'
 import { type Head, type Note, type Round, readExport, readNote, readRound, readSent, type Sent } from './model/api'
 import { count, screens, why } from './model/words'
 import { FN, listing, toast } from './store'
@@ -236,4 +237,12 @@ export async function bringBackWithUndo(
   if (!(await iii.ui.toast(given.said(made), { kind: 'success', action: 'Undo' }))) return
   const back = await bringBack(id, given.now, given.boards)
   if (back) toast(`It is as it was, as round ${back.round}`)
+}
+
+// ── Who draws ───────────────────────────────────────────────────────────────
+
+/** Gives the canvas to somebody else. A new chat takes a while to begin. */
+export async function hand(id: string, to: Choice['to']): Promise<Handed | null> {
+  const answer = await act('hand it over', FN.hand, { canvas_id: id, to: { ...to } }, 120_000)
+  return answer && readHanded(answer)
 }
