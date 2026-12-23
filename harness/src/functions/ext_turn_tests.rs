@@ -4705,5 +4705,194 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
     );
 }
 
+/// Whether `harness::metrics` reports the tree of `root` complete. It never
+/// waits for a session's lock.
+async fn metrics_complete(stack: &Stack, root: &str) -> bool {
+    let req = serde_json::from_value(
+        json!({ "root_session_id": root, "omit_context": true, "omit_traces": true }),
+    )
+    .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::functions::metrics::handle(&stack.deps, req),
+    )
+    .await
+    .expect("metrics does not wait")
+    .unwrap()
+    .complete
+}
+
+/// Session `id`, a child of `parent`, with its own row and `status`.
+fn child_session(stack: &Stack, id: &str, parent: &str, status: &str, agent: Option<&str>) {
+    let mut row = json!({"session_id": id, "status": status, "harness": "acp-fake",
+        "metadata": {"parent_session_id": parent}});
+    if let Some(agent) = agent {
+        row["metadata"]["agent"] = json!(agent);
+    }
+    let mut data = stack.data.lock().unwrap();
+    data.children = vec![row.clone()];
+    data.sessions.insert(id.into(), row);
+}
+
+// Prevents: a caller that waits for `complete` waiting for ever on a session
+// another harness runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_session_are_complete_once_its_turn_ended() {
+    for end in ["completed", "cancelled", "failed"] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        let turn = start(&stack, "hello").await;
+        assert!(!metrics_complete(&stack, "s1").await, "{end}: running");
+
+        report(
+            &stack.deps,
+            report_req(
+                json!({ "session_id": "s1", "turn_id": turn, "kind": "completed", "status": end }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(metrics_complete(&stack, "s1").await, "{end}: ended");
+    }
+}
+
+// Prevents: `complete` meaning something else than in an iii session, where a
+// turn that ended on a question is complete (`open_asks` tells of it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_turn_that_ended_on_a_question_are_complete() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    ask_open(&stack.deps, ask_open_req(&turn, json!({})))
+        .await
+        .unwrap();
+    assert!(!metrics_complete(&stack, "s1").await);
+
+    complete_turn(&stack, &turn).await;
+    let status = verbose_status(&stack).await;
+    assert_eq!(status["open_asks"], 1, "the question is still open");
+    assert!(metrics_complete(&stack, "s1").await);
+}
+
+// Prevents: a session read as complete while a refused message, and what is
+// queued behind it, still waits for its retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_turn_held_for_a_retry_are_not_complete() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "first").await;
+    let mut held = stack.record("s1").await;
+    assert!(holds_queue(&held));
+    assert!(!metrics_complete(&stack, "s1").await);
+
+    // The same end with no retry to wait for.
+    let before = held.clone();
+    held.retry = false;
+    assert!(
+        swap_record(&stack.deps, Some(&before), Some(&held))
+            .await
+            .unwrap()
+    );
+    assert!(metrics_complete(&stack, "s1").await);
+}
+
+// Prevents: a tree that never completes because another harness's agent
+// started a sub-agent of its own, which has no turn record at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_settle_a_foreign_agents_own_sub_agent_by_its_status() {
+    for (status, agent, complete) in [
+        ("working", Some("acp-fake"), false),
+        ("idle", Some("acp-fake"), false),
+        ("done", Some("acp-fake"), true),
+        ("error", Some("acp-fake"), true),
+        // No agent owns this one: its status proves nothing.
+        ("done", None, false),
+    ] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        let turn = start(&stack, "hello").await;
+        complete_turn(&stack, &turn).await;
+        child_session(&stack, "native", "s1", status, agent);
+
+        assert_eq!(
+            metrics_complete(&stack, "s1").await,
+            complete,
+            "{status} {agent:?}"
+        );
+    }
+}
+
+// Prevents: an iii conversation that spawned a sub-agent in another harness
+// never reading complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_an_iii_root_follow_its_child_in_another_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    let mut root = crate::types::turn::tests::record();
+    root.session_id = "root".into();
+    root.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &root, 1000)
+        .await
+        .unwrap();
+    child_session(&stack, "s1", "root", "working", None);
+    let turn = start(&stack, "hello").await;
+    assert!(!metrics_complete(&stack, "root").await);
+
+    complete_turn(&stack, &turn).await;
+    assert!(metrics_complete(&stack, "root").await);
+}
+
+// Prevents: metrics read between a turn's end and the next queued turn's
+// start answering complete, or waiting for the session's lock (a turn's
+// finalizer holds it across calls to other workers, and reads metrics too).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_session_whose_lock_is_held_are_not_complete() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    complete_turn(&stack, &turn).await;
+
+    let held = stack.deps.locks.guard("s1").await;
+    assert!(!metrics_complete(&stack, "s1").await);
+    drop(held);
+    assert!(metrics_complete(&stack, "s1").await);
+}
+
+// Prevents: one unreadable record failing the metrics of the whole tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_session_with_a_malformed_record_are_partial() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .insert((SCOPE.into(), "s1".into()), json!({ "status": 7 }));
+    assert!(!metrics_complete(&stack, "s1").await);
+}
+
+// Prevents: a session read as complete while an observer will still start a
+// turn in it (a child's report not yet delivered, say).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    complete_turn(&stack, &turn).await;
+    let observed = crate::functions::observe::direct_observe(
+        &stack.deps,
+        direct_observe_req(json!({
+            "session_id": "s1", "function_id": "state::on-changed", "namespace": "default",
+            "lifecycle": { "once": true, "expires_in_ms": 60_000 }, "_caller_worker_id": "cli"
+        })),
+    )
+    .await
+    .unwrap();
+    assert!(!metrics_complete(&stack, "s1").await);
+
+    let bindings = stack.deps.bindings().await;
+    bindings.delete(&observed.observer_id).await.unwrap();
+    assert!(metrics_complete(&stack, "s1").await);
+}
+
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;

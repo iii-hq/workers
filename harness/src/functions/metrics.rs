@@ -21,6 +21,7 @@ use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
 
+use super::ext_turn;
 use super::session_tree::{self, SessionTreeNodeV1};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,7 +430,8 @@ struct SessionRead {
     context: Option<ContextSnapshotV1>,
     /// The turn record carried no snapshot: read the durable row at the end.
     read_back: bool,
-    /// The latest turn is terminal and nothing will notify the session.
+    /// The latest turn is terminal and nothing will notify the session. With
+    /// no iii turn record, see [`foreign_settled`].
     settled: bool,
 }
 
@@ -574,7 +576,8 @@ fn read_session(
         let session_id = session_id.as_str();
         // A fork (a side chat) counts the history it copied apart: its
         // source already counted it.
-        let Some(forked_at) = session.existing_forked_at(session_id).await? else {
+        let Some((forked_at, agent_ended)) = session.forked_at_and_agent_ended(session_id).await?
+        else {
             return Ok(None);
         };
         let mut read = SessionRead {
@@ -597,10 +600,14 @@ fn read_session(
             if read.settled {
                 settled_turn = Some(turn.turn_id);
             }
+        } else {
+            // No iii turn. `settled_turn` stays `None`: the usage is never
+            // cached, so an entry written late is still counted.
+            read.settled = !observing && foreign_settled(deps, session_id, agent_ended).await;
         }
-        // No turn record: the transcript is durable independently of it. Keep
-        // aggregating it; the answer is partial (`settled` stays false) and the
-        // lifecycle/context data unavailable.
+        // With no iii record, or none at all, the transcript is still durable:
+        // aggregate it. Lifecycle and context data are unavailable then, and
+        // `settled` is what the branch above decided.
         // The counters read only usage, function calls and `is_error`; the
         // `Usage` projection leaves the rest (most of the bytes) behind.
         let cache = usage_cache();
@@ -917,6 +924,25 @@ where
 /// same two terms as `harness::status`'s `observing`.
 fn terminal_snapshot(turn: &TurnRecord, observing: bool) -> bool {
     turn.status.is_terminal() && !turn.continues && !observing
+}
+
+/// Whether a session with no iii turn record is settled: its turn in another
+/// harness ended and is not held for a retry. With no such record either (the
+/// sub-agent an agent of another harness started itself), whether the worker
+/// that owns its status wrote that it ended (`agent_ended`).
+///
+/// Read under the session's lock, which a turn's end holds until the next
+/// queued turn is recorded. Held, or an unreadable record: not settled. It
+/// never waits, because a turn's finalizer reads metrics too.
+async fn foreign_settled(deps: &Deps, session_id: &str, agent_ended: bool) -> bool {
+    let Some(_guard) = deps.locks.try_guard(session_id) else {
+        return false;
+    };
+    match ext_turn::get_record(deps, session_id).await {
+        Ok(Some(record)) => record.status.is_terminal() && !ext_turn::holds_queue(&record),
+        Ok(None) => agent_ended,
+        Err(_) => false,
+    }
 }
 
 /// Whether the turn read after a transcript is the settled turn read before
