@@ -114,17 +114,6 @@ pub fn Conn.close(move c: Conn, timeout_ms: u64)
     sock.close_before(if clean { deadline } else { 0 })
 }
 
-/// The frames that carry a text. masks gives the mask of each one, by its position.
-pub fn frames(text: [u8], masks: |u64| -> [u8; 4]) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    loop (i: u64 = 0, from: u64 = 0) {
-        let end = put_frame(mut out, text, from, masks(i))
-        if end == text.len() { break }
-        continue(i + 1, end)
-    }
-    out.into_vec()
-}
-
 /// Adds the frame that starts at this byte of the text and returns where the next one starts. A
 /// part may end inside a character.
 priv fn put_frame(mut out: std.bytes.Bytes, text: [u8], from: u64, mask: [u8; 4]) -> u64

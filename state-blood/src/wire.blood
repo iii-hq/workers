@@ -53,6 +53,8 @@ pub enum Inbound {
     ObserverRemoved { function_id: str, id: str }
     /// An observer that this worker wants is in error. refused: the engine does not have it.
     ObserverFailed { id: str, code: str, message: str, refused: bool }
+    /// The engine takes an observer that this worker wants, and has something to say about it.
+    ObserverWarned { id: str, warnings: Vec<str> }
     Ignored
 }
 
@@ -122,7 +124,11 @@ pub fn parse_inbound(text: [u8]) -> Inbound fails { state_blood.canon.BadJson } 
             let id = text_of(m, "id") ?? return Inbound.Ignored
             Inbound.ObserverRemoved { function_id: move function_id, id: move id }
         },
-        "observeresult" => failed_observer(m, "error", true),
+        "observeresult" => {
+            let warnings = texts_of(m, "warnings")
+            if warnings.is_empty() || text_of(m, "state") == .Some("error") { return failed_observer(m, "error", true) }
+            Inbound.ObserverWarned { id: text_of(m, "id") ?? return Inbound.Ignored, warnings: move warnings }
+        },
         "observerstatechanged" => failed_observer(m, "reason", false),
         _ => Inbound.Ignored,
     }

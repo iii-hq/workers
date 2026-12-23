@@ -20,8 +20,8 @@ pub enum Event {
     Observed { function_id: str, ids: Vec<str> }
     ObserverAdded { function_id: str, id: str }
     ObserverRemoved { function_id: str, id: str }
-    /// An observer that we want is in error.
-    ObserverFailed { id: str, code: str, message: str }
+    /// An observer is in error. source is the function that it observes, or empty when we do not want it any more.
+    ObserverFailed { id: str, source: str, code: str, message: str }
     /// The wait ended with nothing to do.
     Idle
     /// The connection is gone; connect again.
@@ -67,6 +67,8 @@ priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 /// For each frame, not for the whole message.
 priv const SEND_TIMEOUT_MS: u64 = 60_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
+/// How much of the reason why a message is broken goes to the log, in bytes.
+priv const WHY_MAX: u64 = 80
 
 /// Not connected yet, and without functions.
 pub fn Session.new(move cfg: Config) -> Session {
@@ -277,7 +279,9 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
 {
     let inbound = try { state_blood.wire.parse_inbound(std.bytes.of_str(text))? } catch {
         e => {
-            std.sys.Stdio.eprintln("state-blood: ignored a broken message: ${e.why}")
+            // It can be as long as the message, and have the data of a user.
+            let end = std.text.floor_char_boundary(e.why, WHY_MAX)
+            std.sys.Stdio.eprintln("state-blood: ignored a broken message: ${e.why[0..end]}")
             return .None
         },
     }
@@ -321,13 +325,28 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
             return .Some(Event.ObserverRemoved { function_id: move function_id, id: move id })
         },
         .ObserverFailed { id, code, message, refused } => {
+            let source = s.source_of(id)
             // As in the Rust SDK, what the engine refused is not sent again.
             if refused { s.observers.retain({ wanted => wanted.id != id }) }
-            return .Some(Event.ObserverFailed { id: move id, code: move code, message: move message })
+            return .Some(Event.ObserverFailed { id: move id, source: move source, code: move code, message: move message })
+        },
+        .ObserverWarned { id, warnings } => {
+            let source = s.source_of(id)
+            if source.len() == 0 { return .None }
+            for text in warnings { std.sys.Stdio.eprintln("state-blood: the engine warns about observing $source: $text") }
         },
         .Ignored => {},
     }
     .None
+}
+
+/// The function that this observer of ours observes. Empty when it is not one that we want.
+priv fn Session.source_of(s: Session, id: str) -> str {
+    let at = s.observers.find_index({ wanted => wanted.id == id }) ?? return ""
+    try {
+        let message = state_blood.canon.parse(std.bytes.of_str(s.observers[at].message))?
+        message.get("source")?.get("function_id")?.as_str() ?? ""
+    } catch { _ => "" }
 }
 
 /// Sends what emit kept for this function. What does not go out now stays, in its order.

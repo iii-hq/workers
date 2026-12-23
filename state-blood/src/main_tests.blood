@@ -1,0 +1,40 @@
+namespace state_blood
+
+test "without signals the worker stops in order" {
+    // Whether the watcher opens. Then it is the wait that fails.
+    for opens in [false, true] {
+        provide { std.sys.Signals.Test } {
+            provide { std.sys.Signals = NoSignals(opens), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+                let asked = std.sync.WaitFlag.new()
+                let over = std.sync.WaitFlag.new()
+                scope {
+                    let serving = fork {
+                        let stops = asked.wait_timeout(2_000_000_000)
+                        over.notify_all()
+                        stops
+                    }
+                    hear_signal(asked, over, std.tasks.scope_token())
+                    assert serving.join_ok()
+                }
+                let log = std.sys.Stdio.Capture.stderr_text()?
+                assert is_line(log, "state-blood: cannot wait for a signal, so the worker stops: ")
+                std.sync.WaitFlag.close(move asked)
+                std.sync.WaitFlag.close(move over)
+            }
+        }
+    }
+}
+
+/// Signals that nobody can wait for.
+priv layer NoSignals(opens: bool): std.sys.Signals needs { std.sys.Signals } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } {
+        if !opens { fail std.sys.io(std.sys.IoKind.Invalid, "open") }
+        std.sys.Signals.open(signals)?
+    }
+    fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { std.sys.Signals.poll_fd(w) }
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.try_recv(w)? }
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "wait")
+    }
+    fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }
+}

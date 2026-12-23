@@ -201,12 +201,16 @@ test "reads which of our observers failed" {
         (r#"{"type":"observeresult","id":"o1","state":"error","error":{"code":"FORBIDDEN","message":"no"}}"#, "o1 FORBIDDEN no true"),
         (r#"{"type":"observerstatechanged","id":"o1","state":"error","reason":{"code":"C","message":"m"},"fires":2}"#, "o1 C m false"),
         (r#"{"type":"observerstatechanged","id":"o1","state":"error"}"#, "o1 OBSERVER_ERROR  false"),
+        (r#"{"type":"observeresult","id":"o1","state":"active","warnings":["a","b"]}"#, "o1 warns a, b"),
+        (r#"{"type":"observeresult","id":"o1","state":"error","warnings":["a"]}"#, "o1 OBSERVER_ERROR  true"),
+        (r#"{"type":"observeresult","id":"o1","state":"pending","warnings":[]}"#, "ignored"),
         (r#"{"type":"observeresult","id":"o1","state":"pending"}"#, "ignored"),
         (r#"{"type":"observerstatechanged","id":"o1","state":"disposed","reason":{"code":"UNOBSERVED","message":"m"}}"#, "ignored"),
         (r#"{"type":"observeresult","state":"error"}"#, "ignored"),
     ] {
         let said = match wire.parse_inbound(std.bytes.of_str(c.0))? {
             .ObserverFailed { id, code, message, refused } => "$id $code $message $refused",
+            .ObserverWarned { id, warnings } => "$id warns ${std.text.join(warnings, ", ")}",
             .Ignored => "ignored",
             _ => "something else",
         }

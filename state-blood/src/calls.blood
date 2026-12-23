@@ -11,14 +11,15 @@ pub enum Why {
 priv struct Waiting { invocation_id: str, why: Why, deadline: u64 }
 
 /// In the order in which they were made. A lost connection ends none of them: only an answer or the
-/// deadline does.
-pub struct Calls { priv waiting: Vec<Waiting> }
+/// deadline does. No deadline comes before first.
+pub struct Calls { priv waiting: Vec<Waiting>, priv first: u64 }
 
-pub fn Calls.new() -> Calls { Calls { waiting: [] } }
+pub fn Calls.new() -> Calls { Calls { waiting: [], first: std.u64.MAX } }
 
 /// deadline is a clock reading.
 pub fn Calls.add(mut c: Calls, invocation_id: str, move why: Why, deadline: u64) {
     c.waiting.push(Waiting { invocation_id: invocation_id.clone(), why: move why, deadline })
+    c.first = std.num.min(c.first, deadline)
 }
 
 /// The call that this answer is for. .None when it ended before, or was never ours.
@@ -31,9 +32,16 @@ pub fn Calls.take(mut c: Calls, invocation_id: str) -> Option<Why> {
 /// The calls whose time is over. Each one comes out once.
 pub fn Calls.expired(mut c: Calls, now: u64) -> Vec<Why> {
     let out: Vec<Why> = []
+    if now < c.first { return out }
     let all = std.mem.take(mut c.waiting)
+    c.first = std.u64.MAX
     for w in move all {
-        if w.deadline <= now { out.push(w.why) } else { c.waiting.push(w) }
+        if w.deadline <= now {
+            out.push(w.why)
+        } else {
+            c.first = std.num.min(c.first, w.deadline)
+            c.waiting.push(w)
+        }
     }
     out
 }

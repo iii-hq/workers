@@ -1925,3 +1925,12 @@ test('answers an error too long to send', () =>
     const { invocation_id, error, matched } = link.replies()[0]
     assert.deepEqual([invocation_id, error.code, matched], ['i0', 'payload_too_large', []])
   }))
+
+test('says why the live settings stop', () =>
+  withFakeEngine(async (_, link, worker) => {
+    const { id } = link.messages.find(({ type, source }) => type === 'observe' && source.function_id === 'configuration::on-updated')
+    link.send({ type: 'observeresult', id, state: 'pending', warnings: ['no such path'] })
+    link.send({ type: 'observeresult', id, state: 'error', error: { code: 'FORBIDDEN', message: 'not you' } })
+    await waitFor(() => /cannot observe configuration::on-updated: FORBIDDEN: not you/.test(worker.logs), 5000)
+    assert.match(worker.logs, /the engine warns about observing configuration::on-updated: no such path/)
+  }))

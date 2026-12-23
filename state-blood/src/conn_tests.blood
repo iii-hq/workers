@@ -1,38 +1,5 @@
 namespace state_blood
 
-test "a message over 16 MiB leaves in parts of 1 MiB" {
-    // bytes in the text, frames, bytes in the first frame, bytes in the last frame
-    let cases: Vec<(u64, u64, u64, u64)> = [
-        (5, 1, 5, 5),
-        (16_777_216, 1, 16_777_216, 16_777_216),
-        (16_777_217, 17, 1_048_576, 1),
-    ]
-    for c in cases {
-        let text = sample(c.0)
-        let wire = conn.frames(text, { i => [i.to_u8(), 7, 8, 9] })
-        let whole: Vec<u8> = []
-        let sizes: Vec<u64> = []
-        let at: u64 = 0
-        while at < wire.len() {
-            let .Frame { frame, consumed } = http.ws_decode_frame(wire[at..wire.len()], conn.FRAME_MAX) else { break }
-            at += consumed
-            assert frame.masked
-            assert frame.fin == (at == wire.len())
-            assert frame.opcode == (if sizes.len() == 0 { http.WS_OPCODE_TEXT } else { http.WS_OPCODE_CONTINUATION })
-            sizes.push(frame.payload.len())
-            whole.push_bytes(frame.payload)
-        }
-        assert at == wire.len()
-        assert sizes.len() == c.1 && sizes[0] == c.2 && sizes[sizes.len() - 1] == c.3
-        assert whole == text
-    }
-}
-
-test "an empty message is one frame" {
-    let wire = conn.frames(b"", { _ => [1, 2, 3, 4] })
-    assert wire == [0x81, 0x80, 1, 2, 3, 4]
-}
-
 test "talks to an engine" {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
         let listener = listen()?
@@ -349,4 +316,50 @@ priv fn sample(len: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(len)
     for i in 0..len { out.push('a' + (i % 23).to_u8()) }
     out
+}
+
+// Here, because put_frame is private.
+namespace state_blood.conn
+
+test "a message over 16 MiB leaves in parts of 1 MiB" {
+    // bytes in the text, frames, bytes in the first frame, bytes in the last frame
+    let cases: Vec<(u64, u64, u64, u64)> = [
+        (5, 1, 5, 5),
+        (16_777_216, 1, 16_777_216, 16_777_216),
+        (16_777_217, 17, 1_048_576, 1),
+    ]
+    for c in cases {
+        let text: Vec<u8> = ['a' + (i % 23).to_u8() for i in 0..c.0]
+        let wire = framed(text)
+        let whole: Vec<u8> = []
+        let sizes: Vec<u64> = []
+        let at: u64 = 0
+        while at < wire.len() {
+            let .Frame { frame, consumed } = http.ws_decode_frame(wire[at..wire.len()], FRAME_MAX) else { break }
+            at += consumed
+            assert frame.masked
+            assert frame.fin == (at == wire.len())
+            assert frame.opcode == (if sizes.len() == 0 { http.WS_OPCODE_TEXT } else { http.WS_OPCODE_CONTINUATION })
+            sizes.push(frame.payload.len())
+            whole.push_bytes(frame.payload)
+        }
+        assert at == wire.len()
+        assert sizes.len() == c.1 && sizes[0] == c.2 && sizes[sizes.len() - 1] == c.3
+        assert whole == text
+    }
+}
+
+test "an empty message is one frame" {
+    assert framed(b"") == [0x81, 0x80, 0, 7, 8, 9]
+}
+
+/// The frames that send_parts writes for a text, one after the other.
+priv fn framed(text: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    loop (i: u8 = 0, from: u64 = 0) {
+        let end = put_frame(mut out, text, from, [i, 7, 8, 9])
+        if end == text.len() { break }
+        continue(i + 1, end)
+    }
+    out.into_vec()
 }

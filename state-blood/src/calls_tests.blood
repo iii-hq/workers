@@ -23,6 +23,23 @@ test "a call that nobody answered in time ends once" {
     assert overdue(mut c, 20) == "claim i7"
 }
 
+test "calls that still have time cost nothing" {
+    provide { std.sys.Clock.Live } {
+        let c = calls.Calls.new()
+        for i in 0..20_000 { c.add("i$i", calls.Why.Reload, 1_000 + i) }
+        let from = std.sys.Clock.now()
+        for _ in 0..20_000 { assert c.expired(999).is_empty() }
+        assert std.sys.Clock.now() - from < 500_000_000
+        // The next one counts, also after the first ones ended.
+        assert taken(mut c, "i0") == "reload"
+        assert overdue(mut c, 1_000) == ""
+        assert overdue(mut c, 1_002) == "reload, reload"
+        c.add("late", claim("i7"), 1)
+        assert overdue(mut c, 1_002) == "claim i7"
+        assert overdue(mut c, 1_003) == "reload"
+    }
+}
+
 test "an id is a version 4 UUID" {
     provide { std.sys.Random.Live } {
         let ids = [calls.new_id()? for _ in 0..20]

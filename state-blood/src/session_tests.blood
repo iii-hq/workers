@@ -145,7 +145,7 @@ test "an observer that ended or that the engine refused does not come back" {
             s.unobserve("other")
             assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"o1 o2 o3 o4 -o1\""
             assert said(s.call_and_wait("t::deny", kept("\"o2\"")?, 5_000)) == "ok 1"
-            assert happened(s.next(0)) == "failed o2 FORBIDDEN: no"
+            assert happened(s.next(0)) == "failed o2 of f FORBIDDEN: no"
             provide { std.sys.Stdio.Capture } {
                 assert said(s.call_and_wait("t::leave", kept("1")?, 500)) == "timed out"
             }
@@ -171,6 +171,48 @@ test "says nothing of observers to an engine without them" {
             assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
             s.observe(wanted("o2"))
             assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"\""
+        }
+    }
+}
+
+test "the log has only the start of what it could not read" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 1, "observe.v2") }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
+            provide { std.sys.Stdio.Capture } {
+                assert said(s.call_and_wait("t::babble", kept("1")?, 5_000)) == "ok 1"
+                let log = std.sys.Stdio.Capture.stderr_text()?
+                assert is_line(log, "state-blood: ignored a broken message: number out of range: 9999")
+                assert log.len() < 150
+            }
+        }
+    }
+}
+
+test "says what the engine warns about" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 1, "observe.v1") }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            s.observe(wanted("o1"))
+            assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
+            provide { std.sys.Stdio.Capture } {
+                assert said(s.call_and_wait("t::warn", kept("\"o1\"")?, 5_000)) == "ok 1"
+                assert std.sys.Stdio.Capture.stderr_text()? == "state-blood: the engine warns about observing f: no such path\n"
+            }
+            assert happened(s.next(0)) == "idle"
         }
     }
 }
@@ -230,7 +272,7 @@ priv fn happened(event: session.Event) -> str {
         .Observed { function_id, ids } => "observed $function_id ${std.text.join(ids, " ")}",
         .ObserverAdded { function_id, id } => "added $function_id $id",
         .ObserverRemoved { function_id, id } => "removed $function_id $id",
-        .ObserverFailed { id, code, message } => "failed $id $code: $message",
+        .ObserverFailed { id, source, code, message } => "failed $id of $source $code: $message",
         .Idle => "idle",
         .Lost { why } => "lost: $why",
         .Fatal { code } => "fatal: $code",
@@ -270,8 +312,9 @@ priv fn answer_calls(listener: std.os.Fd, connections: u64, feature: str) needs 
 /// An engine that knows what to do from the name of the function. "t::echo" gives the data back,
 /// "t::fail" fails, "t::quiet" does not answer, "t::busy" answers the quiet one and makes a call before it
 /// gives the data back, "t::first" tells the type of the first message, "t::observed" the ids of the
-/// observers and, with a -, of those that ended, "t::deny" refuses the observer with this id, "t::refuse"
-/// refuses the worker, "t::leave" ends the connection.
+/// observers and, with a -, of those that ended, "t::deny" refuses the observer with this id, "t::warn" warns
+/// about it, "t::babble" sends a number that is too long, "t::refuse" refuses the worker, "t::leave" ends the
+/// connection.
 priv fn answer_one_client(listener: std.os.Fd, feature: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, canon.BadJson, std.NotFound }
@@ -313,6 +356,14 @@ priv fn answer_one_client(listener: std.os.Fd, feature: str)
                 "t::observed" => push_answer(mut out, id, "\"result\":\"${std.text.join(observers, " ")}\""),
                 "t::deny" => {
                     push_text(mut out, "{\"type\":\"observeresult\",\"id\":$data,\"state\":\"error\",\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"no\"}}")
+                    push_answer(mut out, id, "\"result\":1")
+                },
+                "t::warn" => {
+                    push_text(mut out, "{\"type\":\"observeresult\",\"id\":$data,\"state\":\"active\",\"warnings\":[\"no such path\"]}")
+                    push_answer(mut out, id, "\"result\":1")
+                },
+                "t::babble" => {
+                    push_text(mut out, "{\"n\":${"9".repeat(5_000)}}")
                     push_answer(mut out, id, "\"result\":1")
                 },
                 "t::refuse" => push_text(mut out, r#"{"type":"registrationrejected","code":"C"}"#),
