@@ -1,7 +1,7 @@
 /** Handing a problem to an agent: what it gets, and three buttons as long as what each allows. */
 
 import { Button, Column, createSignal, iii, Row, Sheet, Show, Text } from '@iii-dev/native-ui'
-import { type Handed, hand, handKey, isBusy, type Problem, startChat, withdraw } from '../actions'
+import { hand, handKey, isBusy, type NotPassed, type Passed, type Problem, startChat, withdraw } from '../actions'
 import { DEPLOYS, isOpen, type Reach } from '../model/agents'
 import type { Env } from '../model/api'
 import { and } from '../model/words'
@@ -94,70 +94,78 @@ export function Ways(props: {
   )
 }
 
+/** Why it wasn't handed over, said where the buttons are, with the way to the one that is at work there. */
+export function Refused(props: { of: NotPassed; env: Env; world: World; onSee: () => void }) {
+  return (
+    <>
+      <Text tone="danger" testTag="hand-failed">
+        {props.of.failed}
+      </Text>
+      <Show when={props.of.busy && agentAt(props.world, props.env)}>
+        {(h) => (
+          <Row>
+            <Button
+              testTag="see-work"
+              kind="outline"
+              onPress={() => {
+                props.onSee()
+                openAgent(h().handoff)
+              }}
+            >
+              See its work
+            </Button>
+          </Row>
+        )}
+      </Show>
+    </>
+  )
+}
+
 /** What came of it, where the person has to know something before they walk away. */
-export function CameOf(props: { of: Exclude<Handed, 'no folder'>; env: Env; world: World; onDone: () => void }) {
+export function CameOf(props: { of: Passed; onDone: () => void }) {
   const [none, setNone] = createSignal(false)
-  const passed = () => ('id' in props.of ? props.of : null)
-  const at = () => agentAt(props.world, props.env)
-  const see = (id: string) => {
-    props.onDone()
-    openAgent(id)
-  }
-  const open = async (id: string, draft: string) => {
+  const open = async (draft: string) => {
     if (await startChat(draft)) return props.onDone()
     setNone(true)
     // Nobody will take it up: it doesn't stand in the way of the next one.
-    void withdraw(id)
+    void withdraw(props.of.id)
   }
   return (
     <Column gap={12} testTag="came-of">
       <Show
-        when={passed()}
+        when={props.of.draft}
         fallback={
           <>
-            <Text tone="danger" testTag="hand-failed">
-              {'failed' in props.of ? props.of.failed : ''}
-            </Text>
-            <Show when={'busy' in props.of && props.of.busy && at()}>
-              {(h) => (
-                <Button testTag="see-work" kind="outline" onPress={() => see(h().handoff)}>
-                  See its work
-                </Button>
-              )}
-            </Show>
+            <Text testTag="hand-note">{props.of.note ?? ''}</Text>
+            <Button
+              testTag="see-work"
+              kind="primary"
+              onPress={() => {
+                props.onDone()
+                openAgent(props.of.id)
+              }}
+            >
+              See its work
+            </Button>
           </>
         }
       >
-        {(p) => (
+        {(draft) => (
           <Show
-            when={p().draft}
+            when={!none()}
             fallback={
-              <>
-                <Text testTag="hand-note">{p().note ?? ''}</Text>
-                <Button testTag="see-work" kind="primary" onPress={() => see(p().id)}>
-                  See its work
-                </Button>
-              </>
+              <Text testTag="no-agent">
+                This iii has no agent to hand it to, and nothing was started. Set one up in the app’s Chat, then hand it
+                over again.
+              </Text>
             }
           >
-            {(draft) => (
-              <Show
-                when={!none()}
-                fallback={
-                  <Text testTag="no-agent">
-                    This iii has no agent to hand it to, and nothing was started. Set one up in the app’s Chat, then
-                    hand it over again.
-                  </Text>
-                }
-              >
-                <Text testTag="hand-note">
-                  {p().note ?? 'No agent started by itself. Open a chat with this written in it, and send it there.'}
-                </Text>
-                <Button testTag="open-draft" kind="primary" onPress={() => void open(p().id, draft())}>
-                  Open a chat
-                </Button>
-              </Show>
-            )}
+            <Text testTag="hand-note">
+              {props.of.note ?? 'No agent started by itself. Open a chat with this written in it, and send it there.'}
+            </Text>
+            <Button testTag="open-draft" kind="primary" onPress={() => void open(draft())}>
+              Open a chat
+            </Button>
           </Show>
         )}
       </Show>
@@ -180,7 +188,8 @@ export function HandButton(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [going, setGoing] = createSignal<Reach | null>(null)
-  const [came, setCame] = createSignal<Exclude<Handed, 'no folder'> | null>(null)
+  const [came, setCame] = createSignal<Passed | null>(null)
+  const [refused, setRefused] = createSignal<NotPassed | null>(null)
   const busy = () => isBusy(handKey(props.env))
   const failed = () => props.problem().failed === true
   /** One at work there already: a question goes to it, a fix takes its place. */
@@ -188,9 +197,11 @@ export function HandButton(props: {
   const close = () => {
     setOpen(false)
     setCame(null)
+    setRefused(null)
   }
   const go = async (reach: Reach) => {
     setGoing(reach)
+    setRefused(null)
     const problem = props.problem()
     const said = await hand(props.env, problem, reach)
     setGoing(null)
@@ -199,7 +210,11 @@ export function HandButton(props: {
       close()
       return void iii.nav.push('code', { env: props.env.id, reach, problem: { ...problem } })
     }
-    if ('id' in said && !said.note) {
+    if ('failed' in said) {
+      setRefused(said)
+      return void setOpen(true)
+    }
+    if (!said.note) {
       if (!said.draft) {
         close()
         return openAgent(said.id)
@@ -226,12 +241,7 @@ export function HandButton(props: {
           {props.label ?? 'Hand to an agent'}
         </Button>
         <Sheet open={open()} title="Hand it to an agent" onDismiss={close}>
-          <Show
-            when={!came()}
-            fallback={
-              <Show when={came()}>{(c) => <CameOf of={c()} env={props.env} world={props.world} onDone={close} />}</Show>
-            }
-          >
+          <Show when={!came()} fallback={<Show when={came()}>{(c) => <CameOf of={c()} onDone={close} />}</Show>}>
             <Column gap={12} testTag="hand-sheet">
               <Text tone="secondary" visible={props.gets().length > 0} testTag="hand-gets">
                 {`It gets ${and(props.gets(), 6)}.`}
@@ -250,6 +260,9 @@ export function HandButton(props: {
                 busy={busy()}
                 onGo={(reach) => void go(reach)}
               />
+              <Show when={refused()}>
+                {(r) => <Refused of={r()} env={props.env} world={props.world} onSee={close} />}
+              </Show>
               <Small>{limits(props.env.production && !failed())}</Small>
             </Column>
           </Show>

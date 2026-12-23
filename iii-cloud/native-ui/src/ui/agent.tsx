@@ -102,10 +102,11 @@ export const StageMark = (props: { of: Hand }) => (
 
 // ── How far it may go ───────────────────────────────────────────────────────
 
+/** Where nothing is production, preparing a fix is deploying it. */
 const REACH: Record<Reach, { squares: string; word: string; says: string }> = {
   look: { squares: '■□□', word: 'Reads', says: 'It only reads now.' },
   prepare: { squares: '■■□', word: 'Prepares', says: 'It prepares now, and you deploy.' },
-  production: { squares: '■■■', word: 'Deploys', says: 'It may deploy to production now.' },
+  production: { squares: '■■■', word: 'Deploys', says: 'It deploys by itself now.' },
 }
 /** How far it may go, and Stop: always in sight while it works, and never on somebody else's. */
 export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbered; small?: boolean }) {
@@ -125,6 +126,7 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
     setNote(null)
   }
   const used = () => deploysOf(h())
+  const now = () => REACH[h().reach === 'prepare' && !props.env.production ? 'production' : h().reach]
   const fixed = () => onlyReads(h()) || !props.world.can(FN.reach)
   const ways = (): Way[] => {
     const { production } = props.env
@@ -145,34 +147,37 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
   }
   return (
     <Show when={isOpen(h()) && h().mine}>
-      <Button
-        testTag="reach"
-        kind="outline"
-        small={props.small}
-        weight={props.small ? undefined : 1}
-        trailingIcon={fixed() ? undefined : 'chevron-down'}
-        enabled={!fixed()}
-        a11yLabel={`How far it may go: ${REACH[h().reach].word}`}
-        onPress={() => setOpen(true)}
-      >
-        {`${REACH[h().reach].squares} ${REACH[h().reach].word}`}
-      </Button>
-      <Show when={props.world.can(FN.stop)}>
+      {/* The sheet is beside the row, where it takes no gap. */}
+      <Row gap={props.small ? 4 : 8} align="center" weight={props.small ? undefined : 1}>
         <Button
-          testTag="stop"
+          testTag="reach"
           kind="outline"
-          icon="circle-stop"
           small={props.small}
           weight={props.small ? undefined : 1}
-          loading={isBusy(stopKey(h()))}
-          onPress={() => void stopAgent(h(), props.numbered)}
+          trailingIcon={fixed() ? undefined : 'chevron-down'}
+          enabled={!fixed()}
+          a11yLabel={`How far it may go: ${now().word}`}
+          onPress={() => setOpen(true)}
         >
-          Stop it
+          {`${now().squares} ${now().word}`}
         </Button>
-      </Show>
+        <Show when={props.world.can(FN.stop)}>
+          <Button
+            testTag="stop"
+            kind="outline"
+            icon="circle-stop"
+            small={props.small}
+            weight={props.small ? undefined : 1}
+            loading={isBusy(stopKey(h()))}
+            onPress={() => void stopAgent(h(), props.numbered)}
+          >
+            Stop it
+          </Button>
+        </Show>
+      </Row>
       <Sheet open={open()} title="How far it may go" onDismiss={close}>
         <Column gap={12} testTag="reach-sheet">
-          <Text tone="secondary">{REACH[h().reach].says}</Text>
+          <Text tone="secondary">{now().says}</Text>
           <Show when={note() ?? h().reachNote}>
             {(n) => (
               <Text tone="attention" testTag="reach-note">

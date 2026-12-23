@@ -19,6 +19,7 @@ import {
   watchedTo,
 } from '../src/model/agents'
 import { readDeployments } from '../src/model/api'
+import { askReach } from '../src/model/reach'
 import {
   act,
   asked,
@@ -233,5 +234,40 @@ describe('all of them', () => {
       title: 'Four at work',
       detail: 'Of 16 done, 4 held, 4 came back, 4 changed nothing and 4 stopped.',
     })
+  })
+})
+
+describe('giving it production', () => {
+  const asks = async (reach: string, ...says: (Json | Error)[]) => {
+    const sent: Json[] = []
+    const call = async (payload: Json) => {
+      sent.push(payload)
+      const said = says[sent.length - 1]
+      if (said instanceof Error) throw said
+      return said
+    }
+    return { ...(await askReach(call, { handoff_id: 'h', reach })), sent }
+  }
+  it('takes the word of the first call back in a second', async () => {
+    const { answer, refused, sent } = await asks('production', { confirm: 'w1' }, { reach: 'production' })
+    expect([answer, refused]).toEqual([{ reach: 'production' }, null])
+    expect(sent).toEqual([
+      { handoff_id: 'h', reach: 'production' },
+      { handoff_id: 'h', reach: 'production', confirm: 'w1' },
+    ])
+  })
+  it('takes one call where the worker asks for no word, and for any other reach', async () => {
+    expect((await asks('production', { reach: 'production' })).sent).toHaveLength(1)
+    // Nobody held for that: a word nobody asked for is not brought back.
+    expect((await asks('prepare', { reach: 'prepare', confirm: 'w1' })).sent).toHaveLength(1)
+  })
+  it('is refused when the second is, and when it only gets another word', async () => {
+    const no = new Error('no')
+    expect(await asks('production', { id: 'h', confirm: 'w1' }, no)).toMatchObject({ answer: { id: 'h' }, refused: no })
+    const again = await asks('production', { confirm: 'w1' }, { confirm: 'w2' })
+    expect([again.sent.length, again.refused]).toEqual([2, expect.any(Error)])
+  })
+  it('fails as any call does when the first is refused', async () => {
+    await expect(asks('production', new Error('no'))).rejects.toThrow('no')
   })
 })

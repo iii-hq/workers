@@ -18,6 +18,7 @@ import {
   str,
 } from './model/api'
 import { canCancel } from './model/deploys'
+import { askReach } from './model/reach'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -326,17 +327,19 @@ export interface Problem {
 }
 
 /** What came of handing it over. */
-export type Handed =
-  | {
-      id: string
-      /** What to know before walking away: how far it really goes. */
-      note: string | null
-      /** No agent started by itself: the first words of the conversation the person opens. */
-      draft: string | null
-    }
-  /** An agent works there already, and this doesn't take its place. */
-  | { failed: string; busy: boolean }
-  | 'no folder'
+export interface Passed {
+  id: string
+  /** What to know before walking away: how far it really goes. */
+  note: string | null
+  /** No agent started by itself: the first words of the conversation the person opens. */
+  draft: string | null
+}
+/** `busy`: an agent works there already, and this doesn't take its place. */
+export interface NotPassed {
+  failed: string
+  busy: boolean
+}
+export type Handed = Passed | NotPassed | 'no folder'
 
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
 
@@ -352,32 +355,37 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
     const text = `${problem.says}\n${called(env)}. ${look ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'}`
     const fixes = problem.failed ? 'deploy_fix' : 'live_fix'
     try {
-      const answer = obj(
-        await iii.call(
-          FN.handoff,
-          {
-            kind: look ? 'ask' : fixes,
-            environment_id: env.id,
-            ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
-            intent: look ? 'investigate' : 'fix',
-            ...(look ? {} : { reach }),
-            text,
-            moment: {
-              from: iso(problem.from),
-              to: iso(problem.to),
-              ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
-              ...(problem.worker ? { worker: problem.worker } : {}),
-            },
+      const { answer, refused } = await askReach(
+        (payload) => iii.call(FN.handoff, payload as JsonObject, { timeoutMs: 60_000 }),
+        {
+          kind: look ? 'ask' : fixes,
+          environment_id: env.id,
+          ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
+          intent: look ? 'investigate' : 'fix',
+          ...(look ? {} : { reach }),
+          text,
+          moment: {
+            from: iso(problem.from),
+            to: iso(problem.to),
+            ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
+            ...(problem.worker ? { worker: problem.worker } : {}),
           },
-          { timeoutMs: 60_000 },
-        ),
+        },
       )
       const id = str(answer?.id)
+      if (refused && (!id || isLost(refused))) {
+        return {
+          busy: false,
+          failed: isLost(refused)
+            ? 'Nobody answered, and it may act on production now. Look at the agents before you hand it over again'
+            : `Production wasn’t given, and nothing was started: ${why(refused)}`,
+        }
+      }
       if (!id) throw new Refusal('UNREADABLE', 'the worker gave no answer this version can read')
       const session = str(answer?.session_id)
       return {
         id,
-        note: str(answer?.reach_note),
+        note: refused ? `It prepares the fix, and production stays yours: ${why(refused)}` : str(answer?.reach_note),
         draft: session ? null : [str(answer?.marker), text].filter((x) => x).join('\n\n'),
       }
     } catch (e) {
@@ -403,16 +411,24 @@ const NOW: Record<Reach, string> = {
   prepare: 'It prepares, and production is yours',
   production: 'It may act on production now',
 }
-/** Says how far it goes from now on. What to know about that, where there is something; null: it wasn't changed. */
+/** Says how far it goes from now on: what to know about that, where there is something, or why it goes as far as before. */
 export const setReach = (h: Hand, reach: Reach): Promise<{ note: string | null } | null> =>
   once(reachKey(h), async () => {
     try {
-      const said = obj(await iii.call(FN.reach, { handoff_id: h.handoff, reach }, { timeoutMs: 30_000 }))
-      toast(NOW[reach], 'success')
-      return { note: str(said?.note) }
+      const { answer, refused } = await askReach(
+        (payload) => iii.call(FN.reach, payload as JsonObject, { timeoutMs: 30_000 }),
+        { handoff_id: h.handoff, reach },
+      )
+      if (refused) throw refused
+      const note = str(answer?.note)
+      if (!note) toast(NOW[reach], 'success')
+      return { note }
     } catch (e) {
-      toast(`It goes as far as before: ${why(e)}`, 'error')
-      return null
+      return {
+        note: isLost(e)
+          ? 'Nobody answered. Look at how far it goes before you try again.'
+          : `It goes as far as before: ${why(e)}`,
+      }
     } finally {
       ofHand(h.handoff)
     }

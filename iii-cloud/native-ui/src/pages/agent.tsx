@@ -12,6 +12,7 @@ import {
   EmptyState,
   For,
   type Hue,
+  iii,
   type JSX,
   type JsonObject,
   Page,
@@ -197,7 +198,7 @@ function Work(props: Shared) {
         </Column>
         <Divider />
         <Row weight={1} align="stretch">
-          <Side weight={desk() ? 5 : 1}>
+          <Side>
             <Trial {...props} given={given()} />
             <Got given={given()} all={props.all()} />
             <Show when={!desk()}>
@@ -205,14 +206,14 @@ function Work(props: Shared) {
             </Show>
           </Side>
           <Divider vertical />
-          <Side weight={desk() ? 4 : 1}>
+          <Side part={desk() ? 0.31 : 0.5}>
             <Asks />
             <Did />
             <Then />
           </Side>
           <Show when={desk()}>
             <Divider vertical />
-            <Side weight={4}>
+            <Side part={0.31}>
               <After />
             </Side>
           </Show>
@@ -222,8 +223,9 @@ function Work(props: Shared) {
     </Column>
   )
 }
-const Side = (props: { weight: number; children: JSX.Element }) => (
-  <Column weight={props.weight}>
+/** A part of the page's width, or what the others leave: weights alone follow what is in them on the desktop. */
+const Side = (props: { part?: number; children: JSX.Element }) => (
+  <Column width={props.part ? Math.round(props.part * iii.env.width) : undefined} weight={props.part ? undefined : 1}>
     <Scroll weight={1}>
       <Column gap={22} padding={[18, 20, 24, 20]}>
         {props.children}
@@ -523,7 +525,7 @@ function Foot(props: Shared & { given: Given | null }) {
   return (
     <Show when={reins() || again()}>
       <Divider />
-      <Row gap={8} align="center" padding={[12, 16]} testTag="foot">
+      <Row align="center" padding={[12, 16]} testTag="foot">
         <Show
           when={again() && props.given}
           fallback={<Reins of={h()} env={props.env()} world={props.world} numbered={props.numbered} />}
