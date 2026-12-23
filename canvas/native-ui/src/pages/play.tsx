@@ -360,7 +360,7 @@ function Widths(props: {
         </Text>
         <Segmented
           testTag="widths"
-          width={isRoomy() ? 420 : undefined}
+          width={isRoomy() ? (options().length > 4 ? 600 : 520) : undefined}
           weight={isRoomy() ? 0 : 1}
           options={options()}
           selected={selected()}
