@@ -43,6 +43,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         locality: None,
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // A static slice so a fresh install has speech models to pick before
         // the first refresh; refresh_models replaces it with the live list.
         models: Some(static_models()),

@@ -76,9 +76,9 @@ in the message before calling a provider if:
   another tool or would decode to a different id. Providers receive `::` as
   `__`, so a literal `__` or an `_` immediately before `::` cannot round trip.
 - The provider does not declare `supports_tool_choice` and the choice is
-  neither `"auto"` nor `"none"` with no client tools. Even with no client
-  tools, Cursor and older xAI builds cannot guarantee `"none"`, so the
-  router refuses it for them too.
+  neither `"auto"` nor `"none"` with no tools. A provider that declares
+  `runs_own_tools: true` can use tools even when the caller supplies none,
+  so it needs `supports_tool_choice: true` to accept `"none"` in that case.
 
 Before each attempt, retries included, the router checks non-`"auto"` choices
 for providers that declare support against the worker serving
@@ -711,12 +711,19 @@ functions and cannot steer its server-side tools, refuses anything but
 `"auto"`.
 
 A provider that maps the field declares `supports_tool_choice: true` at
-registration; today that is `provider-anthropic`, `provider-openai` and
-`provider-xai`. For any other provider the router refuses a `tool_choice`
-other than `"auto"` before dispatch, rather than let the provider ignore it;
-`"none"` with no client tools normally passes. The router refuses it for
-Cursor because Cursor ACP cannot enforce a per-request tool list, and for
-xAI builds without the declaration because Agent Tools could still run.
+registration. Today that is `provider-anthropic`, `provider-openai` and
+`provider-xai`.
+
+Set `runs_own_tools: true` if the provider can use tools without a caller's
+`tools` list. Set it to `false` if it only uses the caller's tools. This is
+independent of tool choice support. Cursor declares its own tools but cannot
+enforce a per-request tool list, so the router refuses `"none"`. xAI declares
+both flags and refuses the choice on its Agent Tools route.
+
+For older declarations missing `runs_own_tools`, the router temporarily
+assumes `true` for Cursor and xAI and `false` otherwise. An explicit value
+always wins. This fallback can go once registrations from builds predating
+the field have been replaced.
 
 ### Speech providers
 

@@ -68,6 +68,7 @@ pub fn declaration() -> ProviderDeclaration {
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         worker_id: Some("provider-openai-codex".into()),
         // The mark the console paints beside this provider's models; the

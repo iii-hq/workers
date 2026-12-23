@@ -69,6 +69,7 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         // Without an api_url it only looks for a server on this machine.
         locality: Some(ProviderLocality::Local),
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // No static slice: refresh_models discovers the catalog live from
         // the resolved server's `/v1/models` + `/props` right after
         // registration (see declare_and_refresh) — no credential required.

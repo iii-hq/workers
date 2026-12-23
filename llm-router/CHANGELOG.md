@@ -25,7 +25,8 @@
   require a tool (`"required"`) or name one (`{"function_id": "todo::add"}`).
   Anthropic, OpenAI and xAI declare support. Providers that build a
   `ProviderDeclaration` field by field add `supports_tool_choice: None`
-  until they implement the mapping.
+  until they implement the mapping and set `runs_own_tools` to `Some(true)`
+  if they can use tools without client tools, `Some(false)` otherwise.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus

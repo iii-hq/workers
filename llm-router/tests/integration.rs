@@ -522,6 +522,7 @@ struct ProviderOptions {
     done_linger_ms: Option<u64>,
     credential_env_var: Option<String>,
     supports_model_listing: bool,
+    runs_own_tools: bool,
     /// Declare `supports_tool_choice: true`.
     supports_tool_choice: bool,
     /// Register `provider::real::stream` with a request schema that lists
@@ -549,6 +550,7 @@ fn live_provider_declaration(opts: &ProviderOptions, token: Option<String>) -> V
         "defaults": { "api_url": "https://api.example.test/v1", "max_tokens": 8192 },
         "supports_model_listing": opts.supports_model_listing,
         "supports_tool_choice": opts.supports_tool_choice.then_some(true),
+        "runs_own_tools": opts.runs_own_tools.then_some(true),
         "models": [{ "id": "live-1", "provider": "real", "context_window": 100000, "max_output_tokens": 8192 }]
     });
     if let Some(token) = token {
@@ -2659,6 +2661,38 @@ fn no_call_without_tools() -> Value {
         "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}],
         "tool_choice": "none"
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_tools_require_choice_support_for_both_a_turn_and_its_count() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = start_live_provider(
+        &engine.url,
+        ProviderOptions {
+            runs_own_tools: true,
+            ..ProviderOptions::default()
+        },
+    )
+    .await;
+
+    for id in ["router::complete", "router::count_tokens"] {
+        let error = call(&router, id, no_call_without_tools())
+            .await
+            .expect_err("this provider cannot promise to avoid its own tools");
+        assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+        assert!(error.to_string().contains("does not apply tool_choice"));
+    }
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), 0);
+    let mut turn = no_call_without_tools();
+    turn["tool_choice"] = json!("auto");
+    call(&router, "router::complete", turn)
+        .await
+        .expect("auto still works");
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), 1);
+    provider.iii.shutdown();
+    router.shutdown();
 }
 
 /// A non-`auto` `tool_choice` is bound to the worker serving the provider's

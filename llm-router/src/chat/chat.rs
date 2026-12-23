@@ -2001,6 +2001,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_provider_can_declare_its_own_tools_without_a_router_change() {
+        use crate::types::router::ProviderDeclaration;
+
+        let provider = |id: &str, own: bool, supports: bool| -> ProviderDeclaration {
+            serde_json::from_value(json!({
+                "id": id,
+                "runs_own_tools": own,
+                "supports_tool_choice": supports,
+            }))
+            .unwrap()
+        };
+        let agent = provider("another-agent", true, false);
+        assert!(ToolChoice::NONE.unsupported_by(&agent, false).is_some());
+        assert!(ToolChoice::AUTO.unsupported_by(&agent, false).is_none());
+        let capable = provider("another-agent", true, true);
+        assert!(ToolChoice::NONE.unsupported_by(&capable, false).is_none());
+
+        // An explicit declaration takes precedence over the old-build fallback.
+        let plain = provider("cursor", false, false);
+        assert!(ToolChoice::NONE.unsupported_by(&plain, false).is_none());
+        assert!(ToolChoice::NONE.unsupported_by(&plain, true).is_some());
+    }
+
     /// A provider that does not declare `supports_tool_choice` is refused
     /// anything but `auto`, so it never drops a forced or forbidden call.
     #[test]

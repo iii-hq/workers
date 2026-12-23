@@ -84,6 +84,7 @@ pub fn declaration() -> ProviderDeclaration {
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // No static slice: GET /models is the source of truth once a login
         // exists, and a refresh fires right after registration.
         models: None,

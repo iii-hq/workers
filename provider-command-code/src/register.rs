@@ -40,6 +40,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         locality: None,
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         worker_id: Some("provider-command-code".into()),
         // The mark the console paints beside this provider's models; the

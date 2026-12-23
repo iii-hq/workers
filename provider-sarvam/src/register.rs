@@ -48,6 +48,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         locality: None,
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         worker_id: Some("provider-sarvam".into()),
     }

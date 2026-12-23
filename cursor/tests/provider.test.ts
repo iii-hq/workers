@@ -41,6 +41,7 @@ describe('Cursor LLM Router provider', () => {
       id: 'cursor',
       display_name: 'Cursor',
       supports_model_listing: true,
+      runs_own_tools: true,
       worker_id: 'cursor',
     });
     expect(declaration).not.toHaveProperty('credential_env_var');

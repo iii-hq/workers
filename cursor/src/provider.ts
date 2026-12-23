@@ -111,6 +111,7 @@ export function cursorProviderDeclaration(): JsonObject {
     display_name: 'Cursor',
     defaults: { max_tokens: FALLBACK_MAX_OUTPUT_TOKENS },
     supports_model_listing: true,
+    runs_own_tools: true,
     worker_id: 'cursor',
     icon_svg: CURSOR_ICON_SVG,
   };

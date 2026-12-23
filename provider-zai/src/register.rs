@@ -48,6 +48,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         locality: None,
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // No static slice: refresh_models reconciles the curated table right
         // after registration (see declare_and_refresh), gated on a credential
         // being configured.

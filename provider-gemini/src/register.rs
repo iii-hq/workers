@@ -51,6 +51,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         locality: None,
         supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // No static slice: refresh_models discovers the catalog right after
         // registration (see declare_and_refresh), gated on a configured
         // credential — no key → empty slice, so the picker never shows

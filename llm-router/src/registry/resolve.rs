@@ -424,6 +424,7 @@ mod tests {
             credential_optional: None,
             locality: None,
             supports_tool_choice: None,
+            runs_own_tools: None,
         }
     }
 

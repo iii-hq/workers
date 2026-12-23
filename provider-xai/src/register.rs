@@ -45,6 +45,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         locality: None,
         supports_tool_choice: Some(true),
+        runs_own_tools: Some(true),
         // No static slice: GET /v1/models is the source of truth, and a
         // refresh fires right after registration (see declare_and_refresh),
         // so the catalog fills from the API within seconds of boot.
@@ -281,6 +282,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::declaration;
+
+    #[test]
+    fn declares_agent_tools_and_tool_choice() {
+        let provider = declaration();
+        assert_eq!(provider.runs_own_tools, Some(true));
+        assert_eq!(provider.supports_tool_choice, Some(true));
+    }
 
     #[test]
     fn declaration_uses_credential_env_var_const() {

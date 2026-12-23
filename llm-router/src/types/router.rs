@@ -44,11 +44,6 @@ pub struct ToolChoiceFunction {
     pub function_id: String,
 }
 
-/// Cursor ACP cannot enforce a per-request tool list, and xAI can run
-/// Agent Tools without client tools. Refuse `none` for either provider
-/// unless its worker declares support for tool choice.
-pub const RUNS_TOOLS_OF_ITS_OWN: &[&str] = &["cursor", "xai"];
-
 const TOOL_CHOICE_SHAPE: &str =
     r#"tool_choice must be "auto", "none", "required" or {"function_id": "<one of tools>"}"#;
 
@@ -86,22 +81,18 @@ impl ToolChoice {
         })
     }
 
-    /// Why `provider` cannot be sent this choice for a turn with or without
-    /// tools, if it cannot: anything but `auto` needs a provider that declares
-    /// `supports_tool_choice`, so a forced or forbidden call is never dropped
-    /// by one that ignores it. `none` with no tools changes nothing and
-    /// passes, so a caller that always sends its framework's choice is not
-    /// refused a plain generation, except to a provider that runs tools of its
-    /// own ([`RUNS_TOOLS_OF_ITS_OWN`]), where it would still use them.
+    /// Without client tools, `none` still matters if the provider can
+    /// run its own tools. Only a provider that applies the choice may
+    /// accept such a request.
     pub fn unsupported_by(
         &self,
         provider: &ProviderDeclaration,
         has_tools: bool,
     ) -> Option<String> {
-        let changes_nothing = self.is_no_op(has_tools)
-            && !(*self == ToolChoice::NONE
-                && RUNS_TOOLS_OF_ITS_OWN.contains(&provider.id.as_str()));
-        if changes_nothing || provider.supports_tool_choice == Some(true) {
+        if *self == Self::AUTO || provider.supports_tool_choice == Some(true) {
+            return None;
+        }
+        if *self == Self::NONE && !has_tools && !provider.runs_own_tools() {
             return None;
         }
         let asked = serde_json::to_string(self).unwrap_or_default();
@@ -109,12 +100,6 @@ impl ToolChoice {
             "provider \"{}\" does not apply tool_choice, so {asked} cannot be honoured; choose a provider that does, or leave tool_choice out",
             provider.id
         ))
-    }
-
-    /// Whether sending the choice changes nothing: `auto`, or `none` for a
-    /// turn with no tools. Every other choice needs a provider that applies it.
-    pub fn is_no_op(&self, has_tools: bool) -> bool {
-        *self == ToolChoice::AUTO || (*self == ToolChoice::NONE && !has_tools)
     }
 
     /// Whether the choice obliges the model to call a function.
@@ -434,13 +419,21 @@ pub struct ProviderDeclaration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locality: Option<ProviderLocality>,
     /// `true` when the provider maps `tool_choice` onto its upstream request.
-    /// For a provider that does not declare it, the router refuses a
-    /// `tool_choice` other than `auto` before dispatch, so a forced or
-    /// forbidden call is never dropped in silence; `none` on a turn with no
-    /// tools changes nothing and passes, except to a provider that runs tools
-    /// of its own (Cursor or xAI).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_tool_choice: Option<bool>,
+    /// Set to `true` if the provider can use tools without client tools.
+    /// In that case even `none` without client tools requires `supports_tool_choice`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_own_tools: Option<bool>,
+}
+
+impl ProviderDeclaration {
+    fn runs_own_tools(&self) -> bool {
+        // Temporary fallback for declarations written before this field.
+        // Remove when pre-field Cursor and xAI registrations have aged out.
+        self.runs_own_tools
+            .unwrap_or(matches!(self.id.as_str(), "cursor" | "xai"))
+    }
 }
 
 /// Upper bound the router accepts for [`ProviderDeclaration::icon_svg`].
