@@ -44,9 +44,9 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
 - `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first.
-- `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so agents are not allowed to call it: send the person to Voice's setup.
+- `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so it is for them to press: send the person to Voice's setup. Called by an agent it is refused, or waits for their yes.
 - `voice::choices::cancel` / `voice::choices::remove` — stop a download; tell what goes and what stays when a service is taken out, and let go of it with `apply: true`.
-- `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account, so agents are not allowed to call `sample`.
+- `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account: leave it to them, as with `check`.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
 - `voice::models::download` — install a local model, checksum-verified.
 - `voice::models::remove` — delete a downloaded model.

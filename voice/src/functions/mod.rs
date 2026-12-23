@@ -28,6 +28,7 @@ use crate::engine::Engine;
 use crate::events::Emitter;
 use crate::refusal::Checked;
 use crate::session::Sessions;
+use crate::steps::Steps;
 use crate::tts::Speaker;
 
 /// Everything a handler can reach.
@@ -143,11 +144,17 @@ pub fn catalog() -> Vec<FunctionSpec> {
 macro_rules! register {
     ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path, $metadata:expr) => {{
         let state = $state.clone();
+        let steps = NOT_AS_A_STEP
+            .contains(&$id)
+            .then(|| Steps::new($iii.clone()));
         $iii.register_function(
             $id,
             RegisterFunction::new_async(move |Checked { request, sent }| {
-                let state = state.clone();
+                let (state, steps) = (state.clone(), steps.clone());
                 async move {
+                    if let Some(steps) = steps {
+                        steps.refuse($id).await?;
+                    }
                     let answer = $handler(&state, request).await;
                     answer.map_err(|error| Error::Handler(sent.hide(error)))
                 }
@@ -158,6 +165,15 @@ macro_rules! register {
         );
     }};
 }
+
+/// Who hears the person, and what may spend from their account, is theirs to
+/// allow one call at a time. A step of a pipe runs with the yes to the pipe.
+const NOT_AS_A_STEP: [&str; 4] = [
+    choices::SET_ID,
+    choices::REMOVE_ID,
+    choices::CHECK_ID,
+    voices::SAMPLE_ID,
+];
 
 /// Functions no worker may observe: they get or answer sound, or the token
 /// that lets its holder speak in a call.

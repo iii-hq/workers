@@ -662,7 +662,8 @@ async fn a_download_that_fails_says_so_and_changes_nothing() {
 #[tokio::test]
 async fn of_two_choices_at_the_same_instant_one_comes() {
     let (world, downloads) = World::downloading(json!({ "stt": { "backend": "off" } })).await;
-    // One is on its way: both stop it, and each brings its own.
+    // One is on its way. The other stops it; the same one stops it too when it
+    // comes second, and joins it when it comes first.
     world.set(yes_to(ACCURATE, false)).await.unwrap();
     soon("the download", || !downloads.begun().is_empty()).await;
     let (first, second) = tokio::join!(
@@ -682,7 +683,8 @@ async fn of_two_choices_at_the_same_instant_one_comes() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let events = world.events();
     let of = |state: &str| events.iter().filter(|(s, _)| s == state).count();
-    assert_eq!((of("cancelled"), of("chosen")), (2, 1), "{events:?}");
+    assert_eq!(of("chosen"), 1, "{events:?}");
+    assert!((1..=2).contains(&of("cancelled")), "{events:?}");
     let ends = downloads.begun().len() - downloads.stopped().len();
     assert_eq!(ends, 1, "the other goes on by itself");
     assert_eq!(world.list().await["listening"]["chosen"], coming);

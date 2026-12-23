@@ -9,8 +9,7 @@
 //! refused more often, never the other way round.
 //!
 //! It compares words, so it does not see all of it: a name in place of one
-//! that looks like it, a new word in a text of twenty or more, a sentence
-//! whose order changed its meaning.
+//! that looks like it, a few words left out of a long text.
 
 use std::collections::HashSet;
 
@@ -22,9 +21,7 @@ const MIN_SAID: f64 = 0.4;
 /// With fewer words than this there is nothing to compare a rewrite with: one
 /// more or less is another sentence.
 pub const FEW_WORDS: usize = 4;
-/// One word in so many may be new, or left out, without a reason that is
-/// seen here.
-const WORDS_TO_ONE_NEW: usize = 20;
+/// One word in so many may be left out without a reason that is seen here.
 const WORDS_TO_ONE_LEFT_OUT: usize = 8;
 /// What is taken back was said this many words before.
 const TAKEN_BACK_WITHIN: usize = 8;
@@ -37,9 +34,36 @@ const MOST_WORDS: usize = 3_000;
 const DENIALS: &[&str] = &[
     "nao", "nunca", "jamais", "nem", "sem", "no", "not", "never", "nor", "without", "sin",
     "tampouco", "tampoco", "nicht", "kein", "keine", "ohne", "pas", "sans", "non", "senza",
+    "ninguem", "nenhum", "nenhuma", "nada", "nadie", "ningun", "ninguno", "ninguna", "nobody",
+    "nothing", "none", "neither", "menos", "exceto", "excepto", "except",
+];
+/// Their opposites: one of a group may stand for another of it.
+const NOT_DENIALS: &[&[&str]] = &[
+    &[
+        "alguem", "alguien", "somebody", "someone", "anybody", "anyone",
+    ],
+    &[
+        "algum", "alguma", "alguns", "algumas", "algun", "alguna", "algunos", "algunas",
+    ],
+    &["sempre", "siempre", "always"],
+];
+/// "unstable", "desativa", "disable": without them the word says the contrary.
+const TURNS_ROUND: &[&str] = &["des", "dis", "un", "in", "im", "re"];
+/// The model's own when nobody said it: who speaks, and another day.
+#[rustfmt::skip]
+const NEVER_NEW: &[&str] = &[
+    "i", "eu", "yo",
+    "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "lunes", "martes", "miercoles", "jueves", "viernes",
+    "percent", "second", "seconds", "segundo", "segundos", "minute", "minutes", "hour", "hours",
 ];
 /// Of those, the ones that also take back what was just said.
 const TAKES_BACK: &[&str] = &["nao", "no", "not"];
+/// Of the words below, those that take back all that was said before.
+const STARTS_AGAIN: &[&str] = &[
+    "scratch", "forget", "esquece", "esqueca", "olvida", "olvidalo",
+];
 /// Words that take back what was just said. One that is still in the reply
 /// took nothing back.
 const CORRECTS: &[&str] = &[
@@ -91,7 +115,12 @@ const BEFORE_A_DENIAL: &[&str] = &[
 const ASKS: &[&str] = &[
     "qual", "quais", "quem", "quando", "onde", "quanto", "quanta", "quantos", "quantas", "what",
     "which", "who", "whose", "when", "where", "why", "how", "cual", "cuales", "quien", "cuando",
-    "donde", "cuanto", "cuanta", "cuantos", "cuantas",
+    "donde", "cuanto", "cuanta", "cuantos", "cuantas", "sera",
+];
+/// They ask when they come first, and state in another place.
+const ASKS_FIRST: &[&str] = &[
+    "is", "are", "was", "were", "am", "can", "could", "do", "does", "did", "will", "would",
+    "should", "has", "have", "had", "may",
 ];
 /// Fillers, and the words around a correction.
 const FILLERS: &[&str] = &[
@@ -212,6 +241,37 @@ const AFTERNOON: &[&str] = &[
     "tonight",
 ];
 
+/// Said right after one of the words above, everything before it goes:
+/// "actually let me do it".
+const LEAVES_IT: &[&str] = &["deixa", "deixe", "deja", "let"];
+/// Money, by any of its names: "250 reais" and "R$ 250".
+#[rustfmt::skip]
+const MONEY: &[&[&str]] = &[
+    &["reais", "real"], &["dollars", "dollar", "bucks", "dolares", "dolar"], &["euros", "euro"],
+    &["pounds", "pound", "libras", "libra"], &["pesos", "peso"],
+];
+/// What is measured, and how it is written after a number.
+#[rustfmt::skip]
+const UNITS: &[(&str, &[&str])] = &[
+    ("kb", &["kilobytes"]), ("mb", &["mega", "megas", "megabytes"]),
+    ("gb", &["giga", "gigas", "gigabytes", "gigs"]), ("tb", &["tera", "teras", "terabytes"]),
+    ("ms", &["milissegundos", "milliseconds", "milisegundos"]),
+    ("km", &["quilometros", "kilometros", "kilometers", "kilometres"]),
+    ("kg", &["quilos", "quilo", "kilos", "kilo", "kilograms"]),
+    ("cm", &["centimetros", "centimeters"]),
+];
+/// Signs that are said by their names in an address or a path.
+const SIGNS: &[(char, &[&str])] = &[
+    ('@', &["arroba", "at"]),
+    ('.', &["ponto", "punto", "dot", "point"]),
+    ('/', &["barra", "slash"]),
+    ('-', &["traco", "hifen", "guion", "dash", "hyphen"]),
+    ('_', &["underline", "underscore"]),
+];
+
+/// Between it and the hour.
+const AFTER_AN_HOUR: &[&str] = &["da", "de", "la", "in", "the", "at", "horas", "hours"];
+
 /// Numbers in words. What also means something else is not `sure`.
 #[rustfmt::skip]
 const NUMBERS: &[(u64, &[&str])] = &[
@@ -240,14 +300,21 @@ const NUMBERS: &[(u64, &[&str])] = &[
 ];
 #[rustfmt::skip]
 const NOT_SURE: &[(u64, &[&str])] = &[
-    (1, &["um", "uma", "un", "una", "uno", "one", "a", "primeiro", "primeira", "primero", "primera", "first"]),
+    (0, &["oh"]), (1, &["um", "uma", "un", "una", "uno", "one", "a", "primeiro", "primeira", "primero", "primera", "first"]),
     (2, &["dos", "segundo", "segunda", "second"]), (3, &["terceiro", "terceira", "tercero", "tercera", "third"]),
     (4, &["quarto", "quarta", "cuarto", "cuarta", "fourth"]), (5, &["quinto", "quinta", "fifth"]),
     (6, &["sexto", "sexta", "sixth", "meia"]), (7, &["setimo", "septimo", "seventh"]),
     (8, &["oitavo", "octavo", "eighth"]), (9, &["nono", "noveno", "ninth"]),
     (10, &["decimo", "tenth"]), (11, &["once"]), (12, &["doce", "noon", "meio", "mediodia"]),
     (15, &["quarter", "cuarto", "quarto"]), (24, &["midnight", "medianoche"]),
+    (5, &["meio", "meia", "half", "medio", "media"]),
     (30, &["meia", "half", "media"]), (45, &["quarter"]),
+    // "23/12", for the 23rd of December.
+    (1, &["janeiro", "enero", "january"]), (2, &["fevereiro", "febrero", "february"]),
+    (3, &["marco", "marzo", "march"]), (4, &["abril", "april"]), (5, &["maio", "mayo", "may"]),
+    (6, &["junho", "junio", "june"]), (7, &["julho", "julio", "july"]), (8, &["agosto", "august"]),
+    (9, &["setembro", "septiembre", "september"]), (10, &["outubro", "octubre", "october"]),
+    (11, &["novembro", "noviembre", "november"]), (12, &["dezembro", "diciembre", "december"]),
 ];
 const TIMES: &[(u64, &[&str])] = &[
     (100, &["hundred"]),
@@ -265,12 +332,10 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
-    // "9:00" says no more than "9".
-    let raw = raw.replace(":00", " ").replace("h00", "h ");
     let ratio = cleaned.chars().count() as f64 / raw.chars().count().max(1) as f64;
-    let said = words(&raw);
-    let (text, markers) = without_markers(&cleaned.replace(":00", " ").replace("h00", "h "));
-    let kept = words(&text);
+    let said = words(&spoken(raw));
+    let (text, markers) = without_markers(cleaned);
+    let kept = words(&spoken(&text));
     if ratio > MAX_LENGTH_RATIO
         || said.len() < FEW_WORDS
         || said.len().max(kept.len()) > MOST_WORDS
@@ -279,6 +344,112 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         return None;
     }
     let (there, was_said) = in_order(&said, &kept);
+    let taken_back = taken_back(&said, &there);
+    let stands = |at: usize| !there[at] && !taken_back[at] && !is_again(&said, at);
+    let lost: Vec<&str> = (0..said.len())
+        .filter(|at| stands(*at) && !kept.contains(&said[*at]))
+        .map(|at| said[at].as_str())
+        .collect();
+    let new: Vec<&str> = (0..kept.len())
+        .filter(|at| !was_said[*at] && !said.contains(&kept[*at]))
+        .map(|at| kept[at].as_str())
+        .collect();
+    // "Copy it before you delete it", said the other way round. With something
+    // taken back a word may rightly come from there.
+    let changed_order = !taken_back.contains(&true)
+        && (0..kept.len()).any(|at| {
+            let word = kept[at].as_str();
+            !was_said[at]
+                && said.contains(&kept[at])
+                && !is(word, &[SMALL, FILLERS, ORDER])
+                && !is(word, MONEY)
+                && number_words(word).is_empty()
+                && !word.contains(|c: char| c.is_ascii_digit())
+        });
+    if says_the_contrary(&said, &kept, &lost, &new)
+        || changed_order
+        || lost.iter().any(|word| is(word, &[ASKS]))
+        || !taken_back[0] && asks_no_more(&said[0], &kept[0], cleaned)
+        || !numbers_hold(&said, &kept, markers, &taken_back)
+        || !code_holds(raw, cleaned, &taken_back)
+    {
+        return None;
+    }
+
+    // What was said and is not there.
+    let has_a_sign = |word: &str| {
+        let mut signs = SIGNS.iter().filter(|(_, names)| names.contains(&word));
+        signs.any(|(sign, _)| is_within_a_word(*sign, cleaned))
+    };
+    let explained = |word: &str| {
+        is(word, &[SMALL, FILLERS])
+            || markers > 0 && is(word, &[ORDER])
+            || new.iter().any(|new| alike(new, word))
+            || !number_words(word).is_empty()
+            || has_a_sign(word)
+    };
+    let hinted: HashSet<String> = hints.iter().flat_map(|hint| words(hint)).collect();
+    // One that was heard as something else has nothing in common with it.
+    let misheard = new.iter().filter(|word| hinted.contains(**word)).count();
+    let left_out = lost.iter().filter(|word| !explained(word)).count();
+    if left_out > misheard + said.len() / WORDS_TO_ONE_LEFT_OUT {
+        return None;
+    }
+
+    // What is there and was not said.
+    let explained = |word: &str| {
+        is(word, &[SMALL])
+            || hinted.contains(word)
+            || !number_words(word).is_empty()
+            || word.chars().any(|c| c.is_ascii_digit())
+            || is_a_sign(word)
+            || is_the_same(word, &lost)
+            || (0..said.len()).any(|at| !there[at] && alike(word, &said[at]))
+    };
+    let is_said = new.iter().all(|word| explained(word));
+    is_said.then(|| cleaned.to_string())
+}
+
+/// A text with its signs as they are said: "R$ 250,00" is "reais 250", and
+/// "9:00" says no more than "9".
+fn spoken(text: &str) -> String {
+    let mut spoken = text.to_lowercase();
+    for (sign, word) in [
+        ("r$", " reais "),
+        ("us$", " dollars "),
+        ("$", " dollars "),
+        ("€", " euros "),
+        ("£", " pounds "),
+        ("%", " percent "),
+        ("por cento", "percent"),
+        ("por ciento", "percent"),
+        ("per cent", "percent"),
+        ("pour cent", "percent"),
+        (":00", " "),
+        ("h00", "h "),
+    ] {
+        spoken = spoken.replace(sign, word);
+    }
+    without_cents(&spoken)
+}
+
+/// "250,00" is "250".
+fn without_cents(text: &str) -> String {
+    let mut parts = text.split_inclusive([',', '.']).peekable();
+    let mut whole = String::with_capacity(text.len());
+    let mut cents = false;
+    while let Some(part) = parts.next() {
+        let after = part.strip_prefix("00").filter(|_| cents);
+        let is_cents = after.is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric()));
+        whole.push_str(if is_cents { &part[2..] } else { part });
+        let digits = part.trim_end_matches([',', '.']);
+        cents = parts.peek().is_some() && digits.ends_with(|c: char| c.is_ascii_digit());
+    }
+    whole
+}
+
+/// Which of the words that were said the speaker took back.
+fn taken_back(said: &[String], there: &[bool]) -> Vec<bool> {
     let denies = |at: usize| {
         let word = said[at].as_str();
         // The word before, past others that take back: "no not Ana".
@@ -290,88 +461,95 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
             && (!TAKES_BACK.contains(&word)
                 || before.is_none_or(|word| BEFORE_A_DENIAL.contains(&word)))
     };
-    let corrects = |at: usize| {
-        !there[at] && CORRECTS.contains(&said[at].as_str()) && !denies(at) && {
-            let near = at.saturating_sub(TAKEN_BACK_WITHIN)..at;
-            near.into_iter().any(|i| {
-                !there[i] && !is(&said[i], &[SMALL, FILLERS, CORRECTS]) && !is_again(&said, i)
-            })
-        }
-    };
-    // Whatever was said before it may have been taken back.
-    let from = (0..said.len()).rev().find(|at| corrects(*at));
-    let from = from.map_or(0, |at| at + 1);
-
-    let news: Vec<&String> = (0..kept.len())
-        .filter(|at| !was_said[*at] && !said.contains(&kept[*at]))
-        .map(|at| &kept[at])
-        .collect();
-    if news.iter().any(|word| is(word, &[DENIALS])) {
-        return None;
+    let mut taken = vec![false; said.len()];
+    // "No no I meant": it answers what was said before the dictation.
+    let first = said.iter().position(|word| !is(word, &[SMALL, TAKES_BACK]));
+    if let Some(first) = first.filter(|at| !there[*at] && is(&said[*at], &[CORRECTS])) {
+        taken[..=first].fill(true);
     }
-    if !numbers_hold(&said, &kept, markers, from) || !code_holds(&raw, cleaned, from) {
-        return None;
-    }
-
-    // What was said last and is not there.
-    let mut left_out = 0;
-    for at in from..said.len() {
-        let word = said[at].as_str();
-        if there[at] || is_again(&said, at) {
+    for at in 0..said.len() {
+        if there[at] || !CORRECTS.contains(&said[at].as_str()) || denies(at) {
             continue;
         }
-        if is(word, &[DENIALS]) && !kept.iter().any(|other| other == word) {
-            return None;
+        let leaves = said.get(at + 1).is_some_and(|next| is(next, &[LEAVES_IT]));
+        let from = match leaves || is(&said[at], &[STARTS_AGAIN]) {
+            true => 0,
+            false => at.saturating_sub(TAKEN_BACK_WITHIN),
+        };
+        let something = (from..at)
+            .any(|i| !there[i] && !is(&said[i], &[SMALL, FILLERS, CORRECTS]) && !is_again(said, i));
+        if something {
+            taken[from..=at].fill(true);
         }
-        if is(word, &[ASKS]) && !kept.iter().any(|other| other == word) {
-            return None;
-        }
-        let explained = is(word, &[SMALL, FILLERS])
-            || kept.iter().any(|other| other == word)
-            || markers > 0 && is(word, &[ORDER])
-            || news.iter().any(|new| alike(new, word))
-            || !number_words(word).is_empty();
-        left_out += usize::from(!explained);
     }
-    if left_out > 1 + said.len() / WORDS_TO_ONE_LEFT_OUT {
-        return None;
-    }
+    taken
+}
 
-    // What is there and was not said.
-    let hinted: HashSet<String> = hints.iter().flat_map(|hint| words(hint)).collect();
-    let explained = |word: &str| {
-        is(word, &[SMALL])
-            || hinted.contains(word)
-            || !number_words(word).is_empty()
-            || word.chars().any(|c| c.is_ascii_digit())
-            || is_a_sign(word)
-            || (0..said.len()).any(|at| !there[at] && alike(word, &said[at]))
+/// A "no" that came or went, "nobody" for "somebody", "enable" for "disable".
+fn says_the_contrary(said: &[String], kept: &[String], lost: &[&str], new: &[&str]) -> bool {
+    let has = |words: &[String], group: &[&str]| words.iter().any(|word| is(word, &[group]));
+    let without = |words: &[&str], other: &[String]| {
+        words.iter().any(|word| {
+            is(word, &[DENIALS])
+                || NOT_DENIALS
+                    .iter()
+                    .any(|group| group.contains(word) && !has(other, group))
+        })
     };
-    if let Some(first) = kept.first()
-        && !said.contains(first)
-        && !explained(first)
-    {
-        // "Sure!", "Here is the text:".
-        return None;
-    }
-    let new = news.iter().filter(|word| !explained(word)).count();
-    (new <= said.len() / WORDS_TO_ONE_NEW).then(|| cleaned.to_string())
+    let round = |a: &str, b: &str| {
+        TURNS_ROUND.iter().any(|turns| {
+            let rest = a.strip_prefix(turns).filter(|rest| rest.len() > 2);
+            rest.is_some_and(|rest| b == rest || b.strip_prefix("en") == Some(rest))
+        })
+    };
+    without(lost, kept)
+        || without(new, said)
+        || new.iter().any(|new| {
+            is(new, &[NEVER_NEW]) || lost.iter().any(|lost| round(new, lost) || round(lost, new))
+        })
+}
+
+/// "Is the server down" is a statement now.
+fn asks_no_more(said: &str, kept: &str, cleaned: &str) -> bool {
+    is(said, &[ASKS_FIRST]) && kept != said && !cleaned.contains('?')
+}
+
+/// `sign` between two letters or digits: "norte.com".
+fn is_within_a_word(sign: char, text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .windows(3)
+        .any(|c| c[1] == sign && c[0].is_alphanumeric() && c[2].is_alphanumeric())
+}
+
+/// "GB" for gigas, "R$" for reais.
+fn is_the_same(new: &str, lost: &[&str]) -> bool {
+    let units = UNITS.iter().filter(|(short, _)| *short == new);
+    let mut names = units
+        .map(|(_, names)| *names)
+        .chain(MONEY.iter().filter(|names| names.contains(&new)).copied());
+    names.any(|names| lost.iter().any(|lost| names.contains(lost)))
 }
 
 fn is(word: &str, lists: &[&[&str]]) -> bool {
     lists.iter().any(|list| list.contains(&word))
 }
 
-/// Paths, flags and identifiers that were said last are there as they were.
-fn code_holds(raw: &str, cleaned: &str, from: usize) -> bool {
+/// Paths, flags and identifiers that were not taken back are there as they
+/// were.
+fn code_holds(raw: &str, cleaned: &str, taken_back: &[bool]) -> bool {
     let cleaned = cleaned.replace('`', "").to_lowercase();
-    let mut at = 0;
+    let mut end = 0;
     raw.split_whitespace().all(|token| {
-        at += words(token).len();
+        end += raw[end..].find(token).unwrap_or(0) + token.len();
         let bare = token.trim_matches(|c: char| !c.is_alphanumeric() && !"-_/~@".contains(c));
         let is_code = bare.contains(|c: char| c.is_alphabetic())
             && (bare.starts_with('-') || bare.contains(|c: char| "_/\\@.=".contains(c)));
-        !is_code || at <= from || cleaned.contains(&bare.to_lowercase())
+        if !is_code || cleaned.contains(&bare.to_lowercase()) {
+            return true;
+        }
+        let last = words(&spoken(&raw[..end])).len().saturating_sub(1);
+        taken_back.get(last) == Some(&true)
     })
 }
 
@@ -644,15 +822,24 @@ fn numbers(words: &[String]) -> Vec<Number> {
     found
 }
 
-/// Every number that was said last is in the text, and none that was not.
-fn numbers_hold(said: &[String], kept: &[String], markers: usize, from: usize) -> bool {
+/// Every number that was not taken back is in the text, in the same order, and
+/// none that was not said.
+fn numbers_hold(said: &[String], kept: &[String], markers: usize, taken_back: &[bool]) -> bool {
     let (was, mut is) = (numbers(said), numbers(kept));
+    // "Três da tarde" is "15h", and never "3h".
+    let is_early = said_later(said, taken_back) && !kept.iter().any(|word| is_later(word)) && {
+        let hour = |number: &Number| number.digits.parse::<u64>().unwrap_or(0);
+        !is.iter().any(|number| (12..=24).contains(&hour(number)))
+    };
+    if is_early || changed_places(&was, &is) {
+        return false;
+    }
     is.extend((1..=markers).map(|n| Number {
         digits: n.to_string(),
         at: usize::MAX,
         sure: false,
     }));
-    let later = said.iter().any(|word| AFTERNOON.contains(&word.as_str()));
+    let later = said.iter().any(|word| is_later(word));
     let (was_written, is_written) = (written(&was), written(&is));
     let held = |numbers: &[Number], at: usize, other: &HashSet<String>| {
         together(numbers)
@@ -660,12 +847,41 @@ fn numbers_hold(said: &[String], kept: &[String], markers: usize, from: usize) -
             .any(|(_, digits)| other.contains(&digits) || later && in_the_afternoon(&digits, other))
     };
     let all_there = (0..was.len())
-        .filter(|at| was[*at].sure && was[*at].at >= from)
+        .filter(|at| was[*at].sure && !taken_back[was[*at].at])
         .all(|at| held(&was, at, &is_written));
     let none_new = (0..is.len())
         .filter(|at| is[*at].sure)
         .all(|at| held(&is, at, &was_written));
     all_there && none_new
+}
+
+/// An hour of the afternoon: "três da tarde", "seven in the evening".
+fn said_later(said: &[String], taken_back: &[bool]) -> bool {
+    (0..said.len()).any(|at| {
+        let mut before = said[..at].iter().rev();
+        is_later(&said[at])
+            && !taken_back[at]
+            && before
+                .find(|word| !is(word, &[AFTER_AN_HOUR]))
+                .is_some_and(|word| !number_words(word).is_empty() || word.parse::<u64>().is_ok())
+    })
+}
+
+fn is_later(word: &str) -> bool {
+    AFTERNOON.contains(&word)
+}
+
+/// The same numbers, in another order: "15 boxes of 50" and "50 boxes of 15".
+fn changed_places(was: &[Number], is: &[Number]) -> bool {
+    let of = |numbers: &[Number]| {
+        let sure = numbers.iter().filter(|number| number.sure);
+        sure.map(|number| number.digits.clone()).collect::<Vec<_>>()
+    };
+    let (mut was, mut is) = (of(was), of(is));
+    let same_place = was == is;
+    was.sort();
+    is.sort();
+    !same_place && was == is
 }
 
 /// Each number, and each few in a row as one: "nineteen ninety", "1.000".
@@ -738,7 +954,6 @@ mod tests {
         assert_eq!(of("one of the second ones once"), Vec::<String>::new());
     }
 
-    /// Long enough for one new word to be let through.
     #[test]
     fn in_a_long_text_too_a_no_a_path_and_the_first_word_are_the_persons() {
         let raw = "please open src/sync.ts and change the retry count from five to three and \
@@ -747,6 +962,7 @@ mod tests {
                     then run the tests again and tell me what breaks before you commit it.";
         assert!(takes(raw, good));
         assert!(takes(raw, &good.replace("breaks", "breaks there")));
+        assert!(!takes(raw, &good.replace("breaks", "still breaks")));
         assert!(!takes(raw, &good.replace("before you", "but never")));
         assert!(!takes(raw, &good.replace("and tell me", "and not tell me")));
         assert!(!takes(raw, &good.replace("src/sync.ts", "src/async.ts")));
@@ -800,10 +1016,220 @@ mod tests {
                 "a reunião é às três com o time da norte",
                 "A reunião é às 15h com o time da Norte.",
             ),
+            (
+                "são quinze caixas de cinquenta unidades",
+                "São 50 caixas de 15 unidades.",
+            ),
+            (
+                "são três da tarde e ele não chegou",
+                "São 3h e ele não chegou.",
+            ),
             // The first was taken back, and the reply kept it.
             ("agenda para as 10h não pra as 12h", "Agenda para as 10h."),
         ] {
             assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn a_number_may_be_written_with_its_sign_and_no_other() {
+        for (raw, cleaned) in [
+            (
+                "a fatura ficou em duzentos e cinquenta reais",
+                "A fatura ficou em R$ 250.",
+            ),
+            (
+                "a fatura ficou em mil duzentos e cinquenta reais",
+                "A fatura ficou em R$ 1.250,00.",
+            ),
+            (
+                "a fatura ficou em 250 reais esse mês",
+                "A fatura ficou em R$ 250 esse mês.",
+            ),
+            (
+                "it went from fifty to sixty five dollars",
+                "It went from $50 to $65.",
+            ),
+            (
+                "o desconto é de dez por cento pra todos",
+                "O desconto é de 10% pra todos.",
+            ),
+            (
+                "el descuento es del diez por ciento",
+                "El descuento es del 10%.",
+            ),
+            (
+                "marca a reunião às dez horas de amanhã",
+                "Marca a reunião às 10h de amanhã.",
+            ),
+            (
+                "the call is at twelve thirty on friday",
+                "The call is at 12:30 on Friday.",
+            ),
+            (
+                "o arquivo tem um giga e meio agora",
+                "O arquivo tem 1,5 GB agora.",
+            ),
+            ("o prazo é dia vinte e três de dezembro", "O prazo é 23/12."),
+            (
+                "o email é contato arroba norte ponto com",
+                "O e-mail é contato@norte.com.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "a fatura ficou em duzentos e cinquenta reais",
+                "A fatura ficou em R$ 205.",
+            ),
+            (
+                "a fatura ficou em duzentos e cinquenta reais",
+                "A fatura ficou em US$ 250.",
+            ),
+            (
+                "a fatura ficou em duzentos e cinquenta reais",
+                "A fatura ficou em 250%.",
+            ),
+            (
+                "the limit is two hundred requests per minute",
+                "The limit is 200 requests per second.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn nothing_says_the_contrary_of_what_was_said() {
+        for (raw, cleaned) in [
+            (
+                "ninguém autorizou o pagamento",
+                "Alguém autorizou o pagamento.",
+            ),
+            (
+                "alguém autorizou o pagamento",
+                "Ninguém autorizou o pagamento.",
+            ),
+            ("alguém autorizou o pagamento", "Autorizou o pagamento."),
+            (
+                "nobody approved the refund yet",
+                "Everybody approved the refund yet.",
+            ),
+            (
+                "nenhum cliente reclamou da cor",
+                "Algum cliente reclamou da cor.",
+            ),
+            (
+                "none of the tests passed today",
+                "Some of the tests passed today.",
+            ),
+            ("nunca apaga a pasta antiga", "Sempre apaga a pasta antiga."),
+            ("sempre avisa antes de apagar", "Avisa antes de apagar."),
+            ("jamais apaga a pasta antiga", "Apaga a pasta antiga."),
+            (
+                "sobe a versão com os testes",
+                "Sobe a versão sem os testes.",
+            ),
+            ("manda tudo menos o preço", "Manda tudo, o preço."),
+            (
+                "disable the export for guests",
+                "Enable the export for guests.",
+            ),
+            (
+                "desativa as notificações do projeto",
+                "Ativa as notificações do projeto.",
+            ),
+            (
+                "manda a proposta na sexta feira",
+                "Manda a proposta na quinta-feira.",
+            ),
+            // Long enough for a word to go, but not this one, and one written
+            // right, but not into this one.
+            (
+                "ninguém da equipe autorizou o pagamento da fatura de ontem",
+                "A equipe autorizou o pagamento da fatura de ontem.",
+            ),
+            (
+                "manda a proposta inteira pra ana menos a parte do preço",
+                "Manda a proposta inteira pra Ana, a parte do preço.",
+            ),
+            (
+                "onde fica o arquivo de preços da norte na pasta nova",
+                "Fica o arquivo de preços da Norte na pasta nova.",
+            ),
+            (
+                "bem pode apagar o arquivo antigo",
+                "Nem pode apagar o arquivo antigo.",
+            ),
+            // The same words, and another thing said.
+            (
+                "copy it before you delete it",
+                "Delete it before you copy it.",
+            ),
+            (
+                "não gostou da cor mas gostou do texto",
+                "Gostou da cor, mas não gostou do texto.",
+            ),
+            // The question is an answer, or a statement.
+            (
+                "can you open a ticket for this",
+                "I can open a ticket for this.",
+            ),
+            ("is the server down again", "The server is down again."),
+            (
+                "será que o servidor caiu de novo",
+                "O servidor caiu de novo.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "ninguem autorizou o pagamento né",
+                "Ninguém autorizou o pagamento.",
+            ),
+            ("is the server down again", "Is the server down again?"),
+            (
+                "o cliente sempre pede desconto",
+                "O cliente sempre pede desconto.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn a_correction_takes_back_what_is_near_it_and_no_more() {
+        for (raw, cleaned) in [
+            (
+                "liga pro joão às nove e fala do contrato depois manda o relatório pra ana às \
+                 dez não às onze",
+                "Manda o relatório pra Ana às 11h.",
+            ),
+            (
+                "fala com a ana ou melhor com a mira sobre isso",
+                "Fala com a Ana sobre isso.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "abre um ticket do erro com os passos os prints e o log de ontem à noite na \
+                 verdade deixa que eu abro só me lembra às cinco",
+                "Deixa que eu abro. Só me lembra às cinco.",
+            ),
+            (
+                "no no i meant the other branch merge that one",
+                "The other branch, merge that one.",
+            ),
+            (
+                "fala com a ana ou melhor com a mira sobre isso",
+                "Fala com a Mira sobre isso.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
         }
     }
 

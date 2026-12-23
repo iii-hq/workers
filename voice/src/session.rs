@@ -1450,6 +1450,32 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_dictation_has_the_words_and_not_the_names_of_sounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "sounds.bin");
+        let handle = sessions.start("app::words".into(), None).await.unwrap();
+        let id = handle.lock().await.id.clone();
+        let sound = spoken(1.0, 0.0);
+        sessions.push(&id, 0, &pcm(&sound)).await.unwrap();
+        let written = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert_eq!(written.transcript.text, "Go ahead.");
+        // A steady noise is not even asked about.
+        let handle = sessions.start("app::words".into(), None).await.unwrap();
+        let id = handle.lock().await.id.clone();
+        let noise: Vec<f32> = (0..32_000).map(|at| [0.1, -0.1][at % 2]).collect();
+        for seq in 0..2 {
+            sessions.push(&id, seq, &pcm(&noise)).await.unwrap();
+        }
+        let written = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert_eq!(written.transcript.text, "");
+        // A file is written with all that Whisper heard in it.
+        let cfg = sessions.config().await;
+        let (whole, ..) = Engine::new().transcribe(&cfg, sound, None).await.unwrap();
+        assert_eq!(whole.text, "[Music] Go ahead. (door closes)");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_sentence_after_a_long_silence_is_one_sentence() {
         let dir = tempfile::tempdir().unwrap();
         let (sessions, recorder) = portuguese(dir.path(), "model.bin");
