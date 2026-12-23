@@ -1022,6 +1022,21 @@ describe('examples/catalog7', () => {
     // A screen with no page has no Play.
     expect(h.findAll('cv-play')).toEqual([])
     expect(last(h, 'cv')).toMatch(/^link kept\.html/)
+
+    await h.play('cv-canvas', 'addr')
+    expect(last(h, 'cv')).toMatch(/^play addr/)
+    expect(h.prop('cv-canvas', 'playing')).toMatchObject({ board: 'addr' })
+  })
+
+  it('shows a part of both pictures, another, and all of them again', async () => {
+    const h = await open('compare')
+    expect(h.prop('cp-region', 'region')).toEqual([0, 0.2, 1, 0.3])
+    await h.press('cp-near')
+    expect(h.prop('cp-region', 'region')).toEqual([0.4, 0.2, 0.6, 0.15])
+    await h.press('cp-whole')
+    expect(h.prop('cp-region', 'region') ?? null).toBeNull()
+    await h.press('cp-part')
+    expect(h.prop('cp-region', 'region')).toEqual([0, 0.2, 1, 0.3])
   })
 
   it('holds two hundred screens, in 25 groups with a name', async () => {

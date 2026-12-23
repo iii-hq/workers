@@ -34,7 +34,7 @@ import { count, pinState, roundTitle } from '../model/words'
 import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
 import { isRoomy, isWide, Notices, ROW, Shot, Waiting } from '../ui'
-import { APART, NEAR, nameIn, notesOf, replyOn, told, useNear } from './rounds'
+import { APART, nameIn, notesOf, replyOn, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
 const SIDE = () => (isRoomy() ? 340 : 264)
@@ -66,7 +66,7 @@ export function RoundPage(props: { params: JsonObject }) {
     const all = w - SIDE() - 65
     return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 }
   })
-  const near = useNear(one, notes, room, NEAR)
+  const near = useNear(one, notes, room, () => 0.4)
   const files = createMemo(() => {
     const b = one()
     const width = isWide() ? 520 : 390
@@ -124,6 +124,7 @@ export function RoundPage(props: { params: JsonObject }) {
             fold={more.fold ?? false}
             radius={more.tall ? 12 : 24}
             aspect={shape ? shape.w / shape.h : undefined}
+            region={near.region()}
             pins={pins()}
           />
         )}

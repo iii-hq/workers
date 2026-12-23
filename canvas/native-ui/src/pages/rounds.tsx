@@ -162,9 +162,6 @@ export const replyOn = (id: string, note: Note): void => {
   open(id, note.board ? { board: note.board } : {})
 }
 
-/** Under which size a screen is seen from near: at none until `Compare.region` is there. */
-export const NEAR = () => 0
-
 /** How tall the two are at most. */
 const TALL = { wide: 520, phone: 460 }
 /** The name over each of two that stand side by side, and what is between them. */
@@ -244,7 +241,12 @@ function LastRound(props: { id: string; round: number; canvas: Drawing | null })
     const w = isWide() ? (page - APART.gap) / 2 : page
     return { w, h: Math.round(Math.min(isWide() ? TALL.wide : TALL.phone, w / (shape() ?? 0.5))) }
   })
-  const near = useNear(one, () => notesOf(view.value(), one()?.board), room, NEAR)
+  const near = useNear(
+    one,
+    () => notesOf(view.value(), one()?.board),
+    room,
+    () => (isWide() ? 0.4 : 0.6),
+  )
   return (
     <Show when={view.value()} fallback={<Waiting what="this round" error={view.error()} retry={view.retry} />}>
       <Show
@@ -272,6 +274,7 @@ function LastRound(props: { id: string; round: number; canvas: Drawing | null })
                   height={room().h + (isWide() ? APART.name : 0)}
                   radius={12}
                   aspect={shape()}
+                  region={near.region()}
                   pins={pins()}
                 />
               )}
@@ -310,25 +313,24 @@ function LastRound(props: { id: string; round: number; canvas: Drawing | null })
                 }}
               </For>
             </Scroll>
-            <Row gap={12} align="start">
-              <Column weight={1} gap={4}>
-                <Text testTag="picked" role="strong" maxLines={2}>
-                  {nameIn(props.canvas, b())}
-                </Text>
-                <Text testTag="picked-line" role="small" tone="muted" maxLines={6} visible={said() !== ''}>
-                  {said()}
-                </Text>
-              </Column>
+            <Column gap={4}>
+              <Text testTag="picked" role="strong" maxLines={2}>
+                {nameIn(props.canvas, b())}
+              </Text>
+              <Text testTag="picked-line" role="small" tone="muted" maxLines={6} visible={said() !== ''}>
+                {said()}
+              </Text>
+            </Column>
+            <Row gap={8} wrap>
               <near.Turn />
+              <Button
+                testTag="open-round"
+                small
+                onPress={() => void iii.nav.push('round', { id: props.id, round: props.round, board: b().board })}
+              >
+                Open the round
+              </Button>
             </Row>
-            <Button
-              testTag="open-round"
-              small
-              alignSelf="start"
-              onPress={() => void iii.nav.push('round', { id: props.id, round: props.round, board: b().board })}
-            >
-              Open the round
-            </Button>
             <Show when={note()?.state === 'asked' && note()}>
               {(on: Accessor<Note>) => <Asks note={on()} onReply={() => replyOn(props.id, on())} />}
             </Show>

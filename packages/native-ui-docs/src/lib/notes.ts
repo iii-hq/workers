@@ -320,8 +320,8 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 `,
   Canvas: `
 - **The app has the camera.** The script never hears of a frame: \`onRegion(x, y, w, h, zoom)\` says where the surface came to rest, whoever moved it. Places are in units, dp at zoom 1; \`x\` grows to the right in every language.
-- **A tap selects nothing by itself**: \`onPress(board, x, y)\` has the board (null for none) and where on it, in fractions; set \`selected\`. \`onSelect(id)\` is a title, an arrow key or a label; \`onOpen(pin)\` a pin. A double tap goes to the board, or to all, and still says its first tap.
-- **\`view\`** goes to all of it, to some boards, to a part of the world, or a step larger (\`{ by: 1.35 }\`), **each time its signal is set**, to the same place too: make the object anew. One made in the JSX goes out when it changes. It holds until the person moves the surface: all stays all as boards come. A new Canvas with none shows all.
+- **A tap selects nothing by itself**: \`onPress(board, x, y)\` has the board (null for none) and where on it, in fractions; set \`selected\`. \`onSelect(id)\` is a title, an arrow key or a label; \`onOpen(pin)\` a pin, a \`done\` one smaller and as easy to tap; \`onPlay(board)\` the arrow in the title of a \`playable\` board, for you to set \`playing\` (without it the arrow is part of the title). A double tap goes to the board, or to all, and still says its first tap.
+- **\`view\`** goes to all of it, to some boards, to a part of the world, or a step larger (\`{ by: 1.35 }\`), **each time its signal is set**, to the same place too: make the object anew. One made in the JSX goes out when it changes. It holds until the person moves the surface: all stays all as boards come, and the room made for \`bar\` stays when the selection goes. A new Canvas with none shows all.
 - **\`files\`** is one picture at several widths, each with \`w\`, its own width in px: the app fetches the narrowest that is wide enough, once the surface rests. Three or four, each twice as wide as the last, with a \`key\` each.
 - Boards are told apart by \`id\`: one that is there with another place slides to it. For another drawing draw a new Canvas (\`<Show keyed>\`), with its \`view\` signal inside, or its boards walk from one to the other.
 - \`bar\` is a row of buttons the app keeps by the selected board, and out of the way while the surface moves. \`inset\` is the room taken by what you draw over the surface: what is placed goes in what is left.
@@ -333,6 +333,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`before\` and \`after\` are files of the worker, as [Image](/image#notes)'s \`file\`. The frame takes the after's shape; \`aspect\` is the room before it is there: without it the page jumps.
 - No event says where the line is: \`at\` puts it somewhere, and where the person left it stays until \`at\` is another value. A drag up or down belongs to what holds it.
 - \`fold\` on a foldable held as a book: the before on one page, the after on the other, whatever \`mode\` says.
+- \`region\` ([x, y, w, h] in fractions of a picture) shows a part of both, in a frame of its shape: begin at what changed, with a button that sets it to null for all of it. It moves there; the line stays where the person put it.
 - With a \`height\`, \`fit="cover"\` fills it from the picture's top: a phone's screen in a low frame. In a widget it is the after alone.
 `,
   Blocks: `

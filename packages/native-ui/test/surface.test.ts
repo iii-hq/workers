@@ -4,19 +4,23 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { LIMITS } from '../src/generated/catalog'
 import {
+  barRoom,
   type Camera,
   freeArea,
   goTo,
   type Inset,
+  MAX_PICTURE_ZOOM,
   MAX_UNITS,
   MAX_ZOOM,
   nearest,
   placed,
   placePage,
   type Rect,
+  readRegion,
   regionOf,
   resizeTo,
   type Size,
+  tapAt,
   type World,
   type WorldBoard,
 } from '../src/surface.mjs'
@@ -47,6 +51,31 @@ const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/surface.json'), 'utf8
     h: number
     scale: number
     at: number[]
+  })[]
+  holds: (Named & {
+    set: string
+    box: Size
+    inset?: Inset
+    view: { boards?: string[]; all?: true }
+    steps: { selected?: string; bar?: number; again?: true; to: Camera }[]
+  })[]
+  meets: (Named & {
+    set: string
+    pins?: { id: string; board: string; x: number; y: number }[]
+    camera: Camera
+    at: Size
+    hears: string[]
+    playing?: string
+    says: (string | number | null)[]
+  })[]
+  compares: (Named & {
+    box: [number, number | null]
+    before: Size | null
+    after: Size | null
+    region?: number[]
+    fit?: string
+    frame: Size
+    drawn: Record<'before' | 'after', number[] | null>
   })[]
   handles: (Named & { page: { w: number }; resize: { min: number; max: number }; end: { w: number; h?: number } })[]
 }
@@ -94,6 +123,7 @@ describe('the limits it counts with', () => {
   it('are the catalogue’s', () => {
     expect(MAX_ZOOM).toBe(LIMITS.maxCanvasZoom)
     expect(MAX_UNITS).toBe(LIMITS.maxCanvasUnits)
+    expect(MAX_PICTURE_ZOOM).toBe(LIMITS.maxZoom)
     const { pages, handles } = vectors
     expect(named(pages, 'narrower than limits.minPageWidth').w).toBe(LIMITS.minPageWidth)
     expect(named(pages, 'wider than limits.maxPageWidth').w).toBe(LIMITS.maxPageWidth)
@@ -329,6 +359,72 @@ describe('the arrows', () => {
   })
 })
 
+describe('what a press meets first', () => {
+  const { meets } = vectors
+  const at = (name: string) => named(meets, name)
+  const tap = ({ set, camera, pins, hears, playing }: (typeof meets)[number], place: Size) =>
+    tapAt(camera, { boards: sets[set].boards, pins }, place, { hears, playing })
+
+  it('is the arrow in the first 40 dp of a title’s strip, and the title in the rest of it', () => {
+    const arrow = at('the arrow')
+    const [left, top, right] = edges(arrow.camera, sets.plays.boards[0])
+    const row = (y: number) => {
+      const said = []
+      for (let x = left - 1; x <= right + 1; x += 0.5) said.push(tap(arrow, [x, y])[0])
+      return ['play', 'select', 'press'].map((event) => said.filter((e) => e === event).length / 2)
+    }
+    // Both ends count, so half a dp more than the width; what is left is beside the strip.
+    expect(row(top - 1)).toEqual([40.5, right - left - 40, 2])
+    expect(row(top - 31)).toEqual(row(top - 1))
+    expect(row(top - 33)[2]).toBeGreaterThan(right - left)
+  })
+
+  it('is the title where nobody hears play, and the board or nothing where nobody hears that', () => {
+    expect(at('play is not heard: the title').says).toEqual(['select', 'cart'])
+    expect(at('nor is select: nothing').says.slice(0, 2)).toEqual(['press', null])
+    expect(at('one that is not playable: its title').says).toEqual(['select', 'addr'])
+  })
+
+  it('is a pin before an arrow, within 24 dp of its middle, but on the board that plays', () => {
+    const near = at('a pin near the arrow comes first')
+    expect(near.says).toEqual(['open', 'corner'])
+    expect(at('no pin on the board that plays: its arrow').says).toEqual(['play', 'cart'])
+    const [x, y] = edges(near.camera, sets.plays.boards[0])
+    expect(tap(near, [x, y - 24])).toEqual(['open', 'corner'])
+    expect(tap(near, [x, y - 24.5])).toEqual(['play', 'cart'])
+  })
+})
+
+describe('a view that holds', () => {
+  const zooms = (name: string) => named(vectors.holds, name).steps.map(({ to }) => to.zoom)
+
+  it('moves nothing when the selection goes, or goes elsewhere, once it made room for the bar', () => {
+    for (const { name, steps } of vectors.holds.filter((c) => /nothing moves/.test(c.name))) {
+      for (const { to } of steps) expect(to, name).toEqual(steps[0].to)
+    }
+  })
+
+  it('makes the room when there is a bar to stand there, and keeps the last until it is asked again', () => {
+    const [before, stands, after] = zooms('room is made when one of it is selected, and stays')
+    expect(stands).toBeLessThan(before)
+    expect(after).toBe(stands)
+    const [low, tall, gone, back] = zooms('a taller bar: more room; then gone: that room stays')
+    expect(tall).toBeLessThan(low)
+    expect([gone, back]).toEqual([tall, low])
+    const [, kept, again] = zooms('asked for again: the room is given back')
+    expect(again).toBeGreaterThan(kept)
+  })
+
+  it('makes none for a view of anything else', () => {
+    const given = { world: sets.checkout, selected: ['cart'], bar: 44 }
+    for (const view of [{ all: true }, { x: 0, y: 0, w: 390, h: 844 }, { boards: ['pay'] }, null]) {
+      expect(barRoom(view, given)).toBe(0)
+    }
+    expect(barRoom({ boards: ['cart'] }, given)).toBe(44)
+    expect(barRoom({ boards: ['cart'] }, { ...given, bar: 0 })).toBe(0)
+  })
+})
+
 describe('a picture', () => {
   it('is the narrowest that is wide enough, and nothing is asked for when one that is there will do', () => {
     for (const { name, widths, need, has = [], asks, draws } of vectors.pictures) {
@@ -436,5 +532,52 @@ describe('a page', () => {
       for (const v of Object.values(end)) expect(Number.isInteger(v), name).toBe(true)
     }
     expect(catalog.surface.resize).toContain('is within 24 of it')
+  })
+})
+
+describe('a Compare', () => {
+  /** What of its picture is in the frame, in fractions of it: [left, top, right, bottom]. */
+  const inView = ([w, h]: Size, [x, y, pw, ph]: number[]) => [-x / pw, -y / ph, (w - x) / pw, (h - y) / ph]
+
+  it('has a frame of the shape of the part of the after, as large as there is room', () => {
+    for (const { name, box, before, after, region, fit, frame } of vectors.compares) {
+      const [w, h] = frame
+      if (fit === 'cover' && box[1] !== null) {
+        expect(frame, name).toEqual(box)
+        continue
+      }
+      const of = after ?? before
+      const [, , rw, rh] = readRegion(region) ?? [0, 0, 1, 1]
+      if (of) expect(w / h, name).toBeCloseTo((of[0] * rw) / (of[1] * rh), 5)
+      expect(w <= box[0] + NEAR && h <= (box[1] ?? h) + NEAR, name).toBe(true)
+      expect(Math.abs(w - box[0]) < NEAR || Math.abs(h - (box[1] ?? 0)) < NEAR, name).toBe(true)
+    }
+  })
+
+  it('shows the whole part of both, each by its own size, and nothing but it where their shapes are the same', () => {
+    for (const { name, region, fit, frame, drawn, ...of } of vectors.compares) {
+      const part = readRegion(region)
+      for (const side of ['before', 'after'] as const) {
+        const [size, at] = [of[side], drawn[side]]
+        expect(at === null, name).toBe(size === null)
+        if (!size || !at) continue
+        expect(at[2] / at[3], name).toBeCloseTo(size[0] / size[1], 5)
+        if (!part) {
+          // From the top, and never ending before the sides do.
+          expect(at[1], name).toBe(0)
+          expect(at[2], name).toBeGreaterThanOrEqual(frame[0] - NEAR)
+          continue
+        }
+        const wanted = [part[0], part[1], part[0] + part[2], part[1] + part[3]]
+        const seen = inView(frame, at)
+        const alike = of.after && Math.abs(size[0] / size[1] - of.after[0] / of.after[1]) < NEAR
+        for (const [i, edge] of seen.entries()) {
+          if (/maxZoom/.test(name)) continue
+          if (alike && fit !== 'cover') expect(edge, name).toBeCloseTo(wanted[i], 5)
+          else if (i < 2) expect(edge, name).toBeLessThanOrEqual(wanted[i] + NEAR)
+          else expect(edge, name).toBeGreaterThanOrEqual(wanted[i] - NEAR)
+        }
+      }
+    }
   })
 })

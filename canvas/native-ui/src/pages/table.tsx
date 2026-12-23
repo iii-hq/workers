@@ -34,6 +34,7 @@ import { ask, canvasMenu, open } from '../actions'
 import { foundLine, useFind } from '../find'
 import { type BoardView, type Canvas, type Listing, readDrawing } from '../model/api'
 import { BYS, type By, groupsOf, thumb } from '../model/library'
+import { ZOOM_ROOM } from '../model/look'
 import { boardId, canvasOf, type Plan, planOf, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, openBlocks, openLine, screens } from '../model/words'
 import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read, useNews } from '../store'
@@ -51,7 +52,6 @@ export function TablePage(props: { listing: Listing }) {
   const [picked, setPicked] = createSignal<string | null>(null)
   const [sharp, setSharp] = createSignal<ReadonlyMap<string, BoardView['files']>>(new Map())
   const [view, setView] = createSignal<CanvasView | null>(null, { equals: false })
-  const [zoom, setZoom] = createSignal(1)
 
   /** The pictures of the library are small: the canvas gone to is read whole, to be sharp. */
   createEffect(
@@ -89,7 +89,7 @@ export function TablePage(props: { listing: Listing }) {
   }
   // The window's shape, in steps: a window being resized doesn't lay the table again at each pixel.
   const shape = createMemo(() => {
-    const high = Math.max(200, Math.round(((iii.env.height || 844) - 196) / 50) * 50)
+    const high = Math.max(200, Math.round(((iii.env.height || 844) - 196 - ZOOM_ROOM.bottom) / 50) * 50)
     return `${Math.max(200, Math.round((iii.env.width || 1368) / 100) * 100 - 48)} ${high}`
   })
   const box = () => {
@@ -207,6 +207,7 @@ export function TablePage(props: { listing: Listing }) {
           selected={chosen()}
           view={view()}
           map={false}
+          inset={ZOOM_ROOM}
           onPress={(board) => {
             if (!board) setPicked(null)
             else if (canvasOf(board) === picked()) open(canvasOf(board))
@@ -221,7 +222,6 @@ export function TablePage(props: { listing: Listing }) {
             const c = board && canvas(canvasOf(board))
             if (c) void canvasMenu(c, c.count, null)
           }}
-          onRegion={(_x, _y, _w, _h, z) => setZoom(z)}
           bar={
             <>
               <Column padding={[0, 8]} align="start" justify="center" testTag="picked">
@@ -247,7 +247,7 @@ export function TablePage(props: { listing: Listing }) {
             </>
           }
         />
-        <ZoomControl zoom={zoom()} onStep={(n) => setView({ by: n })} onAll={all} all="See every canvas" />
+        <ZoomControl onStep={(n) => setView({ by: n })} />
       </Box>
       <WhatIsNew listing={props.listing} />
     </Page>
@@ -267,24 +267,25 @@ export function TablePage(props: { listing: Listing }) {
   }
 }
 
-/** How close the surface is, with the two steps and the way back to all of it. */
-export function ZoomControl(props: { zoom: number; all: string; onStep: (n: number) => void; onAll: () => void }) {
+/** Closer and farther; with `zoom`, also how close it is, and the way back to all of it. */
+export function ZoomControl(props: { zoom?: number; all?: string; onStep: (n: number) => void; onAll?: () => void }) {
   return (
-    <Column align="end" padding={16}>
+    <Column align="end" padding={12}>
       <Card padding={[1, 4]} testTag="zoom">
         {/* As wide as it needs: a Row, too, takes the whole width of what holds it. */}
         <Row gap={2} alignSelf="center">
           <IconButton testTag="zoom-out" icon="minus" label="Smaller" onPress={() => props.onStep(1 / 1.35)} />
           <Text
             testTag="zoom-all"
+            visible={props.zoom !== undefined}
             role="codeSmall"
             width={52}
             align="center"
             padding={[10, 0]}
             a11yLabel={props.all}
-            onPress={() => props.onAll()}
+            onPress={() => props.onAll?.()}
           >
-            {`${Math.round(props.zoom * 100)}%`}
+            {`${Math.round((props.zoom ?? 1) * 100)}%`}
           </Text>
           <IconButton testTag="zoom-in" icon="plus" label="Larger" onPress={() => props.onStep(1.35)} />
         </Row>

@@ -8,6 +8,7 @@
 import {
   around,
   barAt,
+  barRoom,
   bringIn,
   type Camera,
   drag,
@@ -31,6 +32,7 @@ import {
   resized,
   scroll,
   TITLED,
+  tapAt,
   toPlay,
   under,
   type World,
@@ -176,8 +178,11 @@ function Surface({ p, parent }: NodeProps): ReactNode {
     bar: number
     playing: string | null
   } | null>(null)
-  /** The view that holds, or waits for its boards; most: the largest zoom, of one that a page's start asked for. */
-  const holds = useRef<{ view: unknown; most?: number } | null>(null)
+  /**
+   * The view that holds, or waits for its boards; most: the largest zoom, of one that a page's start asked for; kept:
+   * the bar it has made room for.
+   */
+  const holds = useRef<{ view: unknown; most?: number; kept?: number } | null>(null)
   const told = useRef('')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const now = useRef({ world, free, mode })
@@ -235,11 +240,12 @@ function Surface({ p, parent }: NodeProps): ReactNode {
       holds.current = { view: { all: true } }
     } else {
       const grew = was.size[0] !== size[0] || was.size[1] !== size[1]
-      const { view: held, most } = holds.current ?? {}
-      if (held) next = goTo(held, { ...given, most }) ?? hold(from, world, free)
+      const { view: held, most, kept } = holds.current ?? {}
+      if (held) next = goTo(held, { ...given, most, kept }) ?? hold(from, world, free)
       else next = grew ? resized(from, was.free, free, world) : hold(from, world, free)
       ms = grew ? 0 : VIEW_MS
     }
+    if (holds.current) holds.current.kept = barRoom(holds.current.view, { ...given, kept: holds.current.kept })
     const walks = was !== null && was.world !== world
     last.current = {
       ...{ camera: next, size, free, world, bar: barHeight },
@@ -256,7 +262,7 @@ function Surface({ p, parent }: NodeProps): ReactNode {
 
   /** A move of the person's own: the view that held ends, but for one that stands for a view (all, a board). */
   const go = (next: Camera, ms = 0, view: unknown = null) => {
-    holds.current = view === null ? null : { view }
+    holds.current = view === null ? null : { view, kept: barRoom(view, { world, selected, bar: barHeight }) }
     place(next, ms)
   }
   const visit = (view: unknown) => {
@@ -283,24 +289,15 @@ function Surface({ p, parent }: NodeProps): ReactNode {
     if (!camera) return
     const before = tapped.current
     tapped.current = null
-    if (subscribed(p, 'open')) {
-      const near = pinsDrawn
-        .map(({ pin, at: [x, y] }) => ({ pin, far: Math.hypot(x - at[0], y - at[1]) }))
-        .filter(({ far }) => far <= 24)
-        .sort((a, b) => a.far - b.far)[0]
-      if (near) return fire(node, 'open', [near.pin.id])
-    }
-    if (subscribed(p, 'select')) {
-      const title = boards.findLast((b) => {
-        const r = drawnRect(camera, b)
-        return (
-          titled(b) && r.w >= TITLED && meet({ x: at[0], y: at[1], w: 0.01, h: 0.01 }, { ...r, y: r.y - 32, h: 32 })
-        )
-      })
-      const label = target.closest('[data-label]')?.getAttribute('data-label')
-      if (title || label) return fire(node, 'select', [title?.id ?? (label as string)])
-    }
-    const [id, x, y] = pressAt(camera, boards, at)
+    const hears = ['open', 'play', 'select'].filter((event) => subscribed(p, event))
+    const says = tapAt(camera, { boards, pins: pins.map((pin) => ({ ...pin, x: pin.x ?? 0, y: pin.y ?? 0 })) }, at, {
+      hears,
+      playing: playing?.id,
+    })
+    if (says[0] !== 'press') return fire(node, says[0], [says[1]])
+    const label = hears.includes('select') && target.closest('[data-label]')?.getAttribute('data-label')
+    if (label) return fire(node, 'select', [label])
+    const [, id, x, y] = says
     const again =
       before && Date.now() - before.time < DOUBLE_TAP_MS && Math.hypot(at[0] - before.at[0], at[1] - before.at[1]) < 24
     if (mode === 'browse' && again) return visit(before.board === null ? { all: true } : { boards: [before.board] })

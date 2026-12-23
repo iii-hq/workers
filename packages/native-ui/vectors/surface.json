@@ -285,6 +285,44 @@
       ],
       "labels": []
     },
+    "plays": {
+      "boards": [
+        {
+          "id": "cart",
+          "x": 0,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Cart",
+          "playable": true
+        },
+        {
+          "id": "addr",
+          "x": 480,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Address"
+        },
+        {
+          "id": "pay",
+          "x": 960,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "playable": true
+        },
+        {
+          "id": "over",
+          "x": 200,
+          "y": 600,
+          "w": 390,
+          "h": 844,
+          "title": "Over it"
+        }
+      ],
+      "labels": []
+    },
     "tiny": {
       "boards": [
         {
@@ -1980,6 +2018,525 @@
       "press": [null, -150, -200]
     }
   ],
+  "holds": [
+    {
+      "name": "the selection goes: nothing moves",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["cart"]
+      },
+      "steps": [
+        {
+          "selected": "cart",
+          "bar": 44,
+          "to": {
+            "x": -489.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        },
+        {
+          "to": {
+            "x": -489.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        }
+      ]
+    },
+    {
+      "name": "another board is selected, out of the view: nothing moves",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "view": {
+        "boards": ["cart"]
+      },
+      "steps": [
+        {
+          "selected": "cart",
+          "bar": 44,
+          "to": {
+            "x": -669.175298805,
+            "y": -77.338645418,
+            "zoom": 0.59478673
+          }
+        },
+        {
+          "selected": "pay",
+          "bar": 44,
+          "to": {
+            "x": -669.175298805,
+            "y": -77.338645418,
+            "zoom": 0.59478673
+          }
+        }
+      ]
+    },
+    {
+      "name": "room is made when one of it is selected, and stays",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["cart", "addr"]
+      },
+      "steps": [
+        {
+          "to": {
+            "x": -198.71884058,
+            "y": -56.266666667,
+            "zoom": 0.817535545
+          }
+        },
+        {
+          "selected": "addr",
+          "bar": 44,
+          "to": {
+            "x": -254.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        },
+        {
+          "to": {
+            "x": -254.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        }
+      ]
+    },
+    {
+      "name": "a taller bar: more room; then gone: that room stays",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["cart"]
+      },
+      "steps": [
+        {
+          "selected": "cart",
+          "bar": 44,
+          "to": {
+            "x": -489.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        },
+        {
+          "selected": "cart",
+          "bar": 92,
+          "to": {
+            "x": -545.300341297,
+            "y": -66.252559727,
+            "zoom": 0.694312796
+          }
+        },
+        {
+          "to": {
+            "x": -545.300341297,
+            "y": -66.252559727,
+            "zoom": 0.694312796
+          }
+        },
+        {
+          "selected": "cart",
+          "bar": 44,
+          "to": {
+            "x": -489.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        }
+      ]
+    },
+    {
+      "name": "asked for again: the room is given back",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["cart"]
+      },
+      "steps": [
+        {
+          "selected": "cart",
+          "bar": 44,
+          "to": {
+            "x": -489.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        },
+        {
+          "to": {
+            "x": -489.252365931,
+            "y": -61.23659306,
+            "zoom": 0.751184834
+          }
+        },
+        {
+          "again": true,
+          "to": {
+            "x": -433.71884058,
+            "y": -56.266666667,
+            "zoom": 0.817535545
+          }
+        }
+      ]
+    },
+    {
+      "name": "all makes none",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "steps": [
+        {
+          "selected": "cart",
+          "bar": 44,
+          "to": {
+            "x": -173.927492447,
+            "y": -228.036253776,
+            "zoom": 0.324509804
+          }
+        },
+        {
+          "to": {
+            "x": -173.927492447,
+            "y": -228.036253776,
+            "zoom": 0.324509804
+          }
+        }
+      ]
+    }
+  ],
+  "meets": [
+    {
+      "name": "the arrow",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["play", "cart"]
+    },
+    {
+      "name": "as far as 32 dp after it",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [139, 70],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["play", "cart"]
+    },
+    {
+      "name": "further on: the title",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [142, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["select", "cart"]
+    },
+    {
+      "name": "left of the board: nothing",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [97, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["press", null, -6, -28]
+    },
+    {
+      "name": "under it, on the board: the board",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 101],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["press", "cart", 0.020512821, 0.002369668]
+    },
+    {
+      "name": "the top of the strip",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 68.5],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["play", "cart"]
+    },
+    {
+      "name": "over the strip: nothing",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 67],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["press", null, 8, -66]
+    },
+    {
+      "name": "play is not heard: the title",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 86],
+      "hears": ["press", "open", "select"],
+      "says": ["select", "cart"]
+    },
+    {
+      "name": "nor is select: nothing",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 86],
+      "hears": ["press"],
+      "says": ["press", null, 8, -28]
+    },
+    {
+      "name": "play alone: the arrow",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 86],
+      "hears": ["press", "play"],
+      "says": ["play", "cart"]
+    },
+    {
+      "name": "play alone, further on: nothing",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [142, 86],
+      "hears": ["press", "play"],
+      "says": ["press", null, 84, -28]
+    },
+    {
+      "name": "one that is not playable: its title",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [344, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["select", "addr"]
+    },
+    {
+      "name": "playable and with no title: its arrow",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [584, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["play", "pay"]
+    },
+    {
+      "name": "and its strip",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [640, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["select", "pay"]
+    },
+    {
+      "name": "too small for its title: nothing",
+      "set": "plays",
+      "camera": {
+        "x": -1000,
+        "y": -1000,
+        "zoom": 0.16
+      },
+      "at": [164, 146],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["press", null, 25, -87.5]
+    },
+    {
+      "name": "a pin near the arrow comes first",
+      "set": "plays",
+      "pins": [
+        {
+          "id": "n1",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.5
+        },
+        {
+          "id": "n2",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.6
+        },
+        {
+          "id": "corner",
+          "board": "cart",
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 86],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["open", "corner"]
+    },
+    {
+      "name": "the nearest of two pins",
+      "set": "plays",
+      "pins": [
+        {
+          "id": "n1",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.5
+        },
+        {
+          "id": "n2",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.6
+        },
+        {
+          "id": "corner",
+          "board": "cart",
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [197, 336],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["open", "n2"]
+    },
+    {
+      "name": "open is not heard: the board under the pin",
+      "set": "plays",
+      "pins": [
+        {
+          "id": "n1",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.5
+        },
+        {
+          "id": "n2",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.6
+        },
+        {
+          "id": "corner",
+          "board": "cart",
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [197.5, 311],
+      "hears": ["press"],
+      "says": ["press", "cart", 0.5, 0.5]
+    },
+    {
+      "name": "no pin on the board that plays: its arrow",
+      "set": "plays",
+      "pins": [
+        {
+          "id": "n1",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.5
+        },
+        {
+          "id": "n2",
+          "board": "cart",
+          "x": 0.5,
+          "y": 0.6
+        },
+        {
+          "id": "corner",
+          "board": "cart",
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [104, 86],
+      "hears": ["press", "open", "play", "select"],
+      "playing": "cart",
+      "says": ["play", "cart"]
+    },
+    {
+      "name": "a title that lies over another board: the title",
+      "set": "plays",
+      "camera": {
+        "x": -200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "at": [250, 386],
+      "hears": ["press", "open", "play", "select"],
+      "says": ["select", "over"]
+    }
+  ],
   "nearest": [
     {
       "name": "from Cart",
@@ -2667,6 +3224,246 @@
       "h": 2000,
       "scale": 0.260416667,
       "at": [0, 139.583333333, 1000, 520.833333333]
+    }
+  ],
+  "compares": [
+    {
+      "name": "all of both, the same size",
+      "box": [358, null],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "frame": [358, 223.75],
+      "drawn": {
+        "before": [0, 0, 358, 223.75],
+        "after": [0, 0, 358, 223.75]
+      }
+    },
+    {
+      "name": "all, a taller before: cut at the bottom",
+      "box": [358, null],
+      "before": [390, 1200],
+      "after": [390, 844],
+      "frame": [358, 774.748717949],
+      "drawn": {
+        "before": [0, 0, 358, 1101.538461538],
+        "after": [0, 0, 358, 774.748717949]
+      }
+    },
+    {
+      "name": "all, a shorter before: the ground under it",
+      "box": [358, null],
+      "before": [390, 844],
+      "after": [390, 1200],
+      "frame": [358, 1101.538461538],
+      "drawn": {
+        "before": [0, 0, 358, 774.748717949],
+        "after": [0, 0, 358, 1101.538461538]
+      }
+    },
+    {
+      "name": "all, in a height",
+      "box": [358, 420],
+      "before": [390, 844],
+      "after": [390, 844],
+      "frame": [194.075829384, 420],
+      "drawn": {
+        "before": [0, 0, 194.075829384, 420],
+        "after": [0, 0, 194.075829384, 420]
+      }
+    },
+    {
+      "name": "all, cover: from the top",
+      "box": [358, 160],
+      "before": [390, 844],
+      "after": [390, 844],
+      "fit": "cover",
+      "frame": [358, 160],
+      "drawn": {
+        "before": [0, 0, 358, 774.748717949],
+        "after": [0, 0, 358, 774.748717949]
+      }
+    },
+    {
+      "name": "all, cover, where both would end before the bottom",
+      "box": [358, 420],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "fit": "cover",
+      "frame": [358, 420],
+      "drawn": {
+        "before": [-157, 0, 672, 420],
+        "after": [-157, 0, 672, 420]
+      }
+    },
+    {
+      "name": "a part: the frame has its shape",
+      "box": [358, null],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "region": [0.5, 0.4, 0.4, 0.3],
+      "frame": [358, 167.8125],
+      "drawn": {
+        "before": [-447.5, -223.75, 895, 559.375],
+        "after": [-447.5, -223.75, 895, 559.375]
+      }
+    },
+    {
+      "name": "a part in a height",
+      "box": [358, 120],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "region": [0.5, 0.4, 0.4, 0.3],
+      "frame": [256, 120],
+      "drawn": {
+        "before": [-320, -160, 640, 400],
+        "after": [-320, -160, 640, 400]
+      }
+    },
+    {
+      "name": "a part with cover: whole, more around it",
+      "box": [358, 420],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "fit": "cover",
+      "region": [0.5, 0.4, 0.4, 0.3],
+      "frame": [358, 420],
+      "drawn": {
+        "before": [-447.5, -97.65625, 895, 559.375],
+        "after": [-447.5, -97.65625, 895, 559.375]
+      }
+    },
+    {
+      "name": "a part past the edge: what is left of it",
+      "box": [358, null],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "region": [0.8, -0.1, 0.4, 0.4],
+      "frame": [358, 335.625],
+      "drawn": {
+        "before": [-1432, 0, 1790, 1118.75],
+        "after": [-1432, 0, 1790, 1118.75]
+      }
+    },
+    {
+      "name": "a part at the bottom of a phone",
+      "box": [358, null],
+      "before": [390, 844],
+      "after": [390, 844],
+      "region": [0, 0.75, 1, 0.25],
+      "frame": [358, 193.687179487],
+      "drawn": {
+        "before": [0, -581.061538462, 358, 774.748717949],
+        "after": [0, -581.061538462, 358, 774.748717949]
+      }
+    },
+    {
+      "name": "a part, the before at half the size",
+      "box": [358, null],
+      "before": [720, 450],
+      "after": [1440, 900],
+      "region": [0.5, 0.4, 0.4, 0.3],
+      "frame": [358, 167.8125],
+      "drawn": {
+        "before": [-447.5, -223.75, 895, 559.375],
+        "after": [-447.5, -223.75, 895, 559.375]
+      }
+    },
+    {
+      "name": "a part, a wider before: more of it over and under",
+      "box": [358, null],
+      "before": [1440, 900],
+      "after": [390, 844],
+      "region": [0.3, 0.4, 0.4, 0.2],
+      "frame": [358, 387.374358974],
+      "drawn": {
+        "before": [-268.5, -86.000320513, 895, 559.375],
+        "after": [-268.5, -774.748717949, 895, 1936.871794872]
+      }
+    },
+    {
+      "name": "a part, a taller before: more of it at the sides",
+      "box": [358, null],
+      "before": [390, 1200],
+      "after": [390, 844],
+      "region": [0.3, 0.3, 0.4, 0.3],
+      "frame": [358, 581.061538462],
+      "drawn": {
+        "before": [-135.741666667, -581.061538462, 629.483333333, 1936.871794872],
+        "after": [-268.5, -581.061538462, 895, 1936.871794872]
+      }
+    },
+    {
+      "name": "the same as wide as both: the ground at the sides",
+      "box": [358, null],
+      "before": [390, 1200],
+      "after": [390, 844],
+      "region": [0, 0.3, 1, 0.3],
+      "frame": [358, 232.424615385],
+      "drawn": {
+        "before": [53.103333333, -232.424615385, 251.793333333, 774.748717949],
+        "after": [0, -232.424615385, 358, 774.748717949]
+      }
+    },
+    {
+      "name": "a strip of a long page: no further than limits.maxZoom",
+      "box": [358, null],
+      "before": [1440, 6000],
+      "after": [1440, 6000],
+      "region": [0, 0.4, 1, 0.1],
+      "frame": [358, 149.166666667],
+      "drawn": {
+        "before": [35.8, -462.416666667, 286.4, 1193.333333333],
+        "after": [35.8, -462.416666667, 286.4, 1193.333333333]
+      }
+    },
+    {
+      "name": "no picture yet: aspect, and the part of it",
+      "box": [358, null],
+      "before": null,
+      "after": null,
+      "aspect": 0.5,
+      "region": [0, 0, 1, 0.5],
+      "frame": [358, 358],
+      "drawn": {
+        "before": null,
+        "after": null
+      }
+    },
+    {
+      "name": "no picture and no aspect: 1",
+      "box": [358, null],
+      "before": null,
+      "after": null,
+      "frame": [358, 358],
+      "drawn": {
+        "before": null,
+        "after": null
+      }
+    },
+    {
+      "name": "only the before is there",
+      "box": [358, null],
+      "before": [390, 844],
+      "after": null,
+      "aspect": 2,
+      "region": [0, 0, 1, 0.5],
+      "frame": [358, 387.374358974],
+      "drawn": {
+        "before": [0, 0, 358, 774.748717949],
+        "after": null
+      }
+    },
+    {
+      "name": "a region that is not one: all",
+      "box": [358, null],
+      "before": [1440, 900],
+      "after": [1440, 900],
+      "region": [0.2, 0.2, 0, 0.3],
+      "frame": [358, 223.75],
+      "drawn": {
+        "before": [0, 0, 358, 223.75],
+        "after": [0, 0, 358, 223.75]
+      }
     }
   ],
   "handles": [

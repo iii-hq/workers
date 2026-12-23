@@ -5,7 +5,7 @@ import type { Desk } from './desk'
 import { screens } from './model/words'
 import { isWide } from './ui'
 
-export function DeskSurface(props: { desk: Desk; testTag?: string }) {
+export function DeskSurface(props: { desk: Desk; testTag?: string; inset?: { bottom: number } }) {
   const { desk } = props
   const title = () => desk.drawing()?.head.title ?? ''
   return (
@@ -33,8 +33,10 @@ export function DeskSurface(props: { desk: Desk; testTag?: string }) {
       }}
       onOpen={desk.openPin}
       map={desk.map()}
+      inset={props.inset}
       onRegion={(x, y, w, h, zoom) => desk.rested({ x, y, w, h, zoom })}
       onLink={desk.link}
+      onPlay={desk.play}
       onDismiss={desk.onEscape}
       bar={
         <Show when={isWide() && desk.picked() && desk.past() === null}>

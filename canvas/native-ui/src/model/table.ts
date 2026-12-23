@@ -24,7 +24,9 @@ const WIDEST = 1000
 const USUAL = 620
 const GAP = 90
 const ROW = 230
-const HEAD = 90
+const HEAD = 104
+/** Under a heading: the outline of a canvas that is gone to stays clear of it. */
+const AIR = 14
 const COLUMN = 130
 /** An older canvas, one of three in a pile: counted, and drawn once it is gone to. */
 const SMALL = 102
@@ -137,7 +139,7 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
     const column = bottoms.indexOf(Math.min(...bottoms))
     const left = column * (width + COLUMN)
     let [x, y] = [0, bottoms[column] + HEAD]
-    heads.push({ group, x: left, y })
+    heads.push({ group, x: left, y: y - AIR })
     const { canvases } = group
     for (const { canvas, w, h } of whole) {
       const scale = Math.min(TALL / h, Math.min(WIDEST, width) / w)

@@ -144,6 +144,87 @@ describe('Canvas', () => {
     await soon(() => expect(said().at(-1)).toBe('long pay 0.1 0.5'))
   })
 
+  it('plays from the arrow in a title, selects from the rest of it, and from all of it when play is not heard', async () => {
+    const plays = (more: string) => `defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Canvas testTag="canvas" weight={1} label="Checkout" view={{ x: 0, y: 0, w: 400, h: 600, pad: 0 }} onSelect={(id) => told('select', id)} ${more}
+        boards={[{ id: 'cart', title: 'Cart', playable: true, x: 50, y: 100, w: 100, h: 200 }, { id: 'pay', title: 'Payment', x: 250, y: 100, w: 100, h: 200 }]} />
+      <Said /></Page> } })`
+    await show(plays("onPlay={(id) => told('play', id)}"))
+    for (const at of [
+      [54, 86],
+      [89, 70],
+      [92, 86],
+      [254, 86],
+    ])
+      await tap(r.byTag('canvas'), at)
+    await soon(() => expect(said()).toEqual(['play cart', 'play cart', 'select cart', 'select pay']))
+    r.unmount()
+    await show(plays(''))
+    await tap(r.byTag('canvas'), [54, 86])
+    await soon(() => expect(said()).toEqual(['select cart']))
+  })
+
+  it('leaves a view that holds where it is when the selection goes: the bar’s room stays until the next', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('nui-canvas-bar') ? 44 : SIZE.h
+    })
+    await show(`
+      const [selected, select] = createSignal('cart')
+      const [view, setView] = createSignal({ boards: ['cart'] })
+      defineApp({ catalog: 7, pages: { root: () => <Page>
+        <Button testTag="none" text="None" onPress={() => select(null)} /><Button testTag="again" text="Again" onPress={() => setView({ boards: ['cart'] })} />
+        <Canvas testTag="canvas" weight={1} label="Checkout" boards={[{ id: 'cart', x: 0, y: 0, w: 100, h: 800 }]} selected={selected()} view={view()} bar={<Button text="Go" />} /></Page> } })`)
+    const place = () => placeOf(r.byTag('canvas').querySelector('[data-board="cart"]'))
+    const bar = () => r.byTag('canvas').querySelector('.nui-canvas-bar')
+    await soon(() => expect(bar()).not.toBeNull())
+    const beside = place()
+    act(() => r.byTag('none').click())
+    await soon(() => expect(bar()).toBeNull())
+    await r.settle()
+    expect(place()).toEqual(beside)
+    act(() => r.byTag('again').click())
+    await soon(() => expect(place()[3]).toBeGreaterThan(beside[3]))
+  })
+
+  it('leaves the one of a double tap where it is too', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('nui-canvas-bar') ? 44 : SIZE.h
+    })
+    await show(`
+      const [selected, select] = createSignal('cart')
+      defineApp({ catalog: 7, pages: { root: () => <Page><Button testTag="none" text="None" onPress={() => select(null)} />
+        <Canvas testTag="canvas" weight={1} label="Checkout" selected={selected()} bar={<Button text="Go" />}
+          boards={[{ id: 'cart', x: 0, y: 0, w: 100, h: 800 }, { id: 'pay', x: 1000, y: 0, w: 100, h: 800 }]} /></Page> } })`)
+    const canvas = r.byTag('canvas')
+    const place = () => placeOf(canvas.querySelector('[data-board="cart"]'))
+    await soon(() => expect(canvas.querySelector('.nui-canvas-bar')).not.toBeNull())
+    const all = place()
+    const at = [all[0] + all[2] / 2, all[1] + all[3] / 2]
+    await tap(canvas, at)
+    await tap(canvas, at)
+    await soon(() => expect(place()[3]).toBeGreaterThan(all[3]))
+    await soon(() => expect(canvas.querySelector('.nui-canvas-bar')).not.toBeNull())
+    const near = place()
+    act(() => r.byTag('none').click())
+    await soon(() => expect(canvas.querySelector('.nui-canvas-bar')).toBeNull())
+    await r.settle()
+    expect(place()).toEqual(near)
+  })
+
+  it('draws a done pin smaller, unless it is the one that is open', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Canvas testTag="canvas" weight={1} label="Checkout" boards={[{ id: 'a', x: 0, y: 0, w: 300, h: 300 }]} onOpen={(id) => told('open', id)}
+        pins={[{ id: 'n1', board: 'a', x: 0.2, y: 0.5, n: 1 }, { id: 'n2', board: 'a', x: 0.5, y: 0.5, n: 2, state: 'done' }, { id: 'n3', board: 'a', x: 0.8, y: 0.5, n: 3, state: 'done', active: true }]} />
+      <Pin testTag="pin" n={2} state="done" /><Said /></Page> } })`)
+    const across = (el: Element) => [...el.querySelectorAll('svg.nui-pin')].map((svg) => svg.getAttribute('width'))
+    await soon(() => expect(across(r.byTag('canvas'))).toEqual(['31', '23', '36']))
+    expect(across(r.byTag('pin'))).toEqual(['24'])
+    // And as easy to tap: 24 dp from its middle.
+    const [left, top, w, h] = placeOf(r.byTag('canvas').querySelector('[data-board="a"]'))
+    await tap(r.byTag('canvas'), [left + w / 2, top + h / 2 + 23])
+    await soon(() => expect(said()).toEqual(['open n2']))
+  })
+
   it('goes to the board of a double tap, which is told once', async () => {
     await show(CANVAS)
     const canvas = r.byTag('canvas')
@@ -339,6 +420,60 @@ describe('Compare, Blocks, Pin', () => {
     expect(slider.getAttribute('aria-valuenow')).toBe('50')
     act(() => r.byTag('end').click())
     await soon(() => expect(slider.getAttribute('aria-valuenow')).toBe('100'))
+  })
+
+  it('shows a part of both, in a frame of its shape at once, and walks there, the line where it was', async () => {
+    await show(`
+      const [region, setRegion] = createSignal(null)
+      defineApp({ catalog: 7, pages: { root: () => <Page>
+        <Button testTag="part" text="Part" onPress={() => setRegion([0.5, 0.25, 0.5, 0.25])} /><Button testTag="all" text="All" onPress={() => setRegion(null)} />
+        <Compare testTag="compare" label="Payment" before={file('a.png')} after={file('b.png')} region={region()} pins={[{ x: 0.5, y: 0.5, n: 1 }]} />
+        <Compare testTag="side" mode="side" label="Payment" before={file('a.png')} after={file('b.png')} region={region()} />
+        <Compare testTag="hold" mode="hold" label="Payment" after={file('b.png')} region={region()} /></Page> } })`)
+    const pictures = (tag: string) => [...r.byTag(tag).querySelectorAll<HTMLElement>('.nui-compare-picture')]
+    // The before is twice as large as the after, and of its shape.
+    await soon(() => expect(pictures('compare')).toHaveLength(2))
+    await act(async () => {
+      for (const tag of ['compare', 'side', 'hold']) {
+        for (const [i, picture] of pictures(tag).entries()) {
+          const img = picture.querySelector('img') as HTMLImageElement
+          const [w, h] = i === 0 && tag !== 'hold' ? [400, 800] : [200, 400]
+          Object.defineProperties(img, { naturalWidth: { value: w }, naturalHeight: { value: h } })
+          img.dispatchEvent(new Event('load'))
+        }
+      }
+    })
+    const compare = r.byTag('compare')
+    const slider = compare.querySelector('[role="slider"]') as HTMLElement
+    const frame = (el: HTMLElement) => [el.style.width, el.style.height]
+    expect(frame(slider)).toEqual(['400px', '800px'])
+    expect(pictures('compare').map(placeOf)).toEqual([
+      [0, 0, 400, 800],
+      [0, 0, 400, 800],
+    ])
+    await key(slider, 'ArrowRight')
+    expect(compare.dataset.walks).toBeUndefined()
+
+    act(() => r.byTag('part').click())
+    await soon(() => expect(compare.dataset.walks).toBe('true'))
+    expect(frame(slider)).toEqual(['400px', '400px'])
+    expect(pictures('compare').map(placeOf)).toEqual([
+      [-400, -400, 800, 1600],
+      [-400, -400, 800, 1600],
+    ])
+    expect(slider.getAttribute('aria-valuenow')).toBe('55')
+    for (const tag of ['side', 'hold']) {
+      for (const picture of pictures(tag)) {
+        const [x, y, w, h] = placeOf(picture)
+        expect([x / w, y / h, h / w], tag).toEqual([-0.5, -0.25, 2])
+      }
+    }
+    await wait(350)
+    expect(compare.dataset.walks).toBeUndefined()
+
+    act(() => r.byTag('all').click())
+    await soon(() => expect(frame(slider)).toEqual(['400px', '800px']))
+    expect(slider.getAttribute('aria-valuenow')).toBe('55')
   })
 
   it('draws both as large when only one of the two has a name', async () => {

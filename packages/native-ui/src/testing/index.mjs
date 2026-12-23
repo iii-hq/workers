@@ -104,7 +104,7 @@ function paramShown(decl, key, size, values, seen = new Set()) {
 const TOUCHES = new Set(
   [
     ...['press', 'longPress', 'hold', 'shortcut', 'select', 'change', 'commit', 'drop'],
-    ...['link', 'open', 'sort', 'filter', 'check', 'end'],
+    ...['link', 'open', 'play', 'sort', 'filter', 'check', 'end'],
   ].map((name) => eventsByName.get(name).tag),
 )
 const NO_TOUCH = {
@@ -2086,6 +2086,17 @@ class TestHost {
     const over = hit(boards)
     if (over !== id) throw new Error(`${what}: ${over} is what ${on} draws there, not ${id ?? 'nothing'}`)
     return [id, x, y]
+  }
+
+  /** The arrow in the title of a playable board of a Canvas tapped (catalogue 7): `play [board]`. */
+  async play(target, board) {
+    const node = this.find(target)
+    if (node.type !== 'Canvas') throw new Error(`play: node ${node.id} is a ${node.type}`)
+    const there = this._surface('play', node).boards.find((b) => b.id === board)
+    if (!there?.playable) {
+      throw new Error(`play: ${JSON.stringify(board)} is no playable board with a place of Canvas ${node.id}`)
+    }
+    await this.emit(node.id, 'play', [board])
   }
 
   /** `pin`, when the person can tap it: it is there, on a board that is, with no page over it. */
