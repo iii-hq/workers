@@ -198,6 +198,18 @@ impl Entry {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
+    /// Whether a person settled the card, and whether they dismissed it:
+    /// `None` when its time ran out, or its asker took it back.
+    fn settled_by_person(&self) -> Option<bool> {
+        let in_terminal = |w: &Withdrawal| w.reason == Some(WithdrawReason::AnsweredInTerminal);
+        match self.outcome? {
+            Outcome::Answered => Some(false),
+            Outcome::Dismissed => Some(true),
+            Outcome::Withdrawn if self.withdraw.as_ref().is_some_and(in_terminal) => Some(false),
+            _ => None,
+        }
+    }
+
     /// What the person decided in the agent's terminal on a card that asks
     /// for leave, when the worker that withdrew it could tell.
     fn allowed_in_terminal(&self) -> Option<bool> {
@@ -694,10 +706,19 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
         if cas(deps, Some(&before), &next).await? {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
-            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+            note_settled(deps, &next).await;
             return deliver(deps, next).await;
         }
     }
+}
+
+/// The card no longer waits: who settled it is told before its item closes,
+/// or the item reads as closed on its own.
+async fn note_settled(deps: &Deps, card: &Entry) {
+    if let Some(dismissed) = card.settled_by_person() {
+        deps.activity.question_answered(deps, card, dismissed).await;
+    }
+    crate::needs_you::note_ask(deps, &card.session_id, &card.question_id).await;
 }
 
 /// An `answering` entry has everything needed for crash replay. A missing
@@ -887,7 +908,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     if let Some(allowed) = next.allowed_in_terminal() {
         deps.activity.card_answered(deps, &next, allowed).await;
     }
-    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    note_settled(deps, &next).await;
     Ok(next)
 }
 
@@ -1271,7 +1292,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
-    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    note_settled(deps, &next).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
@@ -1417,7 +1438,7 @@ async fn close_quietly(
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
             announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
-            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            note_settled(deps, &next).await;
             return Ok(Some(next));
         }
     }

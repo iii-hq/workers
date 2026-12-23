@@ -303,13 +303,13 @@ describe('the result of a resolved message', () => {
     expect(say(message({ origin: 'channel', actor: { type: 'user', id: 'slack' } }))).toBe('Answered in Slack')
     expect(resultText(message({ origin: 'channel', actor: { type: 'user', id: 'telegram' } }), [])).toBe('Answered in Telegram')
   })
-  it('says the person answered, from the Console or from iii cloud', () => {
-    expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }))).toBe('Answered by you · Slack')
-    expect(say(message({ origin: 'cloud', actor: { type: 'cloud_user' } }))).toBe('Answered by you · Slack')
+  it('says from where the person answered, never the channel of the conversation (D-141)', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }))).toBe('Answered by you')
+    expect(say(message({ origin: 'cloud', actor: { type: 'cloud_user' } }))).toBe('Answered by you · iii cloud')
   })
   it('says the agent answered', () => {
-    expect(say(message({ origin: 'local', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · Slack')
-    expect(say(message({ origin: 'cloud', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · Slack')
+    expect(say(message({ origin: 'local', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you')
+    expect(say(message({ origin: 'cloud', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · iii cloud')
   })
   it('says it was dismissed', () => {
     expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }, { state: 'dismissed' }))).toBe('Dismissed')
@@ -324,7 +324,6 @@ describe('the result of a resolved message', () => {
   })
   it('names the channel of a thread that is no longer listed', () => {
     const activity_id = 'default:messages:message.thread:slack:0123456789abcdef'
-    expect(resultText(message({ origin: 'local', actor: { type: 'agent' } }, { activity_id }), [])).toBe('Answered by the agent, as you · Slack')
     expect(resultText(message({ origin: 'channel', actor: { type: 'user' } }, { activity_id }), [])).toBe('Answered in Slack')
   })
   it('says the same of every other item, never who and where alone (D-56)', () => {
@@ -333,6 +332,7 @@ describe('the result of a resolved message', () => {
     expect(other('approval', by('cloud_user', 'cloud'))).toBe('Approved by you · iii cloud')
     expect(other('approval', by('user', 'local'), 'dismissed')).toBe('Denied by you')
     expect(other('approval', by('user', 'channel', 'slack'))).toBe('Approved in Slack')
+    expect(other('approval', { origin: 'channel', actor: { type: 'user', id: 'slack' }, account: '@bob' }, 'dismissed')).toBe('Denied by @bob · Slack')
     expect(other('approval', by('cloud', 'cloud'))).toBe('Approved by iii cloud')
     expect(other('approval', by('new_type', 'local'))).toBe('Approved by someone')
     expect(other('question', by('agent', 'local'))).toBe('Answered by an agent')

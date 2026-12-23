@@ -478,6 +478,11 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
   }
   const cpuEl = <CpuValue percent={heavy?.cpu_percent ?? sum((x) => x.cpu_percent)} cpuCount={ctx.cpuCount} warn={heavy?.why === 'cpu'} size={flat && !ctx.narrow && !ctx.tight ? 'lg' : 'sm'} />
   const memSum = heavy?.rss_bytes ?? sum((x) => x.rss_bytes)
+  const said = a.line && !mark && (
+    <div className="cp-wk-said" role="gridcell" title={a.line}>
+      {a.line}
+    </div>
+  )
   if (ctx.line?.id === a.id && !times)
     return (
       <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} className="cp-wk-line">
@@ -508,6 +513,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
             </span>
           )}
         </div>
+        {said}
       </div>
     )
   }
@@ -542,6 +548,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
           )}
         </div>
       ))}
+      {said}
     </div>
   )
 }
@@ -593,7 +600,7 @@ function toggled(set: ReadonlySet<string>, id: string): Set<string> {
   return next
 }
 
-/** One Panel per project: header, treegrid, then the Finished fold. */
+/** One Panel per project: header, treegrid, then the fold of what ended. */
 /** The chosen project where its panel isn't: nothing of it runs, or the rows are sorted. Its name and its line. */
 export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx: TreeCtx }) {
   const onLinks = ctx.onLinks(id)
@@ -650,7 +657,7 @@ export function ProjectPanel({
   const h = ctx.handlers
   const running = ctx.running(group.projectId) ?? group.running
   const onLinks = ctx.onLinks(group.projectId)
-  // With a filter on, the Finished fold keeps only the rows that match.
+  // With a filter on, the fold of what ended keeps only the rows that match.
   const finished = useMemo(() => (visibleIds ? group.finished.filter((a) => visibleIds.has(a.id)) : group.finished), [group.finished, visibleIds])
   const lastEnded = finished[0]?.finished_at
   const finishedSummary = lastEnded ? `the last one ended ${minutesWord(lastEnded, ctx.now)} ago` : null
@@ -746,7 +753,7 @@ export function ProjectPanel({
           })}
           {finished.length > 0 && (
             <>
-              <FoldLine icon={<CheckCircle2 size={16} />} label="Finished" count={finished.length} summary={finishedSummary} open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)} tick />
+              <FoldLine icon={<CheckCircle2 size={16} />} label="Ended" count={finished.length} summary={finishedSummary} open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)} tick />
               {finishedOpen && finished.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} dim />)}
             </>
           )}

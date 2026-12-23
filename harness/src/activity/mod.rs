@@ -290,6 +290,21 @@ impl Hub {
         self.answered(deps, &id, allowed).await;
     }
 
+    /// A person answered a question of an agent, or `dismissed` it: that they
+    /// did, never what they said.
+    pub async fn question_answered(
+        &self,
+        deps: &Deps,
+        card: &crate::ask_store::Entry,
+        dismissed: bool,
+    ) {
+        if let Some(runtime) = self.observed(deps) {
+            let ns = crate::clients::engine::own_namespace();
+            let id = attention::ask_attention_id(&ns, &card.session_id, &card.question_id);
+            runtime.emit_question_answered(&id, dismissed).await;
+        }
+    }
+
     async fn answered(&self, deps: &Deps, attention_id: &str, allowed: bool) {
         if let Some(runtime) = self.observed(deps) {
             runtime.emit_attention_answered(attention_id, allowed).await;

@@ -138,8 +138,8 @@ impl Ctx {
         if applied.gap {
             self.check_gap_later(namespace, provider);
         }
-        if let Some((item, approved)) = &applied.answered {
-            crate::attention::answered_there(self, item, *approved);
+        if let Some((item, said)) = &applied.answered {
+            crate::attention::answered_there(self, item, *said).await;
         }
         self.send(applied.emits).await;
         self.followed(&applied.touched).await;
@@ -194,11 +194,15 @@ impl Ctx {
         {
             self.federation.kick();
         }
+        if emits.iter().any(|e| e.function == crate::ingest::FINISHED) {
+            self.started.kick();
+        }
         for emit in &emits {
             if emit.function == crate::ingest::ATTENTION
                 && let Some(item) = emit.payload["item_id"].as_str()
             {
                 self.channels.item_changed(item);
+                self.chat.item_changed(item);
             }
         }
         for emit in emits {

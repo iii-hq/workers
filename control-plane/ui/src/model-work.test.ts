@@ -306,9 +306,13 @@ describe('one count of running (A2)', () => {
 })
 
 describe('a finished row never says it lives (D-6)', () => {
-  it('says Finished for a ticket, an observed job and a terminal agent that ended', () => {
-    const ticket = act({ kind: 'ticket', observed_state: 'stopped', reason: null, finished_at: 5 * 60000 })
-    expect(statusOf(ticket, 'ticket', ctx).word).toBe('Finished')
+  it('says how a ticket, an observed job and a terminal agent ended', () => {
+    const ticket = act({ kind: 'ticket', observed_state: 'completed', finished_at: 5 * 60000 })
+    expect(statusOf(ticket, 'ticket', ctx)).toMatchObject({ word: 'Finished', dot: 'ok' })
+    // Moved back to Backlog, or left undone by its agent, it did not finish (D-145).
+    expect(statusOf({ ...ticket, observed_state: 'stopped', reason: 'moved_back' }, 'ticket', ctx)).toMatchObject({ word: 'Stopped', dot: 'ink' })
+    expect(statusOf({ ...ticket, observed_state: 'stopped', reason: 'unfinished', unfinished: true }, 'ticket', ctx)).toMatchObject({ word: 'Unfinished', dot: 'ink' })
+    expect(statusOf(act({ observed_state: 'completed', finished_at: 1, unfinished: true }), 'agent', ctx).word).toBe('Unfinished')
     expect(statusOf(act({ kind: 'shell.job', management: 'observed', observed_state: 'completed', finished_at: 1 }), 'shell', ctx).word).toBe('Finished')
     expect(statusOf(act({ kind: 'terminal.agent', observed_state: 'completed', finished_at: 1 }), 'terminal', ctx).word).toBe('Finished')
     expect(statusOf(act({ kind: 'shell.job', management: 'observed' }), 'shell', ctx).word).toBe('Running')

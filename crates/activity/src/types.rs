@@ -540,6 +540,11 @@ pub enum EventOp {
     AttentionApproved,
     /// A person denied it.
     AttentionDenied,
+    /// A person answered a question of an item, wherever they did it. Like the
+    /// two above, it closes nothing and does not say what they answered.
+    AttentionAnswered,
+    /// A person dismissed it.
+    AttentionDismissed,
     /// An operation of a newer contract: counted in `seq`, otherwise ignored.
     #[serde(other)]
     Unknown,

@@ -182,7 +182,7 @@ export function minutesWord(from: number | null | undefined, now: number): strin
 
 export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext): Status {
   const base = (dot: DotTone, word: string, detail: string | null = null, opts: Partial<Status> = {}): Status => ({ dot, hollow: false, pulse: false, word, detail, ...opts })
-  // A finished row says Finished (or Failed), whatever its kind: the live words below are for what lives.
+  // A row that ended says how, whatever its kind: the live words below are for what lives.
   const ended = a.observed_state === 'completed' || a.observed_state === 'stopped' || a.observed_state === 'failed'
   if (isOutside(a) && !ended) {
     const o = outsideStatus(a, ctx.terminalWaits)
@@ -224,7 +224,8 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
     case 'completed':
     case 'stopped': {
       const ago = minutesWord(a.finished_at, ctx.now)
-      return base('ok', kind === 'schedule' && a.observed_state === 'stopped' ? 'Removed' : 'Finished', ago ? `${ago} ago` : null)
+      const word = a.unfinished ? 'Unfinished' : a.observed_state === 'completed' ? 'Finished' : kind === 'schedule' ? 'Removed' : 'Stopped'
+      return base(word === 'Finished' ? 'ok' : 'ink', word, ago ? `${ago} ago` : null)
     }
     case 'unknown':
       return base('ghost', "Can't see it", kind === 'worker' ? disconnectedSince(a, ctx.now) : 'worker disconnected', { hollow: true })

@@ -230,10 +230,13 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         "Lists what runs, or ran, on this machine.",
         |ctx, mut req: ListActivitiesRequest| {
             req.filter.scope = read_scope(ctx);
-            let (activities, cursor) = ctx
+            let (mut activities, cursor) = ctx
                 .store
                 .list_activities(&req.filter, req.order, req.cursor.as_deref(), req.limit)
                 .map_err(db)?;
+            for activity in &mut activities {
+                activity.line = ctx.started.said(&activity.id, activity.finished_at);
+            }
             Ok(ListActivitiesResponse {
                 activities,
                 cursor,
@@ -550,7 +553,7 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
         "attention::list",
         "Items that need a person.",
         |ctx, req: AttentionListRequest| {
-            let (items, open_count, cursor) = queries::attention_list(
+            let (mut items, open_count, cursor) = queries::attention_list(
                 &ctx.store,
                 req.state.as_deref().unwrap_or("open"),
                 req.project_id.as_deref(),
@@ -559,6 +562,7 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
                 read_scope(ctx).as_ref(),
             )
             .map_err(db)?;
+            items.retain(|item| !crate::attention::being_answered(ctx, item));
             crate::acted::listed(ctx, &authority::current_in(ctx), &items);
             Ok(AttentionListResponse {
                 items,

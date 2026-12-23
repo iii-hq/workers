@@ -324,7 +324,10 @@ describe('channels', () => {
   })
 
   it('tells each channel how to connect and always sends the question', () => {
-    expect(leavesFor('Slack').question.on).toBe(true)
+    expect(leavesFor('Slack', ['approval', 'question'])).toEqual({ sent: ['Who', 'Project', 'Function name', 'Question and choices'], title: 'What leaves for Slack' })
+    // What the person turned off doesn't leave, and isn't listed as if it did (D-144).
+    expect(leavesFor('Slack', ['approval']).sent).toEqual(['Who', 'Project', 'Function name'])
+    expect(leavesFor('Slack', ['failure']).sent).toEqual(['Who', 'Project'])
     expect(connectLine('telegram')).toBe('Send /start to the bot from the chat that should receive.')
     expect(connectLine('whatsapp')).toBe('Send any message to the number from the phone that should receive.')
     // D-81: no message changes who receives. The other side asks, and only the person accepts.

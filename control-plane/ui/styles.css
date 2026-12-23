@@ -735,6 +735,8 @@
 [data-iii-ui='control-plane'] .cp-wk-nm { font-weight: var(--font-weight-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 [data-iii-ui='control-plane'] .cp-wk-nm.cp-ui-mono { font-size: 12px; font-weight: var(--font-weight-medium); }
 [data-iii-ui='control-plane'] .cp-wk-cmd { font-size: 12px; color: var(--color-ink-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-wk-row > .cp-wk-said { display: block; grid-column: 1 / -1; min-width: 0; margin-top: -10px; padding: 0 8px 6px 52px; font-size: 12px; line-height: 18px; color: var(--color-ink-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-iii-ui='control-plane'] .cp-wk-row.is-narrow > .cp-wk-said { margin-top: 0; padding-left: 52px; }
 [data-iii-ui='control-plane'] .cp-wk-plus { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; min-height: 20px; padding: 0 6px; border-radius: var(--radius-full); background: var(--color-surface-active); font-size: 11px; font-variant-numeric: tabular-nums; flex: none; }
 [data-iii-ui='control-plane'] .cp-wk-plus.is-warn { background: var(--color-warn-muted); }
 [data-iii-ui='control-plane'] .cp-wk-status { display: inline-flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; margin-left: -5px; padding-left: 5px; }

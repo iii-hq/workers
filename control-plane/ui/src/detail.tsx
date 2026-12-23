@@ -272,7 +272,7 @@ function DetailBody({
   const finishedAgent = mood === 'finished' && hasChat(activity)
   const answer = useResult(host, finishedAgent ? activity.id : null, activity.cp_rev)
   const answered = finishedAgent && (answer.loading || answer.result != null)
-  const ended = answered && activity.observed_state === 'completed'
+  const ended = answered && activity.observed_state === 'completed' && !activity.unfinished
   const outside = mood === 'outside' || mood === 'outside_ended'
   const managed = managedByIii(activity)
   const parentStep = lens.steps[lens.steps.length - 1]

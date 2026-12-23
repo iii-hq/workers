@@ -37,6 +37,8 @@ struct Seen {
     responds: Vec<RespondRequest>,
     /// Set, the next answer handed to the worker is one it tells of too: allowed, or denied.
     tell: Option<bool>,
+    /// Set, the worker clears the next item it is answered on before the answer comes back, as the harness does.
+    clear: bool,
     /// Set, the next answer handed to the worker comes after another one.
     refuse: bool,
 }
@@ -136,10 +138,11 @@ async fn world() -> Option<World> {
         async move { Ok::<_, Error>(answer) }
     })
     .respond(move |request: RespondRequest| {
-        let (tell, refuse) = {
+        let (tell, clear, refuse) = {
             let mut seen = responds.lock().unwrap();
             seen.responds.push(request.clone());
-            (seen.tell.take(), std::mem::take(&mut seen.refuse))
+            let clear = std::mem::take(&mut seen.clear);
+            (seen.tell.take(), clear, std::mem::take(&mut seen.refuse))
         };
         let teller = teller.clone();
         async move {
@@ -150,6 +153,11 @@ async fn world() -> Option<World> {
                     .await;
                 // The control plane hears of it before the answer comes back.
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            if clear {
+                let runtime: &ProviderRuntime = teller.get().expect("the provider is registered");
+                runtime.emit_attention_clear(&request.attention_id).await;
+                tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
             }
             // `gone`: settled elsewhere, or held for something else since it was read.
             let gone = refuse || request.attention_id.ends_with(":gone");
@@ -1143,6 +1151,146 @@ async fn what_the_person_approves_or_denies_goes_in_the_history() {
         )
         .unwrap();
     assert_eq!(commands().await[1], done("deny", "local"));
+}
+
+/// D-141: an item a person answered says who did and from where, by whatever way the control plane heard of it.
+/// The worker takes its item back before the answer it was given comes back, and its clear names nobody.
+#[tokio::test]
+async fn an_answered_item_says_who_answered_it_and_from_where() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond" })).await;
+    w.put(job("a", "p1", iii_activity::ObservedState::Running))
+        .await;
+    let item = |name: &str| format!("default:shell:attention:ask:a:{name}");
+    let raise = async |name: &str, kind: &str| {
+        w.raise(AttentionRecord {
+            id: item(name),
+            activity_id: Some("default:shell:shell.job:a".into()),
+            project_id: None,
+            source: "shell".into(),
+            kind: kind.into(),
+            severity: AttentionSeverity::Warning,
+            title: SECRET_TEXT.into(),
+            description: SECRET_TEXT.into(),
+            subject: None,
+            actions: vec![],
+            state: AttentionState::Open,
+            created_at: 1,
+            resolved_at: None,
+            resolved_by: None,
+        })
+        .await;
+        until(10, || async {
+            let get = json!({ "item_id": item(name) });
+            call(&w.person, "control-plane::attention::get", get)
+                .await
+                .ok()
+        })
+        .await
+        .expect("the item arrives");
+    };
+    let listed = async |name: &str| {
+        let list = json!({ "state": "all", "limit": 100 });
+        let list = call(&w.person, "control-plane::attention::list", list)
+            .await
+            .unwrap();
+        let items = list["items"].as_array().unwrap().clone();
+        items.into_iter().find(|i| i["id"] == item(name))
+    };
+    let settled = async |name: &str| {
+        until(10, || async {
+            listed(name)
+                .await
+                .filter(|i| i["state"] != "open" && !i["resolved_by"].is_null())
+        })
+        .await
+        .map(|i| {
+            let by = &i["resolved_by"];
+            (
+                i["state"].as_str().unwrap().to_owned(),
+                by["origin"].as_str().unwrap_or_default().to_owned(),
+                by["actor"]["type"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+    };
+    let by = |state: &str, origin: &str, who: &str| {
+        Some((state.to_owned(), origin.to_owned(), who.to_owned()))
+    };
+
+    // From iii cloud. While the answer is on its way the item closed with no name: it is not listed as if on its own.
+    for (name, kind, action) in [
+        ("approved", "approval", "approve"),
+        ("denied", "approval", "deny"),
+    ] {
+        raise(name, kind).await;
+        w.seen.lock().unwrap().clear = true;
+        let respond = json!({ "item_id": item(name), "action_id": action });
+        let watch = async {
+            for _ in 0..12 {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                if let Some(read) = listed(name).await.filter(|i| i["state"] != "open") {
+                    assert_eq!(read["resolved_by"]["origin"], "cloud", "{read}");
+                }
+            }
+        };
+        let (answer, ()) = tokio::join!(w.execute("attention.respond", respond, 60), watch);
+        assert_eq!(answer["status"], "completed", "{answer}");
+        let state = if action == "deny" {
+            "dismissed"
+        } else {
+            "resolved"
+        };
+        assert_eq!(settled(name).await, by(state, "cloud", "cloud_user"));
+    }
+
+    // A question, from the Console.
+    raise("asked", "question").await;
+    w.seen.lock().unwrap().clear = true;
+    let respond = json!({ "item_id": item("asked"), "action_id": "answer", "input": SECRET_TEXT });
+    call(&w.person, "control-plane::attention::respond", respond)
+        .await
+        .unwrap();
+    assert_eq!(settled("asked").await, by("resolved", "local", "user"));
+
+    // In the Chat or in a terminal: the worker says that a person answered, before its clear or after it.
+    for (name, kind, answered, late, state) in [
+        ("chat", "approval", Some(true), false, "resolved"),
+        ("terminal", "approval", Some(false), true, "dismissed"),
+        ("question", "question", None, false, "resolved"),
+        ("late-question", "question", None, true, "resolved"),
+    ] {
+        raise(name, kind).await;
+        let tell = async || match answered {
+            Some(approved) => w.runtime.emit_attention_answered(&item(name), approved).await,
+            None => w.runtime.emit_question_answered(&item(name), false).await,
+        };
+        if !late {
+            tell().await;
+        }
+        w.runtime.emit_attention_clear(&item(name)).await;
+        if late {
+            tell().await;
+        }
+        assert_eq!(settled(name).await, by(state, "local", "user"), "{name}");
+    }
+    raise("dismissed", "question").await;
+    w.runtime
+        .emit_question_answered(&item("dismissed"), true)
+        .await;
+    assert_eq!(
+        settled("dismissed").await,
+        by("dismissed", "local", "user")
+    );
+
+    // Nobody answered it: it says so.
+    raise("alone", "question").await;
+    w.runtime.emit_attention_clear(&item("alone")).await;
+    let alone = until(10, || async {
+        listed("alone").await.filter(|i| i["state"] != "open")
+    })
+    .await
+    .expect("it closes");
+    assert!(alone["resolved_by"].is_null(), "{alone}");
 }
 
 /// The same history has what the person answered where the control plane is not asked: the Chat, a terminal, a

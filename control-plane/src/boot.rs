@@ -140,6 +140,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
             crate::channels::destination::tell(&refresh_ctx).await;
             refresh_engine.refresh(&refresh_ctx).await;
             refresh_ctx.resources.kick.notify_one();
+            refresh_ctx.started.kick();
         }
     }));
     tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));
@@ -149,6 +150,8 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     tasks.push(tokio::spawn(crate::federation::chat::run(ctx.clone())));
     ctx.federation.kick();
     ctx.federation.cloud.kick();
+    ctx.started.kick();
+    tasks.push(tokio::spawn(crate::started::run(ctx.clone())));
     tasks.push(tokio::spawn(crate::resources::sample::run(ctx.clone())));
     tasks.push(tokio::spawn(recovery::safety_loop(
         ctx.clone(),

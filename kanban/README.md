@@ -399,7 +399,8 @@ project and with the agent sessions started for them as children.
   running or in-review column. The column it is in now gives the state: `todo`
   pending (`to_do`), `in_progress` running, `in_review` waiting (`in_review`),
   `done` completed, `canceled` or deleted stopped (`canceled`), back in Backlog
-  stopped (`moved_back`); it is the same activity when it moves again. Backlog
+  stopped (`moved_back`, or `unfinished` when its agent ended with the ticket
+  still in progress); it is the same activity when it moves again. Backlog
   tickets that never ran are not shown.
 - **Origin.** A ticket shows who created it: the `iii.started_from` of the
   `kanban::ticket::create` call (an agent's chat, Slack, a terminal…), or

@@ -199,10 +199,13 @@ pub fn starting_pill() -> Pill {
     }
 }
 
+/// The label of a card whose agent ended with the work undone, until it starts again.
+pub const UNFINISHED: &str = "unfinished";
+
 pub fn unfinished_pill() -> Pill {
     Pill {
         icon: "circle-pause".into(),
-        text: "unfinished".into(),
+        text: UNFINISHED.into(),
     }
 }
 
@@ -669,7 +672,7 @@ async fn start(
     let claim = UpdatePatch {
         status: Some(IN_PROGRESS.to_string()),
         pills: Some(vec![starting_pill()]),
-        remove_labels: Some(vec!["blocked".to_string(), "unfinished".to_string()]),
+        remove_labels: Some(vec!["blocked".to_string(), UNFINISHED.to_string()]),
         ..UpdatePatch::default()
     };
     // Still what the plan saw: in To do, top-level, the rule's, in its project.
@@ -893,7 +896,7 @@ async fn send(
 async fn park_stopped(ctx: &Arc<Ctx>, key: &str, session: &str, seq: u64, reason: &str) {
     let park = UpdatePatch {
         status: Some(BACKLOG.to_string()),
-        add_labels: Some(vec!["unfinished".to_string()]),
+        add_labels: Some(vec![UNFINISHED.to_string()]),
         pills: Some(vec![unfinished_pill()]),
         ..UpdatePatch::default()
     };
@@ -1024,7 +1027,7 @@ async fn run_delegation(ctx: &Arc<Ctx>, request: &CommandRequest) -> CommandResp
         status: Some(IN_PROGRESS.to_string()),
         assignee: Some(Some(agent.clone())),
         pills: Some(vec![starting_pill()]),
-        remove_labels: Some(vec!["blocked".to_string(), "unfinished".to_string()]),
+        remove_labels: Some(vec!["blocked".to_string(), UNFINISHED.to_string()]),
         ..UpdatePatch::default()
     };
     let eligible = |t: &Ticket| live(t) && t.status != IN_PROGRESS;

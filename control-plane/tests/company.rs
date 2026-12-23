@@ -419,6 +419,10 @@ async fn what_the_person_started_is_listed_until_they_open_it() {
         let read = w.read.lock().unwrap();
         read.iter().filter(|(id, _)| id == "s-mine").count()
     };
+    // Its last sentence, for the list of all work, is another read.
+    until(5, || async { (reads() >= 2).then_some(()) })
+        .await
+        .expect("both were read");
     let before = reads();
     listed().await;
     assert_eq!(reads(), before, "an answer that ended is read once");

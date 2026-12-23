@@ -888,6 +888,13 @@ async fn process(ctx: &Arc<Ctx>, item_id: &str) {
     let Some(row) = read_item(ctx, item_id) else {
         return;
     };
+    // It closed, and who answered comes with the end of the answer, which says it changed.
+    if row.state != "open"
+        && by_someone(row.resolved_by.as_ref()).is_none()
+        && ctx.answering.has(item_id)
+    {
+        return;
+    }
     take_back(ctx, item_id, &row).await;
     if row.state == "open" {
         deliver(ctx, item_id, &row).await;

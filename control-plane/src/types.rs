@@ -133,6 +133,13 @@ pub struct ActivitySummary {
     /// provider says: it stopped answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub did_not: Option<DidNot>,
+    /// `true` when its source says it ended with the work undone: a ticket given back as `unfinished`, and the
+    /// agents that had it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<bool>,
+    /// The last sentence of an agent that ended, read from its provider and never kept on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 /// A command that was sent and not carried out: until the person dismisses its item, or the activity ends.

@@ -2,13 +2,14 @@
 //! what each shared activity is called, who wrote a message that waits, the
 //! step that failed, the kind of risk of a message, and what an approval asks
 //! for (the line the gate writes, with the command, path or address it is about,
-//! and whether the call has more to it); and, of the repositories of each project
-//! (§6.1.5), the branch, what is not live yet and which work made a commit. iii
-//! cloud stores and hands over ciphertext; it sees how big a set is and when it
-//! changed.
+//! and whether the call has more to it); how the work that ended did: the last
+//! sentence of its agent, with the chat on, and that it was left undone when its source says so; and,
+//! of the repositories of each project (§6.1.5), the branch, what is not live yet and
+//! which work made a commit. iii cloud stores and hands over ciphertext; it sees how
+//! big a set is and when it changed.
 //!
 //! Never in a set: the title of an item, the arguments of a call, or the text of
-//! a question or a message. Those stay in the chat's `item`. New work is the one
+//! a question or a message. Those stay in the chat's `item`. New work is an
 //! exception: until it has a title, it is called by the start of what was asked.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -23,6 +24,8 @@ use serde_json::{Value, json};
 
 use super::{SharedProject, chat, cloud, fixes, seal};
 use crate::ctx::Ctx;
+use crate::started;
+use crate::store::UNFINISHED;
 
 const HOUR_MS: i64 = 3_600_000;
 /// How far back a change still brings a name: today and yesterday in any time zone.
@@ -98,10 +101,23 @@ struct Item {
     cut: bool,
 }
 
+/// How a work that ended did, when there is something to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+struct End {
+    /// The last sentence of its agent, while the chat from iii cloud is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<String>,
+    /// Its source says the work was left undone. Absent is `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unfinished: bool,
+}
+
 /// One part of the set, before it is sealed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Part {
     names: BTreeMap<String, String>,
+    /// By activity.
+    ends: BTreeMap<String, End>,
     items: BTreeMap<String, Item>,
     /// By project of the machine.
     places: BTreeMap<String, Vec<cloud::Place>>,
@@ -147,7 +163,11 @@ fn same(one: &[Part], other: &[Part]) -> bool {
     let fixes = |parts: &[Part]| -> BTreeMap<String, Vec<fixes::Entry>> {
         parts.iter().flat_map(|p| p.fixes.clone()).collect()
     };
+    let ends = |parts: &[Part]| -> BTreeMap<String, End> {
+        parts.iter().flat_map(|p| p.ends.clone()).collect()
+    };
     names(one) == names(other)
+        && ends(one) == ends(other)
         && items(one) == items(other)
         && places(one) == places(other)
         && made(one) == made(other)
@@ -246,6 +266,13 @@ impl Packer {
         }
     }
 
+    fn end(&mut self, id: &str, end: End) {
+        let bytes = json!([id, end]).to_string().len();
+        if let Some(part) = self.part(bytes) {
+            part.ends.insert(id.to_owned(), end);
+        }
+    }
+
     fn item(&mut self, id: &str, item: Item) {
         let bytes = json!([id, item]).to_string().len();
         if let Some(part) = self.part(bytes) {
@@ -308,6 +335,29 @@ fn named(
             around: [parent, root],
         })
     }))
+}
+
+/// How an activity ended: `None` while it goes on, and when there is nothing to say of it.
+fn end_of(
+    conn: &Connection,
+    said: Option<&started::State>,
+    id: &str,
+) -> rusqlite::Result<Option<End>> {
+    let (finished_at, unfinished) = conn
+        .prepare_cached(&format!(
+            "SELECT finished_at, {UNFINISHED} FROM activities WHERE id = ?1"
+        ))?
+        .query_row([id], |r| {
+            Ok((
+                r.get::<_, Option<i64>>(0)?,
+                r.get::<_, Option<i64>>(1)?.is_some(),
+            ))
+        })?;
+    let end = End {
+        line: said.and_then(|said| said.said(id, finished_at)),
+        unfinished,
+    };
+    Ok(Some(end).filter(|end| *end != End::default()))
 }
 
 /// The activities whose state changed, or that a command touched, in the last 48 hours, newest
@@ -409,13 +459,14 @@ fn item_of(
 /// Reads the set: the open items, then the work in the view that is active, each with its parent
 /// and root, then what is being fixed, the repositories of the projects and who made their commits, then the work that
 /// finished and what changed in the last 48 hours, as the synced history: nothing from before the
-/// project was shared. What does not fit in the parts stays with its kind and state on the screen.
+/// project was shared. `said` is `None` with the chat off. What does not fit in the parts stays with its kind and state on the screen.
 pub(super) fn read(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
     activities: &[Value],
     items: &[Value],
     places: &BTreeMap<String, Vec<cloud::Place>>,
+    said: Option<&started::State>,
     now: i64,
 ) -> rusqlite::Result<Vec<Part>> {
     let mut packer = Packer::new();
@@ -448,7 +499,7 @@ pub(super) fn read(
     };
     order.extend(entries(active));
     let mut seen: HashSet<String> = HashSet::new();
-    names_of(conn, projects, order, &mut seen, &mut packer)?;
+    names_of(conn, projects, said, order, &mut seen, &mut packer)?;
     for (activity, fixes) in fixes::shown(conn, projects, now)? {
         packer.fixes(&activity, fixes);
     }
@@ -467,14 +518,15 @@ pub(super) fn read(
             .into_iter()
             .map(|(id, seq)| (id, Some(seq))),
     );
-    names_of(conn, projects, past, &mut seen, &mut packer)?;
+    names_of(conn, projects, said, past, &mut seen, &mut packer)?;
     Ok(packer.parts)
 }
 
-/// Puts the names of `order` in the set, each with its parent's and its root's.
+/// Puts the names of `order` in the set, each with how it ended, and its parent's and its root's.
 fn names_of(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
+    said: Option<&started::State>,
     order: Vec<(String, Option<i64>)>,
     seen: &mut HashSet<String>,
     packer: &mut Packer,
@@ -491,15 +543,23 @@ fn names_of(
         else {
             continue;
         };
-        seen.insert(id.clone());
-        if let Some(name) = &activity.name {
-            packer.name(&id, name);
-        }
+        let mut told = vec![(id, activity.name)];
         for near in activity.around.into_iter().flatten() {
-            if seen.insert(near.clone())
-                && let Some(name) = named(conn, projects, &near)?.and_then(|n| n.name)
+            if !seen.contains(&near)
+                && let Some(around) = named(conn, projects, &near)?
             {
-                packer.name(&near, &name);
+                told.push((near, around.name));
+            }
+        }
+        for (id, name) in told {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(name) = name {
+                packer.name(&id, &name);
+            }
+            if let Some(end) = end_of(conn, said, &id)? {
+                packer.end(&id, end);
             }
         }
     }
@@ -517,6 +577,9 @@ fn seal_for(ctx: &Ctx, local_id: &str, key: &chat::Key, set: &Current) -> Option
             "v": 1, "local_id": local_id, "key_id": key.id, "rev": set.rev, "part": index, "of": of,
             "at": set.rev, "names": part.names, "items": part.items,
         });
+        if !part.ends.is_empty() {
+            body["ends"] = json!(part.ends);
+        }
         if !part.places.is_empty() {
             body["places"] = json!(part.places);
         }
@@ -798,6 +861,7 @@ mod tests {
                         &[json!({ "id": "leaf" }), json!({ "id": "child" })],
                         &[],
                         &BTreeMap::new(),
+                        None,
                         NOW,
                     )
                 })
@@ -814,7 +878,17 @@ mod tests {
             "nothing from before the project was shared"
         );
         let nothing = store
-            .with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], &BTreeMap::new(), NOW))
+            .with_conn(|c| {
+                super::read(
+                    c,
+                    &BTreeMap::new(),
+                    &[],
+                    &[],
+                    &BTreeMap::new(),
+                    None,
+                    NOW,
+                )
+            })
             .unwrap();
         assert_eq!(nothing, vec![Part::default()], "an empty set is one part");
     }
@@ -906,6 +980,7 @@ mod tests {
                             item("i-t3", "message", "t3"),
                         ],
                         &BTreeMap::new(),
+                        None,
                         1_000,
                     )
                 })

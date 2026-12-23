@@ -300,7 +300,9 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             }
         }
         let activities: Vec<Value> = rows.into_iter().map(|r| r.value).collect();
-        let names = names::read(conn, &chosen, &activities, &items, &cloud.places, now)?;
+        // What an agent said is of its conversation, which leaves only with the chat.
+        let said = grants.chat.then_some(&ctx.started);
+        let names = names::read(conn, &chosen, &activities, &items, &cloud.places, said, now)?;
         Ok((activities, items, names, usage, history_seq, active, attention_count, summaries, months))
     })?;
     let projects: Vec<Value> = chosen

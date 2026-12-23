@@ -354,6 +354,21 @@ async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() 
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     let item = |question: &str| format!("default:harness:attention:ask:s:{question}");
+    // Each of them, whatever it decided, is told as answered by a person before its item closes (D-141).
+    for question in ["allow", "deny", "older", "terminal", "closed"] {
+        let told = told.lock().unwrap();
+        let ops: Vec<&str> = told
+            .iter()
+            .filter(|event| event["attention_id"] == item(question))
+            .filter_map(|event| event["op"].as_str())
+            .filter(|op| ["attention_answered", "attention_clear"].contains(op))
+            .collect();
+        assert_eq!(
+            ops.first(),
+            Some(&"attention_answered"),
+            "{question}: {ops:?}"
+        );
+    }
     assert_eq!(
         answers(),
         [

@@ -61,6 +61,7 @@ import {
   KIND_CHIPS,
   lastSentLine,
   leavesFor,
+  NEVER_LEAVES,
   toggleChannelKind,
   untilLine,
   waitsLine,
@@ -406,8 +407,8 @@ function ChannelItem({
   }
   const status = state === 'error' ? errorLine(row, label) : channelStatus(row, label)
   const expandable = row != null && state !== 'not_installed'
-  const leaves = leavesFor(label)
   const kinds = row?.kinds ?? []
+  const leaves = leavesFor(label, kinds)
   // One the person disconnected comes back by Connect alone: until then nobody can be accepted, nor who they had refused.
   const { waiting, refused } = asksOf(row?.awaits_connect ? undefined : row)
   const asks = { onAnswered: onChanged, onProblem: setError }
@@ -484,13 +485,12 @@ function ChannelItem({
           <section className="cp-ch-sec">
             <h4 className="cp-ch-h4">{leaves.title}</h4>
             <ul className="cp-sh-chips" aria-label={leaves.title}>
-              {leaves.who.map((w) => (
+              {leaves.sent.map((w) => (
                 <li key={w} className="cp-ui-token">
                   {w}
                 </li>
               ))}
-              <li className={`cp-ui-token ${leaves.question.on ? '' : 'is-struck'}`}>{leaves.question.label}</li>
-              {leaves.never.map((w) => (
+              {NEVER_LEAVES.map((w) => (
                 <li key={w} className="cp-ui-token is-struck is-masked">
                   <Lock size={16} />
                   {w}
@@ -555,7 +555,7 @@ function BoundaryDialog({ rows, onClose }: { rows: ChannelRow[]; onClose: () => 
             </ul>
             <div className="cp-sh-never">
               <span className="cp-ui-meta">Never leaves for any channel</span>
-              <Chips kind="Never leaves" items={leavesFor('').never.map((label) => ({ label, lock: true }))} />
+              <Chips kind="Never leaves" items={NEVER_LEAVES.map((label) => ({ label, lock: true }))} />
               <span className="cp-ui-meta">iii cloud never sees any of this: each channel's worker sends it from this machine.</span>
               <span className="cp-ui-meta">Your reply goes out as you, in the same conversation.</span>
             </div>

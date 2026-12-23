@@ -22,6 +22,7 @@ use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::attention::Said;
 use crate::graph;
 use crate::store::rows::{self, ProviderRec};
 use crate::store::{Store, StoreError};
@@ -47,8 +48,8 @@ pub struct Applied {
     pub touched: Vec<String>,
     /// Events ahead of a gap were applied: if the gap stays, ask for a snapshot.
     pub gap: bool,
-    /// The item a person answered, and whether they approved it.
-    pub answered: Option<(String, bool)>,
+    /// The item a person answered, and what they said of it.
+    pub answered: Option<(String, Said)>,
 }
 
 pub const CREATED: &str = "control-plane::on-activity-created";
@@ -704,11 +705,11 @@ pub fn apply_event(
                     attention_clear(conn, id, now, stand, &mut out)?;
                 }
             }
-            EventOp::AttentionApproved | EventOp::AttentionDenied => {
-                out.answered = event
-                    .attention_id
-                    .clone()
-                    .map(|id| (id, event.op == EventOp::AttentionApproved));
+            EventOp::AttentionApproved
+            | EventOp::AttentionDenied
+            | EventOp::AttentionAnswered
+            | EventOp::AttentionDismissed => {
+                out.answered = event.attention_id.clone().zip(Said::of(event.op));
             }
             EventOp::Unknown => {}
         }

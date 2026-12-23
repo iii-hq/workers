@@ -60,13 +60,17 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
         if let Some(object) = row.as_object_mut() {
             object.remove("started_from_ref");
         }
-        // As the list says them: the chat that made a schedule (D-77), and what it did not do (D-122).
+        // As the list says them: the chat that made a schedule (D-77), what it did not do (D-122), and that it
+        // left the work undone (D-145).
         if let Some(summary) = summaries(conn, &BTreeSet::from([id.to_owned()]), None)?.pop() {
             if let Some(chat) = summary.chat {
                 row["chat"] = json!(chat);
             }
             if let Some(did_not) = summary.did_not {
                 row["did_not"] = json!(did_not);
+            }
+            if summary.unfinished == Some(true) {
+                row["unfinished"] = json!(true);
             }
         }
         row["chat_scope"] = json!(

@@ -75,8 +75,18 @@ pub struct State {
     observer: Mutex<Option<ObserverHandle>>,
     /// The `(key, item)` pairs already sent as `item` frames.
     sent_items: Mutex<HashSet<(String, String)>>,
+    /// What each browser was told is open, by `(key, item)`, until it is told how that ended (D-142).
+    told: Mutex<HashMap<(String, String), Told>>,
     /// The messages after the cursor of each watch that were already sent, by `(key, conversation)`.
     sent_messages: Mutex<HashMap<(String, String), Sent>>,
+}
+
+/// An item a browser holds: the conversation it was told in, and whether it knows that the item closed, only not
+/// by whom.
+#[derive(Clone)]
+struct Told {
+    conversation: Option<String>,
+    closed: bool,
 }
 
 /// A digest of each message as it was last sent, by its id: never its text.
@@ -85,6 +95,17 @@ type Sent = HashMap<String, u64>;
 impl State {
     pub(crate) fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// An item was set or cleared. The browsers that hold it are told at once, watching or not.
+    pub(crate) fn item_changed(&self, item: &str) {
+        if self.told().keys().any(|(_, held)| held == item) {
+            self.wake();
+        }
+    }
+
+    fn told(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Told>> {
+        self.told.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn sent(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
@@ -547,7 +568,18 @@ async fn answer(
         frames.push(json!({ "type": "ack" }));
     }
     if !silent {
+        // Told once the frame is sealed, or its end could be numbered before it.
+        let held = frames.iter().find_map(|f| still_held(&f["item"]));
         emit(ctx, &command.machine_id, key, Some(msg_id), frames);
+        if let Some((item, closed)) = held {
+            let told = Told {
+                conversation: None,
+                closed,
+            };
+            ctx.chat.told().insert((key.id.clone(), item), told);
+            // It may have closed since it was read.
+            ctx.chat.wake();
+        }
     }
     let op = matches!(
         op,
@@ -565,6 +597,15 @@ async fn answer(
     )
     .then_some(op);
     (target, audited(outcome, op))
+}
+
+/// The id of an item whose end the browser is still to be told, and whether it knows that it closed.
+fn still_held(item: &Value) -> Option<(String, bool)> {
+    let closed = item["outcome"] == "closed";
+    if !closed && item["state"] != "open" {
+        return None;
+    }
+    Some((item["item_id"].as_str()?.to_owned(), closed))
 }
 
 /// Records the request id against replay; `false` when it was seen.
@@ -1326,18 +1367,152 @@ async fn cancel_fix(asked: &Asked<'_>) -> Done {
 
 // --- item --------------------------------------------------------------------------------------------
 
-/// What an item says it was answered in, for the words "Answered on the machine".
-fn resolved_in(resolved_by: Option<&str>) -> Option<String> {
+/// Who closed an item, when a person or an agent did.
+fn signed(resolved_by: Option<&str>) -> Option<Value> {
     let by: Value = serde_json::from_str(resolved_by?).ok()?;
-    Some(match by["origin"].as_str()? {
+    (by["origin"].is_string() && by["actor"]["type"] != "system").then_some(by)
+}
+
+/// Where an item was answered, for the words "Answered on the machine".
+fn resolved_in(by: &Value) -> String {
+    match by["origin"].as_str().unwrap_or_default() {
         "local" => "Answered on the machine".to_owned(),
         "cloud" => "Answered in iii cloud".to_owned(),
         "channel" => format!(
             "Answered in {}",
-            by["actor"]["id"].as_str().unwrap_or("a channel")
+            crate::acted::channel_name(by["actor"]["id"].as_str().unwrap_or("a channel"))
         ),
-        _ => "Closed on the machine".to_owned(),
-    })
+        _ => CLOSED.to_owned(),
+    }
+}
+
+const CLOSED: &str = "Closed on the machine";
+
+/// The `item` of a frame once it closed: what was decided, where, and, for a question, the answer (D-142). It is
+/// sealed for the browser and kept nowhere.
+async fn closed_body(ctx: &Ctx, item: &str, row: &ItemNow) -> Value {
+    let by = signed(row.resolved_by.as_deref());
+    let outcome = match (by.is_some(), row.kind.as_str(), row.state.as_str()) {
+        (false, ..) => "closed",
+        (_, "approval", "dismissed") => "denied",
+        (_, "approval", _) => "approved",
+        (_, _, "dismissed") => "dismissed",
+        _ => "answered",
+    };
+    let resolved_in = match &by {
+        None => CLOSED.to_owned(),
+        Some(_) if row.kind == crate::messages::ITEM_KIND => {
+            crate::messages::thread::resolved_in(ctx, item, &row.state)
+        }
+        Some(by) => resolved_in(by),
+    };
+    let mut body = json!({
+        "item_id": item, "kind": row.kind, "state": "done", "outcome": outcome, "resolved_in": resolved_in,
+    });
+    if row.kind == "question"
+        && outcome == "answered"
+        && let Some(answer) = answer_of(ctx, item, &row.external_id).await
+    {
+        body["answer"] = json!(answer);
+    }
+    body
+}
+
+/// What the person answered to a question, in the words of its options or their own.
+async fn answer_of(ctx: &Ctx, item: &str, session: &str) -> Option<String> {
+    let entry = ask_entry(ctx, item, session, None).await?;
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let said: Vec<String> = entry["answers"]
+        .as_array()?
+        .iter()
+        .flat_map(|a| {
+            let choices = a["choices"].as_array().into_iter().flatten();
+            [&a["choice"]]
+                .into_iter()
+                .chain(choices)
+                .chain([&a["other"]])
+                .filter_map(text)
+                .collect::<Vec<_>>()
+        })
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let mut said = said.join(", ");
+    if let Some((end, _)) = said.char_indices().nth(ANSWER_CHARS) {
+        said.truncate(end);
+        said.push('…');
+    }
+    (!said.is_empty()).then_some(said)
+}
+
+const ANSWER_CHARS: usize = 300;
+
+/// The harness's entry of a question of `session`.
+async fn ask_entry(ctx: &Ctx, item: &str, session: &str, state: Option<&str>) -> Option<Value> {
+    let question = item
+        .rsplit_once(":ask:")
+        .and_then(|(_, rest)| rest.strip_prefix(session)?.strip_prefix(':'))?;
+    let mut payload = json!({ "session_id": session, "limit": 200 });
+    if let Some(state) = state {
+        payload["state"] = json!(state);
+    }
+    let listed = ctx
+        .iii
+        .call(CallRequest {
+            function_id: "harness::ask::list".into(),
+            payload,
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .ok()?;
+    let entries = listed["entries"].as_array()?;
+    entries
+        .iter()
+        .find(|e| e["question_id"] == question)
+        .cloned()
+}
+
+/// An item as the chat reads it.
+struct ItemNow {
+    kind: String,
+    state: String,
+    actions: String,
+    subject: Option<String>,
+    project: Option<String>,
+    machine_wide: bool,
+    external_id: String,
+    resolved_by: Option<String>,
+    resolved_at: i64,
+}
+
+fn item_row(ctx: &Ctx, item: &str) -> Option<ItemNow> {
+    ctx.store
+        .with_conn(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT COALESCE(t.kind, ''), COALESCE(t.state, ''), COALESCE(t.actions, '[]'), t.subject, a.project_id,
+                        {MACHINE_WIDE}, COALESCE(a.external_id, ''), t.resolved_by, COALESCE(t.resolved_at, 0)
+                     FROM attention t LEFT JOIN activities a ON a.id = t.activity_id WHERE t.id = ?1"
+                ),
+                [item],
+                |r| {
+                    Ok(ItemNow {
+                        kind: r.get(0)?,
+                        state: r.get(1)?,
+                        actions: r.get(2)?,
+                        subject: r.get(3)?,
+                        project: r.get(4)?,
+                        machine_wide: r.get(5)?,
+                        external_id: r.get(6)?,
+                        resolved_by: r.get(7)?,
+                        resolved_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
 }
 
 /// `item {item_id}`: one approval or question as it stands, open or done.
@@ -1347,59 +1522,33 @@ async fn item_op(asked: &Asked<'_>) -> Done {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    #[allow(clippy::type_complexity)]
-    let found: Option<(String, String, String, Option<String>, Option<String>, bool, String, Option<String>)> = ctx
-        .store
-        .with_conn(|c| {
-            c.query_row(
-                &format!(
-                    "SELECT COALESCE(t.kind, ''), COALESCE(t.state, ''), COALESCE(t.actions, '[]'), t.subject, a.project_id,
-                        {MACHINE_WIDE}, COALESCE(a.external_id, ''), t.resolved_by
-                     FROM attention t LEFT JOIN activities a ON a.id = t.activity_id WHERE t.id = ?1"
-                ),
-                [&item],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                    ))
-                },
-            )
-            .optional()
-        })
-        .ok()
-        .flatten();
-    let Some((kind, state, actions, subject, project, machine_wide, external_id, resolved_by)) =
-        found
-    else {
+    let Some(row) = item_row(ctx, &item) else {
         return Done::refused(item, "item_closed");
     };
-    if !ANSWERED.contains(&kind.as_str()) {
+    if !ANSWERED.contains(&row.kind.as_str()) {
         return Done::refused(item, "action_not_allowed");
     }
-    if !in_shared(&shared(&ctx.store), project.as_deref(), machine_wide) {
+    if !in_shared(
+        &shared(&ctx.store),
+        row.project.as_deref(),
+        row.machine_wide,
+    ) {
         return Done::refused(item, "project_not_shared");
     }
-    let body = if state == "open" {
+    let body = if row.state == "open" {
         let conversation = Allowed {
             activity_id: String::new(),
             namespace: String::new(),
             provider: String::new(),
-            external_id,
+            external_id: row.external_id,
         };
         match item_body(
             ctx,
             &conversation,
             &item,
-            &kind,
-            subject.as_deref(),
-            &actions,
+            &row.kind,
+            row.subject.as_deref(),
+            &row.actions,
         )
         .await
         {
@@ -1410,13 +1559,7 @@ async fn item_op(asked: &Asked<'_>) -> Done {
             None => return Done::new(item, failed("item_unavailable")),
         }
     } else {
-        let mut body = json!({ "item_id": item, "kind": kind, "state": "done" });
-        if kind == crate::messages::ITEM_KIND {
-            body["resolved_in"] = json!(crate::messages::thread::resolved_in(ctx, &item, &state));
-        } else if let Some(words) = resolved_in(resolved_by.as_deref()) {
-            body["resolved_in"] = json!(words);
-        }
-        body
+        closed_body(ctx, &item, &row).await
     };
     Done::new(item, ok()).with(json!({ "type": "item", "item": body }))
 }
@@ -1586,7 +1729,8 @@ async fn drop_observer(ctx: &Ctx) {
 }
 
 /// Seals frames for the browsers that watch a conversation, while one does. With nobody
-/// watching nothing is observed, read, sealed or sent (D62).
+/// watching nothing is observed, read, sealed or sent (D62), but for the end of an item that a browser still holds as
+/// open.
 pub async fn run(ctx: Arc<Ctx>) {
     close_key_items(&ctx).await;
     loop {
@@ -1603,6 +1747,78 @@ pub async fn run(ctx: Arc<Ctx>) {
         if live_watches(&ctx) > 0 {
             ensure_observer(&ctx);
             tick(&ctx).await;
+        }
+        ended(&ctx).await;
+    }
+}
+
+/// How long an item that closed with nobody's name may still be signed: its worker says who answered on its own.
+const SIGNED_WITHIN_MS: i64 = 60_000;
+
+/// Tells each browser that holds an item as open that it is not, and what was decided. A browser keeps its frames and
+/// iii cloud replays them, so without this the buttons come back (D-142).
+async fn ended(ctx: &Arc<Ctx>) {
+    if ctx.chat.told().is_empty() {
+        return;
+    }
+    if !chat_on(&grants(&config::current(&ctx.policy))) {
+        ctx.chat.told().clear();
+        return;
+    }
+    if !ctx.iii.is_observed(FRAMES) {
+        return;
+    }
+    let (Some(machine_id), Ok(keys)) = (
+        ctx.store.setting(CLOUD_MACHINE).ok().flatten(),
+        live_keys(&ctx.store),
+    ) else {
+        return;
+    };
+    let chosen = shared(&ctx.store);
+    let mut told: Vec<((String, String), Told)> = ctx
+        .chat
+        .told()
+        .iter()
+        .map(|(pair, told)| (pair.clone(), told.clone()))
+        .collect();
+    told.sort_by(|a, b| a.0.1.cmp(&b.0.1));
+    for held in told.chunk_by(|a, b| a.0.1 == b.0.1) {
+        let item = held[0].0.1.as_str();
+        let row = item_row(ctx, item)
+            .filter(|row| in_shared(&chosen, row.project.as_deref(), row.machine_wide));
+        let Some(row) = row else {
+            ctx.chat.told().retain(|(_, held), _| held != item);
+            continue;
+        };
+        if row.state == "open" {
+            continue;
+        }
+        let by = signed(row.resolved_by.as_deref());
+        // Who answered comes with the end of the answer, which wakes this again.
+        if by.is_none() && ctx.answering.has(item) {
+            continue;
+        }
+        let body = closed_body(ctx, item, &row).await;
+        // Closed with nobody's name: its worker may still say who answered.
+        let wait = by.is_none() && now_ms() - row.resolved_at < SIGNED_WITHIN_MS;
+        for (pair, told) in held {
+            let key = keys
+                .iter()
+                .find(|k| k.id == pair.0 && k.blocked_at.is_none());
+            if let Some(key) = key
+                && !(told.closed && by.is_none())
+            {
+                let mut frame = json!({ "type": "item", "item": body });
+                if let Some(conversation) = &told.conversation {
+                    frame["conversation"] = json!(conversation);
+                }
+                send_frames(ctx, seal_frames(ctx, &machine_id, key, None, vec![frame]));
+            }
+            let mut all = ctx.chat.told();
+            match all.get_mut(pair) {
+                Some(told) if key.is_some() && wait => told.closed = true,
+                _ => drop(all.remove(pair)),
+            }
         }
     }
 }
@@ -1872,6 +2088,11 @@ async fn items(
         let body = json!({ "type": "item", "conversation": watch.conversation, "item": item });
         let frames = seal_frames(ctx, machine_id, &watch.key, None, vec![body]);
         if !frames.is_empty() {
+            let told = Told {
+                conversation: Some(watch.conversation.clone()),
+                closed: false,
+            };
+            ctx.chat.told().insert(pair.clone(), told);
             ctx.chat.sent().insert(pair);
             send_frames(ctx, frames);
         }
@@ -1922,24 +2143,7 @@ async fn item_body(
     if !answerable {
         return None;
     }
-    let question_id = id.rsplit_once(":ask:").and_then(|(_, rest)| {
-        rest.strip_prefix(conversation.external_id.as_str())?
-            .strip_prefix(':')
-    })?;
-    let listed = ctx
-        .iii
-        .call(CallRequest {
-            function_id: "harness::ask::list".into(),
-            payload: json!({ "session_id": conversation.external_id, "state": "open" }),
-            action: None,
-            timeout_ms: Some(5_000),
-        })
-        .await
-        .ok()?;
-    let entry = listed["entries"]
-        .as_array()?
-        .iter()
-        .find(|e| e["question_id"] == question_id)?;
+    let entry = ask_entry(ctx, id, &conversation.external_id, Some("open")).await?;
     let question = entry["questions"].as_array()?.first()?;
     Some(json!({
         "item_id": id, "kind": "question",
@@ -2015,22 +2219,21 @@ mod tests {
 
     #[test]
     fn a_closed_item_says_where_it_was_answered() {
-        let by = |origin: &str, actor: &str| {
-            json!({ "origin": origin, "actor": { "type": "user", "id": actor } }).to_string()
+        let by = |origin: &str, kind: &str, actor: &str| {
+            json!({ "origin": origin, "actor": { "type": kind, "id": actor } }).to_string()
         };
-        assert_eq!(
-            resolved_in(Some(&by("local", "local"))).as_deref(),
-            Some("Answered on the machine")
-        );
-        assert_eq!(
-            resolved_in(Some(&by("cloud", "k"))).as_deref(),
-            Some("Answered in iii cloud")
-        );
-        assert_eq!(
-            resolved_in(Some(&by("channel", "slack"))).as_deref(),
-            Some("Answered in slack")
-        );
-        assert_eq!(resolved_in(None), None);
+        let said = |by: &str| signed(Some(by)).map(|by| resolved_in(&by));
+        for (origin, actor, words) in [
+            ("local", "local", "Answered on the machine"),
+            ("cloud", "k", "Answered in iii cloud"),
+            ("channel", "slack", "Answered in Slack"),
+        ] {
+            assert_eq!(said(&by(origin, "user", actor)).as_deref(), Some(words));
+        }
+        // What only expired, or closed on its own, nobody answered.
+        assert_eq!(said(&by("local", "system", "control-plane")), None);
+        assert_eq!(said(r#"{"type":"system","reason":"activity_ended"}"#), None);
+        assert_eq!(signed(None), None);
     }
 
     #[test]
