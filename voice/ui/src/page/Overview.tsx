@@ -26,7 +26,7 @@ import { isTranscriptionModel, modelOptions, useModelConfig } from '../lib/model
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import type { ProgressById } from '../lib/progress'
 import { engineName, readingRoute, routeSummary } from '../lib/reading-route'
-import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
+import { dictationNotice, routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import type { DictationListEntry, DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
@@ -214,9 +214,7 @@ export function Overview({
               hint={
                 <>
                   Language settings can override this default.{' '}
-                  {(stt.dictation_model ?? stt.model) === 'router picks'
-                    ? 'The router chooses a provider for each finished sentence in new sessions.'
-                    : `New dictation sessions send finished sentences to ${stt.dictation_model ?? stt.model}.`}{' '}
+                  {dictationNotice(stt)}{' '}
                   The provider's key lives in the router's Settings. Open sessions keep their original route.
                 </>
               }
