@@ -8,7 +8,7 @@ import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import {
-  BOTH, childEnv, client, exactClient, freePort, kv, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, startRust, tempDir, waitFor,
+  BOTH, childEnv, client, exactClient, freePort, kv, num, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, startRust, tempDir, waitFor,
 } from './lib.mjs'
 
 let engine, c
@@ -957,7 +957,10 @@ test('keeps the last good configuration', async () => {
     const file = join(engine.configuration, id + '.yaml')
     const text = readFileSync(file, 'utf8')
     assert.match(text, /max_value_bytes: 10/)
-    writeFileSync(file, text.replace('max_value_bytes: 10', 'max_value_bytes: wrong'))
+    // With a rename: the engine can read a file that is written in place while it is still empty, and then the
+    // entry is gone for both workers.
+    writeFileSync(file + '.tmp', text.replace('max_value_bytes: 10', 'max_value_bytes: wrong'))
+    renameSync(file + '.tmp', file)
     assert.deepEqual(await call('on-config-change', {}), { ok: true })
     assert.equal(await limit(), 10)
     // The engine did not take that file. With another schema it takes the value, and the worker gets it.
@@ -1553,6 +1556,154 @@ test('a signal ends a start that waits for the engine', async () => {
   }
 })
 
+/** Every value that the public functions show, with its numbers as in exact(). */
+async function everything(raw) {
+  const read = async (fn, payload) => {
+    const { result, error } = await raw.call('state::' + fn, payload, 'default')
+    assert.equal(error, undefined, fn)
+    return result
+  }
+  const all = {}
+  for (const scope of (await read('list_groups', {})).groups.sort()) {
+    all[scope] = {}
+    for (const key of (await read('list_keys', { scope })).keys.sort()) all[scope][key] = await read('get', { scope, key })
+  }
+  return all
+}
+
+test('swaps with the Rust worker', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const own = await startEngine()
+  const tenant = client(own.url, 'tenant-a')
+  const raw = await exactClient(own.url)
+  const workers = []
+  // One folder, one configuration entry and no namespace. The save interval is long: only the stop saves.
+  const start = (run) => {
+    workers.push(run({ url: own.url, dataDir, saveMs: 60000, configName: 'state', namespace: '' }))
+    return workers.at(-1)
+  }
+  const call = (functionId, payload) => tenant.call(functionId, payload, 'default')
+  const state = (fn, payload) => call('state::' + fn, payload)
+  const mine = (verb, scope, more) => call('tenant-a::state::' + verb, { scope, key: 'k', ...more })
+  const claim = (...scopes) => call('state::claim-namespace', { functions_prefix: 'tenant-a', scopes })
+  const arrive = (id, key) => state('barrier', { event: { key }, condition_config: { id, expect: 2 } })
+  const closed = async (scope) => {
+    for (const [fn, more] of [['get'], ['set', { value: 0 }], ['delete'], ['list'], ['list_keys']]) {
+      await assert.rejects(state(fn, { scope, key: 'k', ...more }), /RESERVED_SCOPE/, fn)
+    }
+  }
+  const events = []
+  // Waits for the event too: each worker must send it before it stops.
+  const set = async (scope, key, value) => {
+    await state('set', { scope, key, value })
+    await waitFor(() => events.some((event) => event.scope === scope && event.key === key), 5000)
+  }
+  const calls = []
+  const swaps = []
+  let probing = true
+  let probe
+  /** Stops a worker, starts the other one when a call has found nobody, and waits until it serves. */
+  const swap = async (worker, run) => {
+    const stopped = Date.now()
+    assert.deepEqual(await worker.stop('SIGTERM'), { code: 0, signal: null })
+    const gone = Date.now()
+    await waitFor(() => calls.some(({ from, error }) => from > gone && error), 5000)
+    const started = Date.now()
+    const next = start(run)
+    const serving = await waitFor(() => calls.find(({ from, error }) => from > started && !error), 10000)
+    swaps.push({ stopped, serving: serving.to })
+    await ready(tenant, 'default')
+    return next
+  }
+  try {
+    let worker = start(startRust)
+    await ready(tenant, 'default')
+    const observer = tenant.observe('state::on-changed', 'default', ({ input }) => events.push(input))
+    await waitFor(() => observer.state === 'active', 5000)
+
+    await set('s', 'steady', 'always')
+    probe = (async () => {
+      while (probing) {
+        const from = Date.now()
+        const reply = await state('get', { scope: 's', key: 'steady' }).then((value) => ({ value }), (error) => ({ error }))
+        calls.push({ from, to: Date.now(), ...reply })
+        await sleep(10)
+      }
+    })()
+    await set('s', 'deep', { b: 1, a: 'ação 😀', list: [1, null, true, {}, []] })
+    await set('s', 'large', num('18446744073709551615'))
+    await set('s', 'float', num('1.0'))
+    await set('s', 'null', null)
+    await set('a/b é .', 'k/..', 'odd names')
+    await state('update', { scope: 'n', key: 'count', ops: [{ type: 'increment', path: '', by: 2 }] })
+    await set('gone', 'k', 1)
+    await state('delete', { scope: 'gone', key: 'k' })
+    assert.equal((await claim('ledger')).claimed, true)
+    assert.equal((await mine('compare-and-set', 'ledger', { value: 7 })).swapped, true)
+    assert.notEqual((await arrive('join', 'a')).decision, 'allow')
+    const fromRust = await everything(raw)
+    // A scope that lost its last key is listed, without a file, until a restart. So for both workers.
+    assert.deepStrictEqual(fromRust.gone, {})
+    delete fromRust.gone
+    assert.deepEqual(Object.keys(fromRust), ['a/b é .', 'n', 's'])
+
+    worker = await swap(worker, startBlood)
+    assert.deepStrictEqual(await everything(raw), fromRust)
+    await closed('ledger')
+    assert.equal(await mine('get', 'ledger'), 7)
+    assert.deepEqual(await mine('list', 'ledger'), [7])
+    assert.equal((await mine('compare-and-set', 'ledger', { expected: 7, value: 8 })).swapped, true)
+    assert.equal((await claim('ledger')).claimed, false)
+    const joined = await arrive('join', 'b')
+    assert.equal(joined.decision, 'allow')
+    assert.deepEqual(joined.payload, { results: { a: { key: 'a' }, b: { key: 'b' } } })
+    const repeated = await arrive('join', 'b')
+
+    await set('s', 'from blood', { z: 'ü', a: num('2.50') })
+    await state('update', { scope: 'n', key: 'count', ops: [{ type: 'increment', path: '', by: 3 }] })
+    await state('delete', { scope: 's', key: 'null' })
+    await set('new/scope é', 'k', num('-9223372036854775808'))
+    assert.equal((await claim('vault')).claimed, true)
+    assert.equal((await mine('compare-and-set', 'vault', { value: 'blood' })).swapped, true)
+    assert.notEqual((await arrive('join again', 'a')).decision, 'allow')
+    await set('gone too', 'k', 1)
+    await state('delete', { scope: 'gone too', key: 'k' })
+    const fromBlood = await everything(raw)
+    assert.deepStrictEqual(fromBlood['gone too'], {})
+    delete fromBlood['gone too']
+    assert.equal(fromBlood.n.count, 'int 5')
+
+    await swap(worker, startRust)
+    assert.deepStrictEqual(await everything(raw), fromBlood)
+    for (const [scope, value] of [['ledger', 8], ['vault', 'blood']]) {
+      await closed(scope)
+      assert.equal(await mine('get', scope), value)
+    }
+    assert.deepStrictEqual(await arrive('join', 'b'), repeated)
+    const again = await arrive('join again', 'b')
+    assert.equal(again.decision, 'allow')
+    assert.deepEqual(again.payload, { results: { a: { key: 'a' }, b: { key: 'b' } } })
+    await set('s', 'from rust again', 1)
+
+    probing = false
+    await probe
+    for (const { from, to, value, error } of calls) {
+      if (!error) assert.equal(value, 'always')
+      else assert.ok(swaps.some(({ stopped, serving }) => to >= stopped && from <= serving), 'failed outside a swap: ' + error.message)
+    }
+  } catch (error) {
+    error.message += workers.map((worker) => '\n--- worker log\n' + worker.logs.slice(-2000)).join('')
+    throw error
+  } finally {
+    probing = false
+    await probe
+    for (const worker of workers) await worker.stop()
+    raw.close()
+    await tenant.close()
+    await own.stop()
+  }
+})
+
 // These two run no worker: one with a wrong address would go to the port of a real engine.
 test('gives no test the address of a real engine', () => {
   for (const variables of [{}, { III_URL: '' }, { III_URL: undefined }, { III_URL: 'undefined' }]) {
@@ -1589,6 +1740,14 @@ test('does not connect a client without an address', () => {
     if (before === undefined) delete process.env.III_URL
     else process.env.III_URL = before
   }
+})
+
+test('stops an engine that does not open its port', async () => {
+  const command = join(tempDir(), 'iii')
+  writeFileSync(command, '#!/bin/sh\necho "no port from pid $$"\nexec sleep 10\n', { mode: 0o755 })
+  const error = await startEngine({ command, ms: 500 }).then(assert.fail, (error) => error)
+  const [, pid] = /engine did not start:\nno port from pid (\d+)/.exec(error.message)
+  assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' })
 })
 
 test('takes a relative III_BIN', () => {

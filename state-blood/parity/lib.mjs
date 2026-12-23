@@ -114,7 +114,7 @@ function portOpen(port) {
   })
 }
 
-export async function startEngine() {
+export async function startEngine({ command = ENGINE, ms = 20000 } = {}) {
   const port = await freePort()
   const dir = tempDir()
   const config = join(dir, 'engine.yaml')
@@ -134,9 +134,11 @@ export async function startEngine() {
   )
   const engine = { url: 'ws://127.0.0.1:' + port, configuration: join(dir, 'configuration') }
   const boot = async () => {
-    const run = start(ENGINE, ['--no-update-check', '-c', config])
+    const run = start(command, ['--no-update-check', '-c', config])
     engine.stop = run.stop
-    await waitFor(() => portOpen(port), 20000).catch((cause) => {
+    await waitFor(() => portOpen(port), ms).catch(async (cause) => {
+      // A process that stays keeps the test run open.
+      await run.stop('SIGKILL')
       throw new Error('engine did not start:\n' + run.logs, { cause })
     })
   }
