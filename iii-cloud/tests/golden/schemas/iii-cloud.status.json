@@ -1764,11 +1764,22 @@
         ]
       },
       "LocalOutcome": {
-        "enum": [
-          "set",
-          "skipped"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "set",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The project has no folder on this machine: the value is in iii cloud only.",
+            "enum": [
+              "no_folder"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "LocalSkip": {
         "description": "Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page says this, never a guess.",
@@ -1826,6 +1837,13 @@
             "description": "The compose file reads it only through the `secrets` worker (`secret://NAME`, `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from the `secrets` worker, never from its `.env`.",
             "enum": [
               "vault"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nothing here runs this environment (another one is in use, and no agent works on it here), so no `.env` is its: the person's own folder keeps what it has.",
+            "enum": [
+              "no_run_here"
             ],
             "type": "string"
           }

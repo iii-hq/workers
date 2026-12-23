@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::check::{Selected, selected, selected_for};
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::types::ConnStatus;
+use crate::secret::Written;
+use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, WorkspaceMode};
 
 /// An environment one of the person's teams has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,15 +100,161 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
     }
     // Signed out, no team was asked: say that, not that the environment isn't there.
     ctx.credential().await?;
-    Err(CloudError::new(
-        "NO_ENVIRONMENT",
-        "None of your teams has that environment.",
-    ))
+    Err(no_environment())
 }
 
-/// The environment as iii cloud has it now.
+fn no_environment() -> CloudError {
+    CloudError::new("NO_ENVIRONMENT", "None of your teams has that environment.")
+}
+
+/// The environment as iii cloud has it now. One that is gone, or of a team the person left, is
+/// `NO_ENVIRONMENT`: what this machine remembers of it is old.
 pub async fn environment(ctx: &Ctx, place: &Place) -> Res<Value> {
-    ctx.call(&Req::get(place.route(""))).await.map_err(owner)
+    match ctx.call(&Req::get(place.route(""))).await.map_err(owner) {
+        Ok(found) if crate::project::is_removed(&found) => Err(no_environment()),
+        Err(e) if matches!(e.status, Some(403 | 404)) => Err(no_environment()),
+        answer => answer,
+    }
+}
+
+// ── The environment a call acts on ──────────────────────────────────────────────────────────────
+
+/// What a call acts on: the environment it names, else the one in use, which stays in use.
+pub struct Chosen {
+    /// Its `workspace` is empty when nothing here runs this environment: no `.env` is written then.
+    pub sel: Selected,
+    /// The project's folder here, when it has one.
+    pub folder: Option<PathBuf>,
+    /// The project's environments; null when iii cloud has to be asked ([`Chosen::environments`]).
+    known: Option<Vec<EnvironmentBrief>>,
+    project: Option<String>,
+    /// It is the one in use.
+    pub in_use: bool,
+}
+
+impl Chosen {
+    /// Where its compose file is read: where it runs, else the person's folder.
+    pub fn compose_dir(&self) -> Option<&Path> {
+        let run = Some(self.sel.workspace.as_path()).filter(|w| !w.as_os_str().is_empty());
+        run.or(self.folder.as_deref())
+    }
+
+    /// What a write did, as it is told of an environment that isn't in use: that the project has no
+    /// folder here, and nothing of the team's account.
+    pub fn told(&self, mut written: Written) -> Written {
+        if self.folder.is_none() {
+            written.local = LocalOutcome::NoFolder;
+            written.skipped = None;
+        }
+        written.cloud_error = written.cloud_error.map(owner);
+        written
+    }
+
+    /// The one in use (or a hand-off's), of the project in use.
+    pub fn in_use(ctx: &Ctx, sel: Selected) -> Res<Chosen> {
+        let project = ctx
+            .store
+            .read(|s| s.project.clone())
+            .ok_or_else(CloudError::no_project)?;
+        Ok(Chosen {
+            sel,
+            folder: Some(PathBuf::from(project.path)),
+            known: Some(project.environments),
+            project: project.cloud_project.map(|p| p.id),
+            in_use: true,
+        })
+    }
+
+    /// The environments of its project, this one included.
+    pub async fn environments(&self, ctx: &Ctx) -> Res<Vec<EnvironmentBrief>> {
+        if let Some(known) = &self.known {
+            return Ok(known.clone());
+        }
+        let Some(project) = &self.project else {
+            return Ok(Vec::new());
+        };
+        let found = crate::project::read_environments(ctx, &self.sel.team_id, project)
+            .await
+            .map_err(owner)?;
+        let brief = |e: crate::types::EnvironmentInfo| EnvironmentBrief {
+            id: e.id,
+            name: e.name,
+            production: e.production,
+            branch: e.branch,
+        };
+        Ok(found.into_iter().map(brief).collect())
+    }
+}
+
+/// The environment `environment_id` names, as iii cloud has it now; without one, or when it is the
+/// one in use, what is in use.
+pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
+    let here = selected(ctx);
+    let named = match (environment_id, here) {
+        (None, here) => return Chosen::in_use(ctx, here?),
+        (Some(id), Ok(here)) if id == here.env.id => return Chosen::in_use(ctx, here),
+        (Some(id), _) => id,
+    };
+    let place = find(ctx, named).await?;
+    let mut found = environment(ctx, &place).await?;
+    // One that is deployed from uploads has no branch.
+    if found.get("branch").is_none_or(Value::is_null) {
+        found["branch"] = Value::from("");
+    }
+    let env = crate::project::env_info(&found).ok_or_else(|| {
+        CloudError::new(
+            "CLOUD_UNREADABLE",
+            "iii cloud's answer about that environment can't be read.",
+        )
+    })?;
+    let project = found
+        .get("project_id")
+        .and_then(Value::as_str)
+        .filter(|p| plain(p))
+        .map(str::to_owned);
+    let folder = project.as_deref().and_then(|p| folder(ctx, p));
+    let workspace = match &folder {
+        Some(folder) => run_of(ctx, named, folder).await.unwrap_or_default(),
+        None => PathBuf::new(),
+    };
+    Ok(Chosen {
+        sel: Selected {
+            workspace,
+            env,
+            team_id: place.team,
+        },
+        folder,
+        known: None,
+        project,
+        in_use: false,
+    })
+}
+
+/// Where this machine runs an environment that isn't in use: its hand-off's worktree, else the
+/// person's own folder when they chose to work in it for this environment. A folder used for another
+/// environment is not one: production's key would replace the one the person develops with.
+async fn run_of(ctx: &Ctx, environment: &str, folder: &Path) -> Option<PathBuf> {
+    let handoff = ctx.store.read(|s| {
+        let mut all = s.handoffs.iter().rev();
+        all.find(|h| h.environment_id == environment && !h.workspace_path.is_empty())
+            .map(|h| h.id.clone())
+    });
+    if let Some(id) = handoff
+        && let Ok(sel) = selected_for(ctx, Some(&id)).await
+        && sel.env.id == environment
+        && sel.workspace.is_dir()
+    {
+        return Some(sel.workspace);
+    }
+    let path = folder.to_string_lossy();
+    let own = ctx.store.read(|s| {
+        s.recent_projects.iter().any(|r| {
+            r.environment_id.as_deref() == Some(environment)
+                && r.mode == WorkspaceMode::Checkout
+                && r.path == path
+        })
+    });
+    own.then(|| folder.to_path_buf())
 }
 
 /// The folder of a cloud project on this machine: the one in use, else the last one used that is
@@ -197,6 +345,9 @@ fn ordinary(name: &str, value: &str) -> bool {
         && !crate::console::credential_like(&Value::String(value.to_string()))
 }
 
+/// The code of an answer about the team's account.
+pub const ASK_AN_OWNER: &str = "ASK_AN_OWNER";
+
 /// iii cloud's refusal as the person may read it: one about the team's account is for an owner of
 /// the team, and says nothing more.
 pub fn owner(e: CloudError) -> CloudError {
@@ -226,7 +377,7 @@ pub fn owner(e: CloudError) -> CloudError {
         || CODES.iter().any(|c| e.message.contains(c))
         || WORDS.iter().any(|w| text.contains(w));
     if about && e.status.is_some() {
-        let mut asked = CloudError::new("ASK_AN_OWNER", "Ask an owner of the team.");
+        let mut asked = CloudError::new(ASK_AN_OWNER, "Ask an owner of the team.");
         asked.status = None;
         asked
     } else {

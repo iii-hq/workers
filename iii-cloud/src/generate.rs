@@ -18,9 +18,6 @@ use crate::types::{CloudOutcome, LocalOutcome, Method, SecretState};
 
 const BYTES: u32 = 32;
 
-/// One at a time: of two calls at once for a name, the second finds what the first wrote.
-static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// `iii-cloud::secret::generate` input. The person's own.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -108,7 +105,10 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
     if bound {
         return Err(by_cloud());
     }
-    let _one = ONE.lock().await;
+    // Of two at once for a name, the second finds what the first wrote.
+    let _one = crate::secret::name_lock(&place.environment, name)
+        .lock_owned()
+        .await;
     let before = kept(ctx, &place, name).await?;
     if before.as_ref().is_some_and(|k| k.builtin) {
         return Err(by_cloud());
@@ -165,14 +165,14 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
 /// iii cloud said no: nothing was written.
 async fn refused(ctx: &Ctx, e: CloudError) -> CloudError {
     let e = owner(e);
-    if e.code == "ASK_AN_OWNER" {
+    if e.code == place::ASK_AN_OWNER {
         return e;
     }
     let by_key = ctx.conn().await.method == Some(Method::ApiKey);
     if e.code == "NEEDS_BROWSER_SIGN_IN" || e.status == Some(403) && by_key {
         return CloudError::new(
             "NEEDS_BROWSER_SIGN_IN",
-            "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value on iii cloud's website.",
+            "This API key can't write values. Sign in to iii cloud in the browser, then try again.",
         );
     }
     let code = match e.status {

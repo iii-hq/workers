@@ -450,7 +450,7 @@ pub struct ProvideRequest {
     pub value: Option<String>,
     #[serde(default)]
     pub leave_empty: Option<bool>,
-    /// With `name`: the environment the page is showing. Refused with ENVIRONMENT_CHANGED when another is selected now.
+    /// The environment the value is for, whichever is in use; what is in use stays. Default: the one in use.
     #[serde(default)]
     pub environment_id: Option<String>,
 }
@@ -1872,6 +1872,8 @@ pub enum CloudOutcome {
 pub enum LocalOutcome {
     Set,
     Skipped,
+    /// The project has no folder on this machine: the value is in iii cloud only.
+    NoFolder,
 }
 
 /// Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page
@@ -1897,6 +1899,9 @@ pub enum LocalSkip {
     /// `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from
     /// the `secrets` worker, never from its `.env`.
     Vault,
+    /// Nothing here runs this environment (another one is in use, and no agent works on it here), so
+    /// no `.env` is its: the person's own folder keeps what it has.
+    NoRunHere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
