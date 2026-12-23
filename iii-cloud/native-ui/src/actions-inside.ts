@@ -365,7 +365,8 @@ export const copyNow = (env: Env, s: Store, name: string): Promise<boolean | nul
   about(
     s,
     async () => {
-      await write(`copy ${env.id} ${s.id}`, `${storePath(env, s)}/backup`)
+      const made = obj(await write(`copy ${env.id} ${s.id}`, `${storePath(env, s)}/backup`))
+      if (made?.state === 'failed') throw new Refusal('FAILED', 'the copy failed')
       toast(`${name} is being copied`, 'success')
     },
     `${name} isn’t copied`,

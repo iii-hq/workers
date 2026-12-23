@@ -265,6 +265,40 @@ describe('its copies', () => {
     await host.press('copy-now')
     expect(sent()).toEqual([['POST', 'store-main/backup', undefined]])
   })
+  it('are the title of the page and come first, where the newest is of days ago', async () => {
+    const order = () => {
+      const all = JSON.stringify(host.tree())
+      return all.indexOf('"copies"') < all.indexOf('vault:store-main')
+    }
+    for (const [env, ago, title, first] of [
+      [{}, 15, 'The last copy is 15 days old', true],
+      [DESK, 15, 'The last copy is 15 days old', true],
+      [{}, 0, null, false],
+    ] as const) {
+      const of = inside()
+      of.stored.copies['store-main'] = nights([2.1, 2.08], ago)
+      await open({ of, env })
+      expect(read(host, 'data-title')[0] === title).toBe(first)
+      expect(order()).toBe(first)
+      expect(read(host, 'copies').includes('there should be one a night')).toBe(first)
+      expect(tagged(host, 'copies').length).toBe(1)
+      host.dispose()
+    }
+    const of = inside()
+    of.stored.copies['store-main'] = nights([2.1, 2.08], 15)
+    await open({ of, page: 'store', store: 'store-main' })
+    expect(read(host, 'store-title')).toEqual(['The last copy is 15 days old'])
+    expect(there('copy-now')).toBe(true)
+  })
+  it('says when one couldn’t be made', async () => {
+    const of = inside()
+    of.stored.copies['store-main'] = nights([2.1])
+    of.stored.copying = 'failed'
+    await open({ of, page: 'store', store: 'store-main' })
+    await host.press('copy-now')
+    await host.tick(400)
+    expect(said()).toEqual(['Postgres isn’t copied: the copy failed'])
+  })
 })
 
 describe('the file with all of it', () => {

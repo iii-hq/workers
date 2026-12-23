@@ -170,6 +170,41 @@ describe('a new password', () => {
   })
 })
 
+describe('a night without a copy', () => {
+  const copies = (...ago: number[]) => ({ on: true, all: ago.map((h) => ({ id: `${h}`, at: T - h * HOUR, bytes: 1 })) })
+  const [main] = read([postgres(NOW, 5, 20)])
+  const say = (s: Store, c: ReturnType<typeof copies>, all: readonly Store[] = [s]) =>
+    findingOf(s, all, null, T, c)?.title ?? null
+  it('is said with the age of the newest, once a night went by', () => {
+    expect(say(main, copies(35, 59))).toBe(null)
+    expect(say(main, copies(37.5, 59))).toBe('The last copy is 37 hours old')
+    expect(say(main, copies(15 * 24 + 5))).toBe('The last copy is 15 days old')
+  })
+  it('names the database where there are two', () => {
+    const two = [main, { ...main, id: 'other', alias: 'reports' }]
+    expect(say(two[1], copies(72), two)).toBe('The last copy of Postgres reports is 3 days old')
+  })
+  it('is said of one that has none at all, but for a new one', () => {
+    expect(say({ ...main, made: T - 40 * DAY }, copies())).toBe('Postgres has no copy')
+    expect(say({ ...main, made: T - 5 * HOUR }, copies())).toBe(null)
+    // When it was made isn't known: nothing is said that may not be so.
+    expect(say({ ...main, made: null }, copies())).toBe(null)
+  })
+  it('is said of nothing iii cloud doesn’t copy', () => {
+    expect(say(main, { ...copies(400), on: false })).toBe(null)
+    expect(say(read([bucket(NOW, 10)])[0], copies(400))).toBe(null)
+  })
+  it('comes before what only may be, wherever that is, and after what stopped', () => {
+    const peak = { open: 19, limit: 20, at: T + HOUR }
+    const near = findingOf(read([postgres(NOW, 18, 20)])[0], [main], peak, T)
+    const late = findingOf(main, [main], peak, T, copies(72))
+    expect(late?.title).toBe('The last copy is 3 days old')
+    expect(worstOf([near, late])).toBe(late)
+    const full = findingOf(read([postgres(NOW, 20, 20)])[0], [main], null, T)
+    expect(worstOf([late, full])).toBe(full)
+  })
+})
+
 describe('copies and exports', () => {
   it('says whether any copy is made, and has the newest first', () => {
     expect(readCopies({ enabled: false, backups: [], message: 'x' })).toEqual({ on: false, all: [] })
