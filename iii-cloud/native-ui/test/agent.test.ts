@@ -93,6 +93,10 @@ describe('what it is at', () => {
     // The same graph as the trouble, before and after, and the stretch it is watched.
     expect([there('trial-requests'), read(host, 'watched')]).toEqual([true, ['Watched until']])
     expect(read(host, 'acts')).toContain('1 of 3 deploys to production')
+    // In twice the text it has no room beside the heading: it goes under it, and isn't cut to what is left there.
+    const [head] = Object.values(host.find('acts').slots ?? {}).flat()
+    const said = Object.values(head.slots ?? {}).flat()
+    expect([head.props?.wrap, said.map((x) => x.props?.weight ?? 0)]).toEqual([true, [0, 0]])
   })
   it('says when it came back, whose agent it is, and what was answered last', async () => {
     const back = verify('came_back', { came_back_at: iso(at(0, 15, 11)) })

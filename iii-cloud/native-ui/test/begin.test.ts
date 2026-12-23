@@ -24,6 +24,17 @@ const open = async (page = 'new', params: Json = {}, options = {}) => {
   await host.mount(page, params as never)
   await host.tick(300)
 }
+/** The rows the marks of its workers stand in. */
+const marks = () => {
+  const out: ReturnType<TestHost['find']>[] = []
+  const walk = (n: ReturnType<TestHost['find']>) => {
+    const kids = Object.values(n.slots ?? {}).flat()
+    if (kids.some((k) => String(k.props?.testTag).startsWith('stem:'))) out.push(n)
+    for (const k of kids) walk(k)
+  }
+  walk(host.find('picture'))
+  return out
+}
 const has = (tag: string) => host.findAll(tag).length > 0
 const text = (tag: string) => read(host, tag).join(' ')
 /** The words of a sentence, the ones that can be chosen in brackets. */
@@ -50,6 +61,10 @@ describe('a new project', () => {
     await open('new', {}, o)
     expect(said()).toBe('Put [acme/loyalty] online from main as [production]')
     expect(tagged(host, 'stem:')).toHaveLength(5)
+    // Which stand side by side is said, never left to a row that breaks where a dot is missing.
+    const rows = marks()
+    expect(rows.map((r) => r.props?.wrap ?? false)).toEqual(rows.map(() => false))
+    expect(rows.flatMap((r) => Object.values(r.slots ?? {}).flat())).toHaveLength(5)
     expect(text('make-then')).toBe('Nothing runs yet. From here on, a push to main goes online.')
     expect(writes()).toEqual([])
   })
@@ -81,6 +96,8 @@ describe('a new project', () => {
     expect(read(host, 'to-go')).toEqual(['1 value to go'])
 
     await host.press('type:RESEND_API_KEY')
+    // The press asked for the field: what is typed next goes in it.
+    expect(host.prop('field:RESEND_API_KEY', 'autofocus')).toBe(true)
     await host.type('field:RESEND_API_KEY', 're_made-up')
     await hold('set:RESEND_API_KEY')
     expect(has('to-go')).toBe(false)
@@ -104,7 +121,11 @@ describe('a new project', () => {
     await host.tick(500)
     await host.press('type:RESEND_API_KEY')
     await host.type('field:RESEND_API_KEY', 're_made-up')
+    const first = host.find('field:RESEND_API_KEY').id
     await throughEvery(host, () => [said(), host.prop('field:RESEND_API_KEY', 'value'), read(host, 'to-go')])
+    // Another field, where it is drawn again, brings no keyboard back.
+    const { id, props } = host.find('field:RESEND_API_KEY')
+    expect(id === first || !props?.autofocus).toBe(true)
   })
 
   it('fills as its workers say hello, and says its address once it is online', async () => {

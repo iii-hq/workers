@@ -10,6 +10,7 @@
 
 import { type Hue, Image, iii, Text, type Tone } from '@iii-dev/native-ui'
 import { picture, type Rect } from '../model/png'
+import { inHand } from './field'
 
 const COLOR = {
   grey: '#808080',
@@ -69,13 +70,15 @@ export const Boxes = (props: {
 /** Of the size of a letter: how tall `b` is, how wide, and a line of it from `BIG` on; under it a line holds all of it. */
 const [FACE, WIDE, LINE, BIG] = [1.32, 0.6, 1.1, 32]
 /**
- * Every host but Apple's cuts a letter at its line: there a big one is 1.1 of
- * its size tall, and on an iPhone 1.32 (55.4 pt at 42), over the next brick and
- * the number on top. So there it is made this much smaller, and what stands
- * beside it as a picture as much narrower: the one place that knows.
+ * On a computer a letter is cut at its line: there a big one is 1.1 of its size
+ * tall. On a phone and a tablet it is all of the letter, 1.32 (55.4 pt at 42 on
+ * an iPhone, 86 dp at 65 on Android, where a line alone is as tall as what is
+ * in it): over the next brick and the number on top. So there it is made this
+ * much smaller, and what stands beside it as a picture as much narrower: the
+ * one place that knows.
  */
-export const fit = (size: number): number => (size >= BIG && /^(ios|ipados)$/.test(iii.env.platform) ? LINE / FACE : 1)
-/** How far over its line an iPhone draws it, of its size (7.7 pt at 42). */
+export const fit = (size: number): number => (size >= BIG && inHand() ? LINE / FACE : 1)
+/** How far over its line an iPhone draws it, of its size (7.7 pt at 42): its line stays as low as it was. */
 const OVER = 0.183
 /** The letter that is a box `h` tall: its size, and how wide the box is. */
 export function letterOf(h: number): { size: number; w: number } {
@@ -103,7 +106,7 @@ export const Ink = (props: {
 }) => {
   const by = () => fit(props.size ?? 0)
   const size = () => props.size && props.size * by()
-  const over = () => (by() < 1 ? Math.round(OVER * (size() as number)) : 0)
+  const over = () => (by() < 1 && iii.env.platform !== 'android' ? Math.round(OVER * (size() as number)) : 0)
   const one = () => !props.of.includes('/')
   return (
     <Text

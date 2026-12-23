@@ -691,6 +691,7 @@ function Domains(props: { of: Of }) {
           <Column gap={8} testTag="adding">
             <Field
               testTag="host"
+              autofocus
               a11yLabel="The address to add"
               placeholder="shop.example"
               keyboard="url"

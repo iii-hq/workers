@@ -21,6 +21,21 @@ export function Field(props: TextFieldProps) {
   return <TextField {...props} onFocus={(on) => (on ? setTyped(me) : leave())} />
 }
 
+/** Whether a press opened a field: then it has the cursor, once. Drawn again it doesn't bring the keyboard back. */
+export function usePressed(): { press: () => void; pressed: () => boolean } {
+  let was = false
+  return {
+    press: () => {
+      was = true
+    },
+    pressed: () => {
+      const is = was
+      was = false
+      return is
+    },
+  }
+}
+
 /** Longer than a keyboard takes to come or to go, and its field to say so. */
 const MOMENT = 1000
 /** A phone or a tablet: its keyboard is drawn over the page. On a computer a low window is a low window at once. */

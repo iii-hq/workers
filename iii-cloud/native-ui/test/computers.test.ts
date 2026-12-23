@@ -40,8 +40,8 @@ describe('the computers', () => {
     expect(texts('night-builds')).toEqual(
       expect.arrayContaining(['Off', 'Large, 8 GiB, 60 GiB of disk', 'Leo’s: only Leo goes in.', 'Turn on']),
     )
-    // The taller, the more memory; solid while it is on.
-    expect(Number(host.prop('tower:pc-studio', 'size'))).toBeCloseTo(72 / 1.1)
+    // The taller, the more memory; solid while it is on, and then a letter, 1.32 of its size tall on a phone.
+    expect(Number(host.prop('tower:pc-studio', 'size'))).toBeCloseTo(72 / 1.32)
     expect(host.prop('tower:pc-night-builds', 'height')).toBe(88)
   })
   it('turns one on, and shows each of the four things it waits for', async () => {
@@ -160,6 +160,25 @@ describe('the computers', () => {
   it('stand side by side on a desk', async () => {
     await open({}, { env: DESK })
     expect(Number(host.prop('computer:pc-studio', 'width'))).toBeLessThan(500)
+  })
+  // Compose rounds each of them up to a whole dot, and each gap: a row that is full to its last dp breaks there.
+  const dots = (dp: number, density: number) => Math.round(dp * density)
+  it.each([1, 1.5, 1.75, 2, 2.625, 2.75, 3, 3.5])('have a dot to spare in a row, at %f dots a dp', async (density) => {
+    for (const width of [360, 372, 384, 393, 411, 412, 600, 673, 717, 753, 800, 841, 853, 884, 914, 1024, 1280]) {
+      const windowClass = width < 600 ? 'compact' : 'wide'
+      await open({}, { env: { width, height: 900, windowClass } })
+      const phone = windowClass === 'compact'
+      const [one, room] = [Number(host.prop('computer:pc-studio', 'width')), width - (phone ? 32 : 48)]
+      const n = Math.max(1, Math.floor((room + 16) / one))
+      expect(n * dots(one, density) + (n - 1) * dots(16, density), `${width}`).toBeLessThanOrEqual(dots(room, density))
+      host.dispose()
+      await open({}, { page: 'computer-new', env: { width, height: 900, windowClass } })
+      const size = Number(host.prop('size:medium', 'width'))
+      if (phone)
+        expect(3 * dots(size, density) + 2 * dots(8, density), `${width}`).toBeLessThanOrEqual(dots(room, density))
+      host.dispose()
+    }
+    await open()
   })
 })
 

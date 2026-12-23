@@ -55,7 +55,20 @@ import { type Ask, again, cloud, now, sure, toast, useCanWrite, useRead, useWorl
 import { roomOf, Tower } from '../ui/computer'
 import { Field } from '../ui/field'
 import { Gate } from '../ui/gate'
-import { Choice, Dated, Each, Footed, Heading, HoldButton, LOOKING, low, room, Silence, Small } from '../ui/parts'
+import {
+  apiece,
+  Choice,
+  Dated,
+  Each,
+  Footed,
+  Heading,
+  HoldButton,
+  LOOKING,
+  low,
+  room,
+  Silence,
+  Small,
+} from '../ui/parts'
 import { useSoon } from '../ui/soon'
 import { Refused } from '../ui/until'
 
@@ -148,7 +161,7 @@ function OfTeam(props: { team: Team; named: boolean; can: boolean }) {
   const wide = () => {
     const across = iii.env.width - (room() === 'phone' ? 32 : 48)
     const n = room() === 'phone' ? 1 : Math.max(2, Math.floor(across / 420))
-    return Math.floor((across - 16 * (n - 1)) / n)
+    return n === 1 ? across : apiece(across, n, 16)
   }
   const add = () => void iii.nav.push('computer-new', { team: t().id })
   return (
@@ -525,7 +538,7 @@ const sizeSaid = (s: Size | null): string => {
 }
 
 /** Three in a line of a phone, wide enough for `Medium` in twice the text. */
-const plateWide = () => (room() === 'phone' ? Math.min(130, Math.floor((iii.env.width - 48) / 3)) : roomOf(0.5) + 64)
+const plateWide = () => (room() === 'phone' ? Math.min(130, apiece(iii.env.width - 32, 3, 8)) : roomOf(0.5) + 64)
 
 /** The sizes side by side, each as tall as its memory; the one picked is on. */
 function SizePicker(props: { sizes: readonly Size[]; picked: string | null; onPick: (size: string) => void }) {
