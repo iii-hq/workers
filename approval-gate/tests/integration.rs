@@ -172,6 +172,75 @@ async fn a_null_set_is_refused_and_the_floor_stays() {
     .await;
 }
 
+/// D-123: what the settings page does with the entry: it reads the stored value as it was written, changes
+/// one field and writes the whole of it back. "Always ask" holds from then on, and the rest stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn always_ask_is_edited_by_the_form_and_nothing_else_changes() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let iii = &stack.iii;
+        let push = "iii-cloud::handoff::push";
+        let calls = AtomicUsize::new(0);
+        let stored = json!({
+            "default_mode": "${APPROVAL_GATE_TEST_MODE:full}",
+            "rules": [push, { "function": "web::fetch", "action": "allow", "modes": ["auto"], "rule_id": "web" }],
+            "grant_reask_limit": 5,
+            "policy": { "function_id": "my-policy::decide", "timeout_ms": 1500 },
+            "never": ["secrets::*"],
+        });
+        let set = async |value: &Value| {
+            let entry = json!({ "id": "approval-gate", "value": value });
+            call(iii, "configuration::set", entry).await
+        };
+        let read = async || {
+            let entry = json!({ "id": "approval-gate", "raw": true });
+            let got = call(iii, "configuration::get", entry).await.unwrap();
+            got["value"].clone()
+        };
+        let holds = async |list: &[&str]| {
+            let loaded = wait_for(5_000, || {
+                let cfg = stack.config.try_read();
+                cfg.is_ok_and(|cfg| cfg.never == ["secrets::*"] && cfg.always_ask == list)
+            });
+            assert!(loaded.await, "{:?}", stack.config.read().await);
+            // Another call each time: one that waits already goes on waiting.
+            let call_id = format!("c_{}", calls.fetch_add(1, Ordering::Relaxed));
+            let asked = hook_input("s_form", &call_id, push);
+            call(iii, "approval::gate", asked).await.unwrap()["decision"].clone()
+        };
+        set(&stored).await.expect("stored");
+        assert_eq!(holds(&[]).await, json!("continue"), "a rule allows it");
+
+        let mut draft = read().await;
+        assert_eq!(draft, stored, "as it was written, with no list to show");
+        draft["always_ask"] = json!([push, "laptop/shell::*"]);
+        set(&draft).await.expect("the form saves it");
+        assert_eq!(read().await, draft);
+        assert_eq!(holds(&[push, "laptop/shell::*"]).await, json!("hold"));
+
+        // A pattern that names nothing is refused, by its value: the answer has no field. What was there stays.
+        let mut wrong = draft.clone();
+        wrong["always_ask"] = json!([push, "!shell::*"]);
+        let refused = set(&wrong).await.expect_err("refused").to_string();
+        let said = refused.contains("SCHEMA_INVALID") && refused.contains("\"!shell::*\"");
+        assert!(said, "{refused}");
+        assert_eq!(read().await, draft);
+
+        // Emptied, or taken out of the value: nothing always asks any more.
+        for emptied in [json!([]), Value::Null] {
+            set(&draft).await.expect("the list again");
+            let mut value = draft.clone();
+            match emptied.is_null() {
+                true => value.as_object_mut().unwrap().remove("always_ask"),
+                false => value.as_object_mut().unwrap().insert("always_ask".into(), emptied),
+            };
+            set(&value).await.expect("the form saves it");
+            assert_eq!(read().await, value);
+            assert_eq!(holds(&[]).await, json!("continue"));
+        }
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_set_reloads_defaults_reactively() {
     with_stack(BootOpts::needs_approval(), |stack| async move {

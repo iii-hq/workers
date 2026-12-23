@@ -122,6 +122,18 @@
 [data-iii-ui='control-plane'] .cp-ui-t-unknown { --c: var(--color-ink-disabled); }
 [data-iii-ui='control-plane'] .cp-ui-t-done { --c: var(--color-ok); }
 [data-iii-ui='control-plane'] .cp-ui-t-paused { --c: var(--color-ink-faint); }
+[data-iii-ui='control-plane'] .cp-ui-lane-until, [data-iii-ui='control-plane'] .cp-ui-tl-until { position: absolute; right: 0; bottom: 2px; height: 3px; border-radius: 2px; background: var(--color-warn); pointer-events: none; }
+[data-iii-ui='control-plane'] .cp-ui-tl-until { right: auto; bottom: 0; z-index: 1; }
+[data-iii-ui='control-plane'] .cp-ui-own-ask.is-narrow { min-height: 44px; margin: 6px 0; }
+[data-iii-ui='control-plane'] .cp-ui-own-n { display: flex; gap: 12px; margin: 0 -12px; }
+[data-iii-ui='control-plane'] .cp-ui-own { display: flex; flex-wrap: wrap; gap: 10px 0; }
+[data-iii-ui='control-plane'] .cp-ui-own-turn { display: inline-flex; align-items: flex-start; }
+[data-iii-ui='control-plane'] .cp-ui-own-col { display: inline-flex; flex-direction: column; gap: 4px; }
+[data-iii-ui='control-plane'] .cp-ui-own-col em { font-style: normal; font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
+[data-iii-ui='control-plane'] .cp-ui-own-marks { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding-right: 9px; background: linear-gradient(var(--color-ink-faint), var(--color-ink-faint)) right center / 7px 1.5px no-repeat; }
+[data-iii-ui='control-plane'] .cp-ui-own-marks i { width: 5px; height: 16px; border-radius: 2px; background: var(--color-ink-faint); }
+[data-iii-ui='control-plane'] .cp-ui-own-turn b { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--color-ink); color: var(--color-panel-raised); }
+[data-iii-ui='control-plane'] .cp-ui-own-turn:not(:last-child) { padding-right: 12px; }
 [data-iii-ui='control-plane'] .cp-ui-ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--color-ink-ghost); font-variant-numeric: tabular-nums; }
 [data-iii-ui='control-plane'] .cp-ui-facts { display: flex; flex-direction: column; gap: 6px; margin: 0; }
 [data-iii-ui='control-plane'] .cp-ui-facts div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; font-size: 12px; }

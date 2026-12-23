@@ -114,7 +114,7 @@ async fn without_a_git_identity_a_merged_branch_starts_again_and_real_work_says_
         .workspace
         .unwrap();
     let wt = Path::new(&w.path);
-    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2");
+    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2-2");
     assert_eq!(
         git(wt, &["rev-parse", "HEAD"]),
         git(&r.origin, &["rev-parse", "main"]),
@@ -125,7 +125,7 @@ async fn without_a_git_identity_a_merged_branch_starts_again_and_real_work_says_
         "0",
         "no merge commit"
     );
-    // The leftover origin branch stays: the hand-off's push replaces it once its pull request was merged.
+    // The leftover origin branch stays as it is: the work goes on under another name.
     assert_eq!(
         git(
             &r.origin,

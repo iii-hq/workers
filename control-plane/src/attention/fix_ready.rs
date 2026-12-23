@@ -5,6 +5,7 @@
 //! follow the two: [`fixes`] leaves open exactly what waits now, however many times it runs, so a
 //! restart in the middle neither loses an item nor raises it twice.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use iii_activity::{
@@ -47,6 +48,8 @@ struct Ready {
     cause: Option<String>,
     /// Why it was refused, when the person tried already.
     refused: Option<String>,
+    /// How many ready fixes go up with it.
+    carries: u32,
 }
 
 /// What an item knows of its fix, in its subject. Never in its id, which leaves the machine: iii
@@ -81,13 +84,20 @@ impl Ready {
             && self.about == item.of.about
     }
 
-    /// The deployment that put right what broke, when it was not this fix.
-    fn live_again(&self, seen: &[Environment], before: Option<u32>) -> Option<u32> {
+    /// The deployment that put right what broke, when it was not this fix. One of `ours` is another fix of
+    /// this machine that went up while this one was at work: it ends nothing.
+    fn live_again(
+        &self,
+        seen: &[Environment],
+        before: Option<u32>,
+        ours: &HashSet<String>,
+    ) -> Option<u32> {
         let environment = seen.iter().find(|e| e.id == self.environment)?;
         let live = environment.current.as_ref()?;
         let newest = environment.latest.as_ref();
         // Newer than what was live when the fix began to wait; at first, the newest of all.
-        let newer = before.map_or(newest.is_some_and(|d| d.id == live.id), |n| live.number > n);
+        let newer = before.map_or(newest.is_some_and(|d| d.id == live.id), |n| live.number > n)
+            && !ours.contains(&live.id);
         let over = if let Some(failed) = &self.deployment {
             // The same one, on a retry; else any that came after it.
             live.id == *failed || newer && !live.rollback && newest.is_none_or(|d| d.id != *failed)
@@ -167,9 +177,11 @@ impl Ready {
 
     fn actions(&self) -> Vec<AttentionAction> {
         let next = self.refused.as_deref().map(|code| refusal(code, None).next);
-        let deploy = match self.unpublished() {
-            true => "Deploy",
-            false => "Deploy the fix",
+        let deploy = match self.carries {
+            _ if self.unpublished() => "Deploy".to_owned(),
+            0 => "Deploy the fix".to_owned(),
+            1 => "Deploy both fixes".to_owned(),
+            n => format!("Deploy {} fixes", n + 1),
         };
         let first = match next {
             Some(Next::CheckAgain) => Some(action(
@@ -178,7 +190,7 @@ impl Ready {
                 Some("primary"),
             )),
             Some(Next::Nothing) => None,
-            Some(Next::Deploy) | None => Some(action("deploy", deploy, Some("primary"))),
+            Some(Next::Deploy) | None => Some(action("deploy", &deploy, Some("primary"))),
         };
         first
             .into_iter()
@@ -370,7 +382,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
     conn.prepare_cached(
         "SELECT f.activity_id, a.project_id, f.environment_id, f.about, f.deployment_id, f.incident_id,
                 COALESCE(json_extract(f.last, '$.files'), 0), COALESCE(json_extract(f.last, '$.commit'), ''),
-                json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why')
+                json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why'),
+                COALESCE(json_array_length(f.last, '$.carries'), 0)
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
@@ -387,8 +400,19 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             commit: r.get(7)?,
             cause: r.get(8)?,
             refused: r.get(9)?,
+            carries: r.get(10)?,
         })
     })?
+    .collect()
+}
+
+/// The deployments that are a fix of this machine.
+fn deployed(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    conn.prepare_cached(
+        "SELECT json_extract(last, '$.deploy.deployment_id') FROM fixes
+          WHERE json_extract(last, '$.deploy.deployment_id') IS NOT NULL",
+    )?
+    .query_map([], |r| r.get(0))?
     .collect()
 }
 
@@ -458,6 +482,7 @@ fn settle(
 ) -> rusqlite::Result<Vec<AttentionEvent>> {
     let ready = ready(conn)?;
     let raised = raised(conn)?;
+    let ours = deployed(conn)?;
     let mut events = vec![];
     let mut tell = |id: &str, op: &str, cp_rev: i64| {
         events.push(AttentionEvent {
@@ -470,7 +495,7 @@ fn settle(
     };
     for item in raised.iter().filter(|i| i.state == "open") {
         let fix = ready.iter().find(|f| f.has(item));
-        let again = fix.and_then(|f| f.live_again(seen, item.of.live));
+        let again = fix.and_then(|f| f.live_again(seen, item.of.live, &ours));
         if let (Some(fix), None) = (fix, again) {
             // The link was not read yet, as after a restart: nothing new to say.
             if live_in(seen, fix).is_none() && fix.refused.is_none() {
@@ -514,7 +539,7 @@ fn settle(
         if last.is_some_and(|i| i.state == "open" || over(i)) {
             continue;
         }
-        let again = fix.live_again(seen, last.and_then(|i| i.of.live));
+        let again = fix.live_again(seen, last.and_then(|i| i.of.live), &ours);
         let mut record = fix.record(seen, live_in(seen, fix), now);
         // The same work waits again, as after a refusal: one fix is one item.
         if let (Some(i), None) = (last.filter(|i| i.of.commit == fix.commit), again) {
@@ -1025,6 +1050,84 @@ mod tests {
                 open("Ready to deploy · 4 files")
             ]
         );
+    }
+
+    /// What the person puts up while the next fix works is not what ends that one.
+    #[test]
+    fn a_fix_of_this_machine_that_goes_live_does_not_end_the_next_one() {
+        let store = store();
+        let up = |id: &str, number: u32| {
+            let mut e = serving(id, number);
+            e["latest"] = json!({ "id": id, "number": number, "status": "live" });
+            e
+        };
+        // The earlier one is ready, the next one works in the same conversation: it waits as it did.
+        told(&store, "d40", a_ready(2, "a"), &broken());
+        assert!(told(&store, FAILED, json!({ "state": "working" }), &broken()).is_empty());
+        assert_eq!(items(&store), [open("Fix ready · 2 files")]);
+        let first = store.with_conn(raised).unwrap().remove(0).id;
+
+        // The next one is ready and takes it along; at work again, it gives the press back.
+        let along = json!({ "state": "stopped", "why": "replaced", "goes_with": "h2" });
+        told(&store, "d40", along, &broken());
+        told(&store, FAILED, a_ready(3, "b"), &broken());
+        assert_eq!(
+            items(&store),
+            [closed("Fix ready · 2 files"), open("Fix ready · 3 files")]
+        );
+        told(&store, FAILED, json!({ "state": "working" }), &broken());
+        assert_eq!(told(&store, "d40", a_ready(2, "a"), &broken()), ["set"]);
+        let waits = store.with_conn(raised).unwrap().into_iter();
+        let waits: Vec<String> = waits.filter(|i| i.state == "open").map(|i| i.id).collect();
+        assert_eq!(waits, [first], "one fix is one item");
+
+        // The person puts it up as #43: the next one still waits for them when it is ready.
+        let mut sent = a_ready(2, "a");
+        (sent["deploy"], sent["closed"]) = (
+            json!({ "state": "sent", "deployment_id": "d43", "number": 43 }),
+            json!(5),
+        );
+        assert_eq!(told(&store, "d40", sent, &up("d43", 43)), ["clear"]);
+        assert_eq!(
+            told(&store, FAILED, a_ready(1, "c"), &up("d43", 43)),
+            ["set"]
+        );
+        assert!(again(&store, &up("d43", 43)).is_empty());
+        // Somebody else's ends it, as before.
+        assert_eq!(again(&store, &up("d44", 44)), ["clear"]);
+    }
+
+    /// One press puts them all up, and the button says how many: the person's own commits are no fix.
+    #[test]
+    fn a_fix_that_takes_others_along_says_how_many_go_up() {
+        let store = store();
+        let with = |others: &[&str], commit: &str| {
+            let mut last = a_ready(3, commit);
+            last["carries"] = json!(others);
+            last
+        };
+        for (others, label) in [
+            (&[][..], "Deploy the fix"),
+            (&["h1"][..], "Deploy both fixes"),
+            (&["h1", "h2"][..], "Deploy 3 fixes"),
+            // One of them went up by itself meanwhile: the same item says so.
+            (&["h2"][..], "Deploy both fixes"),
+        ] {
+            assert_eq!(
+                told(&store, FAILED, with(others, "a"), &broken()),
+                ["set"],
+                "{label}"
+            );
+            assert_eq!(button(&store), ("deploy".into(), label.into()));
+        }
+        assert_eq!(items(&store).len(), 1);
+        // Refused, the first button is what comes next.
+        let mut refused = with(&["h1"], "a");
+        refused["deploy"] = json!({ "state": "refused", "why": "main_moved" });
+        told(&store, FAILED, refused, &broken());
+        assert_eq!(button(&store).1, "Ask to check it again");
+        told(&store, "unpublished", with(&["h1"], "b"), &broken());
+        assert_eq!(button(&store).1, "Deploy");
     }
 
     #[test]

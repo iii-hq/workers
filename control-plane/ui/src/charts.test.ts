@@ -137,7 +137,29 @@ describe('timeline', () => {
     expect(markerOf(state(1, 'a', 5, 'running', 'failed'))).toMatchObject({ shape: 'diamond', tone: 'fail' })
     expect(markerOf(state(2, 'a', 5, 'running', 'waiting'))).toMatchObject({ shape: 'diamond', tone: 'wait', word: 'Asked you' })
     expect(markerOf(state(3, 'a', 5, 'waiting', 'running'))).toBeNull()
-    expect(markerOf({ seq: 4, activity_id: 'a', at: 5, type: 'health', from: null, to: 'degraded', detail: 'did_not_settle' })?.word).toBe('Stopped answering')
+    const health = (detail: string | null, to = 'degraded') => ({ seq: 4, activity_id: 'a', at: 5, type: 'health', from: to === 'degraded' ? null : 'degraded', to, detail })
+    expect(markerOf(health(null))?.word).toBe('Stopped answering')
+    expect(markerOf(health('did_not_settle'))?.word).toBe('Did not do what was asked')
+    expect(markerOf(health('did_not_stop'))?.word).toBe('Did not stop')
+    // Its end is no mark of its own, also when something else asked still holds.
+    expect(markerOf(health('did_not_stop', 'unknown'))).toBeNull()
+    expect(markerOf({ ...health('did_not_stop'), from: 'degraded' })).toBeNull()
+  })
+  it('"Did not stop" holds until the entry that ends it, or until now while the activity says so', () => {
+    const start = { seq: 4, activity_id: 'a', at: 50_000, type: 'health', from: null, to: 'degraded', detail: 'did_not_stop' }
+    const of = (history: HistoryEntry[], over = {}) =>
+      buildTimeline({ activities: [act('a', { started_at: 10_000, ...over })], history, commands: [], now, by: 'project', projectName: () => 'P' }).lanes[0].rows[0].markers
+    expect(of([start, { ...start, seq: 6, at: 70_000, from: 'degraded', to: 'unknown' }])).toMatchObject([{ at: 50_000, until: 70_000 }])
+    expect(of([start], { did_not: { action: 'stop', since: 50_000, item_id: 'i' } })).toMatchObject([{ until: now }])
+    // The end of another one is not its end.
+    expect(of([start, { ...start, seq: 6, at: 70_000, from: 'degraded', to: 'degraded', detail: 'did_not_pause' }])[0].until).toBeUndefined()
+    // Its end was not read and nothing says it holds: no length is made up.
+    expect(of([start])[0].until).toBeUndefined()
+  })
+  it('a fix sent without asking is a mark, a file it changed is only in the list', () => {
+    const own = (type: string) => ({ seq: 4, activity_id: 'a', at: 5, type, from: null, to: null, detail: null })
+    expect(markerOf(own('sent_by_the_fix'))).toMatchObject({ shape: 'round', sent: true, word: 'Sent the fix without asking' })
+    expect(markerOf(own('file_changed_by_the_fix'))).toBeNull()
   })
   it('puts lanes per project, workers under Infrastructure, and each command on its target', () => {
     const t = buildTimeline({

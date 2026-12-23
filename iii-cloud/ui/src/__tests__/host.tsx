@@ -4,7 +4,7 @@ import type { Status } from '../types'
 
 export type Call = { id: string; payload: Record<string, unknown> | undefined }
 
-const READ_EVERYWHERE = ['iii-cloud::alerts', 'control-plane::attention::list']
+const READ_EVERYWHERE = ['iii-cloud::alerts', 'control-plane::attention::list', 'iii-cloud::project::status']
 
 /** A fake host: `iii.call` answers `status` from the fixture (or a function, read on every call) and records every call. */
 export function fakeHost(

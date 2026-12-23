@@ -94,8 +94,8 @@ export type Launch =
   | { kind: 'sent'; check?: string }
   /** The agent's chat is open, but the worker could not put anything into it: the person tells it. */
   | { kind: 'told'; check?: string }
-  /** The agent has a question open: the person answers it in the chat first. `then`: what comes of a fix after that. */
-  | { kind: 'asks'; check?: string; then?: string }
+  /** The agent has a question open: the person answers it in the chat first. `after`: what comes of a fix then. */
+  | { kind: 'asks'; check?: string; after?: string }
   | { kind: 'waiting'; check?: string }
   /** The agent has not begun: the person is in the chat where its message waits to be sent. */
   | { kind: 'unsent' }
@@ -132,7 +132,7 @@ export const clearRefusal = () => {
 
 /** Drops what was said of a fix that waits for an answer, once the agent asks nothing more. */
 export const clearAnswered = () => {
-  if (launch?.kind === 'asks' && launch.then) setLaunch(null)
+  if (launch?.kind === 'asks' && launch.after) setLaunch(null)
 }
 
 export const isLaunching = () => launch?.kind === 'launching'

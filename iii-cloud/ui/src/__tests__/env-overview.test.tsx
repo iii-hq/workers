@@ -227,6 +227,20 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toContain('It waits for you.')
   })
 
+  it('a check that was deployed is no next step: what failed after it is, or nothing (D-130)', () => {
+    const up = { ...passed, went_up: true }
+    expect(next(dev({ check: up }, clean)).state).toBe('current')
+    expect(next(dev({ check: up, deploys: [failed7, ...devDeploys] }, clean))).toMatchObject({
+      state: 'failed',
+      deployId: 'dep-7',
+    })
+    // Merged on GitHub: the worker made no deployment of it, and the branch has another commit.
+    const merged = { ...pr, state: 'MERGED' as const, head_sha: passed.commit }
+    const later = { ...devDeploys[0], id: 'dep-7', number: 7, created_at: T(-1) }
+    expect(next(dev({ check: passed, pr: merged, deploys: [later, ...devDeploys] }, clean)).state).toBe('current')
+    expect(next(dev({ check: passed, pr: merged }, clean)).state).toBe('passed')
+  })
+
   it('a deployment is running: nothing to do, and Follow goes to that deployment (canvas Ov2)', () => {
     const n = next(dev({ deploys: [running7, ...devDeploys] }))
     expect(n).toMatchObject({
@@ -430,14 +444,14 @@ describe('the next-action card: the same count and the same agent states as the 
     expect(next(dev({ check: needs, agent: w })).detail).toContain('Your agent is fixing 1 problem meanwhile.')
   })
 
-  it.each([
-    'waiting_for_you',
-    'stalled',
-  ] as const)('an agent that is %s: the check needs you, not "Deploy to dev"', (state) => {
-    const n = next(dev({ agent: agent(state) }))
-    expect(n).toMatchObject({ state: 'you', action: { label: 'Open the check', kind: 'go' } })
-    expect(n.title).toBe('The check for dev needs you')
-  })
+  it.each(['waiting_for_you', 'stalled'] as const)(
+    'an agent that is %s: the check needs you, not "Deploy to dev"',
+    (state) => {
+      const n = next(dev({ agent: agent(state) }))
+      expect(n).toMatchObject({ state: 'you', action: { label: 'Open the check', kind: 'go' } })
+      expect(n.title).toBe('The check for dev needs you')
+    },
+  )
 
   it("a hand-off whose chat never started asks nothing of the person, in the worker's words or an older worker's", () => {
     const why = "The chat didn't start. Hand it off again from the page."
@@ -736,21 +750,20 @@ describe('the environment page', () => {
     ['Open the check', { check: needsYou }, 'Home / registry · dev / Check'],
     ['Review and deploy', { check: passed }, 'Home / registry · dev / Check'],
     ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Check'],
-  ] as [
-    string,
-    Partial<Status>,
-    string,
-  ][])('"%s" goes where Env2 says, and starts no work', async (label, over, to) => {
-    const h = await mount(
-      dev(over, over.deploys ? clean : {}),
-      ctx({ at: 'env', env: DEV.id }),
-      cloudAnswers({ [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
-    )
-    await settle()
-    await click(btn(label))
-    expect(path()).toBe(to)
-    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
-  })
+  ] as [string, Partial<Status>, string][])(
+    '"%s" goes where Env2 says, and starts no work',
+    async (label, over, to) => {
+      const h = await mount(
+        dev(over, over.deploys ? clean : {}),
+        ctx({ at: 'env', env: DEV.id }),
+        cloudAnswers({ [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
+      )
+      await settle()
+      await click(btn(label))
+      expect(path()).toBe(to)
+      expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
+    },
+  )
 
   it('a card that waits for you has a strong outline, one that does not a plain one, a failed one is marked', async () => {
     await board('env-page')

@@ -615,6 +615,28 @@ export function mergedAndLive(s: Status, serving?: { id: string; sha: string } |
   return s.deploys.find((x) => x.id === d.id)?.pr === p.number || sha === p.head_sha || sha === s.check?.commit
 }
 
+/** This check was deployed, by the worker or by its pull request merged on GitHub: it is no next step. */
+export const wentUp = (s: Status, c: Check): boolean =>
+  (!!c.went_up && !s.deploys.some((d) => d.check_id === c.id && d.outcome === 'canceled')) ||
+  (s.pr?.state === 'MERGED' &&
+    s.pr.head_sha === c.commit &&
+    s.deploys.some((d) => d.environment_id === c.environment_id && Date.parse(d.created_at) > Date.parse(c.checked_at)))
+
+/**
+ * What came after a failed deployment: the first one that went live, or the one its fix goes out with now. `fix`: it
+ * has this one's fix, by the worker's record. Null when it still has to be fixed. Rolling back fixes nothing.
+ */
+export function cameOf(s: Status, failed: Deploy): { deploy: Deploy; fix: boolean; live: boolean } | null {
+  const later = s.deploys
+    .filter((d) => d.environment_id === failed.environment_id && d.number > failed.number && d.type !== 'rollback')
+    .sort((a, b) => a.number - b.number)
+  const has = (d: Deploy) => !!d.fixes?.includes(failed.id)
+  const live = later.find((d) => d.outcome === 'ready')
+  if (live) return { deploy: live, fix: has(live), live: true }
+  const out = later.find((d) => d.outcome === 'running' && has(d))
+  return out ? { deploy: out, fix: true, live: false } : null
+}
+
 /** The repository's default branch, as the worker reports it. */
 export const defaultBranch = (s: Status): string | null => s.project?.default_branch ?? null
 

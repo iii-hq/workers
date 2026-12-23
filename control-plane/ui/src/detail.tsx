@@ -44,6 +44,8 @@ import {
   pathOf,
   rowActions,
   actionButton,
+  didNotWord,
+  stateWord,
   toneOf,
 } from './model'
 import {
@@ -71,6 +73,7 @@ import { PreviewHost } from './preview'
 import { useResult } from './started'
 import { FinalAnswer } from './started-view'
 import type { ActivityDetail, ActivitySummary, Heavy, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
+import { DoneAlone, hhmm } from './alone'
 import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
 
@@ -107,10 +110,11 @@ function HistoryLane({ entries, activity, onOpenHistory }: { entries: HistoryEnt
           <p className="cp-ui-meta">Nothing has changed yet.</p>
         ) : (
           <>
-            <div className="cp-ui-lane" role="img" aria-label={`${bars.length} state changes and ${commands.length} commands`}>
+            <div className="cp-ui-lane" role="img" aria-label={`${bars.length} state changes and ${commands.length} commands${activity.did_not ? `. ${didNotWord(activity.did_not.action)} since ${hhmm(activity.did_not.since)}` : ''}`}>
               {bars.map((b) => (
                 <span key={b.key} className={`cp-ui-bar cp-ui-t-${b.tone}`} style={{ left: `${b.left}%`, width: `${b.width}%` }} />
               ))}
+              {activity.did_not && <span className="cp-ui-lane-until" style={{ left: `${pct(activity.did_not.since)}%` }} />}
               {commands.map((c) => (
                 <span key={c.seq} className="cp-ui-mk" style={{ left: `${pct(c.at ?? start)}%` }} title={c.to ?? 'command'} />
               ))}
@@ -299,6 +303,8 @@ function DetailBody({
           {outside && outsideStatus(activity as ActivitySummary, false).detail && <span className="cp-ui-meta">{`· ${outsideStatus(activity as ActivitySummary, false).detail}`}</span>}
           {nextRunWord ? (
             <span className="cp-ui-meta">{`· ${nextRunWord}`}</span>
+          ) : activity.did_not ? (
+            <span className="cp-ui-meta">{`· asked at ${hhmm(activity.did_not.since)}, still ${stateWord(activity.observed_state).toLowerCase()}`}</span>
           ) : (
             time && <span className="cp-ui-meta">{`· ${time}`}</span>
           )}
@@ -352,6 +358,8 @@ function DetailBody({
           }
         />
       )}
+
+      <DoneAlone alone={data.alone} agent={hasChat(activity)} narrow={narrow} />
 
       {!answered && (
         <>

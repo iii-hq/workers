@@ -35,6 +35,7 @@ import * as cl from './cloud'
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
+import { FixLineCard, GoesWithButton, useGoesWith } from './fixLine'
 import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { HeldReview } from './HeldReview'
 import { handOff } from './handoff'
@@ -1120,7 +1121,8 @@ function Follow({
   askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext()
+  const next = useNext(d.id)
+  const goes = useGoesWith(d.id)
   const [confirming, setConfirming] = useState(false)
   const [confirmFailed, setConfirmFailed] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
@@ -1319,6 +1321,7 @@ function Follow({
       {blocked ? (
         <>
           {bar ? <AgentBar {...bar} /> : null}
+          <FixLineCard host={host} status={status} here={d.id} />
           <Notice
             className="iii-cloud-cs-stop"
             variant="warn"
@@ -1330,7 +1333,9 @@ function Follow({
             } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
             action={
               <span className="iii-cloud-cs-acts">
-                {bar ? null : agentOn(status) && !unsent(status.agent) ? (
+                {goes ? (
+                  <GoesWithButton deploy={d} />
+                ) : bar ? null : agentOn(status) && !unsent(status.agent) ? (
                   <OnItButton status={status} />
                 ) : next ? (
                   <NextButton next={next} />

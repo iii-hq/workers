@@ -2562,6 +2562,7 @@ struct Linked {
     live: Arc<Mutex<Value>>,
     handoff: Arc<Mutex<Scripted>>,
     deploy: Arc<Mutex<Scripted>>,
+    stop: Arc<Mutex<Scripted>>,
     function: iii_sdk::runtime::FunctionRef,
 }
 
@@ -2627,6 +2628,7 @@ impl Rig {
         let serving = live.clone();
         let handoff = Scripted::register(&self.cloud, "iii-cloud::handoff", subject.to_owned());
         let deploy = Scripted::register(&self.cloud, "iii-cloud::deploy", subject.to_owned());
+        let stop = Scripted::register(&self.cloud, "iii-cloud::handoff::stop", subject.to_owned());
         let (who, made, sink) = (account.clone(), commits.clone(), asked.clone());
         let (repository, branch, subject, served) = (
             repository.to_owned(),
@@ -2690,6 +2692,7 @@ impl Rig {
             live,
             handoff,
             deploy,
+            stop,
             function,
         }
     }
@@ -3100,9 +3103,10 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
     let id = session_id("s1");
     let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&id].clone());
 
+    let waits_for = json!({ "handoff_id": "h1", "position": 1, "asks": true, "risk": null });
     let answer = Ok(
         json!({ "id": "h2", "marker": "[m]", "delivered": false, "session_id": "s1",
-        "reused": true, "sent": false, "asks": true, "waits": true }),
+        "reused": true, "sent": false, "asks": true, "waits": true, "waits_for": waits_for }),
     );
     answers_with("iii-cloud.handoff", &answer);
     linked.handoff.lock().unwrap().answer = answer;
@@ -3115,6 +3119,7 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
         json!(id),
         "where the answer goes"
     );
+    assert_eq!(answer["result"]["state"], "queued");
     let first = w
         .view_where("the fix is told", |v| {
             told(v).is_some_and(|f| f[0]["state"].is_string())
@@ -3122,9 +3127,41 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
         .await;
     let entry = told(&first).unwrap()[0].clone();
     assert_eq!(
-        (&entry["state"], &entry["deployment_id"]),
-        (&json!("asking"), &json!(FAILED))
+        (
+            &entry["state"],
+            &entry["deployment_id"],
+            &entry["waits_for"]
+        ),
+        (&json!("asking"), &json!(FAILED), &waits_for)
     );
+
+    // The person takes it back from there: only out of the queue, and never by stopping an agent.
+    let take_back = async |id: &str| {
+        let (_, answer) = w.chat("cancel_fix", json!({ "handoff_id": id })).await;
+        answer
+    };
+    linked.stop.lock().unwrap().answer = Ok(json!({ "id": "h2", "stopping": false }));
+    let answer = take_back("h2").await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    {
+        let stop = linked.stop.lock().unwrap();
+        assert_eq!(stop.asked, [json!({ "id": "h2", "waiting": true })]);
+        fits("iii-cloud.handoff.stop", "/request_schema", &stop.asked[0]);
+    }
+    // It began a moment before; a worker of an earlier version does not know the question.
+    for (code, refused) in [
+        ("NOT_WAITING", "not_waiting"),
+        ("invocation_failed", "failed"),
+    ] {
+        linked.stop.lock().unwrap().answer = Err(code);
+        assert_eq!(reason(&take_back("h2").await), refused);
+    }
+    let asked = linked.stop.lock().unwrap().asked.len();
+    assert_eq!(reason(&take_back("h9").await), "not_found");
+    w.share(json!({ "remote_commands": "off" })).await;
+    assert_eq!(reason(&take_back("h2").await), "grant_off");
+    w.chat_on().await;
+    assert_eq!(linked.stop.lock().unwrap().asked.len(), asked);
 
     // From then on it is what the worker says: it waits, and it starts.
     for state in ["asking", "starting"] {
@@ -3139,6 +3176,101 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
         })
         .await;
     }
+}
+
+/// A message the person did not send yet holds the line, in a chat that does not exist. The fix asked for
+/// from iii cloud was taken: it says that, is told as one that waits, and can be taken back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_behind_an_unsent_message_was_taken_and_is_told() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.view_where("the machine can fix", |v| {
+        v["machine"]["fixes"] == true && v["projects"][0]["cloud"] == json!([SHOP])
+    })
+    .await;
+    let waits_for =
+        json!({ "handoff_id": "h0", "position": 2, "asks": false, "risk": null, "draft": true });
+    let answer = Ok(
+        json!({ "id": "h2", "marker": "[m]", "delivered": false, "session_id": null,
+        "reused": true, "sent": false, "asks": false, "waits": true, "waits_for": waits_for }),
+    );
+    answers_with("iii-cloud.handoff", &answer);
+    linked.handoff.lock().unwrap().answer = answer;
+    let about = fix_of(json!({ "deployment_id": FAILED }));
+    let order = json!({ "message": "Fix #41 in production.", "fix": about });
+    let answer = w.offer("w1", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    assert_eq!(answer["result"]["state"], "queued", "{answer}");
+    let at = answer["result"]["activity_id"].as_str().unwrap().to_owned();
+    let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&at].clone());
+    let entry = |state: &str| {
+        json!([{ "handoff_id": "h2", "session_id": "", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 0,
+            "checked_at": null, "pull_url": null, "risk": null, "waits_for": waits_for }])
+    };
+    // By the answer, and then by what the worker says of it.
+    for _ in 0..2 {
+        let view = w
+            .view_where("the fix is told", |v| {
+                told(v).is_some_and(|f| f[0]["waits_for"] == waits_for)
+            })
+            .await;
+        assert_eq!(told(&view).unwrap()[0]["deployment_id"], FAILED);
+        *linked.fixes.lock().unwrap() = entry("starting");
+        w.moved().await;
+    }
+    linked.stop.lock().unwrap().answer = Ok(json!({ "id": "h2", "stopping": false }));
+    let (_, answer) = w.chat("cancel_fix", json!({ "handoff_id": "h2" })).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+
+    // The person sent the message, and it waits for that agent. Another fix waited until the message was given up,
+    // and began. Each is in a conversation from then on, and only there.
+    let mut second = linked.handoff.lock().unwrap().answer.clone().unwrap();
+    second["id"] = json!("h3");
+    linked.handoff.lock().unwrap().answer = Ok(second);
+    let about = fix_of(json!({ "incident_id": "i1" }));
+    let other = json!({ "message": "Fix production.", "fix": about });
+    let answer = w.offer("w2", &other).await;
+    assert_eq!(answer["result"]["state"], "queued", "{answer}");
+    let its = answer["result"]["activity_id"].as_str().unwrap().to_owned();
+    assert_ne!(its, at);
+    for name in ["s1", "s2"] {
+        w.put(session(name, Some("p1"))).await;
+    }
+    let mut sent = entry("starting")[0].clone();
+    sent["session_id"] = json!("s1");
+    sent["waits_for"] = json!({ "handoff_id": "h0", "position": 1, "asks": false, "risk": null });
+    let mut began = entry("working")[0].clone();
+    (began["handoff_id"], began["session_id"]) = (json!("h3"), json!("s2"));
+    (began["deployment_id"], began["incident_id"]) = (Value::Null, json!("i1"));
+    (began["about"], began["waits_for"]) = (json!("i1"), Value::Null);
+    let waits = sent["waits_for"].clone();
+    *linked.fixes.lock().unwrap() = json!([sent, began]);
+    w.moved().await;
+    let view = w
+        .view_where("each has its conversation", |v| {
+            w.open_set(&a, v).is_some_and(|set| {
+                let of = |id: &str| set["fixes"][session_id(id)][0].clone();
+                of("s1")["handoff_id"] == "h2" && of("s2")["handoff_id"] == "h3"
+            })
+        })
+        .await;
+    let set = w.open_set(&a, &view).unwrap();
+    assert_eq!(set["fixes"].as_object().unwrap().len(), 2, "{set}");
+    assert_eq!(set["fixes"][session_id("s1")][0]["waits_for"], waits);
+    let began = &set["fixes"][session_id("s2")][0];
+    assert_eq!(
+        (&began["state"], began.get("waits_for")),
+        (&json!("working"), None)
+    );
+
+    // Nothing began, and nothing waits: that one failed.
+    let mut none = linked.handoff.lock().unwrap().answer.clone().unwrap();
+    (none["waits"], none["waits_for"]) = (json!(false), Value::Null);
+    linked.handoff.lock().unwrap().answer = Ok(none);
+    assert_eq!(reason(&w.offer("w3", &order).await), "start_failed");
 }
 
 /// §6.2: the order goes to the worker in the folder of the project, how it goes comes back sealed,
@@ -3259,8 +3391,8 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
         .await;
     assert_eq!(
         told(&starting).unwrap(),
-        json!([{ "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
-            "state": "starting", "why": null, "files": 0, "checked_at": null, "pull_url": null, "risk": null }])
+        json!([{ "handoff_id": "h1", "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
+            "worker": "api", "state": "starting", "why": null, "files": 0, "checked_at": null, "pull_url": null, "risk": null }])
     );
     answers.push(starting);
     let deploy = || {
@@ -3646,6 +3778,21 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     .await
     .expect("two wait");
     let commits = two.iter().find(|i| i["id"] != next["id"]).unwrap();
+    // From iii cloud, the one the person pressed: with no word of which, or one that is gone, none.
+    let id = &next["activity_id"];
+    let press = |handoff: Option<&str>| {
+        let mut order = json!({ "activity_id": id, "environment_id": PRODUCTION });
+        if let Some(handoff) = handoff {
+            order["handoff_id"] = json!(handoff);
+        }
+        w.chat("deploy_fix", order)
+    };
+    linked.deploy.lock().unwrap().asked.clear();
+    let answer = press(None).await.1;
+    assert_eq!(reason(&answer), "invalid_input", "{answer}");
+    let answer = press(Some("h9")).await.1;
+    assert_eq!(reason(&answer), "not_ready", "{answer}");
+    assert!(linked.deploy.lock().unwrap().asked.is_empty());
     linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
     let answer = json!({ "item_id": commits["id"], "action_id": "deploy" });
     let answer = call(&w.person, "control-plane::attention::respond", answer).await;
@@ -3653,6 +3800,12 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
     assert_eq!(sent["handoff_id"], "h2", "{sent}");
     assert_eq!(w.fix_waits("the other").await["id"], next["id"]);
+    // Pressed again, what went up does not go twice, nor does the other in its place.
+    assert_eq!(press(Some("h2")).await.1["status"], "completed");
+    assert!(linked.deploy.lock().unwrap().asked.is_empty());
+    assert_eq!(press(Some("h1")).await.1["status"], "completed");
+    let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
+    assert_eq!(sent["handoff_id"], "h1", "{sent}");
 }
 
 impl Rig {

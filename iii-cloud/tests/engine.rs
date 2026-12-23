@@ -308,6 +308,7 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                went_up: false,
             },
             true,
         );
@@ -474,6 +475,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
         question_source: None,
         approval: None,
         studying: false,
+        went_up: false,
         problem_ids: vec![],
         draft: false,
         unreachable: false,
@@ -516,6 +518,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             fix: None,
             next: None,
             leave: Leave::default(),
+            went_up: None,
         });
     });
     let state = iii_cloud::handoff::poll_now(&ctx, "probe")
@@ -555,6 +558,7 @@ fn previous() -> iii_cloud::types::Handoff {
             question_source: None,
             approval: None,
             studying: false,
+            went_up: false,
             problem_ids: vec![],
             draft: false,
             unreachable: false,
@@ -586,6 +590,7 @@ fn previous() -> iii_cloud::types::Handoff {
         fix: None,
         next: None,
         leave: Leave::default(),
+        went_up: None,
     }
 }
 

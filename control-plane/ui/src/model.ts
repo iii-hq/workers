@@ -66,6 +66,11 @@ const STATE_WORDS: Record<string, string> = {
   unknown: 'Unknown',
 }
 
+/** What a command asked and did not happen: "Did not stop". An older entry kept no action. */
+export function didNotWord(action: string): string {
+  return action === 'settle' ? 'Did not do what was asked' : `Did not ${action.replace(/_/g, ' ')}`
+}
+
 export function stateWord(state: string): string {
   return STATE_WORDS[state] ?? 'Unknown'
 }

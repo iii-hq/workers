@@ -19,6 +19,7 @@ use crate::functions::{HANDOFF_PUSH_ID, parse_request};
 use crate::handoff::{first_text, is_a_word, is_sent};
 use crate::leak::holds_secrets;
 use crate::push::{ARGUMENTS, callers, its_copy, own};
+use crate::store::State;
 use crate::types::*;
 
 /// How the engine names the connection of a console's page (`iii-browser-sdk`).
@@ -86,6 +87,9 @@ pub(crate) fn pressed_again(ctx: &Ctx, id: &str, press: Leave) {
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
             again(&mut h.leave, press);
+            if let Some(up) = &mut h.went_up {
+                up.more = true;
+            }
         }
     });
 }
@@ -118,32 +122,26 @@ async fn stands(ctx: &Ctx, order: &CloudOrder) -> Option<bool> {
 /// on, also once it is given back. Called at every change of it, so none passes between two calls.
 pub async fn check_orders(ctx: &Ctx) {
     let mut orders: Vec<CloudOrder> = ctx.store.read(|s| {
-        let waiting = |h: &Handoff| h.next.as_ref().map(|next| next.leave.clone());
-        let leaves = s.handoffs.iter();
+        let waiting = s.fix_queue.iter().map(|next| &next.leave);
+        let leaves = s.handoffs.iter().map(|h| &h.leave).chain(waiting);
         leaves
-            .flat_map(|h| [Some(h.leave.clone()), waiting(h)])
-            .flatten()
             .filter(|leave| !leave.over)
-            .filter_map(|leave| leave.order)
+            .filter_map(|leave| leave.order.clone())
             .collect()
     });
     orders.dedup();
     for order in orders {
         if stands(ctx, &order).await == Some(false) {
-            ctx.store
-                .update(|s| withdraw(&mut s.handoffs, Some(&order)));
+            ctx.store.update(|s| withdraw(s, Some(&order)));
         }
     }
 }
 
 /// Ends what came with `order`, or with any order of iii cloud.
-pub(crate) fn withdraw(handoffs: &mut [Handoff], order: Option<&CloudOrder>) {
-    for h in handoffs {
-        let waiting = h.next.as_mut().map(|next| &mut next.leave);
-        for leave in [Some(&mut h.leave), waiting].into_iter().flatten() {
-            leave.over |=
-                leave.order.is_some() && (order.is_none() || leave.order.as_ref() == order);
-        }
+pub(crate) fn withdraw(s: &mut State, order: Option<&CloudOrder>) {
+    let waiting = s.fix_queue.iter_mut().map(|next| &mut next.leave);
+    for leave in s.handoffs.iter_mut().map(|h| &mut h.leave).chain(waiting) {
+        leave.over |= leave.order.is_some() && (order.is_none() || leave.order.as_ref() == order);
     }
 }
 
@@ -247,7 +245,7 @@ async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
         match stands(ctx, order).await {
             Some(true) => {}
             Some(false) => {
-                ctx.store.update(|s| withdraw(&mut s.handoffs, Some(order)));
+                ctx.store.update(|s| withdraw(s, Some(order)));
                 return None;
             }
             None => return None,
@@ -376,6 +374,27 @@ async fn sends_as_pressed(ctx: &Ctx, h: &Handoff, chat: &str, arguments: &Value)
         && wrote_nothing(ctx, h, chat).await == Some(true)
 }
 
+/// The person answered a question of the agent only with options it offered: nothing in it is their own
+/// words. A question they skipped, or let the agent decide, is not an answer of these.
+fn only_options(ask: &Value) -> bool {
+    let picked = |answer: &Value| {
+        let other = answer["other"].as_str().unwrap_or_default();
+        let choices = answer["choices"].as_array().is_some_and(|c| !c.is_empty());
+        other.trim().is_empty() && (answer["choice"].is_string() || choices)
+    };
+    let answers = ask["answers"].as_array();
+    answers.is_some_and(|all| !all.is_empty() && all.iter().all(picked))
+}
+
+/// Whether the message is the answer to this question, as the harness delivered it: by the key that only
+/// its own sends have. Who waits in the queue can be written over, and then it is what somebody wrote.
+fn brings(entry: &Value, ask: &Value) -> bool {
+    let id = |field: &str| ask[field].as_str().unwrap_or_default();
+    let key = iii_activity::answer_entry_id(id("session_id"), id("question_id"));
+    let as_it_was = ask["answer_text"].as_str().map(str::trim);
+    entry["entry_id"] == key && as_it_was == Some(first_text(&entry["message"]).trim())
+}
+
 /// Whether the person wrote nothing in the chat since they pressed: no message there or on its way,
 /// no answer in their own words, and the draft sent as the page left it. None: it can't be told.
 async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
@@ -390,7 +409,12 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
     let draft = h.leave.draft.as_deref().map(str::trim);
     let is_draft =
         |entry: &Value| draft.is_some_and(|draft| first_text(&entry["message"]).trim() == draft);
-    let theirs = |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry);
+    let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
+    let asks = asks["entries"].as_array()?;
+    let chosen: Vec<&Value> = asks.iter().filter(|ask| only_options(ask)).collect();
+    let is_chosen = |entry: &Value| chosen.iter().any(|ask| brings(entry, ask));
+    let theirs =
+        |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry) && !is_chosen(entry);
 
     let tail = read(
         "session::messages-tail",
@@ -415,8 +439,7 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
         .flatten()
         .any(theirs);
 
-    let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
-    let answered = asks["entries"].as_array()?.iter().any(|entry| {
+    let answered = asks.iter().any(|entry| {
         let answers = entry["answers"].as_array().into_iter().flatten();
         let own = |answer: &Value| {
             answer["other"]

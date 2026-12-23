@@ -189,6 +189,23 @@ pub struct Harness {
     pub dir: tempfile::TempDir,
 }
 
+impl Harness {
+    /// The worker started again, on the records this one wrote.
+    pub async fn again(&self) -> Arc<Ctx> {
+        let cfg = self.ctx.config().await;
+        let store = Arc::new(Store::open(&cfg.data_path()));
+        let cell = Arc::new(RwLock::new(cfg));
+        let ctx = Ctx::with_tick(
+            cell,
+            store,
+            self.fake.clone(),
+            Some(Duration::from_millis(10)),
+        );
+        *ctx.cred.lock().unwrap() = self.ctx.cred.lock().unwrap().clone();
+        ctx
+    }
+}
+
 /// A context against `cloud_url`, its store in a temp dir, waits of 10 ms. Its `iii` is the test's own, which
 /// reports the engine the fixtures' cloud runs: with the machine's, every check of a runner without iii 0.27
 /// carries `LOCAL_ENGINE_VERSION`, and the tests pass on one machine and fail on the next.

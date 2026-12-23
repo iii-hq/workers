@@ -294,6 +294,7 @@ fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
     let mut a = h.agent.clone();
     a.environment_id = Some(h.environment_id.clone());
     a.studying = crate::fix::studying(h);
+    a.went_up = h.went_up.is_some();
     // The flag matters only for a live chat.
     a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
     // Nothing is being worked on once it ended.
@@ -317,6 +318,7 @@ struct Origin {
 pub fn own_project<'a>(s: &'a crate::store::State, environment_id: &str) -> Option<&'a Project> {
     s.handoffs
         .iter()
+        .chain(&s.ready_fixes)
         .filter_map(|h| h.fix.as_ref())
         .map(|f| &f.project)
         .find(|p| p.environments.iter().any(|e| e.id == environment_id))
@@ -456,12 +458,14 @@ async fn read_environment(
     ctx.store.update(|s| {
         // The branch and name wherever the store copied them: a hand-off's brief
         // and `selected_for` read these, not the selection.
-        for h in s.handoffs.iter_mut() {
+        let all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        for h in all {
             if h.env.as_ref().is_some_and(|e| e.id == fresh.id) {
                 h.env = Some(fresh.clone());
             }
         }
-        let own = s.handoffs.iter_mut().filter_map(|h| h.fix.as_mut());
+        let all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        let own = all.filter_map(|h| h.fix.as_mut());
         for p in own.map(|f| &mut f.project).chain(s.project.as_mut()) {
             for e in p.environments.iter_mut().filter(|e| e.id == fresh.id) {
                 e.name = fresh.name.clone();
@@ -717,16 +721,23 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
         && let Some(ws) = project.workspace.as_ref()
     {
         let base = ctx.store.read(|s| s.check.as_ref().map(|c| c.base.clone()));
-        let started = ctx.store.read(|s| {
-            s.worktree_started
-                .get(&format!("{}\n{}", ws.path, ws.branch))
-                .cloned()
+        // The check on the page may be of a fix that is ready: its pull request is of its own branch, and
+        // the worktree went on to another one.
+        let (branch, started) = ctx.store.read(|s| {
+            let shown = s.check.as_ref().map(|c| &c.commit);
+            let mut kept = s.ready_fixes.iter().filter(|h| h.workspace_path == ws.path);
+            let of = kept.find(|h| crate::kept::check(s, h).map(|c| &c.commit) == shown);
+            let branch = of
+                .filter(|_| shown.is_some())
+                .map_or(&ws.branch, |h| &h.branch);
+            let started = s.worktree_started.get(&format!("{}\n{branch}", ws.path));
+            (branch.clone(), started.cloned())
         });
         let result = crate::deploy::read_pr(
             &ctx.config().await.gh_bin,
             Path::new(&ws.path),
             &project.repository,
-            &ws.branch,
+            &branch,
             &sel.env.branch,
             base.as_deref(),
             started.as_deref(),

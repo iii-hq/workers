@@ -576,6 +576,7 @@ fn a_check(env: &str, commit: &str) -> Check {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        went_up: false,
     }
 }
 
@@ -1184,6 +1185,20 @@ async fn forget_names_its_row_by_folder_and_cloud_project() {
     assert!(!forget("/a", "p").await);
 }
 
+/// A fix that waits for the agent of `environment`.
+fn waits_in(environment: &str) -> QueuedFix {
+    QueuedFix {
+        id: format!("fix-{environment}"),
+        environment_id: environment.into(),
+        request: HandoffRequest::default(),
+        deployment_number: None,
+        why: None,
+        leave: Leave::default(),
+        left_at_ms: None,
+        chat: None,
+    }
+}
+
 #[tokio::test]
 async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_checkout() {
     let server = MockServer::start().await;
@@ -1240,6 +1255,7 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
             .insert(ENV.into(), ["A".to_string()].into());
         s.skipped_values
             .insert("other-env".into(), ["B".to_string()].into());
+        s.fix_queue = [ENV, "other-env"].map(waits_in).into();
     });
     // Asked first: nothing goes, and the answer names what would be lost.
     let asked = forget(None).await.unwrap();
@@ -1288,6 +1304,8 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
     assert!(exclude.lines().any(|l| l == ".env"));
     h.ctx.store.read(|s| {
         assert!(s.recent_projects.is_empty());
+        // No fix that waited there begins in a folder that was forgotten.
+        assert_eq!(s.fix_queue, [waits_in("other-env")]);
         let envs: Vec<&str> = s.checks.iter().map(|c| c.environment_id.as_str()).collect();
         assert_eq!(envs, vec!["other-env"]);
         assert_eq!(

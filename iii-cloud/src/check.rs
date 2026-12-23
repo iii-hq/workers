@@ -1425,6 +1425,12 @@ pub(crate) async fn check_and(
         local_iii_probe(&cfg.iii_bin),
         gh_part
     );
+    // What the branch lacks may be only the merge of the ready fix this one began over.
+    if let (Some(id), None, Some(false)) = (&request.handoff_id, &request.commit, ancestor)
+        && crate::kept::take_in(ctx, id, &sel.workspace, &sel.env.branch).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
     let iii_version = iii_probe.as_ref().ok().cloned();
     let env_body = env_body?;
     // The cloud's answer when there is one (a null manifest is none); the
@@ -1884,6 +1890,10 @@ pub(crate) async fn check_and(
     problems.extend(here_problems);
     let base = base_head;
     let commits = commits_between(&sel.workspace, &base, &commit).await;
+    let went_up = ctx.store.read(|s| {
+        let mut before = s.check.iter().chain(&s.checks);
+        before.any(|c| c.went_up && c.commit == commit && c.environment_id == sel.env.id)
+    });
     let mut check = Check {
         id: new_id(),
         environment_id: sel.env.id.clone(),
@@ -1909,6 +1919,7 @@ pub(crate) async fn check_and(
             })
         }),
         commits,
+        went_up,
     };
     // A call the running run would refuse is refused before anything is stored: a refused check
     // is not the environment's latest, and it takes no slot of the history.
@@ -1939,7 +1950,11 @@ pub(crate) async fn check_and(
         None
     };
     check.deployable = is_deployable(&check);
+    let took_in = crate::kept::took_in(ctx, &sel.workspace, &check).await;
     ctx.store.update(|s| {
+        if let Some(id) = check.handoff_id.as_ref().filter(|_| took_in) {
+            crate::kept::caught_up(s, id);
+        }
         // The latest of the environment only when it is the selected one.
         let latest = s.environment_id() == Some(check.environment_id.as_str());
         s.put_check_for(check.clone(), latest);

@@ -512,6 +512,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "names" => names(&asked),
         "link" => link(&asked).await,
         "deploy_fix" => deploy_fix(&asked).await,
+        "cancel_fix" => cancel_fix(&asked).await,
         _ => refuse("invalid_input"),
     };
     answer(ctx, command, &key, msg_id, &op, done).await
@@ -560,6 +561,7 @@ async fn answer(
             | "names"
             | "link"
             | "deploy_fix"
+            | "cancel_fix"
     )
     .then_some(op);
     (target, audited(outcome, op))
@@ -1283,10 +1285,42 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
         return Done::refused(activity, "project_not_shared");
     }
     let by = authority(&asked.key.id, "respond");
-    let environment = asked.request["environment_id"].as_str();
-    match crate::attention::put_live(ctx, activity, environment, None, &by).await {
+    let mut environment = asked.request["environment_id"].as_str().map(str::to_owned);
+    let mut about = None;
+    // The one the person pressed, and no other that got ready meanwhile.
+    if let Some(handoff) = asked.request["handoff_id"].as_str() {
+        let Some(place) = super::fixes::place_of(ctx, activity, handoff) else {
+            return Done::refused(activity, "not_ready");
+        };
+        (environment, about) = (Some(place.0), Some(place.1));
+    }
+    let (environment, about) = (environment.as_deref(), about.as_deref());
+    match crate::attention::put_live(ctx, activity, environment, about, &by).await {
         Ok(()) => Done::new(activity, ok()),
         Err(code) => Done::refused(activity, &code),
+    }
+}
+
+// --- cancel_fix --------------------------------------------------------------------------------------
+
+/// The person takes a fix that waits for another agent out of the queue. It is its own operation: a stop
+/// of the conversation stops the agent that works there, and one that began is refused here.
+async fn cancel_fix(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let handoff = asked.request["handoff_id"].as_str().unwrap_or_default();
+    if asked.grants.remote_commands < Control::Respond {
+        return Done::refused("", "grant_off");
+    }
+    let Some((activity, project)) = super::fixes::conversation_of(ctx, handoff) else {
+        return Done::refused("", "not_found");
+    };
+    let shared = super::shared(&ctx.store);
+    if !project.is_some_and(|p| shared.contains_key(&p)) {
+        return Done::refused(activity, "project_not_shared");
+    }
+    match super::fixes::cancel(ctx, handoff).await {
+        Ok(()) => Done::new(activity, ok()),
+        Err(code) => Done::refused(activity, code),
     }
 }
 

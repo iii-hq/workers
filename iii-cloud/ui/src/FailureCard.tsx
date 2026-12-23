@@ -7,12 +7,14 @@ import { inlineFailureBar } from './agentView'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import * as cl from './cloud'
+import { FixLineCard, GoesWithButton, turnWord, useGoesWith, useNothingLeft, useTurn } from './fixLine'
 import { handOff, type LiveFix } from './handoff'
 import { useLocked } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
 import {
   ANSI,
   activeSameKind,
+  cameOf,
   failedStage,
   failureWords,
   fixingThis,
@@ -21,8 +23,10 @@ import {
   sendLabel,
   sha7,
   stageRows,
+  wentUp,
   when,
 } from './model'
+import { openDeploy } from './openDeploy'
 import { Mono, PressNote, useNow } from './parts'
 import { RetryDialog } from './RetryDialog'
 import type { Route } from './route'
@@ -80,6 +84,7 @@ export function fixCheck(status: Status, deploy: Deploy) {
   return c &&
     c.environment_id === deploy.environment_id &&
     c.commit !== deploy.commit.sha &&
+    !wentUp(status, c) &&
     Date.parse(c.checked_at) > Date.parse(deploy.created_at)
     ? c
     : null
@@ -120,12 +125,20 @@ export function FixButton({
   note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext()
+  const next = useNext(deploy?.id)
+  const goes = useGoesWith(deploy?.id)
+  const turn = useTurn(deploy?.id)
+  const nothing = useNothingLeft(deploy?.id)
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
   const kind = live ? 'live_fix' : 'deploy_fix'
+  if (nothing) return null
+  if (goes && deploy) return <GoesWithButton deploy={deploy} />
+  if (turn) return <OnItButton status={status} turn={turnWord(turn.position)} />
   if (deploy ? fixingThis(status, deploy) : activeSameKind(status, kind)) {
     return <OnItButton status={status} />
   }
+  // Live again: nothing of it is left to fix.
+  if (deploy && cameOf(status, deploy)) return null
   // Done: the page's action is the next one, until its work is merged or the person closes the window.
   if (next) return <NextButton next={next} />
   return (
@@ -223,6 +236,52 @@ export function FailedActions({
   )
 }
 
+/** What put a failed deployment right, or what serves while nothing did; nothing until iii cloud's list is read. */
+function NowLine({
+  status,
+  deploy,
+  env,
+  servingNumber,
+  go,
+}: {
+  status: Status
+  deploy: Deploy
+  env: string
+  servingNumber?: number | null
+  go?: (r: Route) => void
+}) {
+  const came = cameOf(status, deploy)
+  const link = came ? (
+    <button type="button" className="iii-cloud-linkbtn" onClick={() => go?.(openDeploy(came.deploy))}>
+      {came.live ? `#${came.deploy.number}` : `Watch deployment #${came.deploy.number}`}
+    </button>
+  ) : null
+  const since = came?.deploy.finished_at ? ` Live since ${when(came.deploy.finished_at)}.` : ''
+  if (came?.live)
+    return (
+      <p className="iii-cloud-desc">
+        {came.fix ? 'Fixed by ' : 'Live again since '}
+        {link}
+        {came.fix ? `.${since}` : '.'}
+      </p>
+    )
+  // When the one that serves is this very deployment (it ended with no route), nothing "still" serves.
+  const serves =
+    servingNumber === undefined || servingNumber === deploy.number
+      ? null
+      : servingNumber
+        ? servingNumber > deploy.number
+          ? `${env} serves #${servingNumber}.`
+          : `${env} still serves #${servingNumber}. Nothing changed for your users.`
+        : `Nothing was live on ${env} then, so nobody saw an error.`
+  return (
+    <>
+      {serves ? <p className="iii-cloud-desc">{serves}</p> : null}
+      {link ? <p className="iii-cloud-desc">Its fix is deploying. {link}</p> : null}
+    </>
+  )
+}
+
 /**
  * A failed deployment's page: the cause as the title with Failed, what it was and what still serves, its action
  * ("Fix with your agent"), the agent's bar instead while it fixes this one (the person stays here), then "Where it
@@ -254,6 +313,9 @@ export function FailureCard({
   const env = envRow?.name ?? 'the environment'
   const lines = failureTail(deploy)
   const now = useNow(15_000)
+  const nothing = useNothingLeft(deploy.id)
+  // Its fix is ready, here or with another one: there is nothing to say of how the agent would work.
+  const done = [useGoesWith(deploy.id), useNext(deploy.id)].some(Boolean)
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const [retrying, setRetrying] = useState(false)
   // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".
@@ -278,7 +340,7 @@ export function FailureCard({
   const yours = envRow?.production ? 'you merge its pull request here' : 'you confirm the deploy'
   const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
   const actNote = host.chat?.compose ? why : NO_CHAT
-  const noteLine = fixing ? null : <p className="iii-cloud-desc">{actNote}</p>
+  const noteLine = fixing || nothing || done ? null : <p className="iii-cloud-desc">{actNote}</p>
   // A check of another commit made after the failure is its fix's: the line leads to it, with or without the agent.
   const fix = fixCheck(status, deploy)
   const line = fix ? (
@@ -297,17 +359,8 @@ export function FailureCard({
   ) : fixing ? (
     `Next: its fix is checked, then ${yours}.`
   ) : null
-  const next = line ? <p className="iii-cloud-desc">{line}</p> : null
-  // From iii cloud's list (the worker keeps only its latest records): until it is read, no line says either way.
-  // When the one that serves is this very deployment (it ended with no route), nothing "still" serves.
-  const servingLine =
-    servingNumber === undefined || servingNumber === deploy.number ? null : (
-      <p className="iii-cloud-desc">
-        {servingNumber
-          ? `${env} still serves #${servingNumber}. Nothing changed for your users.`
-          : `Nothing was live on ${env} then, so nobody saw an error.`}
-      </p>
-    )
+  const came = !!cameOf(status, deploy)
+  const next = line && !came ? <p className="iii-cloud-desc">{line}</p> : null
   const readLines = go ? (
     <button
       type="button"
@@ -405,13 +458,14 @@ export function FailureCard({
               <Mono>{sha7(deploy.commit.sha)}</Mono>
               {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · deployed without a check') : ''}`}
             </span>
-            {servingLine}
-            {narrow ? null : noteLine}
+            <NowLine status={status} deploy={deploy} env={env} servingNumber={servingNumber} go={go} />
+            {narrow || came ? null : noteLine}
           </>
         }
         actions={narrow ? null : act}
       />
       {bar ? <AgentBar {...bar} /> : null}
+      <FixLineCard host={host} status={status} here={deploy.id} />
       {next}
       <cl.Panel
         title="Where it stopped"
@@ -430,7 +484,7 @@ export function FailureCard({
       {narrow ? (
         <div className="iii-cloud-recbar">
           {act}
-          {noteLine}
+          {came ? null : noteLine}
         </div>
       ) : null}
       {retrying ? (
@@ -494,13 +548,7 @@ export function FailurePeek({
               Release command: <Mono>{f.release_command}</Mono>
             </p>
           ) : null}
-          {servingNumber === undefined || servingNumber === deploy.number ? null : (
-            <p className="iii-cloud-desc">
-              {servingNumber
-                ? `${env} still serves #${servingNumber}. Nothing changed for your users.`
-                : `Nothing was live on ${env} then, so nobody saw an error.`}
-            </p>
-          )}
+          <NowLine status={status} deploy={deploy} env={env} servingNumber={servingNumber} go={go} />
         </cl.PeekColumn>
         <cl.PeekColumn label="Stages">
           <ul className="iii-cloud-peek-stages">

@@ -28,6 +28,7 @@ import {
 } from './EnvOverview'
 import { PlanIssues, usePlanBlock } from './EnvSide'
 import { blockingCount } from './findings'
+import { FixLineCard } from './fixLine'
 import { OpenInIde, workspaceDir } from './ide'
 import { useFix } from './miniState'
 import {
@@ -700,6 +701,7 @@ export function EnvHome({
                 </NextCard>
               )}
             </Guard>
+            <FixLineCard host={host} status={status} />
             {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
             {plan.issues && next.state !== 'blocked' && !restarting ? (
               <NextCard

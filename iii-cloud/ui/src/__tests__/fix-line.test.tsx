@@ -1,0 +1,247 @@
+// The fixes that wait for the agent of the environment (D-120, D-121): who asks, in which turn each is, and the way out.
+import { act } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { type FixStatus, fixName, lineOf, namedFix, turnWord } from '../fixLine'
+import { agent, base, failedDeploy } from '../fixtures/base'
+import type { Deploy, Status } from '../types'
+import { btn, click, cloudAnswers, ctx, el, flush, mount, usePage } from './util'
+
+usePage()
+const ENV = base.project!.environment!.id
+const deploy = (number: number, over: Partial<Deploy> = {}): Deploy => ({
+  ...failedDeploy,
+  id: `dep-${number}`,
+  number,
+  environment_id: ENV,
+  created_at: new Date().toISOString(),
+  finished_at: new Date().toISOString(),
+  ...over,
+})
+const deploys = [deploy(43), deploy(42), deploy(41)]
+const fix = (n: number, over: Partial<FixStatus> = {}): FixStatus => ({
+  handoff_id: `h${n}`,
+  session_id: 's1',
+  environment_id: ENV,
+  deployment_id: `dep-${n}`,
+  state: 'starting',
+  why: null,
+  ...over,
+})
+const behind = (id: string, position: number, asks = false) => ({ waits_for: { handoff_id: id, position, asks } })
+const of = (fixes: FixStatus[], s: Partial<Status> = {}) => lineOf(fixes, { ...base, deploys, ...s }, ENV, Date.now())
+
+describe('the line of fixes', () => {
+  it('has the one in front, and each of the others in its turn', () => {
+    const line = of([fix(43, behind('h41', 2)), fix(41, { state: 'working' }), fix(42, behind('h41', 1))])
+    expect(line.front).toMatchObject({ number: 41, at: 'Working', asks: false, chat: 's1' })
+    expect(line.waiting.map((f) => [f.number, turnWord(f.position)])).toEqual([
+      [42, 'Next in line'],
+      [43, '2nd in line'],
+    ])
+  })
+
+  it('one about the errors of a worker is named by it', () => {
+    const [f] = of([fix(41), fix(9, { deployment_id: null, worker: 'api', ...behind('h41', 1) })]).waiting
+    expect(fixName(f)).toBe('Fix for api')
+  })
+
+  it('a check in front has no number, and its chat is the one of the agent on the page', () => {
+    const line = of([fix(42, behind('ho-1', 1, true))], { agent: agent('waiting_for_you') })
+    expect(line.front).toMatchObject({ number: null, at: 'Asks you', asks: true, chat: 'sess-1' })
+  })
+
+  it('one in front that could not start says why, and one whose turn came is no longer in line', () => {
+    const line = of([fix(41, { state: 'failed', why: 'no_default_model' }), fix(42, behind('h41', 1))])
+    expect(line.front?.at).toBe("Can't start: no model is set up")
+    expect(of([fix(41, { state: 'failed', why: 'not_connected' }), fix(42, behind('h41', 1))]).front?.at).toContain(
+      'signed out',
+    )
+    expect(of([fix(42)])).toMatchObject({ front: null, waiting: [], left: [] })
+  })
+
+  it('says a turn as people do', () => {
+    expect([1, 2, 3, 4, 11, 12, 21, 22].map((n) => turnWord(n).split(' ')[0])).toEqual([
+      'Next',
+      '2nd',
+      '3rd',
+      '4th',
+      '11th',
+      '12th',
+      '21st',
+      '22nd',
+    ])
+  })
+
+  it('one that left by itself is said for a day, with what serves since; one the person took out is not', () => {
+    const live = [deploy(44, { outcome: 'ready', status: 'ready' }), ...deploys]
+    const gone = fix(42, { state: 'stopped', why: 'already_fixed' })
+    expect(of([gone], { deploys: live }).left).toMatchObject([{ number: 42, live: 44 }])
+    expect(of([fix(42, { state: 'stopped' })], { deploys: live }).left).toEqual([])
+    const old = new Date(Date.now() - 2 * 86_400_000).toISOString()
+    expect(of([gone], { deploys: [deploy(42, { created_at: old, finished_at: old })] }).left).toEqual([])
+  })
+
+  const h1 = (over: Partial<FixStatus> = {}) => fix(41, { state: 'ready', files: 2, commit: 'aaa1111', ...over })
+  const with_ = (fixes: FixStatus[], commit: string | null) =>
+    lineOf(fixes, { ...base, deploys }, ENV, Date.now(), commit)
+  const waits = { id: 'i', title: 'Fix ready · 2 files', detail: 'Checked on this machine.', commit: 'aaa1111' }
+
+  it('one that is ready is said beside the next one, at work, asking or failed, while Needs you has it', () => {
+    const at = (state: FixStatus['state'], why: string | null = null) =>
+      with_([h1(), fix(42, { state, why })], 'aaa1111')
+    expect(at('working').ready).toMatchObject({ number: 41, files: 2, also: '' })
+    expect(at('working').front?.at).toBe('Working, on top of Fix #41')
+    expect(at('asking').front).toMatchObject({ number: 42, at: 'Asks you', asks: true })
+    expect(at('failed', 'gave_up').front).toMatchObject({ failed: true, at: "Couldn't fix it" })
+    expect(at('stopped').front).toBeNull()
+    // The worker keeps `ready` of one that went live: Needs you is who knows.
+    expect(with_([h1(), fix(42, { state: 'working' })], null)).toMatchObject({ ready: null, front: null })
+    // A number this page doesn't know comes from the worker.
+    expect(with_([h1({ deployment_id: 'x', deployment_number: 12 })], 'aaa1111').ready?.number).toBe(12)
+  })
+
+  it('two that go live together are said before the press', () => {
+    const gone = (n: number, by: string) => fix(n, { state: 'stopped', why: 'replaced', goes_with: by })
+    const both = with_([gone(41, 'h42'), h1({ ...fix(42), state: 'ready', files: 3, carries: ['h41'] })], 'aaa1111')
+    expect(both.ready).toMatchObject({ number: 42, also: 'Fix #41' })
+    expect(both.carried.map((f) => f.number)).toEqual([41])
+    const said = namedFix({ ...waits, next: null, deploys: true }, both)
+    expect(said?.title).toBe('Fix #42 ready · 2 files')
+    expect(said?.detail).toMatch(/^With Fix #41\. /)
+    const three = with_(
+      [gone(41, 'h43'), gone(42, 'h43'), h1({ ...fix(43), state: 'ready', carries: ['h41', 'h42'] })],
+      'aaa1111',
+    )
+    expect(namedFix({ ...waits, next: null, deploys: true }, three)?.detail).toMatch(/^With 2 more\. /)
+  })
+
+  /** Production's failed deployment `n`, with what Needs you has. */
+  const page = async (n: number, fixes: () => FixStatus[], a: Status['agent']) => {
+    const item = {
+      id: 'item-1',
+      title: 'Fix ready · 2 files',
+      description: 'Checked on this machine.',
+      subject: { type: 'fix', value: JSON.stringify({ environment: ENV, commit: 'aaa1111' }) },
+      // The button is the item's, which says how many go live.
+      actions: [{ id: 'deploy', label: fixes().some((f) => f.carries) ? 'Deploy both fixes' : 'Deploy the fix' }],
+      created_at: 1,
+    }
+    const status = { ...base, deploys, check: null, checks: [], pr: null, agent: a } as Status
+    const h = await mount(status, ctx({ at: 'deploy', env: ENV, deploy: `dep-${n}` }), {
+      ...cloudAnswers({}),
+      'iii-cloud::project::status': () => ({ fixes: fixes() }),
+      'control-plane::attention::list': () => ({ items: [item] }),
+      'control-plane::attention::respond': () => ({ status: 'completed' }),
+    })
+    for (let i = 0; i < 5; i++) await flush()
+    return { h, line: () => el.querySelector('section[aria-label="Fixes in line"]') }
+  }
+  const at42 = { ...agent('working'), handoff_id: 'h42', kind: 'deploy_fix' } as Status['agent']
+
+  it("on the page of the next one, what is ready has its own button, and it isn't this page's action", async () => {
+    let fixes = [h1(), fix(42, { state: 'working' })]
+    const { h, line } = await page(42, () => fixes, at42)
+    expect(line()?.textContent).toContain('Fix #41Ready · 2 filesDeploy the fix')
+    expect(line()?.textContent).toContain('Fix #42Working, on top of Fix #41')
+    expect([...el.querySelectorAll('button')].filter((b) => b.textContent === 'Deploy the fix')).toHaveLength(1)
+    await click(btn('Deploy the fix'))
+    expect(h.calls.find((c) => c.id === 'control-plane::attention::respond')?.payload).toEqual({
+      item_id: 'item-1',
+      action_id: 'deploy',
+    })
+    // The worker says that the line changed: it is read again, with no timer.
+    fixes = [h1(), fix(42, { state: 'working' }), fix(43, behind('h42', 1))]
+    await act(async () => {
+      const line = h.observed.find((o) => o.target.includes('-line-'))
+      expect(line?.source).toMatchObject({ filters: { 'input.kind': { $in: ['queue', 'agent'] } } })
+      h.handlers.get(line?.target ?? '')?.({ kind: 'queue', id: ENV })
+      await flush()
+    })
+    expect(line()?.textContent).toContain('Fix #43Next in line')
+  })
+
+  it('on the page of one that goes with another, the way there is the one button', async () => {
+    const both = [
+      fix(41, { state: 'stopped', why: 'replaced', goes_with: 'h42' }),
+      h1({ ...fix(42), state: 'ready', files: 3, carries: ['h41'], commit: 'aaa1111' }),
+    ]
+    const { line } = await page(41, () => both, null)
+    expect(line()?.textContent).toContain('Fix #42Ready, with Fix #41 · 3 files')
+    expect(line()?.textContent).toContain('Fix #41Goes with Fix #42')
+    expect(btn('Deploy both fixes')).toBeFalsy()
+    expect(btn('Fix with your agent')).toBeFalsy()
+    await click(btn('Open #42'))
+    for (let i = 0; i < 5; i++) await flush()
+    expect(btn('Deploy both fixes')).toBeTruthy()
+  })
+
+  it('two that went live together, and one that left the line, are over: nothing is offered for them (D-130)', async () => {
+    const at = new Date().toISOString()
+    const live = (fixes?: string[]) => deploy(44, { outcome: 'ready', status: 'ready', finished_at: at, fixes })
+    // The worker keeps `ready` in its list after the deploy: Needs you has nothing of it.
+    const both = [
+      fix(41, { state: 'stopped', why: 'replaced', goes_with: 'h42' }),
+      h1({ ...fix(42), state: 'ready', carries: ['h41'], commit: 'aaa1111' }),
+    ]
+    const over = async (n: number, fixes: FixStatus[], up: Deploy) => {
+      const status = { ...base, deploys: [up, ...deploys], check: null, checks: [], pr: null, agent: null } as Status
+      await mount(status, ctx({ at: 'deploy', env: ENV, deploy: `dep-${n}` }), {
+        ...cloudAnswers({}),
+        'iii-cloud::project::status': () => ({ fixes }),
+        'control-plane::attention::list': () => ({ items: [] }),
+      })
+      for (let i = 0; i < 5; i++) await flush()
+      for (const label of ['Fix with your agent', 'Open the check', 'Deploy both fixes', 'Open #42'])
+        expect(btn(label), `#${n} ${label}`).toBeFalsy()
+      return el.querySelector('section[aria-label="Fixes in line"]')?.textContent
+    }
+    for (const n of [41, 42]) {
+      expect(await over(n, both, live(['dep-41', 'dep-42']))).toBeUndefined()
+      expect(el.textContent).toContain('Fixed by #44. Live since')
+    }
+    const left = [fix(42, { state: 'stopped', why: 'already_fixed' })]
+    expect(await over(42, left, live())).toContain('Fix #42 left the line')
+    expect(el.textContent).toContain('Live again since #44.')
+  })
+
+  it('a message the person never sent holds the line, and its button leads there', async () => {
+    const draft = { waits_for: { handoff_id: 'h0', position: 1, asks: false, draft: true } }
+    const unsent = { ...agent('starting'), handoff_id: 'h0', draft: true, session_id: null } as Status['agent']
+    const { line } = await page(42, () => [fix(42, draft)], unsent)
+    expect(line()?.textContent).toContain('Your unsent messageThe line waits for itOpen chat')
+    expect(line()?.querySelector('[role=status]')?.textContent).toBe('Fix #42 waits for your unsent message.')
+  })
+
+  it('on the page: the question of the one in front is one press away, and a fix is taken out by its own button', async () => {
+    let fixes = [fix(41, { state: 'asking' }), fix(42, behind('h41', 1, true)), fix(43, behind('h41', 2, true))]
+    const status = {
+      ...base,
+      deploys,
+      check: null,
+      agent: { ...agent('waiting_for_you'), handoff_id: 'h41' },
+    } as Status
+    const h = await mount(status, ctx({ at: 'env', env: ENV }), {
+      ...cloudAnswers({}),
+      'iii-cloud::project::status': () => ({ fixes }),
+      'iii-cloud::handoff::stop': () => {
+        fixes = fixes.filter((f) => f.handoff_id !== 'h43')
+        return {}
+      },
+    })
+    const openConversation = vi.fn()
+    Object.assign(h.host.chat as object, { openConversation })
+    for (let i = 0; i < 5; i++) await flush()
+    const line = () => el.querySelector('section[aria-label="Fixes in line"]')
+    expect(line()?.textContent).toContain('Fix #41Asks you')
+    expect(line()?.querySelector('[role=status]')?.textContent).toBe('2 fixes wait for Fix #41, which asks you.')
+    await click(line()?.querySelector('button[aria-label="Cancel Fix #43"]'))
+    await act(async () => void (await flush()))
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff::stop').map((c) => c.payload)).toEqual([
+      { id: 'h43', waiting: true },
+    ])
+    expect(line()?.textContent).not.toContain('#43')
+    expect(document.activeElement).toBe(line())
+    await click(btn('Answer Fix #41'))
+    expect(openConversation).toHaveBeenCalled()
+  })
+})

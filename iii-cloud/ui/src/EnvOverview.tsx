@@ -54,6 +54,7 @@ import {
   wantsTo,
   watchOf,
   wentLiveOf,
+  wentUp,
   when,
   workingOnIds,
 } from './model'
@@ -374,6 +375,7 @@ export function nextAction(
   // A stale check is refused by Deploy: the next state applies instead.
   if (
     c?.ready &&
+    !wentUp(s, c) &&
     !s.check_stale &&
     !s.check_values_changed &&
     !(live && sameCommit(live.sha, c.commit)) &&

@@ -243,6 +243,8 @@ impl Ctx {
         plat: Arc<dyn Platform>,
         tick: Option<Duration>,
     ) -> Arc<Self> {
+        let hears = plat.clone();
+        store.tells(move |event| hears.emit(event));
         Arc::new(Self {
             cfg,
             plat,
@@ -352,7 +354,7 @@ impl Ctx {
                 connection.status,
                 ConnStatus::SignedOut | ConnStatus::Expired
             ) {
-                crate::leave::withdraw(&mut s.handoffs, None);
+                crate::leave::withdraw(s, None);
             }
             let mut changed_check = false;
             let shown = s.check.is_some();
@@ -428,14 +430,8 @@ impl Ctx {
         ) {
             self.linked.forget();
         }
-        self.plat.emit(ChangeEvent {
-            kind,
-            id: id.to_string(),
-            terminal,
-            summary,
-            record: serde_json::to_value(record).unwrap_or(Value::Null),
-            rev: next_rev(),
-        });
+        let event = ChangeEvent::new(kind, id, terminal, summary, record);
+        self.plat.emit(event);
     }
 
     /// `n` seconds; a test tick stands for one second.
@@ -446,7 +442,7 @@ impl Ctx {
     }
 }
 
-fn next_rev() -> u64 {
+pub(crate) fn next_rev() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()

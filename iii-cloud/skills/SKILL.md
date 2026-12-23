@@ -382,7 +382,7 @@ A check's `plan.status` is `clean`, `blocked`, `not_pushed`, `commit_not_planned
 Observe `iii-cloud::on-change` to be notified when something finishes, instead of
 polling. Use it when a call outlives its answer: a run, a secret the person
 is typing, a sign-in, a deployment on its way to Ready. Filter on `input.kind`
-(`agent`, `connection`, `project`, `check`, `run`, `secret`, `deploy`, `alerts`), `input.terminal` and, for one run or
+(`agent`, `connection`, `project`, `check`, `run`, `secret`, `deploy`, `alerts`, `queue`), `input.terminal` and, for one run or
 deployment, `input.id`. The event shape: `get function info` on `iii-cloud::on-change`.
 
 A deployment replaced by iii-cloud's own confirmed deployment is not the end.

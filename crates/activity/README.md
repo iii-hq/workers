@@ -73,6 +73,8 @@ must store the context in the provider's own record and restore it with `with_co
 The harness writes in a chat too, as `user` messages, because the model has to read them. `harness_wrote(origin)`
 tells them from the person's, by the origin of the entry in session-manager or in the harness's queue. Ask it wherever
 the question is "did the person write?", and give a new note of the harness one of the marks in `src/notes.rs`.
+`answer_entry_id(session, question)` is the entry that brings the answer to a `harness::ask`: `harness::ask::list` says
+whether it was one of the options or the person's own words.
 
 ## Attention channels
 

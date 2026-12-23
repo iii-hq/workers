@@ -352,6 +352,9 @@ pub struct FixStatus {
     pub environment_id: String,
     /// The deployment that failed, when it is about one.
     pub deployment_id: Option<String>,
+    /// Its number, as the person knows it. Absent: it is about no deployment, or iii cloud did not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_number: Option<u64>,
     /// The incident it is about, as it was given: the worker does not read it.
     pub incident_id: Option<String>,
     pub state: FixState,
@@ -381,6 +384,45 @@ pub struct FixStatus {
     /// When `ready`, the commit that passed.
     #[serde(default)]
     pub commit: Option<String>,
+    /// The worker of the app it is about, when it was asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// Another agent it waits for: it is in the queue of its environment, and nothing of it began.
+    /// Absent: it is its turn, it goes, or it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<WaitsFor>,
+    /// With `stopped` and `why: replaced`: the fix that has its commits. That one's deploy puts both up,
+    /// and this one has none of its own while that one is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_with: Option<String>,
+    /// With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have
+    /// their changes too. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carries: Vec<String>,
+}
+
+/// What a fix in the queue waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitsFor {
+    /// The hand-off whose agent is before it: of another fix, or of a check, which is not in the list
+    /// of fixes.
+    pub handoff_id: String,
+    /// Its place, from 1: the first begins when that agent ends.
+    pub position: u32,
+    /// That agent waits for the person's answer, and the queue with it.
+    pub asks: bool,
+    /// With `asks`, the risk that agent asks about, as `FixStatus` says one. It is of that agent, and
+    /// not of the fix that waits.
+    #[serde(default)]
+    pub risk: Option<String>,
+    /// That agent has not begun: its message is a draft in a chat of this machine, and the queue waits for
+    /// the person to send it. After 30 minutes the queue goes on without it. Absent: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    /// The number of the deployment that agent fixes. Absent: it fixes no deployment, or its number is
+    /// not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_number: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -955,6 +997,9 @@ pub struct HandoffResponse {
     /// With `asks`, that is after the person's answer.
     #[serde(default)]
     pub waits: bool,
+    /// With `waits`: the agent it waits for, and its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<WaitsFor>,
 }
 
 /// `iii-cloud::handoff::stop` input.
@@ -963,6 +1008,10 @@ pub struct HandoffResponse {
 pub struct HandoffStopRequest {
     #[serde(alias = "handoff_id")]
     pub id: String,
+    /// Only take a fix out of the queue: one that began is refused with `NOT_WAITING`, and no agent
+    /// is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<bool>,
 }
 
 /// `iii-cloud::agent::feed` input.
@@ -1199,6 +1248,9 @@ pub struct AgentState {
     /// fix it by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub studying: bool,
+    /// What it made is live: it leaves the person nothing to do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_up: bool,
     /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
     #[serde(default)]
     pub problem_ids: Vec<String>,
@@ -1364,13 +1416,26 @@ pub struct Handoff {
     /// For one asked with a `target`: its own project and what it fixes.
     #[serde(default)]
     pub fix: Option<Box<Fix>>,
-    /// Another fix of the same environment, asked for while this agent worked: it starts in the
-    /// same chat when the agent ends.
-    #[serde(default)]
-    pub next: Option<Box<NextFix>>,
+    /// Only read, from a state an earlier version wrote, where one fix waited behind each agent: it
+    /// goes into `State::fix_queue`.
+    #[serde(default, skip_serializing)]
+    pub next: Option<Box<QueuedFix>>,
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,
+    /// What it made is on the environment's branch: it is over, until the person asks it for more.
+    #[serde(default)]
+    pub went_up: Option<WentUp>,
+}
+
+/// The commit of a hand-off that went live, and when the worker learned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WentUp {
+    pub commit: String,
+    pub at_ms: i64,
+    /// The person asked it for more since then, on the page.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// Where a fix was asked for, as this machine recorded it: never what an agent or a call's
@@ -1458,6 +1523,9 @@ pub struct Fix {
     pub project: Project,
     /// The machine's id of that project.
     pub project_id: Option<String>,
+    /// The number of the deployment it fixes.
+    #[serde(default)]
+    pub deployment_number: Option<u64>,
     pub incident_id: Option<String>,
     pub errors_since: Option<String>,
     pub worker: Option<String>,
@@ -1470,6 +1538,9 @@ pub struct Fix {
     pub cause_found: Option<bool>,
     /// The pull request of the fix branch, once the check passed.
     pub pull: Option<FixPull>,
+    /// The number of the pull request the worker opened itself. One it only found is not here.
+    #[serde(default)]
+    pub opened: Option<u64>,
     /// The turn that goes opened it: the fix is ready before the agent's last words.
     #[serde(default)]
     pub ready_in_turn: bool,
@@ -1479,6 +1550,15 @@ pub struct Fix {
     /// What the person said no to, until they say otherwise.
     #[serde(default)]
     pub said_no: Option<SaidNo>,
+    /// The commit of the ready fix this one began over: its own changes come after it.
+    #[serde(default)]
+    pub over: Option<String>,
+    /// The environment's commit that put an earlier fix up, until this one is checked on it.
+    #[serde(default)]
+    pub landed: Option<String>,
+    /// Of a kept fix: the hand-off whose deploy put it up, itself or one that had its commits.
+    #[serde(default)]
+    pub up: Option<String>,
 }
 
 /// What of sending a fix the person does not want. Their word comes before the worker's.
@@ -1526,15 +1606,29 @@ pub struct FixPull {
     pub commit: String,
 }
 
+/// A fix asked for while the agent of its environment was on something else (`queue.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NextFix {
+pub struct QueuedFix {
     /// The id its hand-off will have.
     pub id: String,
+    #[serde(default)]
+    pub environment_id: String,
     pub request: HandoffRequest,
+    /// The number of the deployment it is about, when iii cloud said it.
+    #[serde(default)]
+    pub deployment_number: Option<u64>,
     /// Why it could not start, once it was tried.
     pub why: Option<String>,
     #[serde(default)]
     pub leave: Leave,
+    /// When it left without starting: there was nothing left to fix, or the person took it back. It is
+    /// kept a while to say so.
+    #[serde(default)]
+    pub left_at_ms: Option<i64>,
+    /// The chat its first message goes to, from before it is sent until it is known to have arrived;
+    /// of one that left, the chat it waited in.
+    #[serde(default)]
+    pub chat: Option<String>,
 }
 
 impl Handoff {
@@ -2390,6 +2484,9 @@ pub struct Check {
     /// base was not read or the commit is not on this machine.
     #[serde(default)]
     pub commits: Vec<CommitLine>,
+    /// This commit was deployed: it is not a next step any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_up: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2635,6 +2732,9 @@ pub struct Deploy {
     /// deployment made elsewhere.
     #[serde(default)]
     pub check_id: Option<String>,
+    /// The failed deployments whose fix this one has, by id. Only what this worker deployed is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<String>,
 }
 
 impl Deploy {
@@ -2791,6 +2891,17 @@ pub enum EventKind {
     /// This machine's link to iii cloud changed (removed there, or signed
     /// out): the record is `iii-cloud::machine::status`.
     Machine,
+    /// The fixes that wait in an environment changed, whoever changed them: the id is the
+    /// environment's, the record is `FixQueue`, and `iii-cloud::project::status` has each fix.
+    Queue,
+}
+
+/// The fixes that wait for the agent of an environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FixQueue {
+    pub environment_id: String,
+    /// Their hand-offs, the next one first.
+    pub waiting: Vec<String>,
 }
 
 /// `iii-cloud::on-change` event: one record changed.
@@ -2803,11 +2914,30 @@ pub struct ChangeEvent {
     pub terminal: bool,
     /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
     pub summary: String,
-    /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
+    /// Connection, Project, Check, Run, SecretRequest, Deploy, Alerts or FixQueue.
     pub record: Value,
     /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
     /// Events can arrive out of order: a page keeps a record's newest.
     pub rev: u64,
+}
+
+impl ChangeEvent {
+    pub(crate) fn new<T: Serialize>(
+        kind: EventKind,
+        id: &str,
+        terminal: bool,
+        summary: String,
+        record: &T,
+    ) -> Self {
+        Self {
+            kind,
+            id: id.to_string(),
+            terminal,
+            summary,
+            record: serde_json::to_value(record).unwrap_or(Value::Null),
+            rev: crate::ctx::next_rev(),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ alerts

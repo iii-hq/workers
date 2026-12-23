@@ -1,9 +1,10 @@
 /** The History drawing: a lane per project or agent, bars by state, markers for events and commands, a playhead and a scrubber. */
 
 import { Button } from '@iii-dev/console-ui'
-import { X } from '@iii-workers/icons'
+import { ArrowUp, X } from '@iii-workers/icons'
 import { barsAt, density, type Marker, type Timeline, ticks, xOf } from './charts'
 import { OriginIcon } from './drawings'
+import { TILE_GLYPH } from './glyphs'
 import { originWord } from './board-data'
 import { outcomeOf, stateWord } from './model'
 import type { ActivitySummary } from './types'
@@ -17,7 +18,8 @@ const NARROW = 520
 const pct = (x: number) => `${(x * 100).toFixed(3)}%`
 
 function markerLabel(m: Marker): string {
-  return m.command ? `${m.word} by ${originWord(m.command.origin)}, ${hhmm(m.at)}` : `${m.word}, ${hhmm(m.at)}`
+  if (m.command) return `${m.word} by ${originWord(m.command.origin)}, ${hhmm(m.at)}`
+  return `${m.word}, ${m.until ? `from ${hhmm(m.at)} to ${hhmm(m.until)}` : hhmm(m.at)}`
 }
 
 export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, label }: { timeline: Timeline; at: number; onAt: (x: number) => void; selected: string | null; onSelect: (id: string | null) => void; onOpen: (id: string) => void; label: string }) {
@@ -65,6 +67,9 @@ export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, 
                       <span className="cp-ui-trunc">{b.name}</span>
                     </button>
                   ))}
+                  {row.markers.map((m) =>
+                    m.until ? <span key={`${m.id}-until`} className="cp-ui-tl-until" aria-hidden="true" style={{ left: pct(xOf(m.at, from, to)), width: pct(xOf(m.until, from, to) - xOf(m.at, from, to)) }} /> : null,
+                  )}
                   {row.markers.map((m) => (
                     <button
                       key={m.id}
@@ -76,7 +81,7 @@ export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, 
                       title={markerLabel(m)}
                       onClick={() => onSelect(selected === m.id ? null : m.id)}
                     >
-                      {m.origin ? <OriginIcon origin={m.origin} /> : null}
+                      {m.origin ? <OriginIcon origin={m.origin} /> : m.sent ? <ArrowUp size={TILE_GLYPH} aria-hidden="true" /> : null}
                     </button>
                   ))}
                 </div>
@@ -111,6 +116,12 @@ export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, 
         </span>
         <span className="cp-ui-lg">
           <i className="cp-ui-mk is-round is-ink" aria-hidden="true" /> Command
+        </span>
+        <span className="cp-ui-lg">
+          <i className="cp-ui-mk is-round is-ink" aria-hidden="true">
+            <ArrowUp size={TILE_GLYPH} />
+          </i>
+          Sent without asking
         </span>
       </div>
     </div>

@@ -1,10 +1,11 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useContext, useState } from 'react'
 import { clearRefusal, useLaunch } from './asked'
 import { canOpenChat, chatOf, handOff, handoffTarget, openChatFor, reopenDraft } from './handoff'
 import { hubOf, useActions } from './hub'
 import { MarkIcon } from './marks'
+import { MiniState } from './miniState'
 import { ACTIVE_AGENT, chatDidntStart, envName, unsent } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
 import type { AgentRun, Status } from './types'
@@ -128,6 +129,7 @@ export function AgentControls({
 /** How the last hand-off reached a chat: delivered to the agent's chat, or an error that is never silent. */
 export function LaunchNote({ host, check }: { host: Host; check?: string | null }) {
   const raw = useLaunch()
+  const { line } = useContext(MiniState)
   // What it says is about the check it was pressed for: a newer check (or another environment's) shows nothing.
   const launch =
     raw &&
@@ -137,13 +139,14 @@ export function LaunchNote({ host, check }: { host: Host; check?: string | null 
       : raw
   // "Sent" and "waiting" are the agent window's to say (and the screen reader's announcement): no note of their own.
   // Only what leaves the person with something to do is a notice.
-  if (launch?.kind === 'asks') {
+  // A fix that waits its turn is in the line, with the way to the question.
+  if (launch?.kind === 'asks' && !(launch.after && line.waiting.length)) {
     return (
       <div className="iii-cloud-body">
         <Notice
           variant="info"
-          headline={launch.then ? 'Your agent waits for your answer' : 'Your agent has a question'}
-          detail={launch.then ?? 'Answer it in the chat first, then press this again.'}
+          headline={launch.after ? 'Your agent waits for your answer' : 'Your agent has a question'}
+          detail={launch.after ?? 'Answer it in the chat first, then press this again.'}
         />
       </div>
     )

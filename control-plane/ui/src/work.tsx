@@ -51,7 +51,8 @@ export type MessagePageHandlers = Omit<MessageHandlers, 'host' | 'projects' | 'o
 const TONE_DOT = { run: 'accent', wait: 'warn', fail: 'alert', queued: 'ink', unknown: 'ghost', done: 'ok', paused: 'ink' } as const
 
 /** The dot of an activity's state, for the detail and the preview. */
-export function ToneDot({ activity }: { activity: Pick<ActivitySummary, 'observed_state'> }) {
+export function ToneDot({ activity }: { activity: Pick<ActivitySummary, 'observed_state' | 'did_not'> }) {
+  if (activity.did_not) return <StatusDot tone="warn" />
   const tone: Tone = toneOf(activity)
   return <StatusDot tone={TONE_DOT[tone]} pulse={tone === 'wait'} />
 }

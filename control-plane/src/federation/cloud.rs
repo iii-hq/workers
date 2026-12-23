@@ -1113,6 +1113,7 @@ mod tests {
             (json!("connection"), true),
             (json!("alerts"), true),
             (json!("agent"), true),
+            (json!("queue"), true),
             (json!("a_newer_one"), true),
             (Value::Null, true),
             (json!("check"), false),

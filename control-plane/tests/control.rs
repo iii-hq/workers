@@ -674,6 +674,12 @@ async fn a_command_the_provider_does_not_carry_out_is_flagged_after_the_settle_t
     .await
     .unwrap();
     assert_eq!(got["activity"]["health"], "degraded");
+    let did_not = &got["activity"]["did_not"];
+    assert_eq!(
+        (&did_not["action"], &did_not["item_id"]),
+        (&json!("stop"), &flagged["id"]),
+        "{got}"
+    );
     assert_eq!(
         got["activity"]["observed_state"], "running",
         "nothing retried, nothing invented"

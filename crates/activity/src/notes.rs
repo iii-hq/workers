@@ -31,6 +31,19 @@ pub fn harness_wrote(origin: Option<&Value>) -> bool {
     })
 }
 
+/// The id of the entry that brings the chat the answer to a question (`harness::ask`). The harness keeps
+/// the key of that send for itself, so no message that somebody sends can have it.
+pub fn answer_entry_id(session_id: &str, question_id: &str) -> String {
+    let mut id = String::from("e_idem_");
+    for byte in format!("ask:{session_id}/{question_id}").bytes() {
+        match byte {
+            b if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-') => id.push(byte as char),
+            _ => id.push_str(&format!("~{byte:02X}")),
+        }
+    }
+    id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

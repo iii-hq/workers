@@ -107,6 +107,11 @@ pub(crate) fn set_state(
             let Some(before) = rows::meta(conn, id)? else { return Ok(Vec::new()) };
             let rev = rows::next_rev(conn)?;
             let finished = matches!(state, "stopped" | "completed" | "failed").then_some(now);
+            // Before the row says how it ended: what it was said not to have done is over with it.
+            let mut emits = match finished {
+                Some(_) => ingest::close_asks_of(conn, id, now)?,
+                None => Vec::new(),
+            };
             conn.execute(
                 "UPDATE activities SET observed_state = ?2, health = ?3, reason = ?4,
                         management = COALESCE(?5, management), finished_at = COALESCE(?6, finished_at),
@@ -114,10 +119,8 @@ pub(crate) fn set_state(
                 params![id, state, health, reason, management, finished, rev, now],
             )?;
             rows::history(conn, id, now, "state", Some(&before.observed_state), Some(state), Some(reason))?;
-            let mut emits = Vec::new();
             if finished.is_some() {
                 crate::leases::release_activity(conn, id, now)?;
-                emits.extend(ingest::close_asks_of(conn, id, now)?);
             }
             let kind: String = conn.query_row("SELECT COALESCE(kind,'') FROM activities WHERE id = ?1", [id], |r| r.get(0))?;
             let event = crate::types::ActivityEvent {

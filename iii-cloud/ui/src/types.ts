@@ -301,6 +301,8 @@ export type Check = {
   problems: Problem[] // cloud plan first, then the checks here
   run: Run | null
   ready: boolean
+  /** It was deployed: nothing of it is left to put live. */
+  went_up?: boolean
   /** The worker's `is_deployable`: the plan accepts it and nothing here blocks it, the run-only checks aside. */
   deployable?: boolean
   report: string
@@ -449,6 +451,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** The failed deployments whose fix it has, by id. */
+  fixes?: string[]
 }
 
 export type DeployFailure = {
@@ -464,7 +468,14 @@ export type DeployFailure = {
   release_command?: string | null
 }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts' | 'queue'
+
+/** The fixes that wait in an environment changed: `iii-cloud::project::status` has each one. */
+export type FixQueue = {
+  environment_id: string
+  /** Their hand-offs, the next one first. */
+  waiting: string[]
+}
 
 /** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
 export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down' | 'crashloop'
@@ -492,7 +503,7 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | FixQueue
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }
@@ -561,6 +572,8 @@ export type AgentRun = {
   studying?: boolean
   /** Where the person was when they last talked to it (never the log lines). */
   context?: ChatContext | null
+  /** What it made is live: it leaves nothing to do. */
+  went_up?: boolean
 }
 
 /** `ask` explains from what is known, `investigate` reads code and logs too, `fix` changes the chosen scope. The worker
@@ -613,7 +626,25 @@ export type HandoffResult = {
   asks?: boolean
   /** The fix is kept: it starts by itself when that agent ends what it is on (with `asks`, after the answer). */
   waits?: boolean
+  /** With `waits`: the agent it waits for, and its place in the queue of the environment. */
+  waits_for?: WaitsFor
   session_id?: string | null
+}
+
+/** What a fix in the queue waits for. */
+export type WaitsFor = {
+  /** The hand-off whose agent is before it. */
+  handoff_id: string
+  /** From 1: the first begins when that agent ends. */
+  position: number
+  /** That agent waits for the person's answer, and the queue with it. */
+  asks: boolean
+  /** With `asks`: the risk that agent asks about. It is not of the fix that waits. */
+  risk?: string | null
+  /** That agent has not begun: its message is a draft, and the queue waits for the person to send it. */
+  draft?: boolean
+  /** The deployment that agent fixes, when it fixes one. */
+  deployment_number?: number
 }
 
 export type BriefProblem = {

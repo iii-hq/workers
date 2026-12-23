@@ -30,8 +30,27 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_10.sql"),
 ];
 
+/// What an activity did not do of what a command asked: the open items that say it, the newest first, each
+/// as JSON of `DidNot`. An item that says that it ended in the failed state (`failed:`) is another.
+macro_rules! marks {
+    ($activity:literal) => {
+        concat!(
+            "SELECT json_object('action', COALESCE(c.action, 'settle'), 'since', t.created_at, 'item_id', t.id)
+               FROM attention t LEFT JOIN commands c
+                 ON c.id = substr(t.id, length('control-plane:failure:' || t.activity_id || ':') + 1)
+              WHERE t.activity_id = ", $activity, " AND t.kind = 'failure' AND t.state = 'open'
+                AND instr(t.id, 'control-plane:failure:' || t.activity_id || ':') = 1
+                AND instr(t.id, 'control-plane:failure:' || t.activity_id || ':failed:') = 0
+              ORDER BY t.created_at DESC, t.id DESC"
+        )
+    };
+}
+
+/// The marks of the activity `?1`.
+pub const MARKS: &str = marks!("?1");
+
 /// The columns [`summary_row`] reads.
-pub const SUMMARY_COLUMNS: &str =
+pub const SUMMARY_COLUMNS: &str = concat!(
     "id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
     owner_id, management, desired_state, observed_state, health, reason, capabilities, started_at,
     finished_at, cp_rev, listening_ports,
@@ -57,7 +76,11 @@ pub const SUMMARY_COLUMNS: &str =
                         AND s.external_id = activities.session_id),
       'session_id', session_id,
       'name', (SELECT s.name FROM activities s WHERE s.kind = 'agent.session'
-                 AND s.external_id = activities.session_id)) END";
+                 AND s.external_id = activities.session_id)) END,
+    CASE WHEN health = 'degraded' THEN (",
+    marks!("activities.id"),
+    " LIMIT 1) END"
+);
 
 /// The ports an activity targets that an activity it uses listens on.
 fn used_ports(targets: Option<String>, listened: Option<String>) -> Option<Vec<u16>> {
@@ -126,6 +149,9 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
             .and_then(|text| serde_json::from_str(&text).ok()),
         chat: row
             .get::<_, Option<String>>(34)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
+        did_not: row
+            .get::<_, Option<String>>(35)?
             .and_then(|text| serde_json::from_str(&text).ok()),
     })
 }

@@ -77,6 +77,16 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The fixes that wait for the agent of their environment, in the order they were asked for.
+    #[serde(default)]
+    pub fix_queue: Vec<QueuedFix>,
+    /// The fixes that are ready while the one that began over them works, in the order they became so.
+    /// Their `check_id` is the check that says it.
+    #[serde(default)]
+    pub ready_fixes: Vec<Handoff>,
+    /// The pull requests of the fixes that went up with another one, until they are closed.
+    #[serde(default)]
+    pub pulls_left: Vec<crate::taken_along::PullLeft>,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
@@ -312,6 +322,7 @@ impl State {
             s.merges.iter().any(|m| m.check_id == c.id)
                 || s.handoffs
                     .iter()
+                    .chain(&s.ready_fixes)
                     .any(|h| h.check_id.as_deref() == Some(c.id.as_str()))
                 // The checks of a hand-off that is still going: its agent's passed run is among them.
                 || s.handoffs.iter().any(|h| {
@@ -407,6 +418,12 @@ impl State {
             .retain(|id, _| ids.contains(id.as_str()));
     }
 
+    /// The number of a deployment, when it is one of the last ones read.
+    pub fn deployment_number(&self, id: &str) -> Option<u64> {
+        let deploy = self.deploys.iter().find(|d| d.id == id)?;
+        Some(deploy.number)
+    }
+
     pub fn environment_id(&self) -> Option<&str> {
         self.project
             .as_ref()
@@ -420,7 +437,11 @@ pub struct Store {
     state: Mutex<State>,
     /// The unreadable `state.json` could not be set aside: never write over it.
     keep_original: bool,
+    /// Who hears that a queue of fixes changed.
+    hears: Mutex<Option<Hears>>,
 }
+
+type Hears = Box<dyn Fn(ChangeEvent) + Send>;
 
 impl Store {
     /// Open `<dir>/state.json`. A missing file starts empty. A file that does not parse whole is
@@ -442,10 +463,12 @@ impl Store {
                 (State::default(), vec!["everything".to_string()])
             }
         };
+        crate::queue::adopt(&mut state);
         let mut store = Self {
             path: path.clone(),
             state: Mutex::new(State::default()),
             keep_original: false,
+            hears: Mutex::new(None),
         };
         if !dropped.is_empty() {
             let file = backup_name(&path);
@@ -495,6 +518,7 @@ impl Store {
     /// Change the state and persist it atomically.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.lock().unwrap();
+        let queues = crate::queue::seen(&state);
         let ended = state.handoffs.iter().filter(|h| crate::leave::has_ended(h));
         let ended: Vec<String> = ended.map(|h| h.id.clone()).collect();
         let out = f(&mut state);
@@ -502,7 +526,17 @@ impl Store {
         if let Err(e) = self.persist(&state) {
             tracing::warn!(error = %e, "could not write state.json");
         }
+        let news = crate::queue::news(&queues, &state);
+        drop(state);
+        if let Some(tell) = self.hears.lock().unwrap().as_ref() {
+            news.into_iter().for_each(tell);
+        }
         out
+    }
+
+    /// Says to `tell` every change of a queue of fixes, from wherever it comes.
+    pub(crate) fn tells(&self, tell: impl Fn(ChangeEvent) + Send + 'static) {
+        *self.hears.lock().unwrap() = Some(Box::new(tell));
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {

@@ -218,3 +218,10 @@ describe('a saved schedule in the detail (D-31, D-32, D-33)', () => {
     expect(originAction({ started_from: 'cron', link }, undefined)).toEqual({ word: 'Open schedule', link })
   })
 })
+
+it('says "Did not stop" while it holds, before any other word, and not of one that ended', () => {
+  const did_not = { action: 'stop', since: 1, item_id: 'i' }
+  expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'running', health: 'degraded', attention_count: 1, did_not })).toBe('Did not stop')
+  expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'running', health: 'degraded', attention_count: 1, did_not: { ...did_not, action: 'close' } })).toBe('Did not close')
+  expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'stopped', health: 'unknown', attention_count: 0, did_not })).not.toBe('Did not stop')
+})

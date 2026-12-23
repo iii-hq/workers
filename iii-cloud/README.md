@@ -168,15 +168,81 @@ later check corrects it (`cause_found`).
 
 One agent works on an environment at a time. A fix asked for while it works waits for it to end, and one asked for while
 it waits for the person's answer waits for that too. Nothing is written in the chat that waits: it would read as the
-answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer is missing, and `iii-cloud::project::status`
-says `asking`, in the chat where the person gives it. The fix starts by itself, once, when that agent ends or is stopped,
-and `iii-cloud::handoff::stop` with its id takes it back. One fix waits at a time: another one takes its place.
+answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer is missing. There and in
+`iii-cloud::project::status`, `waits_for` says for which agent it waits (`handoff_id`), its place in the queue
+(`position`, from 1), whether that agent waits for the person (`asks`) and, when it asks about a risk, which
+(`risk`): the fix's own `risk` stays null. The `state` is then `asking` for an ordinary question and `starting`
+otherwise. `draft: true` says that the agent has not begun: its message is a draft in a chat, and the queue waits for the
+person to send it (30 minutes at most). With no `waits_for`, it is its turn.
+
+`deployment_number`, of each fix and in `waits_for`, is the number of the deployment as the person knows it, also of one
+that is no longer among the last ones. It is absent when the fix is about no deployment, or iii cloud did not say it.
+
+The fixes that wait are a queue of the environment, in the order they were asked for, however many. Asked for again, a fix
+keeps its place. They begin by themselves, one after the other, when the agent that is there ends or is stopped. On its
+turn a fix with nothing left to fix leaves without beginning, and `iii-cloud::project::status` says why for 14 days: a newer
+deployment is live, or the environment is gone. One that can't begin yet keeps its place and is tried again: iii cloud
+doesn't answer, or the machine is signed out or has no default model. `iii-cloud::handoff::stop` with the id of one takes
+back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue
+is kept with the worker's records, so another agent on the environment, or a restart, loses and repeats nothing.
+
+Each change of a queue, whoever makes it, is an `iii-cloud::on-change` of kind `queue`: the `id` is the environment's and
+the record says which fixes wait there (`waiting`, the next one first). With the ones of kind `agent`, a page has all it
+needs to know when to read `fixes` again, and reads nothing from time to time.
+
+A fix that is ready does not hold the queue, and the next one does not take its place. The next one goes on from its
+commit, in the same worktree and chat, on a branch of its own (`…-2`), so the ready one keeps its branch, its pull request
+and the commit that was checked, and `iii-cloud::deploy` with its `handoff_id` and `check_id` puts up exactly that. The pull
+request of the next one shows the commits of both and says `Includes #41.`. In `iii-cloud::project::status`:
+
+- while the next one works, fails or is stopped, the ready one stays `ready`;
+- when the next one is ready over it, that one has `carries` (the ids that go up with it), and the earlier one is
+  `stopped`, `why: replaced`, with `goes_with`. Works again, stopped or failed, it gives the earlier one its `ready` back;
+- when the person puts the earlier one up first, the next one goes on over the new head of the environment's branch. A
+  squash leaves other commits there with the same files: the worker writes the merge commit that says so, which changes no
+  file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`.
+
+The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
+
+The pull request of a fix that went up with another one has nothing left to merge. Once a deployment of that merge is
+`ready`, the worker says so in a comment there and closes it, with your `gh`. It closes only one that it opened itself, that
+is still open and whose head is the commit that went up. The branch stays, and one that you open again is not closed again.
+When GitHub refuses, the deploy is as it was and nobody is told: the worker tries again, less and less often, for 14 days.
+A merge that somebody makes on GitHub after the agent ended its turn is not noticed here, and closes nothing.
+
+A fix is over once its commit is on the environment's branch, whoever merged it and however: what that commit lacks from
+then on is asked of nobody, and another press on the same thing is another fix. What the person asks for in its chat after
+that is work again, from the moment its worktree has changes for it.
+
+The records say it. The agent and the check it deployed have `went_up`, so neither is a next step on the page, and the
+deployment has `fixes`, the ids of the failed ones it has the fix of. After a merge made on GitHub only the agent has it:
+which deployment came of it is not guessed, and one may still have to be made.
+
+It is the same on the page. "Fix with your agent" on a deployment, or on what is live, goes into the queue, and so do
+words in the page's chat that say to fix a deployment that failed, which go with their fix, and `deploy_fix` with no
+`target`, which is of the project in use. The check's hand-offs, "Do it for me" and the pull request work on the
+environment itself and are in no queue. They leave a fix that is there in its place:
+
+- one that is ready stays `ready`, and they go on from its commit on a branch of their own: its pull request can only be
+  merged while its head is the commit that was checked, and one more commit there would take its deploy away;
+- one at work gets the request in its chat;
+- one that waits for the person's answer is what they are sent to (`asks`), and nothing begins;
+- one that is ready and still ends its turn answers `AGENT_BUSY`: the branch can't change under an agent that works.
+
+A question about a ready fix changes nothing, so the fix is `ready` while the agent answers it and after.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
 or where. Only this machine's own branches are resumed. A `ready-<environment>` of an earlier version is resumed when
 its worktree or its local branch is here, and takes the new name unless GitHub has unfinished work of it, which its pull
 request follows. One that is only on GitHub may be a colleague's, and is left alone.
+
+A new fix never works on the branch of one that is over (live, stopped, failed, or with its pull request closed) while
+GitHub has something there that the environment's branch does not: it begins from what the environment deploys, on the next
+free number (`…-2`, `…-3`). What was sent stays where it is, whoever made it, so nothing is replaced by force, nobody is asked
+whose commits those are, and a repository that forbids rewriting a branch is no different. Its first push makes its own pull
+request. What the earlier agent left without a commit stays in the worktree. A pull request that is still open is not closed,
+but for one whose fix went up with another (above).
 
 ## The agent reads its own request
 
@@ -219,7 +285,9 @@ with what is wrong and how to write it. These always ask:
 - sending, once the person wrote anything to the agent since the press, changed the draft before sending it, or said no
   to a pull request. The fix goes on changing its copy, and what it sends waits for them. What the harness writes in
   the chat by itself (its skills changed, an event) is not the person's: the origin the harness gives the entry says
-  so, never the text;
+  so, never the text. An answer made only of options that the agent offered is not their words either, from whichever
+  place they picked it: the harness delivers it under a key of its own and keeps what was picked. One with words of
+  their own, a question skipped and a card dismissed are;
 - "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
   works goes to it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
@@ -399,7 +467,7 @@ it exists whenever the worker runs.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine", "id", "terminal", "summary", "record" }` |
+| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine" \| "queue", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. A `project` event whose `record` is `null` says the project in
