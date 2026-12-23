@@ -372,7 +372,7 @@ async fn a_pull_request_that_goes_past_the_commit_is_told() {
         "git -C {} update-ref refs/heads/{branch} {two}\n",
         s.repo.origin.display()
     );
-    std::fs::write(s.fakegh.join("create.sh"), moves).unwrap();
+    std::fs::write(s.fakegh.join("meanwhile.sh"), moves).unwrap();
     let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
     assert_eq!(e.code, "BRANCH_MOVED", "{e}");
     assert!(
