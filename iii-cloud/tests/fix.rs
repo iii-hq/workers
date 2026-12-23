@@ -4436,21 +4436,28 @@ impl World {
 /// went live with.
 #[tokio::test]
 async fn what_went_live_by_a_merge_on_github_goes_with_no_later_fix() {
-    let (w, first, second) = two_ready().await;
-    w.merges_on_github(42, "--squash");
-    w.ask(errors(&w, "api")).await;
-    let third = w.may_go_on(6).await;
-    w.finishes("three", "Fix the third").await;
-    let fix = w.fix(&third).await;
-    assert_eq!((fix.state, fix.carries), (FixState::Ready, vec![]));
-    let all = w.fixes().await;
-    let gone = |f: &FixStatus| f.handoff_id == first || f.handoff_id == second;
-    assert!(!all.iter().any(gone), "{all:?}");
-    let gh = w.asked_gh();
-    let opened = gh.split("gh pr create").last().unwrap();
-    assert!(!opened.contains("Includes"), "{opened}");
-    assert_eq!(w.says_it_fixes(&third).await, Vec::<String>::new());
-    assert_eq!(w.nothing_left().await, closes(41, 42));
+    for method in ["--squash", "--merge"] {
+        let (w, first, second) = two_ready().await;
+        w.merges_on_github(42, method);
+        w.ask(errors(&w, "api")).await;
+        let third = w.may_go_on(6).await;
+        w.finishes("three", "Fix the third").await;
+        let fix = w.fix(&third).await;
+        assert_eq!((fix.state, fix.carries), (FixState::Ready, vec![]));
+        let all = w.fixes().await;
+        let gone = |f: &FixStatus| f.handoff_id == first || f.handoff_id == second;
+        assert!(!all.iter().any(gone), "{method}: {all:?}");
+        let gh = w.asked_gh();
+        let opened = gh.split("gh pr create").last().unwrap();
+        assert!(!opened.contains("Includes"), "{method}: {opened}");
+        assert_eq!(w.says_it_fixes(&third).await, Vec::<String>::new());
+        // By a merge #41 is on main itself, and GitHub ends its pull request.
+        let told: &[String] = match method {
+            "--squash" => &closes(41, 42),
+            _ => &[],
+        };
+        assert_eq!(w.nothing_left().await, told, "{method}");
+    }
 }
 
 /// The same when the ready one is merged on GitHub while the next one works.
@@ -4464,6 +4471,86 @@ async fn a_ready_fix_merged_on_github_is_not_taken_along() {
     assert_eq!(w.says_it_fixes(&second).await, [OTHER_FAILED]);
     assert_eq!(w.fix(&first).await.goes_with, None);
     assert_eq!(w.nothing_left().await, Vec::<String>::new());
+}
+
+impl World {
+    /// Somebody pushes what fails after the worktree of the fixes was made: `theirs`, on `main`.
+    fn main_moves(&self) -> String {
+        self.a_colleague_commits_on("main");
+        self.at_github("main")
+    }
+
+    fn has(&self, commit: &str) -> bool {
+        let has = ["merge-base", "--is-ancestor", commit, "HEAD"];
+        let ws = self.worktree();
+        let git = Command::new("git").args(has).current_dir(ws).status();
+        git.unwrap().success()
+    }
+}
+
+/// D-176: the worktree was made before the commit that failed, and the agent read code that did not have
+/// the error. A new fix begins in code that has it.
+#[tokio::test]
+async fn a_new_fix_begins_in_code_that_has_the_commit_that_failed() {
+    // Nothing in the worktree, a file nobody committed, and a commit nobody sent.
+    for left in ["nothing", "a file", "a commit"] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let first = w.ask(w.deploy_fix(FAILED)).await.id;
+        w.may_go_on(2).await;
+        w.write("worker-compose.yaml", APP);
+        w.finishes("one", "Fix the first").await;
+        w.puts_up(&first).await.unwrap();
+        // The page makes the branch of the next one as soon as it is looked at, and nothing is on it.
+        w.shows();
+        w.ask(errors(&w, "api")).await;
+        let old = w.may_go_on(4).await;
+        let ws = w.worktree();
+        if left != "nothing" {
+            w.write("left", "left");
+        }
+        if left == "a commit" {
+            git(&ws, &["add", "-A"]);
+            git(&ws, &["commit", "-qm", "Left"]);
+        }
+        let mine = w.commit();
+        w.stop(&old).await;
+        w.stops();
+        let failed = w.main_moves();
+        w.ask(errors(&w, "web")).await;
+        let next = w.may_go_on(6).await;
+        assert_eq!(w.handoff().id, next);
+        assert!(w.has(&failed) && w.has(&mine), "{left}");
+        assert_eq!(ws.join("left").exists(), left != "nothing", "{left}");
+        assert_eq!(w.commit() == failed, left != "a commit", "{left}");
+    }
+}
+
+/// So does one that goes on from a ready one, which stays as it was checked. What conflicts is its
+/// agent's to bring together: nothing of the ready one is lost.
+#[tokio::test]
+async fn a_fix_over_a_ready_one_has_the_commit_that_failed_too() {
+    for conflicts in [false, true] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        let first = w.ask(w.deploy_fix(FAILED)).await.id;
+        w.may_go_on(2).await;
+        w.write("worker-compose.yaml", APP);
+        let file = if conflicts { "theirs" } else { "one" };
+        w.finishes(file, "Fix the first").await;
+        let ready = w.fix(&first).await.commit.unwrap();
+        let failed = w.main_moves();
+        w.ask(errors(&w, "api")).await;
+        let second = w.may_go_on(4).await;
+        assert_ne!(second, first);
+        assert!(w.has(&ready));
+        assert_eq!(w.has(&failed), !conflicts);
+        let dirty = git(&w.worktree(), &["status", "--porcelain"]);
+        assert_eq!(dirty, "", "{conflicts}");
+        assert_eq!(w.pull_head(41), ready);
+        let first = w.fix(&first).await;
+        assert_eq!((first.state, first.commit), (FixState::Ready, Some(ready)));
+    }
 }
 
 /// One with a commit nobody put up, one merged or closed already, and one the worker did not open are

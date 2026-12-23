@@ -1820,6 +1820,21 @@ async fn prepare_worktree(
             (path, Start::Fresh)
         }
     };
+    // A new fix begins in code that has what failed. With nothing of its own the worktree is what the
+    // environment has now; else it takes that in, and what is open or in conflict stays as it was: that
+    // is its agent's to bring together.
+    let mut start = start;
+    if after.anew && start != Start::Fresh && !same_path(top, &path) {
+        let forward = ["merge", "--ff-only", "-q", &origin];
+        if is_ancestor(&path, "HEAD", &origin).await? {
+            if git(&path, &forward).await.is_ok() {
+                start = Start::Fresh;
+            }
+        } else if !is_ancestor(&path, &origin, "HEAD").await? {
+            let message = format!("Merge {} into {branch}", env.branch);
+            let _ = merge_commit(&path, &origin, &message).await;
+        }
+    }
     // Never in the person's own checkout, even when it sits on this branch.
     if let Some(head) = &from
         && !same_path(top, &path)
