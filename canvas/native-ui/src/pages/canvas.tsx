@@ -274,7 +274,7 @@ function OnPhone(props: { desk: Desk }) {
       <Sheet
         testTag="copy"
         open={copying() && !!picked()}
-        title={picked()?.title ?? ''}
+        title={picked()?.name ?? ''}
         onDismiss={() => setCopying(false)}
       >
         <ListRow

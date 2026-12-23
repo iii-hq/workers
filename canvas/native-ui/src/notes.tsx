@@ -175,7 +175,7 @@ export function Waits(props: {
 }) {
   const all = () => [...props.of.aside()].reverse()
   const where = ({ writing: { spot } }: Unfinished) =>
-    spot.board === null ? 'The whole canvas' : (props.boards.find((b) => b.id === spot.board)?.title ?? 'A screen')
+    spot.board === null ? 'The whole canvas' : (props.boards.find((b) => b.id === spot.board)?.name ?? 'A screen')
   const others = () => (props.brief ? all().length - 1 : 0)
   return (
     <Each each={props.brief ? all().slice(0, 1) : all()} key={(one) => one.key} atOnce={AT_ONCE}>
@@ -206,14 +206,14 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   const { desk } = props
   const spot = () => desk.writing()?.spot
   const asked = () => desk.writing()?.asked
-  const other = () => desk.boards().find((b) => b.id !== spot()?.board && b.state === 'ready')?.title ?? null
+  const other = () => desk.boards().find((b) => b.id !== spot()?.board && b.state === 'ready')?.name ?? null
   const begin = (words: string) => {
     const now = desk.words().trim()
     desk.setWords(now ? `${now} ${words}` : words)
   }
   const where = () => {
     const on = desk.board(spot()?.board ?? null)
-    return on ? on.title : 'The whole canvas'
+    return on ? on.name : 'The whole canvas'
   }
   return (
     <Column gap={10} testTag="writing">

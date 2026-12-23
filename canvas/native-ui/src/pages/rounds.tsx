@@ -24,8 +24,19 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBackWithUndo, open } from '../actions'
 import { useAnswer, useDrawing, useRound } from '../drawing'
-import { type Changed, list, type Note, obj, type Round, type RoundView, readRound, readUnreadable } from '../model/api'
+import {
+  type Changed,
+  type Drawing,
+  list,
+  type Note,
+  obj,
+  type Round,
+  type RoundView,
+  readRound,
+  readUnreadable,
+} from '../model/api'
 import { fileFor, strip, thumb } from '../model/library'
+import { closeUp, type Size } from '../model/look'
 import { momentText } from '../model/time'
 import { aboutOf, listed, roundLine, why } from '../model/words'
 import { Asks } from '../notes'
@@ -104,7 +115,7 @@ export function RoundsPage(props: { params: JsonObject }) {
           {(r: Accessor<Round>) => (
             <Scroll testTag="rounds" weight={1}>
               <Show when={r().round} keyed>
-                {(n) => <LastRound id={id} round={n} />}
+                {(n) => <LastRound id={id} round={n} canvas={drawing()} />}
               </Show>
               <For each={all().slice(1, shown())}>
                 {(earlier) => <Earlier id={id} round={earlier} now={r().round} open={!!drawing()?.drawing} />}
@@ -135,6 +146,10 @@ const seenIn = (view: RoundView | null): readonly Changed[] => {
   return both.length ? both : some
 }
 
+/** As the canvas calls it now; one that is gone from it, as its round did. */
+export const nameIn = (canvas: Drawing | null, b: Changed): string =>
+  canvas?.boards.find((now) => now.id === b.board)?.name ?? b.name
+
 export const notesOf = (view: RoundView | null, board: string | undefined): readonly Note[] =>
   (view?.notes ?? []).filter((n) => n.board === board)
 
@@ -147,11 +162,63 @@ export const replyOn = (id: string, note: Note): void => {
   open(id, note.board ? { board: note.board } : {})
 }
 
-/** How tall the two are at most: on a phone the whole of a screen is seen, wherever it changed. */
+/** Under which size a screen is seen from near: at none until `Compare.region` is there. */
+export const NEAR = () => 0
+
+/** How tall the two are at most. */
 const TALL = { wide: 520, phone: 460 }
+/** The name over each of two that stand side by side, and what is between them. */
+export const APART = { name: 26, gap: 48 }
+
+/**
+ * Before and now of a screen that would be small whole, under `least` of its
+ * size: from near at first, at the place of its first note, until the person
+ * wants all of it. `room` is what each of the two has.
+ */
+export function useNear(
+  of: () => Changed | undefined,
+  notes: () => readonly Note[],
+  room: () => Size,
+  least: () => number,
+) {
+  const [asked, setAsked] = createSignal<{ board: string; near: boolean } | null>(null)
+  const side = () => of()?.after ?? of()?.before ?? null
+  const place = () => {
+    const on = notes().find((note) => note.x !== null && note.y !== null)
+    return on ? { x: on.x ?? 0, y: on.y ?? 0 } : null
+  }
+  const small = () => {
+    const [on, { w, h }] = [side(), room()]
+    return !!on && Math.min(w / on.w, h / on.h) < least()
+  }
+  const near = () => {
+    const mine = asked()
+    return small() && (mine?.board === of()?.board ? mine?.near === true : place() !== null)
+  }
+  const region = () => (near() ? closeUp(side() as Size, place(), room()) : null)
+  return {
+    region,
+    /** Width over height of what is seen of it. */
+    shape: () => {
+      const [on, part] = [side(), region()]
+      return on ? (on.w / on.h) * (part ? part[2] / part[3] : 1) : undefined
+    },
+    Turn: () => (
+      <Button
+        testTag="near"
+        small
+        icon={near() ? 'minimize-2' : 'maximize-2'}
+        visible={small()}
+        onPress={() => setAsked({ board: of()?.board ?? '', near: !near() })}
+      >
+        {near() ? 'Whole screen' : 'Close up'}
+      </Button>
+    ),
+  }
+}
 
 /** The last round: the line to drag over the first screen it changed, and the others to pick. */
-function LastRound(props: { id: string; round: number }) {
+function LastRound(props: { id: string; round: number; canvas: Drawing | null }) {
   const view = useRound(props.id, () => props.round)
   const boards = createMemo(() => seenIn(view.value()))
   const [picked, setPicked] = createSignal<string | null>(null)
@@ -171,8 +238,13 @@ function LastRound(props: { id: string; round: number }) {
     const side = one()?.after ?? one()?.before
     return side?.w && side.h ? side.w / side.h : undefined
   }
-  const tall = () =>
-    isWide() ? TALL.wide : Math.round(Math.min(TALL.phone, ((iii.env.width || 390) - 32) / (shape() ?? 0.5)))
+  /** What each of the two has: as tall as a screen that is as wide as it, up to a limit. */
+  const room = createMemo((): Size => {
+    const page = (iii.env.width || 390) - 32
+    const w = isWide() ? (page - APART.gap) / 2 : page
+    return { w, h: Math.round(Math.min(isWide() ? TALL.wide : TALL.phone, w / (shape() ?? 0.5))) }
+  })
+  const near = useNear(one, () => notesOf(view.value(), one()?.board), room, NEAR)
   return (
     <Show when={view.value()} fallback={<Waiting what="this round" error={view.error()} retry={view.retry} />}>
       <Show
@@ -191,13 +263,13 @@ function LastRound(props: { id: string; round: number }) {
               {(_id) => (
                 <Compare
                   testTag="compare"
-                  label={`${b().title}, before and now`}
+                  label={`${nameIn(props.canvas, b())}, before and now`}
                   before={b().before ? fileFor(b().before?.files ?? [], 390) : undefined}
                   after={b().after ? fileFor(b().after?.files ?? [], 390) : undefined}
                   beforeLabel="Before"
                   afterLabel="Now"
                   mode={isWide() ? 'side' : 'wipe'}
-                  height={tall()}
+                  height={room().h + (isWide() ? APART.name : 0)}
                   radius={12}
                   aspect={shape()}
                   pins={pins()}
@@ -225,7 +297,12 @@ function LastRound(props: { id: string; round: number }) {
                         </Column>
                       }
                     >
-                      <Card testTag={`picked-${each.board}`} padding={4} selected a11yLabel={each.title}>
+                      <Card
+                        testTag={`picked-${each.board}`}
+                        padding={4}
+                        selected
+                        a11yLabel={nameIn(props.canvas, each)}
+                      >
                         <Shot picture={picture} radius={8} />
                       </Card>
                     </Show>
@@ -236,20 +313,22 @@ function LastRound(props: { id: string; round: number }) {
             <Row gap={12} align="start">
               <Column weight={1} gap={4}>
                 <Text testTag="picked" role="strong" maxLines={2}>
-                  {b().title}
+                  {nameIn(props.canvas, b())}
                 </Text>
                 <Text testTag="picked-line" role="small" tone="muted" maxLines={6} visible={said() !== ''}>
                   {said()}
                 </Text>
               </Column>
-              <Button
-                testTag="open-round"
-                small
-                onPress={() => void iii.nav.push('round', { id: props.id, round: props.round, board: b().board })}
-              >
-                Open the round
-              </Button>
+              <near.Turn />
             </Row>
+            <Button
+              testTag="open-round"
+              small
+              alignSelf="start"
+              onPress={() => void iii.nav.push('round', { id: props.id, round: props.round, board: b().board })}
+            >
+              Open the round
+            </Button>
             <Show when={note()?.state === 'asked' && note()}>
               {(on: Accessor<Note>) => <Asks note={on()} onReply={() => replyOn(props.id, on())} />}
             </Show>

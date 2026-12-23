@@ -2,6 +2,7 @@
 import { type Camera, drawnRect, freeArea, goTo, LINES, MAX_ZOOM, regionOf } from '@iii-dev/native-ui/surface'
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { toldApart } from '../src/model/api'
 import { firstLook } from '../src/model/look'
 import { app, called, calm, changed, DESKTOP, FOLD, Held, PHONE, words } from './fake'
 import { acme, type Canvas, checkout, loans, only, repair, type World, world } from './world'
@@ -131,20 +132,50 @@ describe('where a canvas opens', () => {
     expect(onIt('loans-computer', at)).toMatchObject({ x: 16, w: 358 })
     expect(names(at)[0].y).toBeCloseTo(12, 0)
   })
-  it('on a fold and a computer: the first section whole, under the bar', async () => {
-    for (const [env, box] of [
-      [FOLD, HALF],
-      [DESKTOP, LARGE],
-    ] as const) {
-      await open(repair(), env)
-      const at = await rests(box as Box)
-      expect(onIt('repair-phone', at).x).toBeGreaterThan(0)
-      const last = onIt('book-computer', at)
-      expect(last.x + last.w).toBeLessThan(box[0])
-      expect(names(at)[0].y).toBeCloseTo(12, 0)
-      host.dispose()
+  it('on a computer: the first section whole, under the bar', async () => {
+    await open(repair(), DESKTOP)
+    const at = await rests(LARGE as Box)
+    expect(onIt('repair-phone', at).x).toBeGreaterThan(0)
+    const last = onIt('book-computer', at)
+    expect(last.x + last.w).toBeLessThan(LARGE[0])
+    expect(names(at)[0].y).toBeCloseTo(12, 0)
+  })
+  it('on a fold: whole only while its names can be read, else from its start', async () => {
+    await open(repair(), FOLD)
+    const at = await rests(HALF)
+    expect(onIt('repair-phone', at)).toMatchObject({ x: 12 })
+    expect(onIt('repair-phone', at).w).toBeCloseTo(72, 0)
+    const last = onIt('book-computer', at)
+    expect(last.x).toBeLessThan(HALF[0])
+    expect(names(at)[0].y).toBeCloseTo(12, 0)
+    host.dispose()
+    // Its screens are wider: they can be read, and all of it is there.
+    await open(loans(2), FOLD)
+    const two = await rests(HALF)
+    const tablet = onIt('loans-tablet', two)
+    expect(tablet.x + tablet.w).toBeLessThan(HALF[0])
+  })
+  it('on a fold: at what is said of a screen that would be out of view', () => {
+    const scene = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => ({
+      x: i * 510,
+      y: 0,
+      w: 390,
+      h: 844,
+      section: 'a',
+    }))
+    const seen = (said: number[]) => {
+      const view = firstLook(
+        scene,
+        said.map((i) => scene[i]),
+        { w: 500, h: 700 },
+        false,
+      ) as { x: number; w: number }
+      return scene.flatMap((b, i) => (b.x >= view.x && b.x + b.w <= view.x + view.w ? [i] : []))
     }
-    await open(repair())
+    expect(seen([])[0]).toBe(0)
+    expect(seen([2])[0]).toBe(0)
+    expect(seen([8])).toContain(8)
+    expect(seen([11])).toContain(11)
   })
   it('all of it when it can be read from there', async () => {
     await open(checkout('calm'), DESKTOP)
@@ -340,21 +371,101 @@ describe('screens that are wider than their frame', () => {
   })
 })
 
-// ── The rest of the walk ────────────────────────────────────────────────────
-
-describe('over a page that plays on a phone', () => {
-  it('there is only the pill, in the middle: open and put away', async () => {
-    host = await app(only(checkout('calm')))
-    await host.mount('play', { id: 'checkout', board: 'pay' } as never)
+describe('on a phone half open on a table', () => {
+  const HALF_OPEN = { ...FOLD, width: 745, posture: 'tabletop', hinge: { at: 414, size: 24 } }
+  const play = async (canvas: Canvas, board: string, env: object = HALF_OPEN) => {
+    host = await app(only(canvas), { env })
+    await host.mount('play', { id: canvas.id, board } as never)
     await host.tick(300)
-    for (const what of ['hide', 'show']) {
-      // A Column as wide as the page would stretch it from edge to edge.
-      expect(host.prop('over-page', 'align')).toBe('center')
-      expect(host.findAll({ type: 'Box', testTag: 'stage' })[0].props?.contentAlign).toBe('topCenter')
-      await host.press(what)
-    }
+  }
+  it('what one writes with has the room while one writes', async () => {
+    await play(repair(), 'day-phone')
+    const texts = () => words(host)
+    expect(texts()).toContain('Say what should change')
+    expect(texts()).toContain('Screens')
+    await host.emit('words', 'focus', [true])
+    expect(texts()).not.toContain('Say what should change')
+    expect(texts()).not.toContain('Screens')
+    expect(text('stop')).toBe('Stop')
+    await host.emit('words', 'focus', [false])
+    expect(texts()).toContain('Say what should change')
+    expect(text('stop')).toBe('Stop playing')
+  })
+  it('a screen of a computer keeps its width, and one of a phone takes the half', async () => {
+    await play(repair(), 'book-computer')
+    expect(host.prop('page', 'page')).toEqual({ w: 1440 })
+    await host.press('play-day-phone')
+    expect(host.prop('page', 'page') ?? null).toBe(null)
   })
 })
+
+describe('two screens with one title', () => {
+  it('are told apart where their pictures aren’t seen, and only there', async () => {
+    host = await app(only(repair()), {
+      env: { ...FOLD, posture: 'tabletop', hinge: { at: 414, size: 24 } },
+    })
+    await host.mount('play', { id: 'repair', board: 'booked-computer' } as never)
+    await host.tick(300)
+    expect(words(host)).toContain('Booked, phone')
+    expect(words(host)).toContain('Booked, computer')
+    expect(words(host)).toContain('Your details')
+    expect(host.prop('words', 'placeholder')).toBe('Note on Booked, computer')
+    host.dispose()
+    await open(repair())
+    expect(surface().boards.filter((b) => (b as { title?: string }).title === 'Booked')).toHaveLength(2)
+  })
+  it('in the words of a round and under a note too', () => {
+    const b = (id: string, title: string, w: number) => ({ id, title, w })
+    const names = (all: { title: string; w: number }[]) => toldApart(all).map((one) => one.name)
+    expect(names([b('a', 'Ready', 390), b('b', 'Ready', 1440), b('c', 'Ready', 820), b('d', 'Pay', 390)])).toEqual([
+      'Ready, phone',
+      'Ready, computer',
+      'Ready, tablet',
+      'Pay',
+    ])
+    expect(names([b('a', 'Ready', 390), b('b', 'Ready', 390)])).toEqual(['Ready, phone', 'Ready, phone 2'])
+  })
+  it('in the chips of a round', async () => {
+    const canvas = repair('done')
+    canvas.rounds[2].notes[0].board = 'booked-phone'
+    host = await app(only(canvas), { env: PHONE })
+    await host.mount('round', { id: 'repair', round: 3 } as never)
+    await host.tick(300)
+    expect(host.prop('which-booked-phone', 'text')).toBe('Booked, phone')
+    expect(host.prop('which-day-phone', 'text')).toBe('The day')
+  })
+})
+
+// ── The rest of the walk ────────────────────────────────────────────────────
+
+/** What a phone makes no wider than it is when its column stretches: the others take the whole width. */
+const OWN_WIDTH = ['Icon', 'Badge', 'StatusDot', 'Spinner', 'Image', 'Spacer', 'Button', 'IconButton', 'Chip', 'Avatar']
+const kids = (node: Node): Node[] => Object.values(node.slots ?? {}).flat()
+/** The nodes in `node` that make it as wide as what it floats over, measured as the phones do. */
+function wideIn(node: Node, path = ''): string[] {
+  const props = node.props ?? {}
+  if (props.width !== undefined && props.width !== -1) return []
+  const stretches = node.type === 'Card' || (node.type === 'Column' && (props.align ?? 'stretch') === 'stretch')
+  return kids(node).flatMap((child) => {
+    const mine = child.props ?? {}
+    const where = `${path}/${child.type}${mine.testTag ? `#${mine.testTag}` : ''}`
+    const fills =
+      mine.width === -1 ||
+      mine.alignSelf === 'stretch' ||
+      (node.type === 'Row' && Number(mine.weight ?? 0) > 0) ||
+      (stretches && !mine.alignSelf && mine.width === undefined && !OWN_WIDTH.includes(child.type))
+    return [...(fills ? [where] : []), ...wideIn(child, where)]
+  })
+}
+/** Everything that floats in a page: over the first child of a Box, and in the bar of a surface. */
+function floating(node: Node): string[] {
+  const over = node.type === 'Box' ? kids(node).filter((n) => n.props?.width !== -1) : []
+  const bar = node.type === 'Canvas' ? kids(node) : []
+  return [
+    ...[...over, ...bar].flatMap((n) => wideIn({ type: 'Box', slots: { children: [n] } })),
+    ...kids(node).flatMap(floating),
+  ]
+}
 
 describe('before and now, on a phone', () => {
   const compare = (name: string) => host.prop('compare', name)
@@ -455,7 +566,7 @@ function endless(node: Node, tall = true, path = ''): string[] {
     })
 }
 
-describe('nothing takes the height of what is under it', () => {
+describe('nothing takes the height of what is under it, nor floats wider than it needs', () => {
   const POSTURES = [
     ['half open', { ...PHONE, posture: 'tabletop', hinge: { at: 420, size: 0 } }],
     ['half open, unfolded', { ...FOLD, posture: 'tabletop', hinge: { at: 414, size: 24 } }],
@@ -469,6 +580,7 @@ describe('nothing takes the height of what is under it', () => {
           await host.mount(page, params as never)
           await host.tick(300)
           expect([stage, page, ...endless(host.tree() as Node)]).toEqual([stage, page])
+          expect([stage, page, ...floating(host.tree() as Node)]).toEqual([stage, page])
           calm(host)
           host.dispose()
         }
@@ -486,5 +598,43 @@ describe('nothing takes the height of what is under it', () => {
     })
     expect(endless(row({ align: 'stretch' }))).toEqual(['/Row/Card', '/Row/Divider'])
     expect(endless(row({ align: 'stretch' }, 40))).toEqual([])
+    // As the pill was: its Column was in the middle, and the Row in its Card still took the whole width.
+    const pill = (column: Record<string, unknown>, inner: Record<string, unknown>): Node => ({
+      type: 'Box',
+      slots: {
+        children: [
+          { type: 'HtmlView', props: { width: -1 } },
+          {
+            type: 'Column',
+            props: column,
+            slots: { children: [{ type: 'Card', slots: { children: [{ type: 'Row', props: inner }] } }] },
+          },
+        ],
+      },
+    })
+    expect(floating(pill({}, { alignSelf: 'center' }))).toEqual(['/Column/Card'])
+    expect(floating(pill({ align: 'center' }, {}))).toEqual(['/Column/Card/Row'])
+    expect(floating(pill({ align: 'center' }, { alignSelf: 'center' }))).toEqual([])
+  })
+  it('the pill over a page that plays, open and put away', async () => {
+    host = await app(only(checkout('calm')))
+    await host.mount('play', { id: 'checkout', board: 'pay' } as never)
+    await host.tick(300)
+    for (const what of ['hide', 'show']) {
+      expect(floating(host.tree() as Node)).toEqual([])
+      expect(host.prop('stage', 'contentAlign')).toBe('topCenter')
+      await host.press(what)
+    }
+  })
+  it('the bar of a canvas that is picked on the table, and of a screen', async () => {
+    host = await app(world(), { env: DESKTOP })
+    await host.mount('root', {} as never)
+    await host.tick(300)
+    const [first] = host.prop('table', 'boards') as { id: string }[]
+    await host.press('table', first.id)
+    await host.tick(300)
+    expect(words(host)).toContain('Open')
+    expect(host.prop('table', 'selected')).toContain(first.id)
+    expect(floating(host.tree() as Node)).toEqual([])
   })
 })

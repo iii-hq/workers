@@ -70,7 +70,10 @@ const WHATS: readonly What[] = ['new', 'changed', 'gone', 'moved']
 /** A screen of an open canvas. */
 export interface BoardView extends Rect {
   id: string
+  /** Over its picture. */
   title: string
+  /** Where its picture isn't seen: `Booked, phone`, when another one has the same title. */
+  name: string
   /** A page that can be played; else a picture. */
   live: boolean
   state: BoardState
@@ -399,14 +402,36 @@ export interface Drawing {
   clock: Clock | null
 }
 
+const kindOf = (w: number): string => (w < 600 ? 'phone' : w < 1200 ? 'tablet' : 'computer')
+
+/** The same screens, each with a name that no other one of them has. */
+export function toldApart<T extends { title: string; w: number }>(boards: readonly T[]): (T & { name: string })[] {
+  const [titles, names] = [new Map<string, number>(), new Map<string, number>()]
+  /** How many there were with this one. */
+  const nth = (all: Map<string, number>, what: string): number => {
+    all.set(what, (all.get(what) ?? 0) + 1)
+    return all.get(what) as number
+  }
+  for (const b of boards) nth(titles, b.title)
+  return boards.map((b) => {
+    if (titles.get(b.title) === 1) return { ...b, name: b.title }
+    const name = `${b.title}, ${kindOf(b.w)}`
+    const n = nth(names, name)
+    return { ...b, name: n > 1 ? `${name} ${n}` : name }
+  })
+}
+
+/** A note says which screen it is on by the name that tells it apart. */
+const calledSo = (notes: readonly Note[], names: ReadonlyMap<string, string>): Note[] =>
+  notes.map((note) => ({ ...note, boardTitle: names.get(note.board ?? '') ?? note.boardTitle }))
+
 /** Throws when the answer has no canvas in it: then there is nothing to show. */
 export function readDrawing(v: unknown): Drawing {
   const o = obj(v)
   const head = readHead(o?.canvas)
   if (!o || !head) throw new Error('the worker answered something else')
-  return {
-    head,
-    boards: each(o.boards, (b): BoardView | null => {
+  const boards = toldApart(
+    each(o.boards, (b): Omit<BoardView, 'name'> | null => {
       const rect = readRect(b)
       const id = str(b.id)
       if (!rect || !id) return null
@@ -429,15 +454,24 @@ export function readDrawing(v: unknown): Drawing {
         trouble: str(b.trouble),
       }
     }),
+  )
+  const names = new Map(boards.map((b) => [b.id, b.name]))
+  const underWay = (v: unknown): OpenRound | null => {
+    const open = readOpen(v)
+    return open && { ...open, notes: calledSo(open.notes, names) }
+  }
+  return {
+    head,
+    boards,
     sections: each(o.sections, (s) => {
       const id = str(s.id)
       const x = num(s.x)
       const y = num(s.y)
       return id && x !== null && y !== null ? { id, title: str(s.title) ?? '', x, y } : null
     }),
-    drafts: readNotes(o.notes),
-    drawing: readOpen(o.drawing),
-    waiting: readOpen(o.waiting),
+    drafts: calledSo(readNotes(o.notes), names),
+    drawing: underWay(o.drawing),
+    waiting: underWay(o.waiting),
     rounds: each(o.rounds, readRound),
     moreRounds: o.more_rounds === true,
     shown: num(o.shown),
@@ -460,6 +494,8 @@ export interface Side {
 export interface Changed {
   board: string
   title: string
+  /** As `BoardView.name`, among the ones of its round. */
+  name: string
   what: What
   before: Side | null
   after: Side | null
@@ -487,20 +523,25 @@ export function readRoundView(v: unknown): RoundView {
   const o = obj(v)
   const round = readRound(o)
   if (!round) throw new Error('the worker answered something else')
-  return {
-    round,
-    notes: readNotes(o?.items),
-    boards: each(o?.boards, (b) => {
+  const boards = toldApart(
+    each(o?.boards, (b) => {
       const board = str(b.board)
       if (!board) return null
+      const [before, after] = [readSide(b.before), readSide(b.after)]
       return {
         board,
         title: str(b.title) ?? board,
-        what: among(b.what, WHATS) ?? 'changed',
-        before: readSide(b.before),
-        after: readSide(b.after),
+        what: among(b.what, WHATS) ?? ('changed' as const),
+        before,
+        after,
+        w: (after ?? before)?.w ?? 0,
       }
     }),
+  )
+  return {
+    round,
+    notes: readNotes(o?.items),
+    boards,
     dropped: o?.dropped === true,
     diskTrouble: str(o?.disk_trouble) !== null,
   }

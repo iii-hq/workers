@@ -373,7 +373,7 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
           <Match when={desk.playing()}>
             <Row gap={10}>
               <Text role="strong" weight={1} maxLines={1}>
-                {desk.board(desk.playing())?.title ?? ''}
+                {desk.board(desk.playing())?.name ?? ''}
               </Text>
               <Button testTag="stop-playing" icon="square" onPress={desk.stopPlaying}>
                 Stop
@@ -451,7 +451,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
     <>
       <Row gap={10} align="end">
         <Text testTag="panel-title" role="heading" weight={1} maxLines={1}>
-          {picked()?.title ?? 'All screens'}
+          {picked()?.name ?? 'All screens'}
         </Text>
         <Text role="small" tone={picked()?.trouble ? 'danger' : 'muted'} maxLines={2}>
           {picked()?.trouble

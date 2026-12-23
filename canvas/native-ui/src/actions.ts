@@ -282,7 +282,7 @@ async function leaves(
 /** A screen that can leave: `version` is what it looks like now. */
 interface Leaving {
   id: string
-  title: string
+  name: string
   version: string | null
 }
 
@@ -293,23 +293,23 @@ const exported = (what: string, id: string, board: Leaving, as: 'png' | 'html') 
       what,
       FN.export,
       { canvas_id: id, as, boards: [board.id] },
-      { timeoutMs: 60_000, slow: `Making a file of ${board.title}. A large screen takes up to a minute.` },
+      { timeoutMs: 60_000, slow: `Making a file of ${board.name}. A large screen takes up to a minute.` },
     ),
   )[0]
 const keyFor = (id: string, board: Leaving, as: 'png' | 'html') => `${id} ${board.id} ${as} ${board.version}`
 
 /** To the clipboard: a picture, to paste where pictures go, or the page's HTML. */
 export function copy(id: string, board: Leaving, as: 'png' | 'html'): Promise<void> {
-  const what = `copy ${board.title}`
+  const what = `copy ${board.name}`
   return leaves(keyFor(id, board, as), what, 'Copy it', exported(what, id, board, as), async (made) => {
     await iii.clipboard.writeFile(made.file, as === 'png' ? 'image' : 'text')
-    toast(`Copied ${board.title} as ${as.toUpperCase()}`)
+    toast(`Copied ${board.name} as ${as.toUpperCase()}`)
   })
 }
 
 /** The answer comes when the system asks where to, not when somebody chose: nothing is said of it. */
 export function share(id: string, board: Leaving): Promise<void> {
-  const what = `share ${board.title}`
+  const what = `share ${board.name}`
   return leaves(keyFor(id, board, 'png'), what, 'Share it', exported(what, id, board, 'png'), (made) => {
     const item: { file: HostFile; filename: string } = { file: made.file, filename: made.name }
     return iii.share(item)
