@@ -313,6 +313,17 @@ pub fn shared(ctx: &Ctx, by: &Authority, out: Result<(), &Error>) {
     );
 }
 
+/// The name of a channel, or its id when it is not one of ours.
+pub fn channel_name(channel: &str) -> &str {
+    match channel {
+        "slack" => "Slack",
+        "telegram" => "Telegram",
+        "whatsapp" => "WhatsApp",
+        "email" => "E-mail",
+        other => other,
+    }
+}
+
 /// `channels::set`.
 pub fn channel_set(
     ctx: &Ctx,
@@ -321,13 +332,7 @@ pub fn channel_set(
     enabled: Option<bool>,
     out: Result<(), &Error>,
 ) {
-    let name = match channel {
-        "slack" => "Slack",
-        "telegram" => "Telegram",
-        "whatsapp" => "WhatsApp",
-        "email" => "E-mail",
-        other => other,
-    };
+    let name = channel_name(channel);
     let (ok, text) = match (out, enabled) {
         (Ok(()), Some(true)) => (true, format!("Turned {name} on.")),
         (Ok(()), Some(false)) => (true, format!("Turned {name} off.")),

@@ -3867,6 +3867,117 @@ async fn the_chat_has_its_own_grant_apart_from_accept_work() {
 
 // --- items and the list, inside the seal -----------------------------------------------------------------
 
+/// D-142: every browser that was told an item is open is told that it ended and what was decided, whoever answered it
+/// and wherever: no button stays for what is already decided, in another conversation or in another browser.
+#[tokio::test]
+async fn what_was_decided_reaches_every_browser_that_holds_the_item() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let (a, b) = (w.a.clone(), w.b.clone());
+    let conversation = w
+        .open_conversation(json!({ "type": "project", "project_id": "p1" }), "hello")
+        .await;
+    let external = w.external_of(&conversation);
+    // `a` watches the conversation; `b` watches nothing, and only asks for the items.
+    let (msg, _) = w
+        .chat("watch", json!({ "conversation": conversation }))
+        .await;
+    w.reply(&a, &msg).await;
+    let entry = |question: &str, state: &str, answers: Value| {
+        json!({
+            "session_id": external, "question_id": question, "state": state, "answers": answers,
+            "questions": [{ "header": "H", "question": "Which language?", "multi_select": false,
+                            "options": [{ "label": "Português" }, { "label": "English" }] }]
+        })
+    };
+    let ended = async |browser: &Browser, item: &str, count: usize| {
+        until(10, || async {
+            let ends: Vec<Value> = w
+                .opened_by(browser)
+                .into_iter()
+                .filter(|f| f["in_reply_to"].is_null() && f["item"]["item_id"] == item)
+                .filter(|f| f["item"]["state"] == "done")
+                .collect();
+            (ends.len() >= count).then_some(ends)
+        })
+        .await
+        .unwrap_or_else(|| panic!("{item} never ended for {}", browser.id))
+    };
+    let raise = async |id: &str, kind: &str, actions: &[&str]| {
+        let mut item = attention(id, &external, kind, actions);
+        item.activity_id = Some(conversation.clone());
+        w.raise(item).await;
+        until(10, || async {
+            let live = w.opened_by(&a);
+            live.iter()
+                .any(|f| f["item"]["item_id"] == id && f["item"]["state"] == "open")
+                .then_some(())
+        })
+        .await
+        .expect("the item reaches who watches");
+        let (msg, _) = w.chat_as(&b, "item", json!({ "item_id": id })).await;
+        assert_eq!(w.reply(&b, &msg).await[0]["item"]["state"], "open");
+    };
+
+    // Approved in one browser: the other one is told, and the worker's own clear says nothing else.
+    let approval = format!("default:{PROVIDER}:attention:needs-you:approval-1");
+    raise(&approval, "approval", &["approve", "deny"]).await;
+    let respond = json!({ "item_id": approval, "action_id": "approve" });
+    let (_, answer) = w.chat("respond", respond).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    w.runtime.emit_attention_clear(&approval).await;
+    let end = json!({
+        "item_id": approval, "kind": "approval", "state": "done", "outcome": "approved",
+        "resolved_in": "Answered in iii cloud",
+    });
+    for browser in [&a, &b] {
+        assert_eq!(ended(browser, &approval, 1).await[0]["item"], end);
+    }
+    assert_eq!(
+        ended(&a, &approval, 1).await[0]["conversation"],
+        conversation.as_str()
+    );
+
+    // A question answered in the Chat of the machine, whose worker says that it closed before it says by whom.
+    let question = format!("default:{PROVIDER}:attention:ask:{external}:q1");
+    *w.asks.lock().unwrap() = json!({ "entries": [entry("q1", "open", Value::Null)] });
+    raise(&question, "question", &["answer", "dismiss"]).await;
+    let answers = json!([{ "header": "H", "choice": "Português" }]);
+    *w.asks.lock().unwrap() = json!({ "entries": [entry("q1", "answered", answers)] });
+    w.runtime.emit_attention_clear(&question).await;
+    for browser in [&a, &b] {
+        assert_eq!(
+            ended(browser, &question, 1).await[0]["item"]["outcome"],
+            "closed"
+        );
+    }
+    w.runtime.emit_question_answered(&question, false).await;
+    let end = json!({
+        "item_id": question, "kind": "question", "state": "done", "outcome": "answered",
+        "answer": "Português", "resolved_in": "Answered on the machine",
+    });
+    for browser in [&a, &b] {
+        assert_eq!(ended(browser, &question, 2).await[1]["item"], end);
+    }
+    // Asked for again, it says the same, and nobody is told twice.
+    let (msg, _) = w.chat_as(&b, "item", json!({ "item_id": question })).await;
+    assert_eq!(w.reply(&b, &msg).await[0]["item"], end);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(ended(&a, &approval, 1).await.len(), 1);
+    assert_eq!(ended(&b, &question, 2).await.len(), 2);
+
+    // What stops being shared says nothing more, not even how it ended.
+    let dropped = format!("default:{PROVIDER}:attention:ask:{external}:q2");
+    *w.asks.lock().unwrap() = json!({ "entries": [entry("q2", "open", Value::Null)] });
+    raise(&dropped, "question", &["answer", "dismiss"]).await;
+    w.share(json!({ "projects": { "p1": false } })).await;
+    let before = w.frame_count();
+    w.runtime.emit_question_answered(&dropped, false).await;
+    w.runtime.emit_attention_clear(&dropped).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(w.frame_count(), before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_is_asked_for_by_id_and_the_list_of_conversations_is_watched() {
     let Some(w) = rig().await else { return };
@@ -4304,7 +4415,7 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
     let closed = w.reply(&a, &msg).await[0]["item"].clone();
     assert_eq!(
         closed,
-        json!({ "item_id": item, "kind": "message", "state": "done", "resolved_in": "Answered in iii cloud" })
+        json!({ "item_id": item, "kind": "message", "state": "done", "outcome": "answered", "resolved_in": "Answered in iii cloud" })
     );
     // And in what the machine shows, the conversation is over since then, not work in progress (D-103).
     let view = w.names(json!([])).await;

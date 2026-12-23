@@ -199,6 +199,7 @@ impl Ctx {
                 && let Some(item) = emit.payload["item_id"].as_str()
             {
                 self.channels.item_changed(item);
+                self.chat.item_changed(item);
             }
         }
         for emit in emits {

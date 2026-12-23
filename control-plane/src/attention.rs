@@ -1114,6 +1114,7 @@ impl Drop for AnsweringHere<'_> {
             tokio::spawn(async move { tell(&ctx, closed).await });
         } else if !is_open(self.ctx, self.item) {
             self.ctx.channels.item_changed(self.item);
+            self.ctx.chat.item_changed(self.item);
         }
     }
 }
