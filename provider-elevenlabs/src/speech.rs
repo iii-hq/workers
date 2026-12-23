@@ -135,6 +135,7 @@ pub struct SpeakRequest {
 
 /// The `voice_settings` ElevenLabs takes on a text-to-speech request.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct VoiceSettings {
     /// 0 to 1: lower is more expressive, higher is steadier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,9 +151,33 @@ pub struct VoiceSettings {
     pub speed: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_speaker_boost: Option<bool>,
+    // Keep names only, so the handler can return provider/invalid_input
+    // before resolving a credential. Never forward an unknown setting.
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    unknown: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 impl VoiceSettings {
+    fn validate(&self) -> Result<(), Error> {
+        let Some(key) = self.unknown.keys().next() else {
+            return Ok(());
+        };
+        // Show short setting names without copying arbitrary text into errors.
+        let name = if !key.is_empty()
+            && key.len() <= 32
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            format!(" `{key}`")
+        } else {
+            String::new()
+        };
+        Err(Error::Handler(format!(
+            "provider/invalid_input: unknown voice setting{name}. Accepted settings are \
+             stability, similarity_boost, style, speed and use_speaker_boost"
+        )))
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }

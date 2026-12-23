@@ -42,6 +42,7 @@ impl SpeakPlan {
             .unwrap_or_else(|| DEFAULT_SPEAK_MODEL.to_string());
         let (output_format, mime, wrap_wav) = speak_format(req.format.as_deref())?;
         let mut settings = req.voice_settings.unwrap_or_default();
+        settings.validate()?;
         settings.speed = settings.speed.or(req.speed);
         let output_format = fits(text, output_format, settings.speed)?;
         let mut body = serde_json::json!({ "text": text, "model_id": model });

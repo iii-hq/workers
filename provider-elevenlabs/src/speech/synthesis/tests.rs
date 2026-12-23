@@ -76,6 +76,55 @@ fn voice_settings_pass_through_and_their_speed_wins() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_voice_settings_are_refused_before_any_paid_request() {
+    use crate::test_bus::Bus;
+
+    let (host, requests) = server(|_| (200, "audio/mpeg", &b"audio"[..])).await;
+    let (bus, iii) = Bus::start(&format!("{host}/v1"), Vec::new()).await;
+    let http = crate::register::http_client();
+    let cache = ScaffoldCache::new();
+    let voices = Voices::default();
+    for words in [false, true] {
+        let req = request(serde_json::json!({
+            "text": "Hi", "words": words,
+            "voice_settings": {"speed": 1.0, "stabilty": {"private": "do not echo"}}
+        }));
+        let error = speak(&iii, &http, &cache, &voices, req)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("provider/invalid_input") && error.contains("`stabilty`"),
+            "{error}"
+        );
+        for accepted in [
+            "stability",
+            "similarity_boost",
+            "style",
+            "speed",
+            "use_speaker_boost",
+        ] {
+            assert!(error.contains(accepted), "{error}");
+        }
+        assert!(!error.contains("private") && !error.contains("do not echo"));
+    }
+    assert_eq!(bus.asked("router::provider::resolve"), 0);
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unknown_settings_with_null_values_are_refused_without_echoing_arbitrary_keys() {
+    let req = request(serde_json::json!({
+        "text": "Hi", "voice_settings": {"untrusted\ntext": null}
+    }));
+    let Err(error) = SpeakPlan::new(req) else {
+        panic!("accepted an unknown setting")
+    };
+    assert!(error.to_string().contains("provider/invalid_input"));
+    assert!(!error.to_string().contains("untrusted"));
+}
+
 fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }

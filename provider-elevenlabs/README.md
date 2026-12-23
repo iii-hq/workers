@@ -116,6 +116,8 @@ the live list.
 - Send `settings` to `router::speak` or `voice_settings` directly to the provider.
   It accepts `stability`, `similarity_boost`, `style`, `use_speaker_boost` and
   `speed`. A nested speed takes precedence over the top-level speed.
+  Unknown settings return `provider/invalid_input` before the provider
+  contacts ElevenLabs.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,

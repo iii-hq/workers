@@ -5,6 +5,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "VoiceSettings": {
+        "additionalProperties": false,
         "description": "The `voice_settings` ElevenLabs takes on a text-to-speech request.",
         "properties": {
           "similarity_boost": {
