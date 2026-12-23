@@ -2,7 +2,6 @@
 /// (state/src/update_ops.rs). Every value here is normalized, so object keys are sorted.
 namespace state_blood.update_ops
 
-pub struct BadInput { pub why: str }
 pub struct OpError { pub op_index: u64, pub code: str, pub message: str }
 
 /// Path segments are literal keys: a dot does not descend. An empty path is the root.
@@ -24,11 +23,13 @@ priv const MAX_SEGMENT_BYTES: u64 = 256
 priv const MAX_VALUE_DEPTH: u64 = 16
 priv const MAX_VALUE_KEYS: u64 = 1024
 
+priv enum Variant { Set, Merge, Increment, Decrement, Append, Remove }
+
 /// Why one operation was skipped.
 priv struct Refusal { code: str, message: str }
 
-pub fn parse_ops(v: std.json.Value) -> Vec<Op> fails { BadInput } {
-    let .List { items } = v else { fail BadInput { why: "ops must be an array" } }
+pub fn parse_ops(v: std.json.Value) -> Vec<Op> fails { state_blood.input.BadInput } {
+    let .List { items } = v else { fail state_blood.input.invalid_type(v, "a sequence") }
     let out: Vec<Op> = []
     for i in 0..items.len() { out.push(parse_op(items[i])?) }
     out
@@ -387,47 +388,91 @@ priv fn drop_member(mut v: std.json.Value, key: str) {
 
 // ---- input
 
-priv fn parse_op(v: std.json.Value) -> Op fails { BadInput } {
-    let kind = text_of(v, "type")?
-    if kind == "set" {
-        // A missing value sets null.
-        let value = value_of(v) ?? std.json.Value.Null
-        return Op.Set { path: text_of(v, "path")?, value: move value }
+/// An op is an object with a type, or a list that starts with the type: serde takes both.
+priv fn parse_op(v: std.json.Value) -> Op fails { state_blood.input.BadInput } {
+    match v {
+        .Object { .. } => {
+            let .Some(tag) = v.get_view("type") else { fail state_blood.input.missing("type") }
+            let kind = variant(tag)?
+            build(kind, state_blood.input.members(v, op_fields(kind, false))?)?
+        },
+        .List { items } => {
+            if items.len() == 0 { fail state_blood.input.missing("type") }
+            let kind = variant(items[0])?
+            let fields = op_fields(kind, true)
+            let name = match kind {
+                .Set => "Set",
+                .Merge => "Merge",
+                .Increment => "Increment",
+                .Decrement => "Decrement",
+                .Append => "Append",
+                .Remove => "Remove",
+            }
+            let slots = state_blood.input.positions(items, 1, "struct variant UpdateOp::$name", fields)?
+            let given = items.len() - 1
+            if given > fields.len() {
+                fail state_blood.input.invalid_length(given, "${state_blood.input.elements(fields.len())} in sequence")
+            }
+            build(kind, move slots)?
+        },
+        _ => fail state_blood.input.invalid_type(v, "internally tagged enum UpdateOp"),
     }
-    if kind == "merge" { return Op.Merge { path: path_of(v)?, value: value_of(v)? } }
-    if kind == "append" { return Op.Append { path: path_of(v)?, value: value_of(v)? } }
-    if kind == "increment" { return Op.Increment { path: text_of(v, "path")?, by: by_of(v)? } }
-    if kind == "decrement" { return Op.Decrement { path: text_of(v, "path")?, by: by_of(v)? } }
-    if kind == "remove" { return Op.Remove { path: text_of(v, "path")? } }
-    fail BadInput { why: "unknown variant $kind, expected one of set, merge, increment, decrement, append, remove" }
 }
 
-priv fn text_of(v: std.json.Value, field: str) -> str fails { BadInput } {
-    let .Some(x) = v.get_view(field) else { fail BadInput { why: "missing field $field" } }
-    x.as_str() ?? fail BadInput { why: "field $field must be a string" }
+priv fn variant(tag: std.json.Value) -> Variant fails { state_blood.input.BadInput } {
+    let name = tag.as_str() ?? fail state_blood.input.invalid_type(tag, "variant identifier")
+    match name {
+        "set" => Variant.Set,
+        "merge" => Variant.Merge,
+        "increment" => Variant.Increment,
+        "decrement" => Variant.Decrement,
+        "append" => Variant.Append,
+        "remove" => Variant.Remove,
+        _ => fail state_blood.input.BadInput {
+            why: "unknown variant `$name`, expected one of `set`, `merge`, `increment`, `decrement`, `append`, `remove`",
+        },
+    }
 }
 
-priv fn value_of(v: std.json.Value) -> std.json.Value fails { BadInput } {
-    let .Some(x) = v.get_view("value") else { fail BadInput { why: "missing field value" } }
-    x.to_owned()
+/// listed: the op is a list, where serde also wants the value of set, which an object may omit.
+priv fn op_fields(kind: Variant, listed: bool) -> Vec<state_blood.input.Field> {
+    let path = state_blood.input.required("path", .Text)
+    let segments = state_blood.input.Field { name: "path", alias: .None, required: false, kind: .Path }
+    let value = state_blood.input.required("value", .Any)
+    match kind {
+        .Set => [path, state_blood.input.Field { name: "value", alias: .None, required: listed, kind: .Any }],
+        .Merge => [segments, value],
+        .Append => [segments, value],
+        .Increment => [path, state_blood.input.required("by", .Integer)],
+        .Decrement => [path, state_blood.input.required("by", .Integer)],
+        .Remove => [path],
+    }
 }
 
-priv fn by_of(v: std.json.Value) -> i64 fails { BadInput } {
-    let .Some(x) = v.get_view("by") else { fail BadInput { why: "missing field by" } }
-    whole_i64(x) ?? fail BadInput { why: "field by must be a 64-bit integer" }
+/// slots has passed the checks of op_fields.
+priv fn build(kind: Variant, move slots: Vec<Option<std.json.Value>>) -> Op fails { state_blood.input.BadInput } {
+    let first = slots[0].take() ?? std.json.Value.Null
+    let second: Option<std.json.Value> = if slots.len() > 1 { slots[1].take() } else { .None }
+    let second = move second ?? std.json.Value.Null
+    match kind {
+        .Set => Op.Set { path: state_blood.input.text(first)?, value: move second },
+        .Merge => Op.Merge { path: segments_of(first), value: move second },
+        .Append => Op.Append { path: segments_of(first), value: move second },
+        .Increment => Op.Increment { path: state_blood.input.text(first)?, by: state_blood.input.integer(second)? },
+        .Decrement => Op.Decrement { path: state_blood.input.text(first)?, by: state_blood.input.integer(second)? },
+        .Remove => Op.Remove { path: state_blood.input.text(first)? },
+    }
 }
 
 /// Absent, null, "" and [] all mean the root.
-priv fn path_of(v: std.json.Value) -> Vec<str> fails { BadInput } {
+priv fn segments_of(path: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    let .Some(x) = v.get_view("path") else { return out }
-    match x {
-        .Null => {},
+    match path {
         .Str { value } => if value.len() > 0 { out.push(value.clone()) },
         .List { items } => for i in 0..items.len() {
-            out.push(items[i].as_str() ?? fail BadInput { why: "path segments must be strings" })
+            if items[i].as_str() is .Some(segment) { out.push(segment) }
         },
-        _ => fail BadInput { why: "path must be a string or an array of strings" },
+        _ => {},
     }
     out
 }

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { isDeepStrictEqual } from 'node:util'
 import { client, exactClient, num, ready, startBlood, startEngine, startRust, tempDir } from './lib.mjs'
 
 const NAMESPACES = { rust: 'default', blood: 'blood' }
@@ -26,7 +27,7 @@ async function withWorkers(dirs, body) {
       assert.deepStrictEqual(blood, rust, 'state::' + fn + ' ' + JSON.stringify(payload).slice(0, 500))
       return rust
     }
-    await body({ one, both })
+    await body({ one, both, raw, sdk })
   } catch (error) {
     error.message += workers.map((w) => '\n--- worker log\n' + w.logs.slice(-2000)).join('')
     throw error
@@ -240,6 +241,131 @@ test('both refuse bad input', () =>
       assert.deepEqual(await both(fn, payload), { error: 'invocation_failed' }, fn + ' ' + JSON.stringify(payload))
     }
     assert.deepEqual(await both('list_groups', {}), { result: { groups: [] } })
+  }))
+
+/** The functions that both workers have. */
+const FUNCTIONS = ['set', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
+
+test('same registrations', () =>
+  withWorkers(pair(), async ({ raw }) => {
+    const info = async (name, namespace) => {
+      const { result, error } = await raw.call('engine::functions::info', { function_id: 'state::' + name, namespace })
+      assert.equal(error, undefined, name)
+      // These two say which worker it is.
+      const { namespace: _, worker_name, ...rest } = result
+      return rest
+    }
+    for (const name of FUNCTIONS) {
+      const rust = await info(name, NAMESPACES.rust)
+      assert.ok(rust.request_schema && rust.response_schema, name)
+      assert.deepStrictEqual(await info(name, NAMESPACES.blood), rust, name)
+    }
+  }))
+
+/** The fields of each function, in the order of the Rust struct. */
+const FIELDS = {
+  set: ['scope', 'key', 'value'],
+  get: ['scope', 'key'],
+  delete: ['scope', 'key'],
+  update: ['scope', 'key', 'ops'],
+  list: ['scope'],
+  list_keys: ['scope'],
+  list_groups: [],
+  'compare-and-set': ['scope', 'key', 'expected', 'value'],
+}
+const GOOD = { scope: 's', key: 'k', value: 1, ops: [], expected: 1 }
+
+/** Inputs of state::update with one op, right after the value 2 is stored. */
+const OPS = [
+  1, null, 'set', {}, [], { path: 'a' }, { type: 1 }, { type: 0, path: 'a' }, { type: null }, { type: 'push' }, { type: 'Set' },
+  { type: 'set' }, { type: 'set', path: null }, { type: 'set', path: ['a'] }, { type: 'set', path: 'a', x: 1 },
+  { type: 'merge' }, { type: 'merge', value: 1, path: 1 }, { type: 'merge', value: 1, path: [1] },
+  { type: 'merge', value: {}, path: {} }, { type: 'merge', value: null, path: null }, { type: 'append' },
+  { type: 'increment' }, { type: 'increment', path: 1, by: 'x' }, { type: 'decrement', path: 'a' }, { type: 'remove' },
+  ...['x', 1.5, num('1.0'), num('9223372036854775808'), num('18446744073709551616'), null, true, [], {}].map((by) => ({
+    type: 'increment', path: 'a', by,
+  })),
+  // serde also reads an op from a list, the type first.
+  ['set'], ['set', 'a'], ['set', 'a', 1], ['set', 'a', 1, 2], ['set', 'a', 1, 2, 3], ['remove'], ['remove', 'a'], ['remove', 'a', 1],
+  ['merge'], ['merge', null], ['merge', null, { m: 1 }], ['merge', 'a', {}, 1], ['append', 'a'], ['append', null, 1],
+  ['increment', 'a'], ['increment', 'a', 1], ['increment', 1, 'x'], [1], ['push'], [null],
+]
+
+/** Every character that serde's text escapes in a way of its own. */
+const ESCAPED = [
+  0, 8, 9, 10, 12, 13, 27, 34, 39, 92, 127, 128, 159, 160, 161, 173, 0x300, 0x36f, 0x370, 0x1680, 0x180e, 0x2000, 0x200a,
+  0x2010, 0x2027, 0x2028, 0x202a, 0x202f, 0x2030, 0x205f, 0x2060, 0x206f, 0x20d0, 0x3000, 0x3001, 0xe000, 0xf8ff, 0xfe0f,
+  0xfeff, 0xfff9, 0xfffd, 0xffff, 0xe0001, 0xe0100, 0x10ffff,
+].map((c) => String.fromCodePoint(c))
+
+function badInputs() {
+  const inputs = [null, 1, -1, num('1.0'), num('1e300'), num('1e-7'), true, 'x', 'é 😀' + ESCAPED.join(''), [], ['s'], ['s', 'k'],
+    ['s', 'k', 'v'], ['s', 'k', null, 1], ['s', 'k', 1, 2, 3], [1], {}]
+  const calls = []
+  for (const [name, fields] of Object.entries(FIELDS)) {
+    const whole = Object.fromEntries(fields.map((field) => [field, GOOD[field]]))
+    calls.push(...inputs.map((input) => [name, input]))
+    for (const field of fields) {
+      const { [field]: _, ...rest } = whole
+      calls.push([name, rest])
+    }
+    for (const field of ['scope', 'key'].filter((f) => fields.includes(f))) {
+      for (const value of [1, [], {}, null]) calls.push([name, { ...whole, [field]: value }])
+    }
+  }
+  const at = { scope: 's', key: 'k' }
+  calls.push(
+    ['set', { ...at, value: 1, data: 1 }],
+    ['set', { key: 1, value: 1, data: 1 }],
+    ['set', { ...at, data: null }],
+    ['set', { scope: 1, key: 2 }],
+    ['set', { ...at, value: 1, extra: 1 }],
+    ['compare-and-set', { ...at, expected: null, value: 1 }],
+    ['update', { ...at, ops: {} }],
+    ['update', { ...at, ops: null }],
+    ['update', { ...at, ops: 'x' }],
+    // The members are read in the order of their names, so the first bad one is the one reported.
+    ['update', { key: 1, ops: 1 }],
+    ['update', { scope: 1, ops: 1 }],
+    ['update', { scope: 1, key: 'k', ops: [1] }],
+    ['update', { ...at, ops: [{ type: 'remove', path: 'a' }, 1] }],
+    ['update', ['s', 'k', [['set', '', 3]]]],
+  )
+  for (const op of OPS) calls.push(['set', { ...at, value: 2 }], ['update', { ...at, ops: [op] }])
+  return calls
+}
+
+test('same error texts', () =>
+  withWorkers(pair(), async ({ one, sdk }) => {
+    const reply = (kind, name, input) =>
+      sdk.call('state::' + name, input, NAMESPACES[kind]).then(
+        (result) => ({ result }),
+        ({ code, message }) => ({ code, message }),
+      )
+    const different = []
+    for (const [name, input] of badInputs()) {
+      const [rust, blood] = [await reply('rust', name, input), await reply('blood', name, input)]
+      if (!isDeepStrictEqual(blood, rust)) different.push({ name, input: JSON.stringify(input), rust, blood })
+    }
+    assert.deepStrictEqual(different, [])
+
+    for (const [input, message] of [
+      [{}, 'serialization error: missing field `scope`'],
+      [['s'], 'serialization error: invalid length 1, expected struct StateGetInput with 2 elements'],
+      [1, 'serialization error: invalid type: integer `1`, expected struct StateGetInput'],
+      [{ scope: 1, key: 'k' }, 'serialization error: invalid type: integer `1`, expected a string'],
+    ]) {
+      assert.deepStrictEqual(await reply('blood', 'get', input), { code: 'invocation_failed', message: 'invocation_failed: ' + message })
+    }
+
+    // Not matched: whether these characters print is in Rust's Unicode tables, which we do not copy.
+    for (const c of [0x378, 0x483, 0x600, 0x1d165]) {
+      const input = String.fromCodePoint(c)
+      const [rust, blood] = [await reply('rust', 'get', input), await reply('blood', 'get', input)]
+      assert.equal(blood.code, rust.code)
+      assert.match(rust.message, /\\u\{/)
+      assert.ok(blood.message.includes('"' + input + '"'), blood.message)
+    }
   }))
 
 /** Writes with one worker, stops it, and reads the same directory with the other. */

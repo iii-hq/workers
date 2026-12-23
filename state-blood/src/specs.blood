@@ -1,0 +1,83 @@
+/// What the engine shows about each function, as the Rust worker registers it. The texts are copied
+/// from engine::functions::info of that worker.
+namespace state_blood.specs
+
+/// The formats and the metadata are JSON text. private hides the function from discovery.
+pub struct FunctionSpec {
+    pub id: str
+    pub description: str
+    pub request_format: str
+    pub response_format: str
+    pub metadata: Option<str>
+    pub r#private: bool
+}
+
+/// The functions that anybody may call.
+pub fn public() -> Vec<FunctionSpec> {
+    [
+        FunctionSpec {
+            id: "state::set",
+            description: r#"Store or write a value at a key in a state scope; it persists across sessions"#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"key":{"description":"Identifier for the value within the scope.","type":"string"},"scope":{"description":"Namespace that groups related keys (e.g. `users`, `orders`).","type":"string"},"value":{"description":"Arbitrary JSON value to store. Replaces any existing value at `scope`/`key`."}},"required":["key","scope","value"],"title":"StateSetInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Result of a stream set operation.","properties":{"new_value":{"description":"The value after the update"},"old_value":{"description":"Previous value (if it existed)."}},"required":["new_value"],"title":"StreamSetResult","type":"object"}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::get",
+            description: r#"Read the value stored at a key in a state scope"#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"key":{"description":"Identifier for the value within the scope.","type":"string"},"scope":{"description":"Namespace that groups related keys.","type":"string"}},"required":["key","scope"],"title":"StateGetInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"The raw value stored at scope/key, or null if absent.","title":"StateGetResponse","type":["string","number","boolean","object","array","null"]}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::delete",
+            description: r#"Delete the value stored at a key in a state scope"#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"key":{"description":"Identifier for the value to delete within the scope.","type":"string"},"scope":{"description":"Namespace that groups related keys.","type":"string"}},"required":["key","scope"],"title":"StateDeleteInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"The value that was deleted (read before delete), or null if it did not exist.","title":"StateDeleteResponse","type":["string","number","boolean","object","array","null"]}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::update",
+            description: r#"Update part of a stored value: set, merge, increment, append or remove fields"#,
+            request_format: r##"{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"MergePath":{"anyOf":[{"type":"string"},{"items":{"type":"string"},"type":"array"}],"description":"Path target for a [`UpdateOp::Merge`] operation. Accepts either a single string (legacy / first-level field) or an array of literal segments (nested path).\n\nPath normalization rules applied by the engine: - absent / `Single(\"\")` / `Segments(vec![])` → root merge - `Single(\"foo\")` is equivalent to `Segments(vec![\"foo\".into()])` - `Segments([\"a\", \"b\", \"c\"])` walks three literal keys, never interpreting dots specially. `Segments(vec![\"a.b\".into()])` is a single literal key named `\"a.b\"`.\n\n**Variant ordering is load-bearing.** `#[serde(untagged)]` tries variants in declaration order, `Single` MUST come before `Segments` so a JSON string deserializes into `Single` rather than failing the array match first."},"UpdateOp":{"description":"Operations that can be performed atomically on a stream value","oneOf":[{"description":"Set a value at path (overwrite)","properties":{"path":{"type":"string"},"type":{"enum":["set"],"type":"string"},"value":true},"required":["path","type"],"type":"object"},{"description":"Merge object into existing value (object-only). Path may be omitted (root merge), a single first-level key, or an array of literal segments for nested merge. See [`MergePath`].","properties":{"path":{"anyOf":[{"$ref":"#/definitions/MergePath"},{"type":"null"}]},"type":{"enum":["merge"],"type":"string"},"value":true},"required":["type","value"],"type":"object"},{"description":"Increment numeric value","properties":{"by":{"format":"int64","type":"integer"},"path":{"type":"string"},"type":{"enum":["increment"],"type":"string"}},"required":["by","path","type"],"type":"object"},{"description":"Decrement numeric value","properties":{"by":{"format":"int64","type":"integer"},"path":{"type":"string"},"type":{"enum":["decrement"],"type":"string"}},"required":["by","path","type"],"type":"object"},{"description":"Append an element to an array or concatenate a string at the optional path. Path may be omitted (root append), a single first-level key, or an array of literal segments for nested append. See [`MergePath`] for the variant shape.","properties":{"path":{"anyOf":[{"$ref":"#/definitions/MergePath"},{"type":"null"}]},"type":{"enum":["append"],"type":"string"},"value":true},"required":["type","value"],"type":"object"},{"description":"Remove a field","properties":{"path":{"type":"string"},"type":{"enum":["remove"],"type":"string"}},"required":["path","type"],"type":"object"}]}},"properties":{"key":{"description":"Identifier for the value to update within the scope.","type":"string"},"ops":{"description":"Ordered list of update operations applied atomically to the existing value.","items":{"$ref":"#/definitions/UpdateOp"},"type":"array"},"scope":{"description":"Namespace that groups related keys.","type":"string"}},"required":["key","ops","scope"],"title":"StateUpdateInput","type":"object"}"##,
+            response_format: r##"{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"UpdateOpError":{"description":"Per-op error reported by an atomic update operation.","properties":{"code":{"description":"Stable error code, e.g. `\"merge.path.too_deep\"`.","type":"string"},"doc_url":{"description":"Optional documentation URL for this error class.","type":["string","null"]},"message":{"description":"Human-readable description with concrete numbers when applicable.","type":"string"},"op_index":{"description":"Index of the offending op within the original `ops` array.","format":"uint","minimum":0.0,"type":"integer"}},"required":["code","message","op_index"],"type":"object"}},"description":"Result of an atomic update operation","properties":{"errors":{"description":"Errors encountered while applying ops. Successfully applied ops are still reflected in `new_value`. Field is omitted from JSON when empty for backward compatibility.","items":{"$ref":"#/definitions/UpdateOpError"},"type":"array"},"new_value":{"description":"The value after the update"},"old_value":{"description":"Previous value (if it existed)."}},"required":["new_value"],"title":"StreamUpdateResult","type":"object"}"##,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::list",
+            description: r#"List every value stored in a state scope"#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"scope":{"description":"Namespace whose keys should be listed as a group.","type":"string"}},"required":["scope"],"title":"StateGetGroupInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"The values in the given scope, as a JSON array (or null on the rare serialization failure).","title":"StateListResponse","type":["string","number","boolean","object","array","null"]}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::list_keys",
+            description: r#"List the keys stored in a state scope"#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"scope":{"description":"Namespace whose keys should be listed as a group.","type":"string"}},"required":["scope"],"title":"StateGetGroupInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"keys":{"description":"Keys stored in the scope, in the adapter's natural order.","items":{"type":"string"},"type":"array"}},"required":["keys"],"title":"StateListKeysResult","type":"object"}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::list_groups",
+            description: r#"List all state scopes (groups) that hold values"#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","title":"StateListGroupsInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"groups":{"items":{"type":"string"},"type":"array"}},"required":["groups"],"title":"StateListGroupsResult","type":"object"}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
+            id: "state::compare-and-set",
+            description: r#"Atomically set a value only if it currently equals `expected` (omit `expected` to mean 'only if absent'). Returns { swapped, current }; on a miss `current` is the stored value, so the caller can recompute and retry."#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Everything a function handler needs; one Arc cloned per registration.","properties":{"expected":{"default":null,"description":"The value the caller believes is there. Omit to mean \"expect absent\" — the set-if-absent form."},"key":{"type":"string"},"scope":{"type":"string"},"value":true},"required":["key","scope","value"],"title":"CompareAndSetInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"current":{"description":"What is actually stored, when the swap did not happen."},"swapped":{"type":"boolean"}},"required":["swapped"],"title":"CompareAndSetResult","type":"object"}"#,
+            metadata: .None,
+            r#private: false,
+        },
+    ]
+}

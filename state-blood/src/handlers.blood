@@ -1,55 +1,7 @@
-/// The eight functions: what they are called, and what each one does to the store.
+/// What each function does to the store. specs holds their names and descriptions.
 namespace state_blood.handlers
 
-/// request_format is JSON Schema text.
-pub struct FunctionSpec { pub id: str, pub description: str, pub request_format: str }
-
 pub struct HandlerError { pub code: str, pub message: str }
-
-pub fn functions() -> Vec<FunctionSpec> {
-    [
-        FunctionSpec {
-            id: "state::set",
-            description: r#"Store or write a value at a key in a state scope; it persists across sessions"#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."},"key":{"type":"string","description":"Identifier for the value within the scope."},"value":{"description":"JSON value to store. Replaces the existing one."}},"required":["scope","key","value"]}"#,
-        },
-        FunctionSpec {
-            id: "state::get",
-            description: r#"Read the value stored at a key in a state scope"#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."},"key":{"type":"string","description":"Identifier for the value within the scope."}},"required":["scope","key"]}"#,
-        },
-        FunctionSpec {
-            id: "state::delete",
-            description: r#"Delete the value stored at a key in a state scope"#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."},"key":{"type":"string","description":"Identifier for the value within the scope."}},"required":["scope","key"]}"#,
-        },
-        FunctionSpec {
-            id: "state::update",
-            description: r#"Update part of a stored value: set, merge, increment, append or remove fields"#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."},"key":{"type":"string","description":"Identifier for the value within the scope."},"ops":{"type":"array","description":"Operations applied in order.","items":{"oneOf":[{"type":"object","properties":{"type":{"type":"string","enum":["set"]},"path":{"type":"string"},"value":{}},"required":["type","path"]},{"type":"object","properties":{"type":{"type":"string","enum":["merge"]},"path":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"value":{}},"required":["type","value"]},{"type":"object","properties":{"type":{"type":"string","enum":["increment"]},"path":{"type":"string"},"by":{"type":"integer"}},"required":["type","path","by"]},{"type":"object","properties":{"type":{"type":"string","enum":["decrement"]},"path":{"type":"string"},"by":{"type":"integer"}},"required":["type","path","by"]},{"type":"object","properties":{"type":{"type":"string","enum":["append"]},"path":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"value":{}},"required":["type","value"]},{"type":"object","properties":{"type":{"type":"string","enum":["remove"]},"path":{"type":"string"}},"required":["type","path"]}]}}},"required":["scope","key","ops"]}"#,
-        },
-        FunctionSpec {
-            id: "state::list",
-            description: r#"List every value stored in a state scope"#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."}},"required":["scope"]}"#,
-        },
-        FunctionSpec {
-            id: "state::list_keys",
-            description: r#"List the keys stored in a state scope"#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."}},"required":["scope"]}"#,
-        },
-        FunctionSpec {
-            id: "state::list_groups",
-            description: r#"List all state scopes (groups) that hold values"#,
-            request_format: r#"{"type":"object"}"#,
-        },
-        FunctionSpec {
-            id: "state::compare-and-set",
-            description: r#"Atomically set a value only if it currently equals `expected` (omit `expected` to mean 'only if absent'). Returns { swapped, current }; on a miss `current` is the stored value, so the caller can recompute and retry."#,
-            request_format: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Namespace that groups related keys."},"key":{"type":"string","description":"Identifier for the value within the scope."},"expected":{"description":"The value the caller believes is there. Omit to expect none."},"value":{}},"required":["scope","key","value"]}"#,
-        },
-    ]
-}
 
 /// Runs one function. What it writes stays written even when its reply is too long to send, as in
 /// the Rust worker.
@@ -58,46 +10,60 @@ pub fn dispatch(
     function_id: str,
     data: std.json.Value,
 ) -> state_blood.canon.Json fails { HandlerError } {
-    match function_id {
-        "state::set" => set(mut s, data)?,
-        "state::get" => or_null(s.get(text(data, "scope")?, text(data, "key")?)),
-        "state::delete" => delete(mut s, data)?,
-        "state::update" => update(mut s, data)?,
-        "state::list" => s.list(text(data, "scope")?),
-        "state::list_keys" => field("keys", texts(s.keys(text(data, "scope")?))),
-        "state::list_groups" => {
-            if !data.is_object() { fail bad("expected an object") }
-            field("groups", texts(s.scopes()))
-        },
-        "state::compare-and-set" => compare_and_set(mut s, data)?,
-        _ => fail HandlerError { code: "function_not_found", message: "Function not found" },
+    try {
+        match function_id {
+            "state::set" => set(mut s, data)?,
+            "state::get" => {
+                let (scope, key) = scope_and_key(data, "StateGetInput")?
+                or_null(s.get(scope, key))
+            },
+            "state::delete" => {
+                let (scope, key) = scope_and_key(data, "StateDeleteInput")?
+                or_null(s.remove(scope, key))
+            },
+            "state::update" => update(mut s, data)?,
+            "state::list" => s.list(group(data)?),
+            "state::list_keys" => field("keys", texts(s.keys(group(data)?))),
+            "state::list_groups" => {
+                let _ = state_blood.input.read(data, "StateListGroupsInput", [])?
+                field("groups", texts(s.scopes()))
+            },
+            "state::compare-and-set" => compare_and_set(mut s, data)?,
+            _ => fail HandlerError { code: "function_not_found", message: "Function not found" },
+        }
+    } catch {
+        state_blood.input.BadInput { why } =>
+            fail HandlerError { code: "invocation_failed", message: "serialization error: $why" },
+        _ => ?,
     }
 }
 
-priv fn set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
-    let scope = text(data, "scope")?
-    let key = text(data, "key")?
-    let value = member(data, "value")
-    let alias = member(data, "data")
-    if value is .Some(_) && alias is .Some(_) { fail bad("duplicate field value") }
-    let new = value ?? alias ?? fail bad("missing field value")
+priv fn set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { state_blood.input.BadInput } {
+    let fields = [
+        state_blood.input.required("scope", .Text),
+        state_blood.input.required("key", .Text),
+        state_blood.input.Field { name: "value", alias: .Some("data"), required: true, kind: .Any },
+    ]
+    let slots = state_blood.input.read(data, "StateSetInput", fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    let key = state_blood.input.text(taken(mut slots, 1))?
+    let new = state_blood.canon.Json.of(taken(mut slots, 2))
     let out: str = "{"
     put(mut out, "new_value", new)
     put(mut out, "old_value", or_null(s.set(scope, key, move new)))
     closed(move out)
 }
 
-priv fn delete(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
-    let scope = text(data, "scope")?
-    let key = text(data, "key")?
-    or_null(s.remove(scope, key))
-}
-
-priv fn update(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
-    let scope = text(data, "scope")?
-    let key = text(data, "key")?
-    let .Some(input) = data.get_view("ops") else { fail bad("missing field ops") }
-    let ops = try { state_blood.update_ops.parse_ops(input)? } catch { e => fail bad(e.why) }
+priv fn update(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { state_blood.input.BadInput } {
+    let fields = [
+        state_blood.input.required("scope", .Text),
+        state_blood.input.required("key", .Text),
+        state_blood.input.required("ops", .Ops),
+    ]
+    let slots = state_blood.input.read(data, "StateUpdateInput", fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    let key = state_blood.input.text(taken(mut slots, 1))?
+    let ops = state_blood.update_ops.parse_ops(taken(mut slots, 2))?
     let r = s.updated(scope, key, ops)
     let out: str = "{"
     if r.errors.len() > 0 { put(mut out, "errors", state_blood.canon.Json.of(list_value([op_error(e) for e in r.errors]))) }
@@ -108,12 +74,23 @@ priv fn update(mut s: state_blood.store.Store, data: std.json.Value) -> state_bl
     closed(move out)
 }
 
-priv fn compare_and_set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
-    let scope = text(data, "scope")?
-    let key = text(data, "key")?
-    let value = member(data, "value") ?? fail bad("missing field value")
+priv fn compare_and_set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { state_blood.input.BadInput } {
+    let fields = [
+        state_blood.input.required("scope", .Text),
+        state_blood.input.required("key", .Text),
+        state_blood.input.Field { name: "expected", alias: .None, required: false, kind: .Any },
+        state_blood.input.required("value", .Any),
+    ]
+    let slots = state_blood.input.read(data, "CompareAndSetInput", fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    let key = state_blood.input.text(taken(mut slots, 1))?
+    let expected: Option<state_blood.canon.Json> = match slots[2].take() {
+        .Some(v) => .Some(state_blood.canon.Json.of(v)),
+        .None => .None,
+    }
+    let value = state_blood.canon.Json.of(taken(mut slots, 3))
     let out: str = "{"
-    match s.compare_and_set(scope, key, member(data, "expected"), move value) {
+    match s.compare_and_set(scope, key, expected, move value) {
         .Swapped => put(mut out, "swapped", state_blood.canon.Json { text: "true" }),
         .Missed { current } => {
             put(mut out, "current", current)
@@ -122,6 +99,22 @@ priv fn compare_and_set(mut s: state_blood.store.Store, data: std.json.Value) ->
     }
     closed(move out)
 }
+
+priv fn scope_and_key(data: std.json.Value, type_name: str) -> (str, str) fails { state_blood.input.BadInput } {
+    let fields = [state_blood.input.required("scope", .Text), state_blood.input.required("key", .Text)]
+    let slots = state_blood.input.read(data, type_name, fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    (scope, state_blood.input.text(taken(mut slots, 1))?)
+}
+
+/// The scope of list and list_keys.
+priv fn group(data: std.json.Value) -> str fails { state_blood.input.BadInput } {
+    let slots = state_blood.input.read(data, "StateGetGroupInput", [state_blood.input.required("scope", .Text)])?
+    state_blood.input.text(taken(mut slots, 0))?
+}
+
+/// The value of a required field, which read has found.
+priv fn taken(mut slots: Vec<Option<std.json.Value>>, at: u64) -> std.json.Value { slots[at].take() ?? std.json.Value.Null }
 
 priv fn or_null(move v: Option<state_blood.canon.Json>) -> state_blood.canon.Json { v ?? state_blood.canon.Json { text: "null" } }
 
@@ -145,23 +138,6 @@ priv fn op_error(e: state_blood.update_ops.OpError) -> std.json.Value {
     out.push("message", string(e.message))
     out.push("op_index", std.json.Value.from_u64(e.op_index))
     out.finish()
-}
-
-priv fn bad(why: str) -> HandlerError {
-    HandlerError { code: "invocation_failed", message: "invalid input: $why" }
-}
-
-priv fn member(data: std.json.Value, name: str) -> Option<state_blood.canon.Json> {
-    match data.get_view(name) {
-        .Some(v) => .Some(state_blood.canon.Json.of(v)),
-        .None => .None,
-    }
-}
-
-priv fn text(data: std.json.Value, name: str) -> str fails { HandlerError } {
-    if !data.is_object() { fail bad("expected an object") }
-    let .Some(v) = data.get_view(name) else { fail bad("missing field $name") }
-    v.as_str() ?? fail bad("field $name must be a string")
 }
 
 priv fn string(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }

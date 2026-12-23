@@ -3,18 +3,18 @@
 namespace state_blood
 
 /// The new value, then " index:code" for each error. An empty old value means the key is missing.
-priv fn run(old: str, ops: str) -> str fails { canon.BadJson, update_ops.BadInput } {
+priv fn run(old: str, ops: str) -> str fails { canon.BadJson, input.BadInput } {
     let r = applied(old, ops)?
     let out = r.value.encode()
     for e in r.errors { out.push(" ${e.op_index}:${e.code}") }
     out
 }
 
-priv fn message(old: str, op: str) -> str fails { canon.BadJson, update_ops.BadInput } {
+priv fn message(old: str, op: str) -> str fails { canon.BadJson, input.BadInput } {
     applied(old, "[$op]")?.errors[0].message.clone()
 }
 
-priv fn applied(old: str, ops: str) -> update_ops.Applied fails { canon.BadJson, update_ops.BadInput } {
+priv fn applied(old: str, ops: str) -> update_ops.Applied fails { canon.BadJson, input.BadInput } {
     let before: Option<std.json.Value> = .None
     if old.len() > 0 { before = .Some(canon.parse(std.bytes.of_str(old))?) }
     update_ops.apply(move before, update_ops.parse_ops(canon.parse(std.bytes.of_str(ops))?)?)
@@ -298,4 +298,9 @@ test "refuses malformed ops" {
     ] {
         assert (try update_ops.parse_ops(canon.parse(std.bytes.of_str(ops))?)) is .Err(_)
     }
+}
+
+test "reads an op from a list as from an object" {
+    let old = r#"{"a":1}"#
+    assert run(old, r#"[["increment","a",2],["merge",null,{"b":0}],["set","c",true]]"#)? == run(old, r#"[{"type":"increment","path":"a","by":2},{"type":"merge","value":{"b":0}},{"type":"set","path":"c","value":true}]"#)?
 }

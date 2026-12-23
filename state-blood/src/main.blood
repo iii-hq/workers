@@ -109,7 +109,7 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
             return 1
         },
     }
-    link.register(handlers.functions())
+    link.register(specs.public())
     let dir = w.kv.dir.clone()
     let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
     let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)

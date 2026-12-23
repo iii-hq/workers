@@ -7,9 +7,20 @@ test "encodes the messages the engine expects" {
                 "namespace":"blood","features":["observe.v1","observe.v2","large-messages.v1"]}}"#)?
     let short = wire.announce("state", "0.1.0", .None, .None, 7)
     assert !short.contains("namespace") && !short.contains("isolation")
-    let spec = handlers.FunctionSpec { id: "state::get", description: "Read \"it\"", request_format: r#"{"type":"object"}"# }
+    let spec = specs.FunctionSpec {
+        id: "state::get", description: "Read \"it\"", request_format: r#"{"type":"object"}"#,
+        response_format: r#"{"type":"null"}"#, metadata: .None, r#private: false,
+    }
     assert json(wire.register_function(spec))? == json(r#"{
-        "type":"registerfunction","id":"state::get","description":"Read \"it\"","request_format":{"type":"object"}}"#)?
+        "type":"registerfunction","id":"state::get","description":"Read \"it\"","request_format":{"type":"object"},
+        "response_format":{"type":"null"}}"#)?
+    let hidden = specs.FunctionSpec {
+        id: "x::y", description: "d", request_format: "{}", response_format: "{}",
+        metadata: .Some(r#"{"a":1}"#), r#private: true,
+    }
+    assert json(wire.register_function(hidden))? == json(r#"{
+        "type":"registerfunction","id":"x::y","description":"d","request_format":{},"response_format":{},
+        "metadata":{"a":1},"private":true}"#)?
     assert json(wire.reattach("w1", .Some("t")))? == json(r#"{"type":"reattach","previous_worker_id":"w1","reattach_token":"t"}"#)?
     assert json(wire.reattach("w1", .None))? == json(r#"{"type":"reattach","previous_worker_id":"w1"}"#)?
     assert json(wire.result_ok("i1", "state::get", kept("null")?, false))? == json(r#"{

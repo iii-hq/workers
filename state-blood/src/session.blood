@@ -26,7 +26,7 @@ pub enum Event {
 
 pub linear struct Session {
     priv cfg: Config
-    priv functions: Vec<state_blood.handlers.FunctionSpec>
+    priv functions: Vec<state_blood.specs.FunctionSpec>
     /// .None before connect, and again when the connection is lost.
     priv link: Option<Link>
     /// What the engine called this worker, to take over from the lost connection.
@@ -72,7 +72,7 @@ pub fn Session.new(move cfg: Config) -> Session {
 }
 
 /// Offers these functions, on this connection and on each new one.
-pub fn Session.register(mut s: Session, move functions: Vec<state_blood.handlers.FunctionSpec>)
+pub fn Session.register(mut s: Session, move functions: Vec<state_blood.specs.FunctionSpec>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     let texts = [state_blood.wire.register_function(f) for f in functions]

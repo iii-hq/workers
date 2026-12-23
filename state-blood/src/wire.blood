@@ -117,12 +117,19 @@ pub fn announce(name: str, version: str, ns: Option<str>, isolation: Option<str>
     out
 }
 
-pub fn register_function(f: state_blood.handlers.FunctionSpec) -> str {
+pub fn register_function(f: state_blood.specs.FunctionSpec) -> str {
     let out: str = "{\"type\":\"registerfunction\""
     put(mut out, "id", f.id)
     put(mut out, "description", f.description)
     out.push(",\"request_format\":")
     out.push(f.request_format)
+    out.push(",\"response_format\":")
+    out.push(f.response_format)
+    if f.metadata is .Some(m) {
+        out.push(",\"metadata\":")
+        out.push(m)
+    }
+    if f.r#private { out.push(",\"private\":true") }
     out.push("}")
     out
 }
