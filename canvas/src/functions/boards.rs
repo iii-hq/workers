@@ -93,7 +93,7 @@ pub struct Written {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<usize>,
     /// What the page asks for and won't get.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wont_load: Vec<WontLoad>,
     /// The page has more letters than can be shown, and what weighs the most.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -343,7 +343,7 @@ pub struct ReadResponse {
     /// There are lines after `to`.
     pub more: bool,
     /// A line was too long, and this is only its beginning.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }
 

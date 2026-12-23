@@ -69,3 +69,18 @@ fn every_request_and_answer_is_an_object_with_named_fields() {
         assert!(spec.description.chars().count() <= 400, "{id}");
     }
 }
+
+/// The check every other test's answers go through.
+#[test]
+fn an_answer_that_isnt_as_promised_is_caught() {
+    let schema = serde_json::json!({
+        "type": "object", "required": ["boards"],
+        "properties": { "boards": { "type": "array", "items": { "$ref": "#/definitions/Board" } } },
+        "definitions": { "Board": { "type": "object", "properties": { "w": { "type": "integer" } } } },
+    });
+    let keeps = |value: serde_json::Value| support::keeps(&schema, &schema, &value).is_ok();
+    assert!(keeps(serde_json::json!({ "boards": [{ "w": 1 }, {}] })));
+    assert!(!keeps(serde_json::json!({})));
+    assert!(!keeps(serde_json::json!({ "boards": [{ "w": "1" }] })));
+    assert!(!keeps(serde_json::json!({ "boards": [{ "h": 1 }] })));
+}

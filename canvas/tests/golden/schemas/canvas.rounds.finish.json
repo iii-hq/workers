@@ -150,10 +150,8 @@
     },
     "required": [
       "changed",
-      "not_drawn",
       "round",
-      "title",
-      "unanswered"
+      "title"
     ],
     "title": "FinishResponse",
     "type": "object"

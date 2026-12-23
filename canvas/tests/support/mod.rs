@@ -187,9 +187,17 @@ pub fn desk_with(set: impl FnOnce(&mut Config)) -> Desk {
 }
 
 impl Desk {
+    /// Every answer is checked against what its schema promises.
     pub async fn try_call(&self, function: &str, payload: Value) -> Res<Value> {
         let handler = self.table.handlers.get(function);
-        handler.unwrap_or_else(|| panic!("no {function}"))(payload).await
+        let answer = handler.unwrap_or_else(|| panic!("no {function}"))(payload).await?;
+        let catalog = iii_canvas::functions::catalog();
+        let spec = catalog.iter().find(|spec| spec.function_id == function);
+        let schema = serde_json::to_value(&spec.unwrap().response_schema).unwrap();
+        if let Err(why) = keeps(&schema, &schema, &answer) {
+            panic!("{function} answers what its schema doesn't say: {why}\n{answer}");
+        }
+        Ok(answer)
     }
 
     pub async fn call(&self, function: &str, payload: Value) -> Value {
@@ -241,6 +249,72 @@ impl Desk {
             }
         }
     }
+}
+
+/// Whether `value` is as `schema` says, as far as this worker's schemas go:
+/// the types, the fields that are always there, and none that nobody named.
+pub fn keeps(root: &Value, schema: &Value, value: &Value) -> Result<(), String> {
+    if let Some(name) = schema["$ref"].as_str() {
+        let name = name.trim_start_matches("#/definitions/");
+        return keeps(root, &root["definitions"][name], value)
+            .map_err(|why| format!("{name}: {why}"));
+    }
+    for all in schema["allOf"].as_array().into_iter().flatten() {
+        keeps(root, all, value)?;
+    }
+    for any in ["anyOf", "oneOf"] {
+        if let Some(any) = schema[any].as_array() {
+            let why: Vec<String> = any
+                .iter()
+                .filter_map(|one| keeps(root, one, value).err())
+                .collect();
+            if why.len() == any.len() {
+                return Err(why.join(" | "));
+            }
+        }
+    }
+    if let Some(known) = schema["enum"]
+        .as_array()
+        .filter(|known| !known.contains(value))
+    {
+        return Err(format!("{value} is none of {known:?}"));
+    }
+    let types = match &schema["type"] {
+        Value::Array(types) => types.clone(),
+        Value::Null => return Ok(()),
+        one => vec![one.clone()],
+    };
+    let is = |name: &Value| match name.as_str().unwrap() {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        _ => value.is_null(),
+    };
+    if !types.iter().any(is) {
+        return Err(format!("{value} is no {types:?}"));
+    }
+    for (at, item) in value.as_array().into_iter().flatten().enumerate() {
+        keeps(root, &schema["items"], item).map_err(|why| format!("[{at}] {why}"))?;
+    }
+    let Some(fields) = value.as_object() else {
+        return Ok(());
+    };
+    for name in schema["required"].as_array().into_iter().flatten() {
+        if !fields.contains_key(name.as_str().unwrap()) {
+            return Err(format!("{name} isn't there"));
+        }
+    }
+    for (name, value) in fields {
+        let field = &schema["properties"][name];
+        if field.is_null() {
+            return Err(format!("nobody said there is a {name:?}"));
+        }
+        keeps(root, field, value).map_err(|why| format!("{name}: {why}"))?;
+    }
+    Ok(())
 }
 
 /// A PNG as far as anybody here looks at one.

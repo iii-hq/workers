@@ -185,8 +185,7 @@
       }
     },
     "required": [
-      "boards",
-      "overlaps"
+      "boards"
     ],
     "title": "PlaceResponse",
     "type": "object"

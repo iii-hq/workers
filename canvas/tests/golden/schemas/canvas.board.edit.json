@@ -146,8 +146,7 @@
       "round",
       "title",
       "version",
-      "w",
-      "wont_load"
+      "w"
     ],
     "title": "Written",
     "type": "object"

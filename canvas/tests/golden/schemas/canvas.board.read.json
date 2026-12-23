@@ -80,7 +80,6 @@
     },
     "required": [
       "board",
-      "cut",
       "from",
       "more",
       "text",

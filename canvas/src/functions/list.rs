@@ -58,7 +58,7 @@ pub struct ListResponse {
     /// How many are put away.
     pub archived: usize,
     /// Folders that hold a canvas nobody can read.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<UnreadableFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<NoPictures>,
@@ -132,7 +132,7 @@ pub struct BoardSmall {
     pub w: i32,
     pub h: i32,
     pub drawn: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PictureRef>,
 }
 
@@ -313,7 +313,7 @@ pub struct FoundIn {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     pub boards: Vec<FoundOn>,
 }
@@ -324,7 +324,7 @@ pub struct FoundOn {
     pub title: String,
     /// The words with a few around them.
     pub excerpt: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PictureRef>,
 }
 

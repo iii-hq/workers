@@ -72,7 +72,7 @@ pub struct Checked {
     /// The worst first, 40 at most. Empty: nothing was found.
     pub findings: Vec<Finding>,
     /// Findings left out.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub more: usize,
 }
 

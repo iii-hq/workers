@@ -67,7 +67,7 @@ pub struct LookResponse {
 pub struct LookDetails {
     pub boards: Vec<Looked>,
     /// Screens left out: name them in another call.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<String>,
 }
 
@@ -249,7 +249,7 @@ pub struct CheckResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
     /// Screens left out: name them in another call.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<String>,
 }
 

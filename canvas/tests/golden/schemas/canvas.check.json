@@ -52,7 +52,6 @@
         "required": [
           "board",
           "findings",
-          "more",
           "title"
         ],
         "type": "object"
@@ -221,8 +220,7 @@
     },
     "required": [
       "boards",
-      "measured",
-      "more"
+      "measured"
     ],
     "title": "CheckResponse",
     "type": "object"

@@ -75,11 +75,11 @@ pub struct FinishResponse {
     pub title: String,
     pub changed: Vec<Changed>,
     /// Notes that got no answer: the person sees "Not answered".
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<NoteBrief>,
     /// Screens you planned and didn't draw. They stay as outlines: draw them,
     /// or take them off.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_drawn: Vec<String>,
     /// Notes came while you were drawing: canvas::notes::read.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,7 +232,7 @@ pub struct RoundResponse {
     /// far.
     pub boards: Vec<BeforeAfter>,
     /// The bytes of its screens were dropped: it can't be brought back.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
 }
 
