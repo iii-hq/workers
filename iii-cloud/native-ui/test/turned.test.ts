@@ -1,7 +1,7 @@
 /** A phone on its side, and every other size a page is turned into while somebody uses it. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, DESK, FOLD, TURNED, tagged, worker } from './fake'
+import { app, DESK, FOLD, PHONE, TURNED, tagged, turned, worker } from './fake'
 import { giveInside, inside } from './inside'
 import { world } from './world'
 
@@ -14,26 +14,13 @@ async function open(page: string, params = {}, env: object = TURNED) {
   await host.tick(400)
 }
 
-const PHONE = { windowClass: 'compact', width: 390, height: 844 }
-/** Every size a page can be turned into, and back to the first. */
-const ROOMS = [FOLD, DESK, TURNED, FOLD, PHONE, DESK, PHONE, TURNED, PHONE] as const
-/** Through every size: what is read there is said to be the same as before. */
-async function turned(read: () => unknown) {
-  const before = read()
-  for (const room of ROOMS) {
-    await host.env(room)
-    await host.tick(100)
-    expect(read(), JSON.stringify(room)).toEqual(before)
-  }
-}
-
 describe('what a person began', () => {
   it('is still in a value’s field, whatever the page is turned into, and is gone with the page', async () => {
     const SECRET = 'made-up-0f9d'
     await open('values', { id: 'shop-prod' }, PHONE)
     await host.press('missing-one')
     await host.type('value-field', SECRET)
-    await turned(() => [host.prop('value-field', 'value'), host.prop('value-field', 'a11yLabel')])
+    await turned(host, () => [host.prop('value-field', 'value'), host.prop('value-field', 'a11yLabel')])
     // The wall is the same one all along: it stays where it was read.
     const wall = host.find('values-body').id
     await host.env(DESK)
@@ -55,7 +42,7 @@ describe('what a person began', () => {
     await open('settings', { id: 'shop-prod' }, PHONE)
     await host.emit('sentence:0', 'select', ['branch'])
     await host.type('word', 'release')
-    await turned(() => [host.prop('word', 'value'), there('editor:branch')])
+    await turned(host, () => [host.prop('word', 'value'), there('editor:branch')])
     expect(host.prop('word-page', 'title')).toBe('The branch it follows')
     await host.emit('settings-panes', 'dismiss')
     expect(there('editor:branch')).toBe(false)
@@ -70,7 +57,7 @@ describe('a phone on its side', () => {
     expect(host.prop('tabs', 'compact')).toBe(true)
     expect(tagged(host, 'tree')).toEqual([])
     host.dispose()
-    await open('env', {}, { windowClass: 'compact', width: 390, height: 844 })
+    await open('env', {}, PHONE)
     expect(there('tabs-scroll')).toBe(true)
   })
   it('is told from a fold and a desk by its height, where the app says one', async () => {

@@ -304,7 +304,10 @@ export function answerLog(path: string, q: Json = {}): Json | undefined {
     const by = new Map<string, Written[]>()
     for (const l of of) {
       const k = key(l)
-      if (k) by.set(k, [...(by.get(k) ?? []), l])
+      if (!k) continue
+      const had = by.get(k)
+      if (had) had.push(l)
+      else by.set(k, [l])
     }
     return [...by]
       .map(([value, ls]) => {

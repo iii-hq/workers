@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { passes } from '../src/model/logs-feed'
 import { type LogLine, readLogLine } from '../src/model/logs-lines'
-import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, PHONE, read, TURNED, tagged, turned, type Worker, worker } from './fake'
 import { answerLog, LOGS, ROLE, show } from './logs'
 import { answer, at, iso, type Json, MINUTE, NOW, world } from './world'
 
@@ -213,10 +213,11 @@ describe('what stands between the lines', () => {
       await open(speaking(), { env })
       await host.press('trouble-before')
       await host.tick(1500)
-      const big = rows().filter((r) => r.role === ROLE.title || r.kind === 3)
+      const big = rows().filter((r) => r.role === ROLE.title)
       expect(big.map((r) => r.text)).toEqual([FATAL])
-      // The catalogue's row has one size: off the desk it has a row of its own.
-      expect(big[0].kind).toBe(env === DESK ? 1 : 3)
+      // The catalogue's row has one size: it has a row of its own, and so has every line of a desk.
+      expect([big[0].kind, big[0].desk]).toEqual([3, env === DESK])
+      expect(rows().some((r) => r.kind === 1)).toBe(env !== DESK)
       await host.itemPress('lines', String(big[0].key), 'line-row')
       await host.tick(500)
       expect(read(host, 'line-text')).toEqual([FATAL])
@@ -231,15 +232,18 @@ describe('further back', () => {
     const oldest = () => Number(rows()[0].at)
     let had = oldest()
     for (let i = 0; i < 8; i++) {
-      await host.press('older')
+      // Nothing to press: it is asked for as the first lines come into view, whatever is written meanwhile.
+      expect([host.findAll('older').length, host.prop('lines', 'anchor')]).toEqual([0, 'bottom'])
+      await host.emit('lines', 'startReached')
+      await say(written(5000 + i, `worked ${i}`))
       await host.tick(800)
       expect(oldest()).toBeLessThanOrEqual(had)
       had = oldest()
     }
     expect(asked().filter((q) => q.cursor).length).toBeGreaterThan(8)
     // The newest were let go: the list doesn’t run to its end when they come back.
-    expect(host.prop('lines', 'anchor')).toBe('top')
     await host.emit('lines', 'endReached')
+    expect(host.prop('lines', 'anchor')).toBe('top')
     await host.tick(800)
     const seen = rows().reduce((n, r) => n + (r.kind === 2 ? 1 : 0), 0)
     expect(seen).toBeGreaterThan(0)
@@ -273,13 +277,15 @@ describe('further back', () => {
 describe('the hours above', () => {
   it('open the log right before what went wrong, and walk from one trouble to the next', async () => {
     await open(speaking())
-    expect(read(host, 'standing')).toEqual(['It went wrong 6 times', 'in the last 3 hours'])
+    expect(read(host, 'standing')).toEqual(['In the last 3 hours', 'It went wrong 6 times'])
+    // The name of the chart says the same as the words under it.
+    expect(host.prop('hours-above', 'a11yLabel')).toBe('What went wrong, bar by bar: it went wrong 6 times')
     expect(host.prop('standing-title', 'size')).toBe(28)
     expect((host.prop('hours-above', 'series') as unknown[][])[0]).toHaveLength(72)
     await host.press('trouble-before')
     await host.tick(1500)
-    expect(read(host, 'standing')[0]).toBe('tracker ran out of memory, the 6th time')
-    expect(read(host, 'standing').slice(-1)[0]).toMatch(/^\d+ errors, \d+ warnings? and \d+ other lines$/)
+    expect(read(host, 'standing').slice(-1)[0]).toBe('tracker ran out of memory, the 6th time')
+    expect(read(host, 'standing')[0]).toMatch(/^\d+ errors, \d+ warnings? and \d+ other lines$/)
     expect(texts().slice(0, 4)).toContain(FATAL)
     expect(host.prop('lines', 'anchor') ?? 'top').toBe('top')
     expect(read(host, 'follows')).toEqual(['Paused at'])
@@ -303,7 +309,7 @@ describe('the hours above', () => {
         ? new Promise(() => undefined)
         : api(p, h)
     await open(w)
-    expect(read(host, 'standing')[0]).toBe('Reading these hours…')
+    expect(read(host, 'standing-title')).toEqual(['Reading these hours…'])
     expect((host.prop('hours-above', 'series') as unknown[][])[0]).toContain(null)
   })
   it('stand at the moment a person came from', async () => {
@@ -337,6 +343,7 @@ describe('what a person asks for', () => {
     await host.press('search')
     expect(await last(() => host.type('search-field', 'push service'))).toMatchObject({ q: 'push service' })
     // The words stay when the view changes.
+    await host.submit('search-field')
     await show(host, 'In short')
     await host.tick(500)
     expect(read(host, 'words')).toEqual(['“push service”'])
@@ -468,10 +475,20 @@ describe('when it can’t be read', () => {
     await host.tick(1500)
     expect(rows().length).toBeGreaterThan(20)
     log.down = true
+    await host.emit('lines', 'startReached')
+    await host.tick(500)
+    const had = asked().length
+    // Said where it is missing, not at the other end.
+    expect([read(host, 'older-failed'), read(host, 'older')]).toEqual([
+      ['Couldn’t read the lines before: iii cloud can’t be reached'],
+      ['Try again'],
+    ])
+    expect(host.findAll('lines-old')).toEqual([])
+    log.down = false
     await host.press('older')
     await host.tick(500)
-    expect(rows().length).toBeGreaterThan(20)
-    expect(read(host, 'lines-old')).toEqual(['Couldn’t read more: iii cloud can’t be reached', 'Try again'])
+    expect(asked().length).toBeGreaterThan(had)
+    expect(host.findAll('older-failed')).toEqual([])
   })
   it('has only the lines where the worker tells no sentences', async () => {
     const w = speaking()
@@ -503,7 +520,7 @@ describe('a log that never repeats itself', () => {
     for (const env of [{}, FOLD, DESK]) {
       await open(speaking({ 'iii-cloud::api': api }), { env, stepBudgetMs: budget } as never)
       for (let i = 0; i < 6; i++) {
-        await host.press('older')
+        await host.emit('lines', 'startReached')
         await host.tick(700)
       }
       for (let i = 0; i < 40; i++) await say(written(4000 + i, `${words(i)} live ${i}`))
@@ -574,5 +591,85 @@ describe('the log of one version', () => {
     const line = (deployment_id: string) => readLogLine(written(0, 'x', { deployment_id })) as LogLine
     expect([passes(line(ONE), all), passes(line('dep-cour-prod-56'), all)]).toEqual([true, false])
     await opened()
+  })
+})
+
+describe('a page that is turned', () => {
+  it('keeps the words that are typed, the field, the lines and the place in them', async () => {
+    await open(speaking(), { env: PHONE })
+    await host.press('search')
+    await host.type('search-field', 'push serv')
+    await turned(host, () => [host.prop('search-field', 'value'), host.find('search-field').id, host.find('lines').id])
+    await host.tick(1500)
+    expect(asked().slice(-1)[0]).toMatchObject({ q: 'push serv' })
+    // Two columns of a desk are its own, and are there again when it is one again.
+    await host.env(DESK)
+    await show(host, 'Side by side')
+    await host.env(FOLD)
+    expect(host.prop('view', 'selected')).toBe(1)
+    await host.env(DESK)
+    expect(host.prop('view', 'selected')).toBe(2)
+  })
+  it('keeps the line that is open', async () => {
+    await open(speaking(), { env: PHONE })
+    await host.itemPress('lines', String(rows().filter((r) => r.kind === 1)[4].key), 'line-row')
+    await turned(host, () => read(host, 'line-text'))
+    // A page of its own, with a way back; beside the lines, with a way out.
+    expect(host.find('log-page').type).toBe('Page')
+    expect(host.prop('log-page', 'title')).toMatch(/^A line from \w+$/)
+    expect(host.prop('log-page', 'subtitle')).toBe('courier production')
+    await host.emit('log-panes', 'dismiss')
+    expect(host.findAll('line')).toEqual([])
+  })
+})
+
+describe('where there is little height', () => {
+  it('gives the lines the page: one line over them and one under', async () => {
+    await open(speaking(), { env: TURNED })
+    const there = (...tags: string[]) => tags.map((t) => host.findAll(t).length)
+    expect(there('hours-above', 'standing', 'log-head', 'live-bar', 'lines')).toEqual([0, 0, 1, 1, 1])
+    expect(read(host, 'moves-text')).toEqual(['It went wrong 6 times'])
+    await host.press('trouble-before')
+    await host.tick(1500)
+    expect(read(host, 'moves-text')[0]).toMatch(/^\d+ errors/)
+    expect(texts().slice(0, 4)).toContain(FATAL)
+    expect(host.find('voices')).toBeTruthy()
+  })
+  it('gives them the page on any phone while words are typed, with the keyboard in it', async () => {
+    await open(speaking(), { env: PHONE })
+    await host.press('search')
+    const there = (...tags: string[]) => tags.map((t) => host.findAll(t).length)
+    expect(there('hours-above', 'standing', 'log-head', 'voices', 'pause', 'lines')).toEqual([0, 0, 0, 0, 0, 1])
+    await host.type('search-field', 'push service')
+    await host.submit('search-field')
+    expect(there('hours-above', 'standing', 'log-head', 'voices', 'search-field')).toEqual([1, 1, 1, 1, 0])
+    expect(read(host, 'words')).toEqual(['“push service”'])
+    await host.press('words')
+    await host.press('search')
+    expect(host.prop('search-field', 'value')).toBe('')
+    await host.type('search-field', 'x')
+    await host.press('search-close')
+    await host.tick(1500)
+    expect(asked().slice(-1)[0].q).toBeUndefined()
+  })
+  it('lets nothing stand still over what it says in short', async () => {
+    host = await app(speaking(), { env: TURNED })
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(1500)
+    const inList = (tag: string) => JSON.stringify(host.tree()).split('"said"')[1]?.includes(`"${tag}"`)
+    expect([inList('log-head'), inList('said-foot')]).toEqual([true, true])
+  })
+})
+
+describe('another tab and back', () => {
+  it('is told as it was', async () => {
+    await open(speaking(), {}, { id: 'cour-prod' })
+    await host.select('hours', 1)
+    await host.select('tabs', 3)
+    await host.tick(300)
+    await host.select('tabs', 2)
+    await host.tick(1500)
+    expect(host.findAll('lines')).toHaveLength(1)
+    expect(host.prop('hours', 'selected')).toBe(1)
   })
 })

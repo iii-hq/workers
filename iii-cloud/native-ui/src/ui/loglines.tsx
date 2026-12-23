@@ -19,6 +19,7 @@ import {
   Icon,
   IconButton,
   iii,
+  type JSX,
   type JsonObject,
   List,
   ListRow,
@@ -27,7 +28,6 @@ import {
   Row,
   Scroll,
   Show,
-  Spacer,
   Spinner,
   StatusDot,
   Text,
@@ -64,10 +64,10 @@ import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
 import { AtMoment, Axis, type Span } from './clock'
-import { Narrowed, SearchField, SearchRow } from './loghead'
+import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
-import { room, TONE } from './parts'
+import { low, room, TONE } from './parts'
 import { Release } from './release'
 
 /** The bars of the hours above: where each begins, and what was said in it. */
@@ -297,7 +297,13 @@ export function Trouble(props: {
       tones={[layer.tone]}
       max={max()}
       selected={layer.top ? props.at : null}
-      a11yLabel={layer.top ? `Problems, ${countsText(props.hour, props.at ?? props.hour.rest.length - 1)}` : undefined}
+      a11yLabel={
+        layer.top
+          ? props.at === null
+            ? `What went wrong, bar by bar: ${timesText(troubles(props.hour).length).toLowerCase()}`
+            : `What went wrong, bar by bar. Here: ${countsText(props.hour, props.at)}`
+          : undefined
+      }
       onSelect={layer.top ? props.onSelect : undefined}
     />
   )
@@ -319,6 +325,8 @@ export function Trouble(props: {
     </Column>
   )
 }
+const timesText = (n: number) =>
+  n ? `It went wrong ${n === 1 ? 'once' : `${grouped(n)} times`}` : 'Nothing went wrong'
 export const badOf = (h: Hour): (number | null)[] => h.error.map((e, i) => (e === null ? null : e + (h.warn[i] ?? 0)))
 
 /** What went wrong over the hours, on a line of all that was said; a tap goes to that moment. */
@@ -358,6 +366,42 @@ export function Hours(props: { place: LogPlace; stream: Stream }) {
   )
 }
 
+const overall = (s: Stream) => (s.bars().whole ? timesText(troubles(s.bars().hour).length) : 'Reading these hours…')
+/** To the trouble before and after where a person stands; always in one place, whatever is said beside them. */
+function Steps(props: { stream: Stream }) {
+  const s = () => props.stream
+  return (
+    <>
+      <IconButton
+        testTag="trouble-before"
+        icon="chevron-up"
+        label="The trouble before"
+        enabled={s().canStep(-1)}
+        onPress={() => s().step(-1)}
+      />
+      <IconButton
+        testTag="trouble-after"
+        icon="chevron-down"
+        label="The trouble after"
+        enabled={s().canStep(1)}
+        onPress={() => s().step(1)}
+      />
+    </>
+  )
+}
+/** Both in one line, on a page too low to draw the hours. */
+export function Moves(props: { stream: Stream; tight?: boolean }) {
+  const s = () => props.stream
+  return (
+    <Row gap={8} align="center" testTag="moves">
+      <Text role="smallStrong" maxLines={1} visible={!props.tight} testTag="moves-text">
+        {s().at() === null ? overall(s()) : countsText(s().bars().hour, s().at() as number)}
+      </Text>
+      <Steps stream={s()} />
+    </Row>
+  )
+}
+
 /** Where a person stands: what went wrong there, and the way to the trouble before and after it. */
 export function Standing(props: { place: LogPlace; stream: Stream; tight?: boolean }) {
   const s = () => props.stream
@@ -374,15 +418,9 @@ export function Standing(props: { place: LogPlace; stream: Stream; tight?: boole
       .filter((l) => l.at >= t && l.at < t + s().bars().every && wrong(l.level))
     return here.find((l) => l.level === 'error') ?? here[0] ?? null
   })
-  const times = createMemo(() => troubles(s().bars().hour).length)
   const title = createMemo(() => {
     const at = s().at()
-    if (at === null)
-      return !s().bars().whole
-        ? 'Reading these hours…'
-        : times()
-          ? `It went wrong ${times() === 1 ? 'once' : `${grouped(times())} times`}`
-          : 'Nothing went wrong'
+    if (at === null) return overall(s())
     const l = first()
     if (!l) return countsText(s().bars().hour, at)
     const [sentence, log] = [props.place.sentenceOf(l), props.place.said().value]
@@ -391,9 +429,6 @@ export function Standing(props: { place: LogPlace; stream: Stream; tight?: boole
   })
   return (
     <Column gap={2} testTag="standing">
-      <Text role="title" size={room() === 'phone' ? 28 : props.tight ? 20 : 26} maxLines={3} testTag="standing-title">
-        {title()}
-      </Text>
       <Row gap={8} align="center">
         <Row gap={6} align="center" weight={1}>
           <Timestamp
@@ -405,27 +440,18 @@ export function Standing(props: { place: LogPlace; stream: Stream; tight?: boole
           />
           <Text role="small" tone="muted" weight={1} maxLines={1}>
             {start() === null
-              ? `in the last ${isLive(props.place.window()) ? many((props.place.window() as { hours: number }).hours, 'hour') : 'hours'}`
+              ? `In the last ${isLive(props.place.window()) ? many((props.place.window() as { hours: number }).hours, 'hour') : 'hours'}`
               : first()
                 ? countsText(s().bars().hour, s().at() as number)
                 : ''}
           </Text>
         </Row>
-        <IconButton
-          testTag="trouble-before"
-          icon="chevron-up"
-          label="The trouble before"
-          enabled={s().canStep(-1)}
-          onPress={() => s().step(-1)}
-        />
-        <IconButton
-          testTag="trouble-after"
-          icon="chevron-down"
-          label="The trouble after"
-          enabled={s().canStep(1)}
-          onPress={() => s().step(1)}
-        />
+        <Steps stream={s()} />
       </Row>
+      {/* The last of them: it takes one line or three, and moves nothing a finger is on. */}
+      <Text role="title" size={room() === 'phone' ? 28 : props.tight ? 20 : 26} maxLines={3} testTag="standing-title">
+        {title()}
+      </Text>
     </Column>
   )
 }
@@ -453,12 +479,18 @@ interface Shown {
   times: string
   many: boolean
   selected: boolean
+  /** A row of a desk, the line that broke it on anything smaller, and the air around each. */
+  desk: boolean
+  stood: boolean
+  pad: Padding
+  most: number
   role: LineRole
   counts: number[]
   wide: number
   hues: Hue[]
 }
 type LineRole = 'body' | 'strong' | 'title'
+type Padding = [number, number, number, number]
 const EMPTY: Omit<Shown, 'key' | 'kind'> = {
   isMinute: false,
   isNote: false,
@@ -474,17 +506,21 @@ const EMPTY: Omit<Shown, 'key' | 'kind'> = {
   times: '',
   many: false,
   selected: false,
+  desk: false,
+  stood: false,
+  pad: [0, 0, 0, 0],
+  most: 3,
   role: 'body',
   counts: [],
   wide: WIDE,
   hues: [],
 }
-/** A desk's own row takes any size; elsewhere a line is the catalogue's row, whose title has one. */
-const ownRow = () => room() === 'desk'
 /** What it says is as big as how much it matters: the line that broke it, the one that is open, any other. */
 const roleOf = (r: LogRow | undefined, open: boolean): LineRole =>
   r?.kind === 'line' && r.broke ? 'title' : open ? 'strong' : 'body'
-function shownOf(p: LogPlace, r: LogRow): Shown {
+/** `desk`: read line by line; anywhere else a line is as tall as a finger, and its text stands further in. */
+function shownOf(p: LogPlace, r: LogRow, desk: boolean): Shown {
+  const inside = desk ? 178 : 106
   if (r.kind === 'minute')
     return {
       ...EMPTY,
@@ -494,12 +530,14 @@ function shownOf(p: LogPlace, r: LogRow): Shown {
       at: r.at,
       style: isFar(r.at, now()) ? 'dateTime' : 'time',
     }
-  if (r.kind === 'note') return { ...EMPTY, key: r.key, kind: 0, isNote: true, text: r.text, tone: r.tone }
+  if (r.kind === 'note')
+    return { ...EMPTY, key: r.key, kind: 0, isNote: true, text: r.text, tone: r.tone, pad: [12, 16, 12, inside] }
   if (r.kind === 'murmur')
     return {
       ...EMPTY,
       key: r.key,
       kind: 2,
+      pad: [2, 16, 2, inside],
       text: murmurText(r),
       times: grouped(r.lines),
       counts: r.each,
@@ -510,7 +548,12 @@ function shownOf(p: LogPlace, r: LogRow): Shown {
   return {
     ...EMPTY,
     key: r.key,
-    kind: r.broke && !ownRow() ? 3 : 1,
+    // The catalogue's row has one size of text and is as tall as a finger: neither for a desk nor for the line that broke it.
+    kind: desk || r.broke ? 3 : 1,
+    desk,
+    stood: !desk,
+    pad: desk ? [5, 16, 5, 16] : [10, 16, 10, 14],
+    most: desk ? 3 : 6,
     at: l.at,
     sec: seconds(l.at),
     text: r.text,
@@ -579,6 +622,8 @@ export function useRows(
     })
   createEffect(() => {
     p.names()
+    // A page that is turned keeps the list, and the place in it: only how a row is drawn changes.
+    const desk = room() === 'desk'
     const { search, problems } = p.filter()
     const all = lines()
     const opts = {
@@ -596,7 +641,7 @@ export function useRows(
         made.map((r) => {
           if (r.kind !== 'slot') {
             byKey.set(r.key, r)
-            return shownOf(p, r)
+            return shownOf(p, r, desk)
           }
           r.cells.forEach((cell, i) => {
             if (cell) byKey.set(`${r.key} ${i}`, cell)
@@ -616,7 +661,6 @@ export function useRows(
     }
     return key
   }, null)
-  const desk = ownRow()
   const lineAt = (key: string): LogLine | undefined => {
     const r = byKey.get(key)
     return r?.kind === 'line' ? r.line : undefined
@@ -628,12 +672,12 @@ export function useRows(
     if (line) p.setLine(room() !== 'phone' && p.line()?.key === line.key ? null : line)
     else if (byKey.get(key)?.kind === 'murmur') unfold(byKey.get(key)?.key ?? '')
   }
-  const Many = (at: { row: Bound<Shown> }) => (
+  const Many = (at: { row: Bound<Shown>; desk?: boolean }) => (
     <Button
       kind="ghost"
       small
       testTag="each"
-      height={desk ? 22 : undefined}
+      height={at.desk ? 22 : undefined}
       visible={at.row.many}
       a11yLabel="Show each of them"
       onPress={(item: Shown) => unfold(item.key)}
@@ -652,7 +696,7 @@ export function useRows(
           tone={row.tone}
           text={row.text}
           visible={row.isNote}
-          padding={[12, 16, 12, desk && !lanes ? 178 : lanes ? 84 : 106]}
+          padding={lanes ? [12, 16, 12, 84] : row.pad}
         />
       </Column>
     ),
@@ -677,27 +721,6 @@ export function useRows(
             </>
           ))}
         </Row>
-      ) : desk ? (
-        // The catalogue's row is as tall as a finger: a desk reads a log line by line.
-        <Row gap={10} align="start" padding={[5, 16]}>
-          <Text role="codeSmall" tone={row.mark} text={row.sec} width={50} />
-          <Row gap={8} width={92} align="center">
-            <StatusDot hue={row.hue} visible={row.named} />
-            <Text role="smallStrong" maxLines={1} weight={1} visible={row.named} text={row.who} />
-          </Row>
-          <Text
-            testTag="line-row"
-            weight={1}
-            maxLines={3}
-            role={row.role}
-            tone={row.tone}
-            text={row.text}
-            onPress={(item: Shown) => pick(item.key)}
-            onLongPress={(item: Shown) => void lineMenu(p, lineAt(item.key))}
-          />
-          <Many row={row} />
-          <Icon name="chevron-right" tone="muted" size={16} visible={row.selected} />
-        </Row>
       ) : (
         <ListRow
           testTag="line-row"
@@ -718,7 +741,7 @@ export function useRows(
         />
       ),
     (row: Bound<Shown>) => (
-      <Row gap={10} align="center" padding={[2, 16, 2, desk ? 178 : 106]}>
+      <Row gap={10} align="center" padding={row.pad}>
         <Meter width={row.wide} thickness={5} values={row.counts} hues={row.hues} />
         {/* Only how many: words here would read as something that happened. */}
         <Text
@@ -735,25 +758,32 @@ export function useRows(
       </Row>
     ),
     (row: Bound<Shown>) => (
-      <Row align="start" padding={[10, 16, 10, 14]}>
-        <Column width={16} padding={[4, 0, 0, 0]}>
-          <StatusDot hue={row.hue} />
-        </Column>
-        <Column width={64}>
-          <Text role="codeSmall" tone={row.mark} text={row.sec} />
-          <Text role="codeSmall" tone="muted" maxLines={1} text={row.who} />
-        </Column>
-        <Spacer size={12} />
+      <Row gap={10} align="start" padding={row.pad}>
+        <Text role="codeSmall" tone={row.mark} text={row.sec} width={50} visible={row.desk} />
+        <Row gap={8} width={92} align="center" visible={row.desk}>
+          <StatusDot hue={row.hue} visible={row.named} />
+          <Text role="smallStrong" maxLines={1} weight={1} visible={row.named} text={row.who} />
+        </Row>
+        <Row width={82} visible={row.stood}>
+          <Column width={16} padding={[4, 0, 0, 0]}>
+            <StatusDot hue={row.hue} />
+          </Column>
+          <Column width={64}>
+            <Text role="codeSmall" tone={row.mark} text={row.sec} />
+            <Text role="codeSmall" tone="muted" maxLines={1} text={row.who} />
+          </Column>
+        </Row>
         <Text
           testTag="line-row"
           weight={1}
-          maxLines={6}
-          role="title"
+          maxLines={row.most}
+          role={row.role}
+          tone={row.tone}
           text={row.text}
           onPress={(item: Shown) => pick(item.key)}
           onLongPress={(item: Shown) => void lineMenu(p, lineAt(item.key))}
         />
-        <Many row={row} />
+        <Many row={row} desk />
         <Icon name="chevron-right" tone="muted" size={16} visible={row.selected} />
       </Row>
     ),
@@ -795,35 +825,65 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
       props.lanes ? voices() : null,
       () => f().at().at !== null,
     )
+    /** The list asks once for so many rows, and a page of what is routine may add none: it goes on until one is there. */
+    let had = -1
+    let more = 0
+    const reach = () => {
+      had = rows.items().length
+      more = 4
+      f().older()
+    }
+    createEffect(() => {
+      if (f().busy() || had < 0) return
+      untrack(() => {
+        const none = rows.items().length === had
+        had = -1
+        if (none && !f().first() && !f().error() && more-- > 0) {
+          had = rows.items().length
+          f().older()
+        }
+      })
+    })
+    const failed = () => (f().busy() ? null : f().failed() === 'older')
     return (
       <List
         testTag="lines"
         weight={1}
         source={rows}
-        anchor={at.live && f().last() ? 'bottom' : 'top'}
-        onStartReached={at.live ? () => f().older() : undefined}
+        // Anchored at its end it asks for what is older by itself, and keeps the place.
+        anchor={at.live && !f().down() ? 'bottom' : 'top'}
+        onStartReached={at.live ? reach : undefined}
         onEndReached={() => f().newer()}
         header={
-          <Row gap={8} align="center" justify="center" padding={8} visible={!!rows.items().length}>
-            <Show
-              when={!f().first()}
-              fallback={
-                <Text role="small" tone="faint" testTag="the-first">
-                  Nothing older is kept
+          // Nothing stands over the first line while there are more: the list would keep its place by that, and jump.
+          <Show when={rows.items().length && (f().first() || failed() || !at.live || f().down())}>
+            <Row gap={8} align="center" justify="center" padding={8}>
+              <Show
+                when={!f().first()}
+                fallback={
+                  <Text role="small" tone="faint" testTag="the-first">
+                    Nothing older is kept
+                  </Text>
+                }
+              >
+                <Text role="small" tone="warning" weight={1} visible={!!failed()} testTag="older-failed">
+                  {`Couldn’t read the lines before: ${why(f().error())}`}
                 </Text>
-              }
-            >
-              <Button testTag="older" kind="ghost" small loading={f().busy() === 'older'} onPress={() => f().older()}>
-                Earlier lines
-              </Button>
-            </Show>
-          </Row>
+                <Button testTag="older" kind="ghost" small loading={f().busy() === 'older'} onPress={() => f().older()}>
+                  {failed() ? 'Try again' : 'Earlier lines'}
+                </Button>
+              </Show>
+            </Row>
+          </Show>
         }
         empty={<NoLines place={p()} stream={s()} />}
         footer={
-          <Column padding={[8, 16, 16, 16]} visible={!!rows.items().length && (!!f().error() || !f().live())}>
+          <Column
+            padding={[8, 16, 16, 16]}
+            visible={!!rows.items().length && (!f().live() || (!!f().error() && !failed()))}
+          >
             <Show
-              when={f().error()}
+              when={failed() ? null : f().error()}
               fallback={
                 <Text role="small" tone="faint" testTag="the-last" visible={f().last() && !f().busy()}>
                   This is the newest
@@ -955,7 +1015,13 @@ async function lineMenu(p: LogPlace, l: LogLine | undefined): Promise<void> {
 // ── Under them ──────────────────────────────────────────────────────────────
 
 /** Who speaks, how often; a tap leaves only that voice, another brings the rest back. */
-export function Voices(props: { place: LogPlace; stream: Stream; onSearch?: () => void }) {
+export function Voices(props: {
+  place: LogPlace
+  stream: Stream
+  onSearch?: () => void
+  /** Before them, in the same line. */
+  first?: JSX.Element
+}) {
   const p = () => props.place
   const all = () => props.stream.facets()
   const one = () => p().filter().worker
@@ -965,8 +1031,9 @@ export function Voices(props: { place: LogPlace; stream: Stream; onSearch?: () =
     return one() !== null && !had.some((v) => v.who === one()) ? [{ who: one() as string, count: 0 }, ...had] : had
   })
   return (
-    <Scroll axis="horizontal" gap={8} testTag="voices" padding={[8, 16]}>
+    <Scroll axis="horizontal" gap={8} testTag="voices" padding={low() ? 0 : [8, 16]}>
       <Row gap={8} align="center">
+        {props.first}
         <Show when={props.onSearch}>
           {(open) => (
             <Show when={!p().filter().search}>
@@ -1018,8 +1085,10 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
     const had = untrack(f().lines)
     return f().at().at ?? had[had.length - 1]?.at ?? now()
   })
-  /** Beside an open line there is no room to read what one types. */
-  const field = () => room() !== 'phone' && !props.tight
+  const phone = () => room() === 'phone'
+  /** On a phone the words take the whole line; beside an open line there is no room to read what one types. */
+  const searching = () => phone() && props.place.typing()
+  const field = () => searching() || (!phone() && !props.tight)
   const follows = () => f().live() && !(waits() && f().waiting() > 0)
   const small = () =>
     [
@@ -1028,70 +1097,100 @@ export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolea
     ]
       .filter((x) => x)
       .join(' · ')
+  const Following = () => (
+    <>
+      <Row gap={6} align="center">
+        <StatusDot tone="ok" visible={f().live() && !!f().how()} />
+        <Text role="smallStrong" maxLines={1} testTag="follows">
+          {stopped()
+            ? 'It is stopped'
+            : paused() !== null
+              ? 'Paused at'
+              : f().how() === 'asked'
+                ? 'Live, every 5 s'
+                : f().how() === 'stream'
+                  ? 'Live'
+                  : 'Connecting…'}
+        </Text>
+        <Timestamp
+          testTag="paused-at"
+          visible={paused() !== null}
+          at={paused()}
+          style={isFar(paused() ?? now(), now()) ? 'dateTime' : 'time'}
+          role="smallStrong"
+        />
+      </Row>
+      <Text role="small" tone="muted" maxLines={1} visible={!!small()} testTag="waits">
+        {small()}
+      </Text>
+    </>
+  )
   return (
-    <Row gap={10} align="center" padding={[8, 16]} testTag="live-bar">
-      <Show when={props.onShort}>
+    <Row gap={10} align="center" padding={low() ? [4, 16] : [8, 16]} testTag="live-bar">
+      <Show when={!searching() && props.onShort}>
         {(short) => (
           <Button testTag="in-short" kind="outline" small onPress={() => short()()}>
             In short
           </Button>
         )}
       </Show>
-      <Column weight={field() ? undefined : 1}>
-        <Row gap={6} align="center">
-          <StatusDot tone="ok" visible={f().live() && !!f().how()} />
-          <Text role="smallStrong" maxLines={1} testTag="follows">
-            {stopped()
-              ? 'It is stopped'
-              : paused() !== null
-                ? 'Paused at'
-                : f().how() === 'asked'
-                  ? 'Live, every 5 s'
-                  : f().how() === 'stream'
-                    ? 'Live'
-                    : 'Connecting…'}
-          </Text>
-          <Timestamp
-            testTag="paused-at"
-            visible={paused() !== null}
-            at={paused()}
-            style={isFar(paused() ?? now(), now()) ? 'dateTime' : 'time'}
-            role="smallStrong"
-          />
-        </Row>
-        <Text role="small" tone="muted" maxLines={1} visible={!!small()} testTag="waits">
-          {small()}
-        </Text>
-      </Column>
+      {/* A column of words beside anything has a weight: without one a phone gives it the whole line. */}
+      <Show when={!searching()}>
+        <Column weight={1} testTag="following">
+          <Show when={low()} fallback={<Following />}>
+            <Voices
+              place={props.place}
+              stream={props.stream}
+              onSearch={() => props.place.setTyping(true)}
+              first={<Following />}
+            />
+          </Show>
+        </Column>
+      </Show>
       <Show when={field()}>
-        <SearchField place={props.place} />
+        <SearchField place={props.place} weight={2} />
       </Show>
       <Show
-        when={follows()}
+        when={!searching()}
         fallback={
-          <Button
-            testTag="live"
-            kind="primary"
-            small
-            icon="arrow-down"
-            enabled={!stopped()}
-            keys={room() === 'desk' ? 'l' : undefined}
-            onPress={() => props.stream.key('live')}
-          >
-            Go live
-          </Button>
+          <IconButton
+            testTag="search-close"
+            icon="x"
+            label="Don’t search"
+            onPress={() => {
+              props.place.ask({ search: '' })
+              props.place.setTyping(false)
+            }}
+          />
         }
       >
-        <Button
-          testTag="pause"
-          kind="outline"
-          small
-          icon="pause"
-          keys={room() === 'desk' ? 'l' : undefined}
-          onPress={() => f().pause()}
+        <Show
+          when={follows()}
+          fallback={
+            <Button
+              testTag="live"
+              kind="primary"
+              small
+              icon="arrow-down"
+              enabled={!stopped()}
+              keys={room() === 'desk' ? 'l' : undefined}
+              onPress={() => props.stream.key('live')}
+            >
+              Go live
+            </Button>
+          }
         >
-          Pause
-        </Button>
+          <Button
+            testTag="pause"
+            kind="outline"
+            small
+            icon="pause"
+            keys={room() === 'desk' ? 'l' : undefined}
+            onPress={() => f().pause()}
+          >
+            Pause
+          </Button>
+        </Show>
       </Show>
     </Row>
   )
@@ -1107,28 +1206,27 @@ export function StreamColumn(props: {
   /** Back to what it says in short, where no tabs offer it. */
   onShort?: () => void
 }) {
-  const [searching, setSearching] = createSignal(false)
+  const unhidden = () => props.place.said().value?.unhidden
+  /** The lines have at least half of the page: too low for the hours, or the keyboard stands in it. */
+  const bare = () => low() || (room() === 'phone' && props.place.typing())
   return (
     <Column weight={1}>
-      <Column gap={8} padding={[4, 16, 8, 16]}>
-        <Hours place={props.place} stream={props.stream} />
-        <Standing place={props.place} stream={props.stream} tight={props.tight} />
-        <Unhidden text={props.place.said().value?.unhidden} />
+      <Column gap={8} padding={[4, 16, 8, 16]} visible={!bare() || !!unhidden()}>
+        <Show when={!bare()}>
+          <Hours place={props.place} stream={props.stream} />
+          <Standing place={props.place} stream={props.stream} tight={props.tight} />
+        </Show>
+        <Unhidden text={unhidden()} />
       </Column>
       <Divider />
       <Lines place={props.place} stream={props.stream} lanes={props.lanes} />
       <Divider />
-      <Show
-        when={searching()}
-        fallback={
-          <Voices
-            place={props.place}
-            stream={props.stream}
-            onSearch={room() === 'phone' ? () => setSearching(true) : undefined}
-          />
-        }
-      >
-        <SearchRow place={props.place} onDone={() => setSearching(false)} />
+      <Show when={!bare()}>
+        <Voices
+          place={props.place}
+          stream={props.stream}
+          onSearch={room() === 'phone' ? () => props.place.setTyping(true) : undefined}
+        />
       </Show>
       <LiveBar place={props.place} stream={props.stream} tight={props.tight} onShort={props.onShort} />
     </Column>

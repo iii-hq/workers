@@ -51,11 +51,22 @@ afterEach(() => {
 /** An export's link, and what a resource holds: all of `data` but what it is made of. */
 const PERSONS_DATA =
   /\/resources\/[^/]+\/(exports\/[^/]+\/download|data\/(?!(session|tables|table|topics|topic)$)[^/]+)/
-const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
+export const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
 export const FOLD = { windowClass: 'wide', width: 851, height: 900 } as const
 /** A phone on its side: as wide as a fold, and as low as nothing else. */
 export const TURNED = { windowClass: 'wide', width: 844, height: 390 } as const
 export const DESK = { windowClass: 'wide', width: 1440, height: 900 } as const
+/** Every size a page can be turned into, and back to a phone's. */
+const ROOMS = [FOLD, DESK, TURNED, FOLD, PHONE, DESK, PHONE, TURNED, PHONE] as const
+/** Through every size: what is read there is the same as before. */
+export async function turned(host: TestHost, read: () => unknown): Promise<void> {
+  const before = read()
+  for (const room of ROOMS) {
+    await host.env(room)
+    await host.tick(100)
+    expect(read(), JSON.stringify(room)).toEqual(before)
+  }
+}
 
 export async function app(w: Worker, { env, ...options }: Partial<TestHostOptions> = {}): Promise<TestHost> {
   const answers: Record<string, (payload: Json, host: TestHost) => unknown> = {

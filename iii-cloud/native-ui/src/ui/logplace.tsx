@@ -1,6 +1,6 @@
 /** What the pages of a log share: the environment, the time they tell, what a person asked for, and the sentences. */
 
-import { type Accessor, createMemo, createSignal, type Hue } from '@iii-dev/native-ui'
+import { type Accessor, createEffect, createMemo, createSignal, type Hue, onCleanup } from '@iii-dev/native-ui'
 import type { Problem } from '../actions'
 import type { Deployment, Env, Group } from '../model/api'
 import {
@@ -21,22 +21,34 @@ import {
 import type { LogLine } from '../model/logs-lines'
 import { between, isLive, type Quiet, saidAsk, type Told, useQuiet, type Window } from '../model/logs-read'
 import { sameList } from '../model/same'
+import { wentLive } from '../model/versions'
 import { isMissing, LEVEL } from '../model/words'
 import { again, deploymentsAsk, groupsAsk, type Kept, now, useRead, type World } from '../store'
+import { room } from './parts'
 
 export type View = 'said' | 'lines' | 'lanes' | 'both'
 export interface LogPlace {
   env: Accessor<Env>
   hue: Accessor<Hue>
   world: World
+  /** The one a person chose, where this page has room for it: it is still theirs when the page is turned back. */
   view: Accessor<View>
   setView: (view: View) => void
+  can: (view: View) => boolean
   /** The time told: up to now, or between two moments. */
   window: Accessor<Window>
   setWindow: (w: Window) => void
   filter: Accessor<Filter>
   /** What a person asks for stays when the view changes. */
   ask: (part: Partial<Filter>) => void
+  /** What is typed to be looked for: asked once the person stops, and it outlives the field it is typed in. */
+  words: Accessor<string>
+  type: (words: string) => void
+  /** Asked now, and the field is done with. */
+  send: () => void
+  /** A person is at the words: on a phone the lines have the rest of the page meanwhile. */
+  typing: Accessor<boolean>
+  setTyping: (on: boolean) => void
   quiet: Quiet
   said: Accessor<Kept<Told>>
   /** The worker tells sentences: an older one only has the lines. */
@@ -82,23 +94,30 @@ export function useLogPlace(
   /** Whether one of the sentences is always open beside the others. */
   beside: Accessor<boolean> = () => false,
 ): LogPlace {
-  const [view, setView] = createSignal<View>(first.view)
+  const [wish, setView] = createSignal<View>(first.view)
   const [window, setWindow] = createSignal<Window>(first.window)
   const [filter, setFilter] = createSignal<Filter>({ ...ALL, version: first.version ?? null })
   const [picked, setOpen] = createSignal<string | null>(null)
   const [line, setLine] = createSignal<LogLine | null>(null)
+  const [words, setWords] = createSignal('')
+  const [typing, setTyping] = createSignal(false)
+  let soon: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(soon))
+  /** Once it said that it can't, it isn't asked again until the page opens anew. */
+  const [folds, setFolds] = createSignal(true)
   const quiet = useQuiet(() => env().id)
   const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
   const deployments = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
   const [stands, setStands] = createSignal(false)
   const wanted = createMemo(
     () =>
-      view() === 'said' ||
-      view() === 'both' ||
-      stands() ||
-      picked() !== null ||
-      line() !== null ||
-      quiet.ids().size > 0,
+      folds() &&
+      (wish() === 'said' ||
+        wish() === 'both' ||
+        stands() ||
+        picked() !== null ||
+        line() !== null ||
+        quiet.ids().size > 0),
   )
   const search = () => filter().search
   const version = () => filter().version
@@ -118,8 +137,14 @@ export function useLogPlace(
   })
   const said = () => (narrow().value ? narrow() : all())
   const names = createMemo<readonly string[]>(() => workersOf(groups().value ?? []), [], { equals: sameList })
-  /** Once it said that it can't, it isn't asked again until the page opens anew. */
-  const folds = createMemo((had: boolean) => had && !isMissing(all().error), true)
+  createEffect(() => {
+    if (isMissing(all().error)) setFolds(false)
+  })
+  const two = createMemo(() => wentLive(deployments().value ?? []).length > 1)
+  /** An older worker tells no sentences. A book needs two pages and two versions, and columns a desk. */
+  const can = (v: View) =>
+    v === 'said' ? folds() : v === 'lanes' ? room() === 'desk' : v === 'both' ? room() === 'fold' && two() : true
+  const view = createMemo<View>(() => (can(wish()) ? wish() : 'lines'))
   const spoke = createMemo(() => voices(all().value?.sentences ?? []))
   const shown = createMemo<readonly Sentence[]>(
     () => chosen(said().value?.sentences ?? [], filter(), quiet.ids()),
@@ -137,6 +162,7 @@ export function useLogPlace(
     world,
     view,
     setView,
+    can,
     window,
     setWindow: (w) => {
       setOpen(null)
@@ -144,7 +170,27 @@ export function useLogPlace(
       setWindow(w)
     },
     filter,
-    ask: (part) => setFilter((f) => ({ ...f, ...part })),
+    ask: (part) => {
+      if (part.search !== undefined) {
+        clearTimeout(soon)
+        setWords(part.search)
+      }
+      setFilter((f) => ({ ...f, ...part }))
+    },
+    words,
+    type: (text) => {
+      setWords(text)
+      setTyping(true)
+      clearTimeout(soon)
+      soon = setTimeout(() => setFilter((f) => ({ ...f, search: text.trim() })), 500)
+    },
+    send: () => {
+      clearTimeout(soon)
+      setFilter((f) => ({ ...f, search: words().trim() }))
+      setTyping(false)
+    },
+    typing,
+    setTyping,
     quiet,
     said,
     folds,
@@ -161,6 +207,14 @@ export function useLogPlace(
     stand: setStands,
     sentenceOf: (l) => said().value?.sentences.find((s) => s.who === l.who && s.level === l.level && says(s, l.text)),
   }
+}
+
+/** How each log was last told: another tab and back is no new beginning. */
+const lastTold = new Map<string, { view: View; window: Window }>()
+export const toldBefore = (id: string) => lastTold.get(id)
+export const keepTold = (id: string, view: View, window: Window): void => {
+  // A fixed time was somebody's question, not how this log is told.
+  if (isLive(window)) lastTold.set(id, { view, window })
 }
 
 /** Reads it again now. */
