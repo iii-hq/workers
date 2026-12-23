@@ -100,12 +100,7 @@ describe('the wall', () => {
   it('puts what isn’t in use yet first, also when that is only known later', async () => {
     const of = inside()
     of.values['shop-prod'][NAME] = { type: 'secret', value: SECRET, at: at(-9), by: 'Leo' }
-    of.values['shop-prod'].WAREHOUSE_URL = {
-      type: 'variable',
-      value: 'https://wh2.acme.example',
-      at: at(0, 15, 11),
-      by: 'Ana',
-    }
+    of.values['shop-prod'].HTTP_TIMEOUT_MS = { type: 'variable', value: '5000', at: at(0, 15, 11), by: 'Ana' }
     const w = insideWorker(of)
     const api = w.more['iii-cloud::api']
     let answer = () => {}
