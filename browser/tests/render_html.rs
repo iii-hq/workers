@@ -647,7 +647,9 @@ async fn what_a_page_started_ends_with_it() {
         if (document.title === '4') { clearInterval(at); all(4) } }, 5) })" });
     let drawn = chromium.draw(&renderer, workers, more).await.unwrap();
     assert_eq!(drawn.measured, Some(json!(4)), "the four run");
-    assert_eq!(chromium.processes(), before);
+    // Chromium may have ended some it only starts with.
+    let after = chromium.processes();
+    assert!(after.is_subset(&before), "{after:?} after {before:?}");
     let page = "<!DOCTYPE html><body style='margin:0;background:blue'>";
     let next = chromium.draw(&renderer, page, json!({})).await.unwrap();
     assert_eq!(picture(&next).get_pixel(9, 9).0, BLUE);
