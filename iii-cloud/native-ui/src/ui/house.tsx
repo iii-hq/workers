@@ -19,6 +19,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Vitals } from '../model/api'
 import {
+  ALL_WELL,
   buildingTitle,
   fallsText,
   firstOf,
@@ -110,7 +111,8 @@ export function HouseTitle(props: { house: House; big: number }) {
     const m = h().first()
     const u = m && h().used(m)
     const live = u?.falls.length ? servedAt(p().deployments().value ?? [], u.falls[0]) : null
-    return m && fallsText(u, p().vitals().value, m, live)
+    if (!m || title() === ALL_WELL || h().machines().value?.running === false) return null
+    return [m.own ? null : `Group ${m.title}`, fallsText(u, p().vitals().value, m, live)].filter((x) => x).join('. ')
   }
   return (
     <Column gap={4}>

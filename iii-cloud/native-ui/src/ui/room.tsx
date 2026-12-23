@@ -40,6 +40,7 @@ import {
   restartText,
   sizeText,
   type Talk,
+  whoIn,
   wouldText,
 } from '../model/machines'
 import { shortName } from '../model/text'
@@ -71,7 +72,7 @@ function Restart(props: { house: House; m: Machine }) {
       <HoldOr
         testTag="restart"
         env={env()}
-        text={`Restart ${shortName(who())}`}
+        text={`Restart ${props.m.own ? ENGINE : whoIn(props.m)}`}
         enabled={iii.env.online}
         loading={isBusy(restartKey(env(), [who()]))}
         onDone={() => void restart(env(), [who()])}

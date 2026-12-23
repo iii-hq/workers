@@ -48,8 +48,8 @@ const V1 = '0000000000000001'
 describe('the building', () => {
   it('has a room for each group, how full it is, and what it keeps below', async () => {
     await open()
-    expect(read(host, 'house-title')).toEqual(['live keeps filling up'])
-    expect(read(host, 'house-why')).toEqual(['Since #57 went live, all out of memory'])
+    expect(read(host, 'house-title')).toEqual(['tracker’s machine keeps filling up'])
+    expect(read(host, 'house-why')).toEqual(['Group live. Since #57 went live, all out of memory'])
     expect(tagged(host, 'room:')).toEqual(['app', 'live', 'iii', 'iii-cron'])
     expect(tagged(host, 'worker:')).toEqual(['api', 'notify', 'tracker', 'http', 'database', 'state', 'cron'])
     expect(read(host, 'full:app')[0]).toMatch(/^4\d% of 1 GiB$/)
