@@ -221,9 +221,12 @@ give itself that name. So:
 
 - An agent that runs commands on this machine without asking you can write a program
   that says it is a screen, and give itself `production`.
-- An agent that drives a browser where this page is open can press the buttons on it.
+- An agent that drives the browser, or the screen, where this page is open can press the buttons on it.
 - Such an agent can also use your `gh` and your git to merge or push, without this
   worker.
+- A schedule keeps the name its maker typed, not where it came from. One made or
+  changed through a queue can carry your name, and then it calls what is yours
+  (`iii-cloud::deploy` too). It never gives `production`.
 
 `given` on the hand-off keeps who said how far it goes, by that name, and when. To
 hold an agent that runs commands, keep it asking before each one, and protect the
