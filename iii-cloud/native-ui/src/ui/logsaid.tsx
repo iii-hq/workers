@@ -157,6 +157,7 @@ export function SaidList(props: {
   const rows = createList<SaidRow>({ key: 'key', kind: 'kind' })
   // Four hundred rows in one step would hold the screen: the first ones at once, the others right after.
   createEffect(() => {
+    p().names()
     const open = p().open()
     const all = props.sections().flatMap((x, i): (() => SaidRow)[] => [
       () => ({

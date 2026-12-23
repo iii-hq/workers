@@ -43,6 +43,8 @@ export interface LogPlace {
   shown: Accessor<readonly Sentence[]>
   voices: Accessor<readonly Voice[]>
   hueOf: (who: string) => Hue
+  /** The workers `hueOf` tells apart: rows drawn before they are known are drawn again. */
+  names: Accessor<readonly string[]>
   deployments: Accessor<readonly Deployment[]>
   /** The sentence that is open, by its id: on a desk the first one, until another is chosen. */
   open: Accessor<string | null>
@@ -134,6 +136,7 @@ export function useLogPlace(
     shown,
     voices: spoke,
     hueOf: (who) => hueIn(names(), who),
+    names,
     deployments: () => deployments().value ?? [],
     open,
     setOpen,

@@ -2,8 +2,8 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
-import { answerSaid, LOGS } from './logs'
-import { HOUR, type Json, MINUTE, NOW, world } from './world'
+import { answerLog, answerSaid, LOGS } from './logs'
+import { answer, HOUR, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -119,6 +119,37 @@ describe('when it can’t be read', () => {
     await host.tick(4 * MINUTE)
     expect(titles()[1]).toBe(FATAL)
     expect(read(host, 'old')[0]).toBe('Couldn’t read it again: iii cloud took too long to answer. This is from')
+  })
+  it('gives a worker one color in every view, however late it is known which there are', async () => {
+    let tell = () => {}
+    const cloud = world()
+    const late: Worker['more'] = {
+      'iii-cloud::api': (p) => {
+        const said = answerLog(String(p.path), p.query as Json) ?? answer(cloud, 'GET', String(p.path), p.query as Json)
+        if (!/\/machines$/.test(String(p.path))) return said
+        return new Promise((done) => {
+          tell = () => done(said)
+        })
+      },
+    }
+    const colors = async (list: string, more: Worker['more'] = {}) => {
+      await open(speaking(more))
+      if (list === 'lines') await host.select('view', 1)
+      await host.tick(1500)
+      tell()
+      await host.tick(500)
+      const out = Object.fromEntries(
+        rows(list)
+          .filter((r) => r.kind === 1)
+          .map((r) => [String(r.who).split(' · ')[0], r.hue]),
+      )
+      host.dispose()
+      return out
+    }
+    // The names of the workers in turn, and iii after them: blue, teal, green.
+    const each = { api: 1, tracker: 3, iii: 4 }
+    for (const list of ['said', 'lines'])
+      for (const more of [{}, late]) expect(await colors(list, more)).toMatchObject(each)
   })
   it('says that it reads, before the first answer', async () => {
     await open(speaking({ [SAID]: () => new Promise(() => undefined) }))
