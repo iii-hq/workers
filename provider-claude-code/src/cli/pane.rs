@@ -390,6 +390,17 @@ pub fn shows_prompt(screen: &str) -> bool {
     screen.contains('❯') || screen.contains("? for shortcuts")
 }
 
+/// What Claude Code points at last on the screen is a numbered option, not
+/// its prompt: a dialog waits, whatever stands in its footer's place.
+pub fn points_at_option(screen: &str) -> bool {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"❯ \d+\.").unwrap());
+    screen
+        .lines()
+        .rfind(|l| l.contains('❯'))
+        .is_some_and(|l| OPTION.is_match(l))
+}
+
 /// Claude Code shows a dialog or a menu (a permission question without the
 /// hooks, a picker), or a command's screen: Enter would choose in it, so
 /// nothing is typed while it shows.
@@ -957,7 +968,7 @@ pub fn dialog_asks(dialog: &str, tool: &str, input: &Value) -> bool {
 /// is never known.
 pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
     static KEY: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^([A-Za-z_$][\w.$-]*):(?:\s|$)").unwrap());
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^([\w$][\w.$-]*):(?:\s|$)").unwrap());
     let server = tool
         .strip_prefix("mcp__")
         .and_then(|rest| rest.split_once("__"))
@@ -1018,7 +1029,10 @@ fn shows_value(rows: &[&str], value: &Value) -> bool {
         }
         Value::String(text) => {
             let drawn = solid(&rows.concat());
-            drawn == solid(&value.to_string()) || drawn == format!("\"{}\"", solid(text))
+            // Over several rows, a quote inside may end it: another argument
+            // can follow then.
+            let plain = rows.len() == 1 || !text.contains('"');
+            drawn == solid(&value.to_string()) || (plain && drawn == format!("\"{}\"", solid(text)))
         }
         Value::Number(_) | Value::Bool(_) | Value::Null => {
             let value = value.to_string();
@@ -1403,6 +1417,18 @@ pub(crate) mod tests {
         assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
         assert_eq!(erase_draft("a\tb").len(), 10);
         assert!(erase_draft("").is_empty());
+    }
+
+    #[test]
+    fn a_numbered_option_pointed_at_is_no_prompt() {
+        assert!(points_at_option(
+            "Run it?\n ❯ 1. Yes\n   2. No\n ctrl+d again"
+        ));
+        // One above, chosen before, and the prompt under it.
+        assert!(!points_at_option(
+            "❯ 1. fix it\n● Done\n❯ \n ? for shortcuts"
+        ));
+        assert!(!points_at_option("nothing"));
     }
 
     #[test]
@@ -1946,6 +1972,19 @@ pub(crate) mod tests {
             &titled(&format!(" body:\n{}\n edits: 5", rows(&long))),
             TOOL,
             &json!({ "body": format!("{long}\nedits: 5") })
+        ));
+        // One whose text closes its quotes and goes on as another would, and
+        // one whose key starts with a digit.
+        let two = titled(" slug: \"0000-demo\"\n 2fa: \"on\"");
+        assert!(dialog_asks(
+            &two,
+            TOOL,
+            &json!({ "slug": "0000-demo", "2fa": "on" })
+        ));
+        assert!(!dialog_asks(
+            &two,
+            TOOL,
+            &json!({ "slug": "0000-demo\"2fa:\"on" })
         ));
         // An argument with the words of another tool of the server.
         assert!(!dialog_names_tool(
