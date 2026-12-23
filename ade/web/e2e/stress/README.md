@@ -42,3 +42,41 @@ It proves in a real layout what jsdom cannot: the mounted rows stay bounded whil
 a session grows, and scrolling, history landing and jumps keep the reader's
 place. The same page with `?sidebar=300` does the same for `ConversationSidebar`.
 It asserts behaviour, not timings, so it has no budgets.
+
+## Cold start
+
+`cold-start.spec.ts` measures opening the console with many workers installed,
+and holds the startup limit: how many files a visit asks for, how many bytes
+are sent, how many of them are worker page files, and how many of those waited
+for the one before. It opens the built console, so it needs an engine and an
+`ade` binary, and no dev server:
+
+```sh
+(cd .. && cargo build)   # from ade/web; builds web/dist and ui/dist too
+III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade pnpm test:cold-start
+```
+
+It starts both on free ports with a throwaway home, registers 123 made-up page
+files (`cold-start-fixture.ts`: with the ADE's and the engine's own, the 129
+files and 16.4 MB of a console with 89 workers), and opens the page twice per
+round in a new browser profile: a first visit, and the same browser again with
+nothing changed. A proxy in front of the ADE counts what really went over the
+wire, and adds 20 ms to every file, as a console on another machine would. So
+the times are not those of a real server: they are for comparing two builds.
+`COLD_START_LATENCY_MS=0` leaves the delay out; the limits are set with it.
+
+The limits are `LIMITS` in the spec. They fail the `ade` row of `ci.yml` on
+pull requests. The times are printed as median (min–max) and never fail: a busy
+machine changes them, not the counts. `cold-start.json` in the report folder
+names every file sent, largest first.
+
+To compare two builds, name the older one as well. They are opened in turns on
+the same machine, so whatever else it does lands on both:
+
+```sh
+COLD_START_BASE_ADE_BIN=/path/to/old/ade COLD_START_ADE_BIN=/path/to/new/ade \
+  STRESS_REPEAT=6 III_ENGINE_BIN=$(which iii) pnpm test:cold-start
+```
+
+`STRESS_REPEAT` (default 3) is the number of rounds and `STRESS_BASELINE=1`
+records without failing.

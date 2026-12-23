@@ -1,0 +1,284 @@
+/**
+ * Cold start test and startup limit — `pnpm test:cold-start`.
+ *
+ * Opens the built console, served by the real `ade` binary, with as many
+ * worker page files as 89 installed workers bring, and measures two visits:
+ *   first   a browser that has never seen this console
+ *   again   the same browser, nothing changed on the server
+ *
+ * The limits are on what the server had to send: files, bytes, worker page
+ * files, and how many of those waited for the one before. They are the same
+ * on a laptop and a busy CI machine, so they fail a pull request. The times
+ * are reported with their spread and never fail one.
+ *
+ * `COLD_START_BASE_ADE_BIN` adds a second build: the two are opened in turns
+ * on this machine (old new, new old, …), so drift lands on both.
+ */
+
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { type BrowserContext, expect, test } from '@playwright/test'
+import { FIXTURE_SCRIPTS } from './cold-start-fixture'
+import {
+  type ColdStartStack,
+  LATENCY_MS,
+  type ServedFile,
+  startColdStartStack,
+} from './cold-start-stack'
+
+declare global {
+  interface Window {
+    /** One entry per fixture script whose setup ran. */
+    __coldStart?: { id: string; at: number }[]
+  }
+}
+
+const ROUNDS =
+  Math.max(1, Number.parseInt(process.env.STRESS_REPEAT ?? '3', 10)) || 3
+const BASELINE = process.env.STRESS_BASELINE === '1'
+const REPORT_DIR = path.resolve(
+  process.env.CONSOLE_STRESS_ARTIFACTS_DIR ??
+    path.join(import.meta.dirname, '../../../../target/console-stress'),
+)
+
+type Visit = 'first' | 'again'
+type Figure =
+  | 'files'
+  | 'appKilobytes'
+  | 'workerFiles'
+  | 'workerKilobytes'
+  | 'workerFilesInARow'
+
+/**
+ * The startup limit. The fixture never changes, so the worker figures are
+ * the console's own doing; `appKilobytes` has about 2% of room for ordinary
+ * work on the app. Lower a limit with every change that makes opening the
+ * console cheaper; raise one only for something every visit should pay for.
+ */
+const LIMITS: Record<Visit, Record<Figure, number>> = {
+  first: {
+    files: 155,
+    appKilobytes: 6_520,
+    workerFiles: 129,
+    workerKilobytes: 16_450,
+    workerFilesInARow: 103,
+  },
+  again: {
+    files: 139,
+    appKilobytes: 25,
+    workerFiles: 129,
+    workerKilobytes: 45,
+    workerFilesInARow: 103,
+  },
+}
+
+type Sample = Record<Figure, number> & {
+  /** First text or image on screen. */
+  paintMs: number
+  /** The last worker page's setup has run. */
+  readyMs: number
+  served: ServedFile[]
+}
+
+/**
+ * The longest run of files that each started after the one before had
+ * finished: what the wait grows with, whatever the connection.
+ */
+function inARow(files: ServedFile[]): number {
+  let count = 0
+  let free = Number.NEGATIVE_INFINITY
+  for (const file of [...files].sort((a, b) => a.end - b.end)) {
+    if (file.start < free) continue
+    count++
+    free = file.end
+  }
+  return count
+}
+
+const kilobytes = (files: ServedFile[]) =>
+  Math.round(files.reduce((sum, file) => sum + file.bytes, 0) / 1_000)
+
+async function visit(
+  context: BrowserContext,
+  stack: ColdStartStack,
+): Promise<Sample> {
+  stack.take()
+  const page = await context.newPage()
+  const failures: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error' && message.text().startsWith('[iii-ui]'))
+      failures.push(message.text())
+  })
+  await page.goto(stack.url)
+  await expect
+    .poll(
+      async () => ({
+        failures,
+        scripts: await page.evaluate(() => window.__coldStart?.length ?? 0),
+      }),
+      { message: 'every worker page is set up', timeout: 30_000 },
+    )
+    .toEqual({ failures: [], scripts: FIXTURE_SCRIPTS })
+  const times = await page.evaluate(async () => {
+    // The service worker fetches the shell once more when it installs.
+    await navigator.serviceWorker.ready
+    return {
+      paintMs: performance.getEntriesByName('first-contentful-paint')[0]
+        .startTime,
+      readyMs: Math.max(...(window.__coldStart ?? []).map(({ at }) => at)),
+    }
+  })
+  await stack.idle()
+  const files = stack.take()
+  await page.close()
+  const failed = files.filter(({ status }) => status !== 200 && status !== 304)
+  expect(failed, 'every file is served').toEqual([])
+  const workerFiles = files.filter((file) => file.path.startsWith('/ui/'))
+  const appFiles = files.filter((file) => !file.path.startsWith('/ui/'))
+  return {
+    files: files.length,
+    appKilobytes: kilobytes(appFiles),
+    workerFiles: workerFiles.length,
+    workerKilobytes: kilobytes(workerFiles),
+    workerFilesInARow: inARow(workerFiles),
+    paintMs: Math.round(times.paintMs),
+    readyMs: Math.round(times.readyMs),
+    served: files,
+  }
+}
+
+function spread(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b)
+  return {
+    median: sorted[Math.floor(sorted.length / 2)],
+    min: sorted[0],
+    max: sorted[sorted.length - 1],
+  }
+}
+
+function required(name: string): string {
+  const value = process.env[name]
+  if (!value) throw new Error(`${name} is not set (see e2e/stress/README.md)`)
+  return path.resolve(value)
+}
+
+test('opening the console stays within the startup limit', async ({
+  playwright,
+  launchOptions,
+}) => {
+  const engineBin = required('III_ENGINE_BIN')
+  const builds = [
+    ...(process.env.COLD_START_BASE_ADE_BIN
+      ? [{ name: 'base', adeBin: required('COLD_START_BASE_ADE_BIN') }]
+      : []),
+    { name: 'this', adeBin: required('COLD_START_ADE_BIN') },
+  ]
+  const samples = builds.map(() => ({
+    first: [] as Sample[],
+    again: [] as Sample[],
+  }))
+  const stacks: ColdStartStack[] = []
+  try {
+    for (const { name, adeBin } of builds) {
+      stacks.push(
+        await startColdStartStack({
+          engineBin,
+          adeBin,
+          logDir: path.join(REPORT_DIR, 'cold-start-logs', name),
+        }),
+      )
+    }
+    for (let round = 0; round < ROUNDS; round++) {
+      const order = builds.map((_, i) => i)
+      if (round % 2 === 1) order.reverse()
+      for (const i of order) {
+        // A profile on disk, as a person's browser has: its HTTP cache and
+        // service worker outlive the page.
+        const profile = await mkdtemp(path.join(tmpdir(), 'ade-cold-profile-'))
+        const context = await playwright.chromium.launchPersistentContext(
+          profile,
+          { ...launchOptions, viewport: { width: 1440, height: 900 } },
+        )
+        try {
+          samples[i].first.push(await visit(context, stacks[i]))
+          samples[i].again.push(await visit(context, stacks[i]))
+        } finally {
+          await context.close()
+          await rm(profile, { recursive: true, force: true })
+        }
+      }
+    }
+  } finally {
+    await Promise.all(stacks.map((stack) => stack.stop()))
+  }
+
+  const rows = builds.flatMap(({ name }, i) =>
+    (['first', 'again'] as const).map((kind) => {
+      const of = (figure: Exclude<keyof Sample, 'served'>) =>
+        spread(samples[i][kind].map((sample) => sample[figure]))
+      return {
+        build: name,
+        visit: kind,
+        files: of('files'),
+        appKilobytes: of('appKilobytes'),
+        workerFiles: of('workerFiles'),
+        workerKilobytes: of('workerKilobytes'),
+        workerFilesInARow: of('workerFilesInARow'),
+        paintMs: of('paintMs'),
+        readyMs: of('readyMs'),
+        // What the last round was sent, largest first: where a limit went.
+        served: samples[i][kind][ROUNDS - 1].served
+          .map(({ path: name, bytes, status }) => ({ name, bytes, status }))
+          .sort((a, b) => b.bytes - a.bytes),
+      }
+    }),
+  )
+  mkdirSync(REPORT_DIR, { recursive: true })
+  const report = path.join(REPORT_DIR, 'cold-start.json')
+  writeFileSync(
+    report,
+    JSON.stringify(
+      {
+        at: new Date().toISOString(),
+        rounds: ROUNDS,
+        latencyMs: LATENCY_MS,
+        limits: LIMITS,
+        rows,
+      },
+      null,
+      2,
+    ),
+  )
+  const show = ({ median, min, max }: ReturnType<typeof spread>) =>
+    min === max ? median : `${median} (${min}–${max})`
+  console.table(
+    rows.map((row) => ({
+      build: row.build,
+      visit: row.visit,
+      files: show(row.files),
+      'app kB': show(row.appKilobytes),
+      'worker files': show(row.workerFiles),
+      'worker kB': show(row.workerKilobytes),
+      'in a row': show(row.workerFilesInARow),
+      'paint ms': show(row.paintMs),
+      'ready ms': show(row.readyMs),
+    })),
+  )
+  console.log(`${LATENCY_MS} ms added to every file by the test`)
+  console.log(`cold start report → ${report}`)
+
+  if (BASELINE) return
+  for (const row of rows.filter(({ build }) => build === 'this')) {
+    for (const [figure, limit] of Object.entries(LIMITS[row.visit])) {
+      const { median } = row[figure as Figure]
+      expect
+        .soft(
+          median,
+          `${row.visit} visit, ${figure}: ${median} > limit ${limit}`,
+        )
+        .toBeLessThanOrEqual(limit)
+    }
+  }
+})
