@@ -234,8 +234,8 @@ async function startFix(
   if (made.session_id) openChatFor(host, made.session_id)
   // Its question comes first; else the agent of this environment has the fix, now or after what it is on.
   const check = status.check?.id
-  const then = made.waits ? AFTER_THE_ANSWER : 'Answer it in the chat: this fix goes on from there.'
-  setLaunch(made.asks ? { kind: 'asks', check, then } : { kind: 'sent', check })
+  const after = made.waits ? AFTER_THE_ANSWER : 'Answer it in the chat: this fix goes on from there.'
+  setLaunch(made.asks ? { kind: 'asks', check, after } : { kind: 'sent', check })
   return true
 }
 
@@ -275,7 +275,7 @@ export async function askAgent(
   // where they wrote them, and says why.
   if (made.delivered === true || made.sent === true || made.waits) {
     if (made.asks && made.session_id) openChatFor(host, made.session_id)
-    setLaunch(made.asks ? { kind: 'asks', check, then: AFTER_THE_ANSWER } : { kind: 'sent', check })
+    setLaunch(made.asks ? { kind: 'asks', check, after: AFTER_THE_ANSWER } : { kind: 'sent', check })
     return true
   }
   if (made.asks) {

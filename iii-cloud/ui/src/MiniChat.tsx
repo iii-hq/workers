@@ -703,7 +703,7 @@ function Idle({ host, status: s, open, setOpen, want, focus, narrow, scope }: Sh
             ? plainMessage(launch.error)
             : launch?.kind === 'model'
               ? 'Not sent: set up a model in the Harness, then send this again. Check and deploy stay available.'
-              : launch?.kind === 'asks' && !launch.then
+              : launch?.kind === 'asks' && !launch.after
                 ? 'Not sent: your agent has a question open. Answer it in its chat first.'
                 : null
         }

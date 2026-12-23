@@ -140,13 +140,13 @@ export function LaunchNote({ host, check }: { host: Host; check?: string | null 
   // "Sent" and "waiting" are the agent window's to say (and the screen reader's announcement): no note of their own.
   // Only what leaves the person with something to do is a notice.
   // A fix that waits its turn is in the line, with the way to the question.
-  if (launch?.kind === 'asks' && !(launch.then && line.waiting.length)) {
+  if (launch?.kind === 'asks' && !(launch.after && line.waiting.length)) {
     return (
       <div className="iii-cloud-body">
         <Notice
           variant="info"
-          headline={launch.then ? 'Your agent waits for your answer' : 'Your agent has a question'}
-          detail={launch.then ?? 'Answer it in the chat first, then press this again.'}
+          headline={launch.after ? 'Your agent waits for your answer' : 'Your agent has a question'}
+          detail={launch.after ?? 'Answer it in the chat first, then press this again.'}
         />
       </div>
     )
