@@ -18,8 +18,9 @@
 //! envelope fall through to the stock fetch with the time that is left (all
 //! but a pass with `reader_error` beside its answer), but
 //! past `offset` 0 all but a pass are an error, since the plain fetch's
-//! offsets count another text; a reader that is not running, to the stock
-//! fetch as without one. The call to the reader carries the baggage entry [`BAGGAGE_KEY`], which travels
+//! offsets count another text. A missing reader leaves the stock fetch
+//! with `reader_error.error` set to `not_running` on any window.
+//! The call to the reader carries the baggage entry [`BAGGAGE_KEY`], which travels
 //! down every call made from it; a request that carries it, or whose caller
 //! (or that caller's caller) is the reader, is never forwarded.
 
@@ -312,9 +313,17 @@ pub async fn read(
         Err(iii_sdk::Error::Remote { code, message, .. })
             if code.eq_ignore_ascii_case(FUNCTION_NOT_FOUND) && names_function(&message, &id) =>
         {
-            // No reader ran: the plain fetch, exactly as without one.
+            // No reader ran. Keep the plain fetch's full timeout on every hop.
             warn_not_running(&id, &message);
-            return STOCK;
+            return Outcome::Stock {
+                timeout_ms: None,
+                reader_error: Some(reader_error(
+                    "not_running",
+                    &format!(
+                        "Start the configured reader {worker} or correct the page_reader setting."
+                    ),
+                )),
+            };
         }
         Err(iii_sdk::Error::Timeout) => {
             tracing::warn!(reader = %id, reader_ms, "page reader did not answer in time; fetching as usual");

@@ -113,7 +113,7 @@ default:
 | `max_bytes` | `max_response_bytes` (`default_response_bytes` in `format` mode) | over-cap body is truncated, not errored; with `offset`, the size of the window instead |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
 | `fresh` | — | any value; only `true`, in page-reading mode with a `page_reader` and on a first window (no `offset`, or 0), asks it to read the link again rather than answer from what it kept. Any other value, a later window, or no page reader: ignored |
-| `offset` | — | page-reading mode only: where in the page's text to start, in bytes. The answer holds up to `max_bytes` from there, and at least one whole character (the page itself is read up to the ceiling) and `next_offset` while the text goes on; pass it as `offset` to read on. HTML that is converted (`markdown`, `text`, the content options) is downloaded and converted up to `web.max_transform_bytes`, an image is cut at `max_bytes` as without `offset`, a base64 body is not windowed, and `links` and `media` come with the window at `offset` 0 only. An answer from a page reader is marked `page_reader: true` and counts in the reader's text; past offset 0, a reader that fails or runs late is an error (`transport_error`, `timeout`) rather than the plain fetch's window of another text: if the earlier windows were marked `page_reader: true`, read again from offset 0 (with `cache-control: no-cache` to read from 0 with the plain fetch alone); if they were not, add `cache-control: no-cache` and call again with the same offset. When the mark comes or goes partway through, read again from 0, and if it changes again, page from 0 with the plain fetch by adding a header that is never sent to a reader (`cache-control: no-cache`) |
+| `offset` | — | Ignored without `format`. In page-reading mode, start at this UTF-8 byte offset. The answer holds up to `max_bytes` from there, and at least one whole character (the page itself is read up to the ceiling) and `next_offset` while the text goes on; pass it as `offset` to read on. HTML that is converted (`markdown`, `text`, the content options) is downloaded and converted up to `web.max_transform_bytes`, an image is cut at `max_bytes` as without `offset`, a base64 body is not windowed, and `links` and `media` come with the window at `offset` 0 only. |
 
 ### Response
 
@@ -305,19 +305,19 @@ reader's own code and message (cut to 64 and 256 characters), `timeout`
 when it did not answer in time, or `failed` when the call failed or the
 reply was not usable (an empty code included). It is set on the timeout
 answer too, when too little time is left for the fetch. A caller tells by it a reader that refused the
-link from a page that is only short. A pass, a reader not running and a
-request with too little time for one set nothing. The usual fetch runs within what
-is left of the caller's `timeout_ms` less that second, every redirect
-included; when less than half a second of it is left, the answer is
-`timeout`, naming the caller's `timeout_ms`. A request with too little time
-for a reader (under about 4.3 seconds), and one whose reader is not
-running (`function_not_found`, logged once per outage), is fetched exactly as
-without one. A reader cannot make `web::fetch` fail where the plain fetch
-would have answered, except by answering in its place, past `offset` 0 (as
-above), or through time: once a reader was asked and passed, failed or ran
-late, every request of the plain fetch, redirects included, shares what is
-left of `timeout_ms`, where without a reader each request has the whole of
-it.
+link from a page that is only short. A pass or a request with too little time
+to ask a reader leaves `reader_error` unset.
+
+If the configured reader function is missing, every affected window still
+uses the plain fetch. The answer carries `reader_error.error: "not_running"`.
+Its message names the worker to start or the setting to correct. The engine's
+`function_not_found` message is logged once per outage.
+
+When the reader is missing or there is too little time to ask it, each
+request in the plain fetch keeps the full `timeout_ms`. After a pass,
+failure or late call, the fetch and its redirects share the time left
+after reserving one second for the answer. With less than half a second
+left for the fetch, `web` returns `timeout` naming the caller's limit.
 
 These times assume the caller waits at least `timeout_ms` for its call; a
 caller whose own call timeout is shorter gives up before the answer.

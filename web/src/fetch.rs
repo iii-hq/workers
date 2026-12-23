@@ -276,9 +276,8 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
     // With `offset` the answer is a window of the page's text, so the page
     // is read up to the ceiling and the window, not the download, is
     // `max_bytes` long.
-    let window = payload
-        .offset
-        .map(|offset| (offset, resolve_max_bytes(&payload, cfg)));
+    let offset = page_format.and(payload.offset);
+    let window = offset.map(|offset| (offset, resolve_max_bytes(&payload, cfg)));
     let max_bytes = if window.is_some() {
         cfg.max_response_bytes
     } else {
@@ -388,7 +387,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         }
 
         let resp = match outcome {
-            Outcome::Timeout => return timeout_envelope(timeout_ms, payload.offset),
+            Outcome::Timeout => return timeout_envelope(timeout_ms, offset),
             Outcome::Transport(m) => return error_envelope("transport_error", m),
             Outcome::Response(r) => r,
         };

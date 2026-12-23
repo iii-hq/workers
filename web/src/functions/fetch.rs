@@ -21,11 +21,18 @@ use crate::schemas::{FetchPayload, TOOL_DESCRIPTION, request_schema, response_sc
 /// With a `page_reader` configured, a page-reading request asks it first;
 /// `origin` is who called, so the reader's own requests are not forwarded.
 pub async fn handle(
-    payload: Value,
+    mut payload: Value,
     cfg: &WebConfig,
     caller: &dyn FunctionCaller,
     origin: &Origin,
 ) -> Value {
+    // Raw callers could already send any offset, including a non-numeric cursor.
+    // Drop it before serde checks the page-reading type.
+    if let Some(fields) = payload.as_object_mut()
+        && fields.get("format").is_none_or(Value::is_null)
+    {
+        fields.remove("offset");
+    }
     let mut parsed: FetchPayload = match serde_json::from_value(payload) {
         Ok(p) => p,
         Err(e) => {

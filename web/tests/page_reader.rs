@@ -159,22 +159,56 @@ async fn a_pass_fetches_as_usual() {
 }
 
 #[tokio::test]
-async fn a_reader_that_is_not_running_fetches_as_usual() {
+async fn raw_fetches_ignore_offset_before_decoding_it() {
     let server = site().await;
-    let reader = Reader::answering(|| {
-        Err(iii_sdk::Error::Remote {
-            code: "function_not_found".into(),
-            message: "Function example-reader::web::fetch not found".into(),
-            stacktrace: None,
-        })
-    });
-    let out = fetch(
-        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| panic!("raw request reached the reader"));
+    for offset in [json!(10), json!("cursor"), json!({"from": 2})] {
+        let out = fetch(
+            json!({ "url": url, "offset": offset, "max_bytes": 6 }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert_eq!(out["body"], "<html>", "{out}");
+        assert_eq!(out["bytes_truncated"], true, "{out}");
+        assert!(out.get("next_offset").is_none(), "{out}");
+    }
+    let invalid = fetch(
+        json!({ "url": url, "format": "text", "offset": "cursor" }),
         &with_reader(),
         &reader,
     )
     .await;
-    assert!(out["body"].as_str().unwrap().contains("Stock"));
+    assert_eq!(invalid["error"], "invalid_payload");
+}
+
+#[tokio::test]
+async fn a_missing_reader_is_reported_on_every_plain_fallback() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Err(iii_sdk::Error::Remote {
+            code: "function_not_found".into(),
+            message: "Function example-reader::web::fetch not found in namespace default.".into(),
+            stacktrace: None,
+        })
+    });
+    for offset in [0, 2] {
+        let out = fetch(
+            json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "offset": offset }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert_eq!(out["ok"], true, "{out}");
+        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+        assert!(out.get("page_reader").is_none());
+        assert_eq!(out["reader_error"]["error"], "not_running", "{out}");
+        let message = out["reader_error"]["message"].as_str().unwrap();
+        assert!(message.contains("example-reader"));
+        assert!(message.contains("page_reader"));
+        assert!(!message.contains("namespace"));
+    }
 }
 
 #[tokio::test]
@@ -519,7 +553,7 @@ async fn slow_chain() -> MockServer {
 }
 
 #[tokio::test]
-async fn a_reader_that_is_not_running_leaves_the_fetch_exactly_as_without_one() {
+async fn a_missing_reader_preserves_the_plain_fetch_timeout_per_hop() {
     let server = slow_chain().await;
     let reader = Reader::answering(|| {
         Err(iii_sdk::Error::Remote {
@@ -881,21 +915,11 @@ async fn a_late_failing_or_shapeless_reader_is_said_beside_the_stock_answer() {
 }
 
 #[tokio::test]
-async fn a_pass_a_reader_not_running_or_no_time_for_one_leaves_no_reader_error() {
+async fn a_pass_or_no_time_for_a_reader_leaves_no_reader_error() {
     let server = site().await;
     let url = format!("{}/page", server.uri());
     let cases: Vec<(Reply, u64)> = vec![
         (Box::new(|| Ok(json!({ "pass": true }))), 30_000),
-        (
-            Box::new(|| {
-                Err(iii_sdk::Error::Remote {
-                    code: "function_not_found".into(),
-                    message: "Function example-reader::web::fetch not found".into(),
-                    stacktrace: None,
-                })
-            }),
-            30_000,
-        ),
         (Box::new(|| panic!("no time for a reader")), 2_000),
     ];
     for (reply, timeout_ms) in cases {
