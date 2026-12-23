@@ -124,6 +124,18 @@ test "drain_dirty takes each changed scope once" {
     assert s.drain_dirty() == ["old"]
 }
 
+test "the claims are saved before the scopes that they close" {
+    let s = new_store()
+    for scope in ["ledger", claims.SCOPE, "other"] { let _ = s.set(scope, "k", kept("1")?) }
+    assert s.drain_dirty() == [claims.SCOPE, "ledger", "other"]
+    for scope in ["ledger", claims.SCOPE] { s.mark(scope) }
+    let v = saver.Saver.new()
+    v.request(.None)
+    assert sent(mut v, mut s) == "${claims.SCOPE} {\"k\":1}"
+    wrote(mut v, mut s, claims.SCOPE, true)
+    assert sent(mut v, mut s) == r#"ledger {"k":1}"#
+}
+
 test "a scope can be marked again" {
     let s = new_store()
     let _ = s.set("s", "k", kept("1")?)

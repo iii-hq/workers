@@ -122,17 +122,20 @@ pub fn Store.is_dirty(s: Store) -> bool {
     false
 }
 
-/// The changed scopes, which count as saved from now on. A save that fails marks its scope again.
+/// The changed scopes, which count as saved from now on. A save that fails marks its scope again. The claims
+/// come first: after a crash between two files, a private scope without its claim would be public.
 pub fn Store.drain_dirty(mut s: Store) -> Vec<str>
     ensures { _ => !s.is_dirty() }
 {
+    let claims: Vec<str> = []
     let out: Vec<str> = []
     for scope in mut s.scopes {
         if !scope.dirty { continue }
         scope.dirty = false
-        out.push(scope.name.clone())
+        if scope.name == state_blood.claims.SCOPE { claims.push(scope.name.clone()) } else { out.push(scope.name.clone()) }
     }
-    out
+    claims.append_move(out)
+    claims
 }
 
 /// Marks a scope that drain_dirty gave. Any other name would become an empty scope.
