@@ -655,7 +655,9 @@ speech:
 - **Transcription.** On the `router` backend, `voice::transcribe` and the
   second pass of dictated sentences use the `transcribe.final` model of the
   call's language (or `stt.router.language`) in place of `stt.router.model`,
-  so those ids must be router models there. `voice::doctor` reports the
+  so those ids must be router models there. Voice stores `transcribe.live`
+  and `transcribe.cleanup` for clients. Use the listening choices for live
+  words and `stt.cleanup` for dictation clean-up. `voice::doctor` reports the
   target for a new session as `stt.dictation_model`. Stop open sessions
   before changing providers. A session keeps its original second-pass
   settings until stopped. Its `model` names the requested models.
@@ -721,7 +723,9 @@ speech:
   `<deployment id>-speech` entry named `Voice speech settings` if present,
   then checks for inline `speech`, then uses a YAML seed or defaults.
   Only the first available record is imported. A broken import stops
-  startup. A supplied YAML file must itself be valid.
+  startup. If you pass `--config`, Voice checks the file before connecting
+  to the engine. A missing or invalid file stops startup even when the
+  engine already holds the settings.
 - **Upgrades and rollback.** Stop preview workers before upgrading.
   The separate record wins over obsolete inline settings at boot and on
   reload. The engine still expands environment references across the

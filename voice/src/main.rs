@@ -116,6 +116,13 @@ fn main() -> anyhow::Result<()> {
     run(cli)
 }
 
+fn seed_from(path: Option<&str>) -> anyhow::Result<Option<WorkerConfig>> {
+    // A YAML parse error can contain expanded values.
+    path.map(WorkerConfig::from_file).transpose().map_err(|_| {
+        anyhow::anyhow!("Cannot load --config. Check that the file is readable and contains valid Voice YAML, including speech settings and preset references.")
+    })
+}
+
 #[tokio::main]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -134,6 +141,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Validate before connecting. Otherwise the first registration could
+    // permanently seed defaults after a typo in the supplied file.
+    let seed = seed_from(cli.config.as_deref())?;
     let iii = register_worker(
         &cli.url,
         InitOptions {
@@ -150,17 +160,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         },
     );
     let iii = Arc::new(iii);
-
-    let seed = cli
-        .config
-        .as_deref()
-        .and_then(|path| match WorkerConfig::from_file(path) {
-            Ok(cfg) => Some(cfg),
-            Err(e) => {
-                tracing::warn!(error = %e, path, "failed to parse config seed; ignoring it");
-                None
-            }
-        });
 
     configuration::register_config(&iii, seed.as_ref())
         .await
@@ -294,6 +293,21 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    #[test]
+    fn only_an_omitted_seed_can_fall_back_to_defaults() {
+        assert!(seed_from(None).unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.yaml");
+        let file = Some(path.to_str().unwrap());
+        assert!(seed_from(file).is_err());
+        std::fs::write(&path, "speech: {languages: {en: {speak: private}}}").unwrap();
+        let error = seed_from(file).unwrap_err().to_string();
+        assert!(error.contains("--config"));
+        assert!(!error.contains("private"));
+        std::fs::write(&path, "speech: {speed: 1.25}").unwrap();
+        assert_eq!(seed_from(file).unwrap().unwrap().speech.speed, 1.25);
+    }
 
     /// A worker of its own that panics three times, run by the tests below.
     #[test]

@@ -350,12 +350,12 @@ fn non_empty(value: &str) -> Option<&str> {
 /// model from the speech settings, else `stt.router.model`.
 fn transcribe_target<'a>(
     cfg: &'a WorkerConfig,
-    language: Option<&'a str>,
-) -> (Option<&'a str>, Option<&'a str>) {
-    let language = language
-        .and_then(non_empty)
-        .or_else(|| non_empty(&cfg.stt.router.language));
+    language: Option<&str>,
+) -> (Option<&'a str>, Option<String>) {
+    let language = crate::language_choice::normalized(language)
+        .or_else(|| crate::language_choice::normalized(Some(&cfg.stt.router.language)));
     let model = language
+        .as_deref()
         .and_then(|l| cfg.speech.transcribe_model(l))
         .or_else(|| non_empty(&cfg.stt.router.model));
     (model, language)
@@ -386,7 +386,8 @@ impl LiveSpeech {
         Self {
             iii,
             model: cfg.stt.router.model.trim().to_string(),
-            language: language.or_else(|| non_empty(&cfg.stt.router.language).map(str::to_string)),
+            language: language
+                .or_else(|| crate::language_choice::normalized(Some(&cfg.stt.router.language))),
         }
     }
 }
@@ -554,7 +555,7 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Resu
         "voice": voice,
         "format": non_empty(&cfg.tts.router.format).unwrap_or("mp3"),
     });
-    if let Some(language) = opts.language.and_then(non_empty) {
+    if let Some(language) = crate::language_choice::normalized(opts.language) {
         payload["language"] = json!(language);
     }
     if let Some(speed) = opts.speed {
@@ -837,21 +838,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            transcribe_target(&cfg, Some("de-CH")),
-            (Some("elevenlabs::scribe_v2"), Some("de-CH"))
+            transcribe_target(&cfg, Some("de_CH")),
+            (Some("elevenlabs::scribe_v2"), Some("de-CH".into()))
         );
         assert_eq!(
             transcribe_target(&cfg, Some("en")),
-            (Some("openai::whisper-1"), Some("en"))
+            (Some("openai::whisper-1"), Some("en".into()))
         );
         assert_eq!(
             transcribe_target(&cfg, None),
             (Some("openai::whisper-1"), None)
         );
-        cfg.stt.router.language = "de".into();
+        cfg.stt.router.language = "auto".into();
+        assert_eq!(
+            transcribe_target(&cfg, Some("auto")),
+            (Some("openai::whisper-1"), None)
+        );
+        cfg.stt.router.language = "de_DE".into();
         assert_eq!(
             transcribe_target(&cfg, None),
-            (Some("elevenlabs::scribe_v2"), Some("de"))
+            (Some("elevenlabs::scribe_v2"), Some("de-DE".into()))
         );
     }
 

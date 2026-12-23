@@ -88,13 +88,19 @@ fn unsupported(message: String, language: &str) -> Problem {
     }
 }
 
+/// Shared spelling for local models and provider routes. Providers may
+/// also accept language identifiers outside the local models' tag set.
+pub(crate) fn normalized(language: Option<&str>) -> Option<String> {
+    let tag = language?.trim();
+    (!tag.is_empty() && !tag.eq_ignore_ascii_case("auto")).then(|| tag.replace('_', "-"))
+}
+
 /// The caller's language as a BCP-47 tag (`pt-BR`, `en`), `None` when it
 /// names none. An underscore reads as a hyphen; `auto` means none.
 pub fn tag(language: Option<&str>) -> Result<Option<String>, String> {
-    let tag = language.unwrap_or_default().trim().replace('_', "-");
-    if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
+    let Some(tag) = normalized(language) else {
         return Ok(None);
-    }
+    };
     let subtags: Vec<&str> = tag.split('-').collect();
     let well_formed = tag.len() <= MAX_TAG_CHARS
         && subtags
