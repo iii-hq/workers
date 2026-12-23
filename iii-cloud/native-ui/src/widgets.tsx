@@ -742,6 +742,7 @@ function RepeatsView() {
       <Show when={one()}>
         {(s) => (
           <>
+            <Fill />
             <Row gap={8}>
               <Show when={s().sample?.trace}>
                 <Button
