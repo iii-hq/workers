@@ -636,7 +636,7 @@ fn reads(t: &Town, v: &Verify) -> String {
             });
         }
         if let Some(q) = &s.queue {
-            out += &format!(", {} left {}, {} failed", q.out, q.name, q.failed);
+            out += &format!(", {} went through {}, {} failed", q.out, q.name, q.failed);
         }
         if s.log.as_ref().is_some_and(|l| l.whole) {
             out += ", all of the log";
@@ -648,8 +648,10 @@ fn reads(t: &Town, v: &Verify) -> String {
     for d in &v.doubts {
         out += &format!(" [{:?}] {}", d.kind, d.text);
     }
-    let next = v.next_look_at.as_deref().map(minutes);
-    out + &next.map_or(String::new(), |next| format!(" Next: {next}."))
+    if let Some(next) = &v.next_look_at {
+        out += &format!(" (next look: {})", minutes(next));
+    }
+    out
 }
 
 impl Town {
