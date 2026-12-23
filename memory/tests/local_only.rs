@@ -91,10 +91,12 @@ struct Engine {
 }
 
 impl Engine {
-    /// `retry_max` of every completion asked for.
-    fn retry_limits(&self) -> Vec<Value> {
+    /// `local_only` and `retry_max` of every completion asked for.
+    fn limits(&self) -> Vec<Value> {
         let asked = self.calls.iter().filter(|(id, _)| id == "router::complete");
-        asked.map(|(_, data)| data["retry_max"].clone()).collect()
+        asked
+            .map(|(_, data)| json!([data["local_only"], data["retry_max"]]))
+            .collect()
     }
 
     /// The embedder `router::embed` reaches: the named one, else `openai`,
@@ -412,7 +414,7 @@ async fn local_only_with_mixed_providers_reaches_the_local_ones_alone() {
     extracted.unwrap();
     assert_eq!(stack.reached(), ["llamacpp", "minilm"]);
     // The router would retry without the check that comes before each call.
-    assert_eq!(stack.engine.lock().unwrap().retry_limits(), [json!(0)]);
+    assert_eq!(stack.engine.lock().unwrap().limits(), [json!([true, 0])]);
     assert_eq!(recall["retrieval"], HYBRID, "{recall}");
     assert_eq!(
         check(&doctor, "extraction-model")["detail"],
@@ -488,7 +490,7 @@ async fn without_local_only_the_automatic_choice_is_unchanged_and_shown() {
 
     stack.exercise().await.2.unwrap();
     assert_eq!(stack.reached(), ["anthropic", "openai"]);
-    assert_eq!(stack.engine.lock().unwrap().retry_limits(), [Value::Null]);
+    assert_eq!(stack.engine.lock().unwrap().limits(), [json!([null, null])]);
 
     // A provider that goes away changes the next answer.
     stack.engine.lock().unwrap().providers.remove(0);
