@@ -501,6 +501,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .intent
             .unwrap_or_else(|| crate::minichat::intent_of(text, Intent::Ask));
         if intent == Intent::Fix {
+            let named = named(ctx, &sel.env.id, text, request.context.as_ref());
+            request.context = named.or(request.context);
             let (kind, check_id, deployment_id, problem_ids) =
                 fix_target(ctx, &sel.env.id, request.context.as_ref())?;
             (request.kind, request.check_id, request.deployment_id) =
@@ -1407,8 +1409,47 @@ fn fix_target(ctx: &Ctx, env: &str, c: Option<&ChatContext>) -> Res<FixTarget> {
     })
 }
 
-/// Words that say to fix it, in the chat of a question, are about a deployment that failed.
-pub(crate) fn is_of_a_deployment(ctx: &Ctx, h: &Handoff, context: Option<&ChatContext>) -> bool {
+/// The one failed deployment of `env` that the words name ("Fix #8 too"), as the place the person
+/// is at. None when they name none, or more than one.
+pub(crate) fn named(
+    ctx: &Ctx,
+    env: &str,
+    text: &str,
+    at: Option<&ChatContext>,
+) -> Option<ChatContext> {
+    let numbers = crate::minichat::numbers(text);
+    let failed = |d: &&Deploy| {
+        d.environment_id == env
+            && matches!(d.outcome, Outcome::Failed | Outcome::NoRoute)
+            && numbers.contains(&d.number)
+    };
+    let id = ctx.store.read(|s| {
+        let mut all = s.deploys.iter().filter(failed);
+        all.next()
+            .filter(|_| all.next().is_none())
+            .map(|d| d.id.clone())
+    })?;
+    Some(ChatContext {
+        place: ChatPlace::Deployment,
+        deployment_id: Some(id),
+        check_id: None,
+        problem_id: None,
+        stage: None,
+        ..at.cloned().unwrap_or_default()
+    })
+}
+
+/// Words that say to fix it begin the fix of a deployment that failed: in the chat of a question, the
+/// one the person looks at; in any chat, the one they name, when that chat is not its fix's.
+pub(crate) fn is_of_a_deployment(
+    ctx: &Ctx,
+    h: &Handoff,
+    text: &str,
+    context: Option<&ChatContext>,
+) -> bool {
+    if let Some(at) = named(ctx, &h.environment_id, text, context) {
+        return at.deployment_id != h.deployment_id;
+    }
     let of = |(kind, ..): FixTarget| kind == HandoffKind::DeployFix;
     h.kind == HandoffKind::Ask && fix_target(ctx, &h.environment_id, context).is_ok_and(of)
 }

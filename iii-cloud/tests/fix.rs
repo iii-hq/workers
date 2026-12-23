@@ -3715,6 +3715,65 @@ async fn words_in_the_chat_of_a_question_begin_a_fix_of_the_deployment() {
     assert!(h.fix.is_some_and(|fix| fix.study.is_some()));
 }
 
+/// D-168: "Fix #42 too", in the chat of the fix of #41, is the fix of #42, which waits for its turn. Its
+/// agent is told nothing of it: it would go for what it has no code of, and ask for each step.
+#[tokio::test]
+async fn naming_another_failed_deployment_in_the_chat_of_a_fix_begins_its_own() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let first = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.shows();
+    let deploy = |id: &str, n| {
+        let body = deployment(id, n, "bad", "failed");
+        iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &body, None, false)
+    };
+    w.h.ctx.store.update(|s| {
+        s.put_deploy(deploy(FAILED, 41).unwrap());
+        s.put_deploy(deploy(OTHER_FAILED, 42).unwrap());
+    });
+    let says = |text: &str| {
+        // The list of deployments: the page looks at none of them.
+        let context = json!({ "place": "overview" });
+        let request = AgentSendRequest {
+            text: text.into(),
+            intent: None,
+            context: Some(serde_json::from_value(context).unwrap()),
+            handoff_id: Some(first.clone()),
+        };
+        iii_cloud::minichat::send(&w.h.ctx, request)
+    };
+
+    // None, both, its own, or a question: they are for the agent of this chat, as before.
+    let others = [
+        "Fix it with a longer timeout.",
+        "Fix #42 as you did #41.",
+        "Fix #41 with a longer timeout.",
+        "Why did #42 fail?",
+    ];
+    for text in others {
+        let before = w.sent().len();
+        says(text).await.unwrap();
+        assert_eq!(w.sent().len(), before + 1, "{text}");
+    }
+    assert!(w.h.ctx.store.read(|s| s.fix_queue.is_empty()));
+
+    let before = w.sent().len();
+    let sent = says("Conserte também o deploy #42.").await.unwrap();
+    assert_eq!(Some(sent.session_id), w.handoff().agent.session_id);
+    assert_eq!(w.sent().len(), before);
+    let next = w.first_waiting();
+    assert_eq!(next.request.kind, HandoffKind::DeployFix);
+    assert_eq!(next.request.deployment_id.as_deref(), Some(OTHER_FAILED));
+    let text = next.request.text.unwrap();
+    for part in ["Conserte também o deploy #42.", "deployment #42"] {
+        assert!(text.contains(part), "{text}");
+    }
+    // Words are not the press of its button, which is what lets it go with no OK.
+    assert_eq!(next.leave.from, AskedFrom::Unknown);
+    assert_eq!(w.handoff().id, first);
+}
+
 /// A fix that waits for the person's answer keeps its place: what the page hands off begins nothing, and
 /// sends the person to the question.
 #[tokio::test]

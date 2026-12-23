@@ -159,6 +159,27 @@ pub fn intent_of(text: &str, current: Intent) -> Intent {
     }
 }
 
+/// The numbers a text names as "#8": not a pull request's or an issue's, nor a colour.
+pub(crate) fn numbers(text: &str) -> Vec<u64> {
+    let word = |c: char| c.is_alphanumeric();
+    let number = |(at, _): (usize, &str)| {
+        let (before, after) = (&text[..at], &text[at + 1..]);
+        let end = after
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after.len());
+        let last = before.trim_end().rsplit(|c| !word(c)).next();
+        let other = ["pr", "prs", "request", "issue"];
+        if before.ends_with(word)
+            || after[end..].starts_with(word)
+            || last.is_some_and(|w| other.contains(&w.to_lowercase().as_str()))
+        {
+            return None;
+        }
+        after[..end].parse().ok()
+    };
+    text.match_indices('#').filter_map(number).collect()
+}
+
 fn choices_of(q: &Value) -> Vec<FeedChoice> {
     q["options"]
         .as_array()
@@ -279,8 +300,9 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
         .intent
         .unwrap_or_else(|| intent_of(text, h.agent.intent));
     // The chat of a question holds no fix yet: one of a deployment begins there as every fix does.
+    // So does the one of another deployment than the chat's, when they name it.
     let context = request.context.as_ref();
-    if intent == Intent::Fix && crate::handoff::is_of_a_deployment(ctx, &h, context) {
+    if intent == Intent::Fix && crate::handoff::is_of_a_deployment(ctx, &h, text, context) {
         let fix = HandoffRequest {
             kind: HandoffKind::Ask,
             text: Some(text.to_owned()),
@@ -426,4 +448,25 @@ fn answers_for(questions: &[Value], request: &AgentAnswerRequest) -> Res<Vec<Ask
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_deployments_the_words_name_are_read_by_their_number() {
+        assert_eq!(numbers("Conserte também o deploy #8, por favor."), [8]);
+        assert_eq!(numbers("fix #8 and #12"), [8, 12]);
+        for none in [
+            "Fix it.",
+            "Fix it as PR #8 did",
+            "Look at the pull request #8 and fix it",
+            "Fix acme/shop#8",
+            "Fix the colour #8a8a8a",
+            "Fix the # 8",
+        ] {
+            assert!(numbers(none).is_empty(), "{none}");
+        }
+    }
 }
