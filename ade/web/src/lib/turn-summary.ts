@@ -16,81 +16,80 @@ export function harnessTurnOf(messageId: string): string | null {
   return /^e_(.+)_\d+_assistant(?::\d+)?$/.exec(messageId)?.[1] ?? null
 }
 
-/** A row that ends a turn other than `turn`: its failure, or one of its replies. */
-function otherTurnRow(m: Message, turn: string): boolean {
-  if (m.role === 'system' && m.kind === 'turn-failure') {
-    return !m.id.startsWith(`e_${turn}_`)
-  }
-  if (m.role !== 'assistant') return false
-  const own = harnessTurnOf(m.id)
-  return own !== null && own !== turn
+export interface TurnTimes {
+  /**
+   * By the id of a turn's first call: how long the turn took. `null` while it
+   * runs, and when its start or its end is not known.
+   */
+  worked: ReadonlyMap<string, number | null>
+  /** The newest turn, for `ended` once the chat is idle. */
+  lastTurn: string | null
 }
 
 /**
- * How long the turn took up to this reply: from the turn's own start to the
- * reply's timestamp. A turn a user message started runs from that message.
- * A turn that started without one (`harness::retry` re-runs a failed turn:
- * the failure sits between the message and this reply) runs from the start
- * this tab noted when it asked for it, or has no duration: never one
- * measured from the failed turn's message. Null too when no user message
- * precedes it (a seeded or imported transcript) or no time passed (a copied
- * history stamps a reply with its message's own time) or the clock ran
- * backwards.
+ * How long each turn took, from what started it to its closing reply. A turn
+ * is told apart by its harness id, so a message sent while it runs (a steer,
+ * a nudge, an observer's report) does not split it. A turn a message started
+ * runs from that message. One that started without one (`harness::retry`
+ * re-runs a failed turn) runs from the start this tab noted when it asked
+ * for it, or has no time: never one measured from the failed turn's message.
+ * None either when the turn did not close on a reply (stopped in its calls:
+ * the transcript does not say when), when what started it is not loaded, and
+ * when no time passed (a copied history) or the clock ran backwards.
+ *
+ * Every turn but the last is over. The last is when the chat is `idle`, or
+ * was since (`ended`): a message just sent does not reopen it.
  */
-export function turnDurationMs(
+export function turnTimes(
   messages: readonly Message[],
-  assistantId: string,
-  startedAt: (turnId: string) => number | undefined = turnStartedAt,
-): number | null {
-  const index = messages.findIndex((m) => m.id === assistantId)
-  if (index < 0) return null
-  const reply = messages[index]
-  const since = (start: number) => {
-    const delta = reply.createdAt - start
-    return delta > 0 ? delta : null
-  }
-  const turn = harnessTurnOf(reply.id)
-  const noted = turn ? startedAt(turn) : undefined
-  if (noted !== undefined) return since(noted)
-  for (let i = index - 1; i >= 0; i--) {
-    const m = messages[i]
-    // A `/compact` sent while the turn ran starts nothing: not its start.
-    if (m.role === 'user' && m.command) continue
-    if (m.role === 'user') return since(m.createdAt)
-    if (turn && otherTurnRow(m, turn)) return null
-  }
-  return null
-}
-
-/** Where one turn's rows end and the next one's begin. */
-function turnEdge(m: Message): boolean {
-  return m.role === 'user'
-    ? !m.command
-    : m.role === 'system' && m.kind === 'turn-failure'
-}
-
-/**
- * How long the turn behind a batch of calls took, up to its last reply. Only
- * for the turn's first batch, so the time is said once, and only once the
- * turn is over: something follows it, or the chat is `idle`.
- */
-export function turnWorkedMs(
-  messages: readonly Message[],
-  firstCallId: string | undefined,
   idle: boolean,
-): number | null {
-  const index = messages.findIndex((m) => m.id === firstCallId)
-  if (index < 0) return null
-  for (let i = index - 1; i >= 0 && !turnEdge(messages[i]); i--) {
-    if (messages[i].role === 'function-call') return null
+  ended: ReadonlySet<string> = new Set(),
+  startedAt: (turnId: string) => number | undefined = turnStartedAt,
+): TurnTimes {
+  interface Turn {
+    key: string
+    start: number | null
+    end: number | null
+    firstCall?: string
   }
-  let reply: string | null = null
-  let end = index + 1
-  for (; end < messages.length && !turnEdge(messages[end]); end++) {
-    if (messages[end].role === 'assistant') reply = messages[end].id
+  const turns: Turn[] = []
+  let turn: Turn | undefined
+  // The message no turn has answered yet.
+  let asked: Message | null = null
+  for (const m of messages) {
+    if (m.role === 'user') {
+      // A `/compact` sent while the turn ran starts nothing.
+      if (!m.command) asked = m
+      continue
+    }
+    if (m.role === 'system') {
+      if (m.kind === 'turn-failure') asked = null
+      continue
+    }
+    const key: string = harnessTurnOf(m.id) ?? asked?.id ?? turn?.key ?? ''
+    if (turn?.key !== key) {
+      turn = {
+        key,
+        start: startedAt(key) ?? asked?.createdAt ?? null,
+        end: null,
+      }
+      turns.push(turn)
+    }
+    asked = null
+    if (m.role === 'assistant') turn.end = m.createdAt
+    if (m.role === 'function-call') {
+      turn.end = null
+      turn.firstCall ??= m.id
+    }
   }
-  if (!reply || (end === messages.length && !idle)) return null
-  return turnDurationMs(messages, reply)
+  const worked = new Map<string, number | null>()
+  for (const { key, start, end, firstCall } of turns) {
+    if (firstCall === undefined) continue
+    const over = key !== turn?.key || idle || ended.has(key)
+    const ms = over && start !== null && end !== null ? end - start : 0
+    worked.set(firstCall, ms > 0 ? ms : null)
+  }
+  return { worked, lastTurn: turn?.key ?? null }
 }
 
 /** `1.2s`, `48s`, `23m 37s`, `1h 05m`. */

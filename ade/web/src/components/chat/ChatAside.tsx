@@ -495,7 +495,7 @@ export function ChatAside({
   }, [])
 
   const openNewSideChat = useCallback(
-    async (target: { entryId?: string; quote?: SideChatQuote }) => {
+    async (target: { quote?: SideChatQuote }) => {
       if (openingRef.current) return
       openingRef.current = true
       setOpening(true)

@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AskInSideChatContext, SideChatRepliesContext } from '@/lib/chat-aside'
+import { SideChatMarksContext, SideChatRepliesContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
@@ -168,11 +168,9 @@ describe('Message in a chat with a side panel', () => {
   }
   const render = (quotedIds: string[]) =>
     renderToStaticMarkup(
-      <AskInSideChatContext.Provider
-        value={{ ask: () => {}, quotedIds: new Set(quotedIds) }}
-      >
+      <SideChatMarksContext.Provider value={{ quotedIds: new Set(quotedIds) }}>
         <Message message={reply} />
-      </AskInSideChatContext.Provider>,
+      </SideChatMarksContext.Provider>,
     )
 
   it('offers copy and the time under a reply, and nothing else', () => {
@@ -396,8 +394,6 @@ describe('HarnessSwitchDivider', () => {
     const html = renderToStaticMarkup(
       <ReplyHarnessContext.Provider
         value={{
-          id: 'claude-code',
-          name: 'Claude Code',
           modelOptions: [],
           catalog: {
             default: 'iii',
@@ -439,5 +435,87 @@ describe('replyProvider', () => {
     expect(replyProvider('claude-code/claude-sonnet-5')).toBe('claude-code')
     expect(replyProvider('gpt-5')).toBeNull()
     expect(replyProvider(undefined)).toBeNull()
+  })
+})
+
+describe('the header of a reply whose agent or model changed', () => {
+  const acpCodex = {
+    id: 'acp-codex',
+    name: 'Codex',
+    description: '',
+    worker: 'acp-client',
+    state: 'ready' as const,
+    capabilities: ALL_HARNESS_CAPABILITIES,
+  }
+  const header = (
+    message: Partial<AssistantMessage>,
+    listed = true,
+    showHeader = true,
+  ) => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <ReplyHarnessContext.Provider
+        value={{
+          modelOptions: listed
+            ? [{ id: 'acp-codex::gpt-6-astra', label: 'gpt 6.0 astra' }]
+            : [],
+          catalog: { default: 'iii', harnesses: listed ? [acpCodex] : [] },
+        }}
+      >
+        <Message
+          message={{
+            id: 'r',
+            role: 'assistant',
+            content: 'ready',
+            createdAt: 1,
+            ...message,
+          }}
+          showHeader={showHeader}
+        />
+      </ReplyHarnessContext.Provider>,
+    )
+    return host
+  }
+  const codex = {
+    agent: 'acp-codex',
+    provider: 'acp-codex',
+    model: 'gpt-6-astra',
+  }
+
+  /** Every name the header shows: the agent, the model, the provider. */
+  const names = (host: HTMLElement) =>
+    [
+      ...host.querySelectorAll(
+        '.chat-agent-name, .chat-agent-model .truncate, [data-model-provider]',
+      ),
+    ].map((node) => node.textContent)
+
+  it('names an ACP agent and its model as a person knows them, once each', () => {
+    expect(names(header(codex))).toEqual(['Codex', 'GPT-6.0 Astra'])
+  })
+
+  it('reads the names off the ids when no list has them', () => {
+    expect(names(header(codex, false))).toEqual(['Codex', 'GPT-6 Astra'])
+    const claude = {
+      agent: 'claude-code',
+      provider: 'claude-code',
+      model: 'claude-opus-5-6',
+    }
+    expect(names(header(claude, false))).toEqual(['Claude Code', 'Opus 5.6'])
+  })
+
+  it('shows no model when the agent reported none', () => {
+    expect(names(header({ ...codex, model: 'acp-codex' }))).toEqual(['Codex'])
+  })
+
+  it('keeps a provider that is not the agent', () => {
+    const iii = { provider: 'anthropic', model: 'claude-opus-5-6' }
+    expect(names(header(iii))).toEqual(['Agent', 'Opus 5.6', 'Anthropic'])
+  })
+
+  it('names nobody on any other reply, above or below', () => {
+    const host = header(codex, true, false)
+    expect(host.querySelector('header')).toBeNull()
+    expect(host.textContent).not.toMatch(/codex|astra/i)
   })
 })

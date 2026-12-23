@@ -5,8 +5,7 @@ import {
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
-  turnDurationMs,
-  turnWorkedMs,
+  turnTimes,
 } from './turn-summary'
 
 function call(
@@ -16,120 +15,6 @@ function call(
 ): FunctionCallMessage {
   return { id, role: 'function-call', functionId, input, createdAt: 0 }
 }
-
-describe('turnDurationMs', () => {
-  const messages: Message[] = [
-    { id: 'u1', role: 'user', content: 'hi', createdAt: 1000 },
-    { id: 'a1', role: 'assistant', content: 'hello', createdAt: 4200 },
-    { id: 'u2', role: 'user', content: 'more', createdAt: 9000 },
-    { id: 'a2', role: 'assistant', content: 'sure', createdAt: 8000 },
-  ]
-  it('measures from the user message that started the turn', () => {
-    expect(turnDurationMs(messages, 'a1')).toBe(3200)
-  })
-  it('is null without a preceding user message or with a backwards clock', () => {
-    expect(turnDurationMs(messages, 'a2')).toBeNull()
-    expect(turnDurationMs(messages.slice(1), 'a1')).toBeNull()
-  })
-  it('shows no duration for a reply stamped with its message’s own time', () => {
-    const copied: Message[] = [
-      { id: 'u1', role: 'user', content: 'hi', createdAt: 5000 },
-      { id: 'a1', role: 'assistant', content: 'hello', createdAt: 5000 },
-    ]
-    expect(turnDurationMs(copied, 'a1')).toBeNull()
-  })
-  it('skips a /compact sent while the turn ran', () => {
-    // The harness's command row carries no time of its own: a re-read gives
-    // it the time it was read, after the reply.
-    const compacted: Message[] = [
-      messages[0],
-      {
-        id: 'e_idem_c1',
-        role: 'user',
-        content: '/compact',
-        createdAt: 99_000,
-        command: true,
-      },
-      messages[1],
-    ]
-    expect(turnDurationMs(compacted, 'a1')).toBe(3200)
-  })
-
-  // The live acceptance: the turn failed on its account's limit, Continue
-  // re-ran it 27 s later, and the reply came in under a second.
-  const rerun: Message[] = [
-    { id: 'e_idem_m1', role: 'user', content: 'Go', createdAt: 1_000 },
-    {
-      id: 'e_t_1_error',
-      role: 'system',
-      kind: 'turn-failure',
-      content: 'Claude Code usage limit reached.',
-      createdAt: 1_500,
-    },
-    {
-      id: 'e_t_2_0_assistant:0',
-      role: 'assistant',
-      content: 'Done',
-      createdAt: 28_400,
-    },
-  ]
-
-  it('measures a re-run turn from its own start, never the failed turn’s message', () => {
-    const starts = new Map([['t_2', 27_700]])
-    expect(
-      turnDurationMs(rerun, 'e_t_2_0_assistant:0', (t) => starts.get(t)),
-    ).toBe(700)
-    // A re-run this tab didn't time (another client, a reload): no duration.
-    expect(
-      turnDurationMs(rerun, 'e_t_2_0_assistant:0', () => undefined),
-    ).toBeNull()
-    // An earlier turn's reply in between says the same.
-    const afterReply: Message[] = [
-      rerun[0],
-      {
-        id: 'e_t_1_0_assistant:0',
-        role: 'assistant',
-        content: 'Part',
-        createdAt: 1_400,
-      },
-      rerun[2],
-    ]
-    expect(
-      turnDurationMs(afterReply, 'e_t_2_0_assistant:0', () => undefined),
-    ).toBeNull()
-  })
-
-  it("keeps measuring a turn's later steps from its message", () => {
-    const steps: Message[] = [
-      { id: 'e_idem_m1', role: 'user', content: 'Go', createdAt: 1_000 },
-      {
-        id: 'e_t_1_0_assistant:0',
-        role: 'assistant',
-        content: 'Looking',
-        createdAt: 2_000,
-      },
-      {
-        id: 'e_t_1_fc_1',
-        role: 'function-call',
-        functionId: 'shell::exec',
-        input: {},
-        createdAt: 2_100,
-      },
-      {
-        id: 'e_t_1_1_assistant:0',
-        role: 'assistant',
-        content: 'Done',
-        createdAt: 9_000,
-      },
-    ]
-    expect(turnDurationMs(steps, 'e_t_1_1_assistant:0', () => undefined)).toBe(
-      8_000,
-    )
-    expect(harnessTurnOf('e_t_1_1_assistant:0')).toBe('t_1')
-    expect(harnessTurnOf('e_t_1_1_assistant')).toBe('t_1')
-    expect(harnessTurnOf('local-uid')).toBeNull()
-  })
-})
 
 describe('formatting', () => {
   it('formats durations on a human scale', () => {
@@ -191,44 +76,126 @@ describe('assistantHeaderIds', () => {
   })
 })
 
-describe('turnWorkedMs', () => {
-  const at = <T extends Message>(message: T, createdAt: number): T => ({
-    ...message,
-    createdAt,
-  })
-  const user = (id: string, createdAt: number): Message => ({
-    id,
-    role: 'user',
-    content: id,
-    createdAt,
-  })
-  const reply = (id: string, createdAt: number): Message => ({
-    id,
+describe('turnTimes', () => {
+  const user = (createdAt: number, more: Partial<Message> = {}): Message =>
+    ({
+      id: `e_idem_${createdAt}`,
+      role: 'user',
+      content: 'go',
+      createdAt,
+      ...more,
+    }) as Message
+  const reply = (turn: string, step: number, createdAt: number): Message => ({
+    id: `e_${turn}_${step}_assistant:0`,
     role: 'assistant',
-    content: id,
+    content: 'text',
     createdAt,
   })
+  const calls = (turn: string, step: number, createdAt: number): Message => ({
+    ...call('shell::exec', {}, `e_${turn}_${step}_assistant:1`),
+    createdAt,
+  })
+  const failure = (turn: string, createdAt: number): Message => ({
+    id: `e_${turn}_error`,
+    role: 'system',
+    kind: 'turn-failure',
+    content: 'Usage limit reached.',
+    createdAt,
+  })
+  const none = () => undefined
+  const worked = (
+    messages: Message[],
+    idle = true,
+    ended?: ReadonlySet<string>,
+    startedAt: (turn: string) => number | undefined = none,
+  ) => Object.fromEntries(turnTimes(messages, idle, ended, startedAt).worked)
+  const first = (turn: string, step = 0) => `e_${turn}_${step}_assistant:1`
+
   const turn = [
-    user('u1', 1_000),
-    at(call('shell::exec', {}, 'c1'), 2_000),
-    reply('a1', 3_000),
-    at(call('shell::exec', {}, 'c2'), 4_000),
-    reply('a2', 49_000),
+    user(1_000),
+    calls('t_1', 0, 2_000),
+    reply('t_1', 1, 3_000),
+    calls('t_1', 1, 3_000),
+    reply('t_1', 2, 49_000),
   ]
 
-  it("is the whole turn's time, on its first batch only", () => {
-    expect(turnWorkedMs(turn, 'c1', true)).toBe(48_000)
-    expect(turnWorkedMs(turn, 'c2', true)).toBeNull()
+  it('is the whole turn, said once, by its first call', () => {
+    expect(worked(turn)).toEqual({ [first('t_1')]: 48_000 })
   })
-  it('waits for the turn to be over', () => {
-    expect(turnWorkedMs(turn, 'c1', false)).toBeNull()
-    expect(turnWorkedMs([...turn, user('u2', 60_000)], 'c1', false)).toBe(
-      48_000,
-    )
+
+  it('waits for the turn to be over, and a new message does not reopen it', () => {
+    expect(worked(turn, false)).toEqual({ [first('t_1')]: null })
+    const sent = [...turn, user(60_000)]
+    expect(worked(sent, false)).toEqual({ [first('t_1')]: null })
+    expect(worked(sent, false, new Set(['t_1']))).toEqual({
+      [first('t_1')]: 48_000,
+    })
+    expect(worked([...sent, reply('t_2', 0, 61_000)], false)).toEqual({
+      [first('t_1')]: 48_000,
+    })
   })
-  it('has none for a turn without a reply, or whose start is not loaded', () => {
-    expect(turnWorkedMs(turn.slice(0, 2), 'c1', true)).toBeNull()
-    expect(turnWorkedMs(turn.slice(1), 'c1', true)).toBeNull()
-    expect(turnWorkedMs(turn, undefined, true)).toBeNull()
+
+  it('is not split by a message sent while the turn runs', () => {
+    const steered = [
+      user(1_000),
+      calls('t_1', 0, 2_000),
+      reply('t_1', 1, 5_000),
+      user(6_000),
+      calls('t_1', 2, 7_000),
+    ]
+    expect(worked(steered, false)).toEqual({ [first('t_1')]: null })
+    expect(worked([...steered, reply('t_1', 3, 61_000)])).toEqual({
+      [first('t_1')]: 60_000,
+    })
+  })
+
+  it('does not count a /compact sent while the turn ran as its start', () => {
+    // The command row carries no time of its own: a re-read gives it the time
+    // it was read, after the reply.
+    const compacted = [
+      turn[0],
+      user(99_000, { content: '/compact', command: true }),
+      ...turn.slice(1),
+    ]
+    expect(worked(compacted)).toEqual({ [first('t_1')]: 48_000 })
+  })
+
+  it('has no time for a turn stopped in its calls: its end is not known', () => {
+    expect(worked(turn.slice(0, 4))).toEqual({ [first('t_1')]: null })
+  })
+
+  it('has no time when the start is not loaded, the clock ran backwards or none passed', () => {
+    expect(worked(turn.slice(1))).toEqual({ [first('t_1')]: null })
+    for (const at of [500, 1_000]) {
+      expect(
+        worked([user(1_000), calls('t_1', 0, 900), reply('t_1', 1, at)]),
+      ).toEqual({ [first('t_1')]: null })
+    }
+  })
+
+  // The live acceptance: the turn failed on its account's limit, Continue
+  // re-ran it 27 s later, and the reply came in under a second.
+  it('measures a re-run turn from its own start, never the failed turn’s message', () => {
+    const rerun = [
+      user(1_000),
+      failure('t_1', 1_500),
+      calls('t_2', 0, 28_000),
+      reply('t_2', 1, 28_400),
+    ]
+    expect(
+      worked(rerun, true, undefined, (t) => (t === 't_2' ? 27_700 : undefined)),
+    ).toEqual({ [first('t_2')]: 700 })
+    // A re-run this tab didn't time (another client, a reload), or one after
+    // a reply of the turn before it.
+    expect(worked(rerun)).toEqual({ [first('t_2')]: null })
+    expect(
+      worked([rerun[0], reply('t_1', 0, 1_400), ...rerun.slice(2)]),
+    ).toEqual({ [first('t_2')]: null })
+  })
+
+  it('reads the turn off an entry id', () => {
+    expect(harnessTurnOf('e_t_1_1_assistant:0')).toBe('t_1')
+    expect(harnessTurnOf('e_t_1_1_assistant')).toBe('t_1')
+    expect(harnessTurnOf('local-uid')).toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { expect, type Locator, type Page, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
 const MODEL_ID = 'claude-sonnet-5-5'
 const MODEL_LABEL = /^sonnet[\s-]+5\.5(?:\s+default)?$/i
@@ -33,14 +33,6 @@ async function selectSonnet(page: Page) {
   )
 }
 
-// The Console names the model once per turn, in the header of the turn's
-// first reply; the reply after the function call continues under it.
-async function expectTurnModel(userMessage: Locator) {
-  const firstReply = userMessage.locator('xpath=following::article[@data-message-role="assistant"][1]')
-  await expect(firstReply).not.toHaveAttribute('data-continuation')
-  await expect(firstReply.locator(':scope > header')).toContainText(MODEL_ID)
-}
-
 test('completes and reloads the first real Harness capability', async ({ page }) => {
   const consoleUrl = required('HARNESS_QUICKSTART_CONSOLE_URL')
   const artifactsRoot = required('HARNESS_QUICKSTART_ARTIFACTS_DIR')
@@ -71,8 +63,7 @@ test('completes and reloads the first real Harness capability', async ({ page })
     hasText: RESPONSE_MARKER,
   })
   await expect(assistant).toHaveCount(1, { timeout: 90_000 })
-  await expect(assistant.locator(':scope > div')).toHaveText(RESPONSE_MARKER)
-  await expectTurnModel(userMessage)
+  await expect(assistant.locator('.chat-prose')).toHaveText(RESPONSE_MARKER)
   await expect(chat).toHaveAttribute('data-chat-session-hydrated', 'true')
 
   await page.reload()
@@ -91,8 +82,7 @@ test('completes and reloads the first real Harness capability', async ({ page })
   )
   const reloadedAssistant = reloaded.locator('[data-message-role="assistant"]', { hasText: RESPONSE_MARKER })
   await expect(reloadedAssistant).toHaveCount(1)
-  await expect(reloadedAssistant.locator(':scope > div')).toHaveText(RESPONSE_MARKER)
-  await expectTurnModel(reloadedUserMessage)
+  await expect(reloadedAssistant.locator('.chat-prose')).toHaveText(RESPONSE_MARKER)
 
   await mkdir(artifactsRoot, { recursive: true })
   await writeFile(

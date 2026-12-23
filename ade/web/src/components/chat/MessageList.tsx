@@ -72,7 +72,8 @@ import {
 import {
   assistantHeaderIds,
   formatTurnDuration,
-  turnWorkedMs,
+  type TurnTimes,
+  turnTimes,
 } from '@/lib/turn-summary'
 import { cn } from '@/lib/utils'
 import type {
@@ -631,6 +632,15 @@ export function MessageList({
     () => assistantHeaderIds(messages, agentName),
     [messages, agentName],
   )
+  const idle = turnVisualPhase === 'idle'
+  const endedTurnsRef = useRef(new Set<string>())
+  const times = useMemo(
+    () => turnTimes(messages, idle, endedTurnsRef.current),
+    [messages, idle],
+  )
+  useLayoutEffect(() => {
+    if (idle && times.lastTurn) endedTurnsRef.current.add(times.lastTurn)
+  }, [idle, times.lastTurn])
   const rows = useMemo(
     () =>
       mergeThoughtRuns(
@@ -1727,11 +1737,7 @@ export function MessageList({
             reducedMotion={reducedMotion}
             livePhaseChildKeys={livePresentationKeys}
             groupKey={flat.key}
-            workedMs={turnWorkedMs(
-              messages,
-              flat.row.items[0]?.message.id,
-              turnVisualPhase === 'idle',
-            )}
+            turnsWorked={times.worked}
             expandedGroups={expandedGroupsRef.current}
             agentMovedOn={agentMovedPast(
               flatRows,
@@ -2056,8 +2062,8 @@ interface FunctionCallGroupProps {
   livePhaseChildKeys: ReadonlySet<string>
   /** This row's key in the window, stable as older calls merge into it. */
   groupKey: string
-  /** How long the turn took, on the first batch of a finished turn. */
-  workedMs: number | null
+  /** How long each turn took, by its first call (`turnTimes`). */
+  turnsWorked: TurnTimes['worked']
   /** The reader's choices by group key, outliving this group's mount. */
   expandedGroups: Map<string, boolean>
   /** The turn ended, or something other than a thought came after this batch. */
@@ -2166,7 +2172,7 @@ function FunctionCallGroup({
   reducedMotion,
   livePhaseChildKeys,
   groupKey,
-  workedMs,
+  turnsWorked,
   expandedGroups,
   agentMovedOn,
   readerIsIn,
@@ -2207,10 +2213,16 @@ function FunctionCallGroup({
     : row.items.length === 1
       ? 'function'
       : 'functions'
+  // Said on the turn's first batch. Turns that observers started can share
+  // one: their times add up, once all of them are known.
+  const turnMs = row.items.flatMap((item) => {
+    const ms = turnsWorked.get(item.message.id)
+    return ms === undefined ? [] : [ms]
+  })
   const worked =
-    workedMs === null || observedOnly
-      ? null
-      : `Worked for ${formatTurnDuration(workedMs)}`
+    turnMs.length > 0 && !turnMs.includes(null)
+      ? `Worked for ${formatTurnDuration(turnMs.reduce<number>((sum, ms) => sum + (ms ?? 0), 0))}`
+      : null
   const failedCount = row.items.filter(
     (item) =>
       item.kind === 'function-call' &&

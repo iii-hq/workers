@@ -28,8 +28,8 @@ import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
-  AskInSideChatContext,
   isSummaryPrompt,
+  SideChatMarksContext,
   SideChatQuotesContext,
   SideChatRepliesContext,
   splitQuotedMessage,
@@ -61,8 +61,12 @@ import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
-import { formatModelLabel, providerName } from './model-picker-presentation'
-import { ReplyHarnessContext } from './reply-harness'
+import { providerName } from './model-picker-presentation'
+import {
+  ReplyHarnessContext,
+  replyAgentLabel,
+  replyModelLabel,
+} from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
@@ -776,13 +780,22 @@ function AssistantMessage({
   // The footer (copy, the time) waits for the prose to finish
   // writing out, so it never lands under a half-written reply.
   const [revealing, setRevealing] = useState(watched)
-  const sideChat = useContext(AskInSideChatContext)
+  const sideChat = useContext(SideChatMarksContext)
   // A turn of only function calls has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
   const copySource = copyText ?? (message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
   const replyProviderId = message.provider || replyProvider(message.model)
+  // An agent worker names itself on the message; the harness's own turns do
+  // not. Fall back to the session's configured profile name, then to the
+  // literal "Agent": a model id is not a name, since two agents can run the
+  // same model.
+  const replyHarness = useContext(ReplyHarnessContext)
+  const agentLabel = message.agent
+    ? replyAgentLabel(replyHarness?.catalog ?? BUILT_IN_CATALOG, message.agent)
+    : agentName || 'Agent'
+  const modelLabel = replyModelLabel(replyHarness?.modelOptions ?? [], message)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
   const sideReplies = useContext(SideChatRepliesContext)
   if (
@@ -803,22 +816,20 @@ function AssistantMessage({
     <article
       className="chat-message group flex flex-col gap-2"
       data-message-role="assistant"
+      // Nothing on screen says who wrote this any more, only where it is.
+      aria-label={`Reply from ${agentLabel}`}
     >
       {showHeader || message.memory || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
-              {/* An agent worker names itself on the message; the harness's own
- turns do not. Fall back to the session's configured profile
- name, then to the literal "Agent" — a model id is not a name,
- since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
-              {message.model ? (
+              <span className="chat-agent-name">{agentLabel}</span>
+              {message.model && modelLabel ? (
                 <ReplyModel
                   model={message.model}
+                  name={modelLabel}
                   providerId={replyProviderId}
+                  agentLabel={agentLabel}
                 />
               ) : null}
             </>
@@ -935,7 +946,7 @@ function SummaryCard({
  * "Sidechat from here · <title>"; a click opens it (chat-projects §2.3.1).
  */
 function ForkMarks({ messageId }: { messageId: string }) {
-  const sideChat = useContext(AskInSideChatContext)
+  const sideChat = useContext(SideChatMarksContext)
   const marks = sideChat?.marks?.get(messageId)
   const open = sideChat?.open
   if (!marks?.length || !open) return null
@@ -1160,28 +1171,31 @@ function StreamingMarkdown({
 }
 
 /**
- * The provider that served a reply, from its model id's first segment
- * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
- * provider's logo rather than a letter tile. `null` for a bare model id.
- */
-/**
  * Who answered, in the header: the model's name, the provider that served
- * it and how it is paid for; the raw id stays in the tooltip.
+ * it and how it is paid for; the raw id stays in the tooltip. A provider that
+ * is the agent itself (Codex on Codex) is not said twice.
  */
 function ReplyModel({
   model,
+  name,
   providerId,
+  agentLabel,
 }: {
   model: string
+  name: string
   providerId: string | null
+  agentLabel: string
 }) {
   const provider = providerId ? rememberedProvider(providerId) : undefined
   const providerLabel = providerName(providerId, provider?.display_name)
+  const isAgent =
+    providerLabel === agentLabel ||
+    (providerId !== null &&
+      replyAgentLabel(BUILT_IN_CATALOG, providerId) === agentLabel)
   // A reply records no account: the one in use now may not be the one that
   // answered (the chat or the global account changed since), so a past
   // reply names its provider and how it is paid for, never an account.
   const account = null
-  const name = formatModelLabel(replyModelName(model, providerId))
   const title = modelIdentityTitle({
     modelLabel: name,
     providerLabel,
@@ -1212,7 +1226,7 @@ function ReplyModel({
       >
         <ModelIdentityMeta
           providerId={providerId}
-          providerLabel={providerLabel}
+          providerLabel={isAgent ? null : providerLabel}
           provider={provider}
           account={account}
           className="text-meta"
@@ -1222,22 +1236,11 @@ function ReplyModel({
   )
 }
 
-/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
- *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
-export function replyModelName(
-  model: string,
-  providerId: string | null,
-): string {
-  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
-  const bare =
-    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
-  const withoutProvider =
-    providerId && bare.startsWith(`${providerId}/`)
-      ? bare.slice(providerId.length + 1)
-      : bare
-  return withoutProvider.split('/').at(-1) || withoutProvider
-}
-
+/**
+ * The provider that served a reply, from its model id's first segment
+ * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
+ * provider's logo rather than a letter tile. `null` for a bare model id.
+ */
 export function replyProvider(model: string | null | undefined): string | null {
   // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
   const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1

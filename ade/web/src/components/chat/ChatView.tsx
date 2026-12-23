@@ -109,12 +109,12 @@ import type {
 } from '@/lib/backend/types'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
-  AskInSideChatContext,
   dismissedPullRequests,
   findSideChat,
   SIDE_CHAT_LOCK_HINT,
   SIDE_CHAT_QUOTES_KEY,
   type SideChatMark,
+  SideChatMarksContext,
   type SideChatQuote,
   SideChatQuotesContext,
   SideChatRepliesContext,
@@ -706,18 +706,10 @@ export function ChatView({
     conversation.id,
     harnessId,
   ])
-  // Each answer's footer reads "<harness> · <model>" (D7, D13).
+  // Where an answer names its agent and model, it does so from these (D7, D13).
   const replyHarness = useMemo<ReplyHarness | null>(
-    () =>
-      harnessUi
-        ? {
-            id: harnessId,
-            name: harness.name,
-            modelOptions,
-            catalog: harnessCatalog,
-          }
-        : null,
-    [harnessUi, harnessId, harness.name, modelOptions, harnessCatalog],
+    () => (harnessUi ? { modelOptions, catalog: harnessCatalog } : null),
+    [harnessUi, modelOptions, harnessCatalog],
   )
   const harnessSendRef = useRef<{ harness?: string; compact: boolean }>({
     compact: true,
@@ -894,7 +886,6 @@ export function ChatView({
     () =>
       asideEnabled
         ? {
-            ask: askInSideChat,
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
             ...(engineSideChats
               ? {
@@ -904,14 +895,7 @@ export function ChatView({
               : {}),
           }
         : null,
-    [
-      asideEnabled,
-      askInSideChat,
-      heldQuotes,
-      engineSideChats,
-      sideChatMarks,
-      openSideChat,
-    ],
+    [asideEnabled, heldQuotes, engineSideChats, sideChatMarks, openSideChat],
   )
   // A quote card's way back: land this transcript on its source message.
   const [quoteFocusId, setQuoteFocusId] = useState<string | null>(null)
@@ -4897,7 +4881,7 @@ export function ChatView({
             loaded={observersSnapshotSessionId === conversation.id}
             observersById={observersById}
           >
-            <AskInSideChatContext.Provider value={sideChatValue}>
+            <SideChatMarksContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
                   <LockedAccountContext.Provider value={lockedAccount}>
@@ -4978,7 +4962,7 @@ export function ChatView({
                   </LockedAccountContext.Provider>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
-            </AskInSideChatContext.Provider>
+            </SideChatMarksContext.Provider>
           </RegisteredObserverStatusProvider>
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />

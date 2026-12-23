@@ -33,7 +33,17 @@ async function selectModel(page: Page, filter: string, modelLabel: RegExp, picke
   await expect(modelPicker).toHaveAccessibleName(pickerLabel)
 }
 
-async function sendExactMessage(page: Page, chat: Locator, prompt: string, marker: string, modelId: string) {
+// A reply names its model only where it changes: `switchedTo` is the id its
+// header carries then. Without one the reply has no header.
+async function expectReplyModel(reply: Locator, switchedTo?: string) {
+  if (switchedTo) {
+    await expect(reply.locator(':scope > header .chat-agent-model')).toHaveAttribute('title', new RegExp(switchedTo))
+  } else {
+    await expect(reply.locator(':scope > header')).toHaveCount(0)
+  }
+}
+
+async function sendExactMessage(page: Page, chat: Locator, prompt: string, marker: string, switchedTo?: string) {
   const composer = page.getByLabel('message composer')
   await composer.pressSequentially(prompt)
   await expect(composer).toHaveText(prompt)
@@ -44,8 +54,8 @@ async function sendExactMessage(page: Page, chat: Locator, prompt: string, marke
     hasText: marker,
   })
   await expect(assistant).toHaveCount(1)
-  await expect(assistant.locator(':scope > div')).toHaveText(marker)
-  await expect(assistant).toContainText(modelId)
+  await expect(assistant.locator('.chat-prose')).toHaveText(marker)
+  await expectReplyModel(assistant, switchedTo)
 }
 
 // The sidebar title is a heading the chat's model writes after the first ask,
@@ -77,7 +87,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   const firstChat = page.locator('[data-chat-session-id]').first()
   const firstSessionId = await firstChat.getAttribute('data-chat-session-id')
   if (!firstSessionId) throw new Error('Console did not expose the persisted session id')
-  await sendExactMessage(page, firstChat, ANTHROPIC_PROMPT, ANTHROPIC_MARKER, ANTHROPIC_MODEL_ID)
+  await sendExactMessage(page, firstChat, ANTHROPIC_PROMPT, ANTHROPIC_MARKER)
   await expect(firstChat).toHaveAttribute('data-chat-session-hydrated', 'true')
 
   await selectModel(
@@ -105,7 +115,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
     OPENAI_MODEL_LABEL,
     /^model:\s*gpt[\s-]*5\.6[\s-]*luna\s+via\s+openai,\s*reasoning effort:/i,
   )
-  await sendExactMessage(page, secondChat, OPENAI_NEW_CHAT_PROMPT, OPENAI_NEW_CHAT_MARKER, OPENAI_MODEL_ID)
+  await sendExactMessage(page, secondChat, OPENAI_NEW_CHAT_PROMPT, OPENAI_NEW_CHAT_MARKER)
   await expect(secondChat).toHaveAttribute('data-chat-session-hydrated', 'true')
 
   await page.reload()
@@ -117,7 +127,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   ).toHaveCount(1)
   const reloadedAnthropic = reloadedFirst.locator('[data-message-role="assistant"]', { hasText: ANTHROPIC_MARKER })
   await expect(reloadedAnthropic).toHaveCount(1)
-  await expect(reloadedAnthropic).toContainText(ANTHROPIC_MODEL_ID)
+  await expectReplyModel(reloadedAnthropic)
   await expect(
     reloadedFirst.locator('[data-message-role="user"]', {
       hasText: OPENAI_SWITCH_PROMPT,
@@ -125,7 +135,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   ).toHaveCount(1)
   const reloadedSwitch = reloadedFirst.locator('[data-message-role="assistant"]', { hasText: OPENAI_SWITCH_MARKER })
   await expect(reloadedSwitch).toHaveCount(1)
-  await expect(reloadedSwitch).toContainText(OPENAI_MODEL_ID)
+  await expectReplyModel(reloadedSwitch, OPENAI_MODEL_ID)
 
   const reloadedSecond = await persistedChat(page, secondSessionId)
   await expect(
@@ -135,7 +145,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   ).toHaveCount(1)
   const reloadedNewChat = reloadedSecond.locator('[data-message-role="assistant"]', { hasText: OPENAI_NEW_CHAT_MARKER })
   await expect(reloadedNewChat).toHaveCount(1)
-  await expect(reloadedNewChat).toContainText(OPENAI_MODEL_ID)
+  await expectReplyModel(reloadedNewChat)
 
   await mkdir(artifactsRoot, { recursive: true })
   await writeFile(

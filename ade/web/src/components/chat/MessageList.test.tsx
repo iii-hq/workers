@@ -352,6 +352,33 @@ describe('MessageList paged history', () => {
     } satisfies FunctionCallMessage
   }
 
+  it('says how long the turn worked once, on its first batch', () => {
+    const step = (n: number, at: number, functionId?: string): Message =>
+      functionId
+        ? {
+            ...call(`e_t_1_${n}_assistant:1`),
+            functionId,
+            createdAt: at,
+          }
+        : {
+            ...assistant(`e_t_1_${n}_assistant:0`, 'text', 'end'),
+            createdAt: at,
+          }
+    const messages: Message[] = [
+      { id: 'e_idem_a', role: 'user', content: 'go', createdAt: 1_000 },
+      step(0, 2_000, 'shell::run'),
+      step(1, 3_000),
+      step(1, 3_000, 'shell::run'),
+      step(2, 49_000),
+    ]
+    const shown = (phase: 'idle' | 'calling') =>
+      renderToStaticMarkup(
+        <MessageList messages={messages} turnVisualPhase={phase} />,
+      ).match(/data-turn-worked="">[^<]*/g)
+    expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
+    expect(shown('calling')).toBeNull()
+  })
+
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(
       <MessageList
