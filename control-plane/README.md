@@ -431,13 +431,18 @@ Console reads the same in `attention::list` and `attention::get`, as `asked`; an
 **What iii cloud runs of a project.** The `iii-cloud` worker says which iii cloud projects each folder of a project
 belongs to and how its work compares with what is live (`iii-cloud::project::status`, which only reads). The control
 plane asks it at the end of a turn, when something of iii cloud changes and every minute while the machine shares or
-the page is open, for every project of the machine, and keeps the answer in memory. `federation::view` carries the
-ids only (`projects[].cloud`, up to ten). The repository, the branch, the subjects that are not live (`places`) and
-which work made each commit of the last 14 days (`made`) go in the sealed set, and never a folder; the contract is
-`tests/fixtures/names-v1-places.json`. A commit's author is the one conversation that was at work in that folder at
-that second, and nobody when there were two (`commit_made`). `federation::set {cloud_links: {<project>: {add,
-remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same body. Without that
-worker, or with one that lacks the function, the fields are absent.
+the page is open, for every project of the machine, and keeps the answer in memory. `federation::view` carries the ids
+only (`projects[].cloud`, up to ten). The repository, the branch, the subjects that are not live (`places`) and which
+work made each commit of the last 14 days (`made`) go in the sealed set, and never a folder; the contract is
+`tests/fixtures/names-v1-places.json`. A place is said with nothing pending too: `counted_at` is when git counted
+`changed` and `unpushed`, and without it (git did not answer, or an older worker) the two say nothing, zero included.
+An environment in `not_live` with `count: 0` has every commit of the folder, and one that is absent was not compared.
+The folders of one repository are one place: their files add up, the commits are of the folder with more of them, and
+one that was not counted or not compared leaves the place that way. While git does not count, the last count holds for
+ten minutes on the same commit. The hour alone seals nothing again. A commit's author is the one conversation that was
+at work in that folder at that second, and nobody when there were two (`commit_made`). `federation::set {cloud_links:
+{<project>: {add, remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same
+body. Without that worker, or with one that lacks the function, the fields are absent.
 
 **Stopping from iii cloud.** `commands.preview` answers with the counts and five lists (`will_apply`, `stops_with`,
 `kept_shared`, `impacted`, `skipped`); an item is `{activity_id, label, effect?, why?, with?, used_by?,

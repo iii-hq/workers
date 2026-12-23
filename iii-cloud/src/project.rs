@@ -210,7 +210,8 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     Ok(PathBuf::from(out.stdout.trim()))
 }
 
-pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
+/// The branch and the commit a folder is on, with nothing counted.
+pub(crate) async fn head_of(dir: &Path) -> Res<(Option<String>, String)> {
     let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await
         .ok()
@@ -227,6 +228,11 @@ pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
         })?
         .trim()
         .to_string();
+    Ok((branch, head))
+}
+
+pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
+    let (branch, head) = head_of(dir).await?;
     let changed_files = git(dir, &["status", "--porcelain"])
         .await?
         .lines()

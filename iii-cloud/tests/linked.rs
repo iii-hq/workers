@@ -208,11 +208,14 @@ async fn every_project_of_the_repository_is_linked_and_the_work_is_compared_with
     let tip = commit(checkout, "c", "Three");
     std::fs::write(checkout.join("d"), "not in a commit").unwrap();
 
+    let asked_at = chrono::Utc::now().timestamp_millis();
     let got = ask(&h.ctx, &[checkout], &[]).await;
     assert_eq!(got.account, AccountState::Connected);
     assert!(got.read_at.is_some());
     assert_eq!(got.iii_version.as_deref(), Some("0.27.0"));
     let folder = &got.folders[0];
+    let counted = folder.checkout.as_ref().unwrap().counted_at;
+    assert!(counted.is_some_and(|at| at >= asked_at), "{counted:?}");
     assert_eq!(
         ids(folder),
         [(SHOP, LinkedHow::Repository), (BLOG, LinkedHow::Repository)]
@@ -226,6 +229,7 @@ async fn every_project_of_the_repository_is_linked_and_the_work_is_compared_with
             head: tip.clone(),
             changed: 1,
             unpushed: 1,
+            counted_at: counted,
         })
     );
     let (shop, env) = (&folder.projects[0], &folder.projects[0].environments[0]);
@@ -594,7 +598,64 @@ async fn it_takes_no_lock_of_the_folders_git() {
     assert!(mark() != before);
 }
 
-/// `git status` asks a file watcher that never answers: the folder comes without a checkout, and
+/// With nothing pending the folder is told all the same, with the commit that is live and when it
+/// was counted; and each new file counts, but one that git ignores.
+#[tokio::test]
+async fn a_folder_with_nothing_pending_says_so_and_when() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    let read = async || {
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let env = &got.folders[0].projects[0].environments[0];
+        let not_live = env.not_live.clone().map(|n| (n.served, n.count));
+        (got.folders[0].checkout.clone().unwrap(), not_live)
+    };
+    let (checkout, not_live) = read().await;
+    assert_eq!((checkout.changed, checkout.unpushed), (0, 0));
+    assert!(checkout.counted_at.is_some());
+    assert_eq!(not_live, Some((sha.clone(), 0)));
+
+    std::fs::write(r.checkout.join(".git/info/exclude"), "*.log\n").unwrap();
+    std::fs::create_dir_all(r.checkout.join("new/deep")).unwrap();
+    for file in ["new/a", "new/deep/b", "new/c.log", "d.log"] {
+        std::fs::write(r.checkout.join(file), "x").unwrap();
+    }
+    assert_eq!(read().await.0.changed, 2);
+    // Hidden by the person's own configuration, they are there all the same.
+    git(&r.checkout, &["config", "status.showUntrackedFiles", "no"]);
+    assert_eq!(read().await.0.changed, 2);
+
+    // A branch that was never sent has its commits only here.
+    git(&r.checkout, &["checkout", "-b", "mine"]);
+    commit(&r.checkout, "e", "One");
+    let (checkout, not_live) = read().await;
+    assert_eq!((checkout.changed, checkout.unpushed), (0, 1));
+    assert_eq!(not_live, Some((sha, 1)));
+}
+
+/// Git says where the folder is and cannot say what is pending: that is not zero.
+#[tokio::test]
+async fn what_git_does_not_count_is_not_zero() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    std::fs::write(r.checkout.join("d"), "not in a commit").unwrap();
+    std::fs::write(r.checkout.join(".git/index"), "not an index").unwrap();
+    let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+    let checkout = got.folders[0].checkout.clone().unwrap();
+    assert_eq!((checkout.head, checkout.counted_at), (sha.clone(), None));
+    let said = json!(got.folders[0].checkout);
+    assert_eq!(said.get("counted_at"), None, "{said}");
+    // The commits are compared all the same, and the folder has its projects.
+    let env = &got.folders[0].projects[0].environments[0];
+    let not_live = env.not_live.as_ref().unwrap();
+    assert_eq!((&not_live.served, not_live.count), (&sha, 0));
+}
+
+/// `git status` asks a file watcher that never answers: the folder comes without its count, and
 /// the others do not wait for it.
 #[tokio::test]
 async fn a_folder_that_hangs_does_not_hold_the_others() {
@@ -618,12 +679,13 @@ async fn a_folder_that_hangs_does_not_hold_the_others() {
         "{:?}",
         began.elapsed()
     );
+    let counted = |at: usize| got.folders[at].checkout.as_ref().unwrap().counted_at;
+    assert_eq!((counted(0), got.folders[0].why), (None, None));
     assert_eq!(
-        (&got.folders[0].checkout, got.folders[0].why),
-        (&None, None)
+        ids(&got.folders[0]),
+        [(BLOG, LinkedHow::Used), (SHOP, LinkedHow::Repository)]
     );
-    assert_eq!(ids(&got.folders[0]), [(BLOG, LinkedHow::Used)]);
-    assert!(got.folders[1].checkout.is_some());
+    assert!(counted(1).is_some());
     assert_eq!(got.folders[1].projects.len(), 2);
 }
 

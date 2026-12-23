@@ -195,7 +195,7 @@ pub struct FolderStatus {
     pub repository: Option<String>,
     /// Why it has no iii cloud project; null when it has one, and when iii cloud could not be read.
     pub why: Option<NoProject>,
-    /// Null without git, without a commit, and when git took more than 5 seconds.
+    /// Null without git, without a commit, and when git does not say where it is within 5 seconds.
     pub checkout: Option<CheckoutBrief>,
     pub projects: Vec<LinkedProject>,
     /// The commits born on this machine in the last 14 days, in any worktree of the repository, newest first.
@@ -220,10 +220,15 @@ pub struct CheckoutBrief {
     /// Null when no branch is checked out.
     pub branch: Option<String>,
     pub head: String,
-    /// Files with changes that are not in a commit.
+    /// Files that are in no commit as they are, one by one: a new folder counts each of its files, and
+    /// what git ignores is not one.
     pub changed: u32,
-    /// Commits that are not on the branch's upstream.
+    /// Commits that are not on the branch's upstream or, without one, on no branch of origin.
     pub unpushed: u32,
+    /// When git counted both, in Unix milliseconds. Absent: it did not say, and they are not zero but
+    /// not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

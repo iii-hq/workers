@@ -2963,7 +2963,8 @@ impl Rig {
                             "folder": folder, "root": app.then_some(folder),
                             "repository": app.then_some(&repository),
                             "why": (projects.is_empty()).then_some("no_git"),
-                            "checkout": app.then(|| json!({ "branch": branch, "head": served, "changed": 2, "unpushed": 1 })),
+                            "checkout": app.then(|| json!({ "branch": branch, "head": served, "changed": 2, "unpushed": 1,
+                                "counted_at": iii_activity::now_ms() })),
                             "projects": projects,
                             "commits": if app { made.lock().unwrap().clone() } else { json!([]) },
                         })
@@ -3045,7 +3046,9 @@ async fn a_project_says_its_iii_cloud_projects_by_id_and_the_rest_only_sealed() 
     let found = w
         .view_where("the link by the repository", |v| cloud(v) == json!([SHOP]))
         .await;
-    let place = w.open_set(&a, &found).unwrap()["places"].clone();
+    let mut place = w.open_set(&a, &found).unwrap()["places"].clone();
+    let counted = place["p1"][0].as_object_mut().unwrap().remove("counted_at");
+    assert!(counted.is_some_and(|at| at.is_i64()), "when it was counted");
     assert_eq!(
         place,
         json!({ "p1": [{

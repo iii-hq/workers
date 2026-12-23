@@ -104,16 +104,24 @@
             ]
           },
           "changed": {
-            "description": "Files with changes that are not in a commit.",
+            "description": "Files that are in no commit as they are, one by one: a new folder counts each of its files, and what git ignores is not one.",
             "format": "uint32",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "counted_at": {
+            "description": "When git counted both, in Unix milliseconds. Absent: it did not say, and they are not zero but not known.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "head": {
             "type": "string"
           },
           "unpushed": {
-            "description": "Commits that are not on the branch's upstream.",
+            "description": "Commits that are not on the branch's upstream or, without one, on no branch of origin.",
             "format": "uint32",
             "minimum": 0.0,
             "type": "integer"
@@ -474,7 +482,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null without git, without a commit, and when git took more than 5 seconds."
+            "description": "Null without git, without a commit, and when git does not say where it is within 5 seconds."
           },
           "commits": {
             "description": "The commits born on this machine in the last 14 days, in any worktree of the repository, newest first.",
