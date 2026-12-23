@@ -9,6 +9,7 @@ import type { JsonValue } from '@iii-dev/native-ui'
 import { among, list, num, obj, str, time } from './api'
 import { clean } from './logs'
 import { isHidden } from './secret'
+import { and } from './words'
 
 export interface Field {
   worker: string
@@ -153,6 +154,16 @@ export function said(key: string, v: JsonValue | undefined, unit = true): string
   if (Array.isArray(v) && v.every((x) => typeof x !== 'object' || x === null))
     return clean(v.map((x) => said(key, x, false)).join(', '), 200) || 'none'
   return clean(JSON.stringify(v), 200)
+}
+
+/** Whether a change isn't shown, for what it was or for what it becomes. */
+export const isUnseen = (c: Change): boolean => isHidden(c.key, c.before) || isHidden(c.key, c.after)
+/** What of these isn't shown, by name: nobody applies what they weren't told of. null: all of it is. */
+export function unseenText(changes: readonly Change[]): string | null {
+  const all = changes.filter(isUnseen)
+  if (!all.length) return null
+  const how = changes.length === 1 ? 'It isn’t' : `${all.length} of them ${all.length === 1 ? 'isn’t' : 'aren’t'}`
+  return `${how} shown here: ${and(all.map(idOf))}.`
 }
 
 /** Who restarts to read these, each once. */
