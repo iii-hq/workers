@@ -300,7 +300,7 @@ export interface Preview {
   /** The rules were cut to fit, and how many pinned memories had no room. */
   cut: boolean
   unpinned: number
-  /** Whether chats are told memories at all here. */
+  /** Whether chats are told memories at all here, as far as the worker says. */
   injects: boolean
   /** Whether they were compared by meaning too: a model may be off, or not answer. */
   meaning: boolean
@@ -329,7 +329,8 @@ export function readPreview(raw: unknown): Preview {
     }),
     cut: answer.rules_truncated === true,
     unpinned: texts(answer.pinned_skipped).length,
-    injects: answer.retrieval !== 'none',
+    // Not `retrieval`: it is `none` before a question too.
+    injects: answer.injects_memories !== false,
     meaning: answer.retrieval === 'bm25-entity-semantic',
   }
 }

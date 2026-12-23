@@ -28,6 +28,7 @@ describe('what it would be told', () => {
     expect(host.prop('ask-page', 'subtitle')).toBe('As a new chat in acme/shop')
     expect(called(host, 'memory::preview')).toEqual([{ query: '', bank: SHOP, explain: true, by_words: true }])
     expect(read(host, 'head')).toEqual(['Every chat is told 1 memory'])
+    expect(read(host, 'fits')).toEqual(['Everything fits. Nothing was cut.'])
     expect(read(host, 'always')).toEqual([
       'IN EVERY CHAT',
       'Whatever you ask',
@@ -35,6 +36,25 @@ describe('what it would be told', () => {
       expect.stringContaining('Never use em-dashes.'),
       expect.stringContaining('Never bump a version by hand'),
     ])
+  })
+
+  it('memories that are off are said to be, with a question and before one', async () => {
+    const w = world()
+    w.preview = { retrieval: 'none', injects_memories: false, memories: [], left_out: [] }
+    await ask({}, w)
+    const off = 'Memories are off here: a chat is told only the rules.'
+    expect(read(host, 'fits')).toEqual([off])
+    expect(read(host, 'nothing')[0]).toBe('Memories are off here, so no question brings one.')
+    await question('Why did the stock sync fail?')
+    expect(read(host, 'fits')).toEqual([off])
+    expect(read(host, 'nothing')[0]).toBe('Memories are off here, so no question brings one.')
+  })
+
+  it('a worker that does not say whether they are off: nor does the page', async () => {
+    const w = world()
+    w.preview = { retrieval: 'none', injects_memories: undefined }
+    await ask({}, w)
+    expect(read(host, 'fits')).toEqual(['Everything fits. Nothing was cut.'])
   })
 
   it('the lines the question brings, in order, its words strong, and the close ones with why not', async () => {

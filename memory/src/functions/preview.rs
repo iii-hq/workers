@@ -84,8 +84,12 @@ pub struct PreviewResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`;
-    /// `none` when memories are not injected).
+    /// `none` when none did: no question, a bank with nothing yet, or
+    /// memories that are not injected).
     pub retrieval: String,
+    /// Whether sessions here are given memories at all (`inject_memories`);
+    /// false for a deleted bank too.
+    pub injects_memories: bool,
     /// With `explain`: the closest memories the turn is not given, best
     /// first, 20 at most.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +163,7 @@ pub async fn preview(deps: &Deps, req: PreviewRequest) -> Result<PreviewResponse
         pinned_skipped: injected.pinned_skipped,
         message: injected.message,
         retrieval: injected.retrieval.into(),
+        injects_memories: cfg.inject_memories && !deleted,
         left_out: left_out.map(|left_out| {
             left_out
                 .into_iter()
@@ -197,6 +202,40 @@ mod tests {
             revision: 0,
             stated_at: Some(at),
         }
+    }
+
+    #[tokio::test]
+    async fn no_question_is_not_memories_off() {
+        let said = async |inject_memories, bank: &str, query: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = crate::config::WorkerConfig {
+                embeddings_enabled: false,
+                inject_memories,
+                ..Default::default()
+            };
+            let deps = crate::deps::offline_deps(dir.path(), cfg);
+            let store = deps.store().await;
+            for name in ["shop", "gone"] {
+                store.ensure_bank(name, None).await.unwrap();
+            }
+            store.trash_bank("gone", "main").await.unwrap();
+            let request = PreviewRequest {
+                bank: Some(bank.into()),
+                query: query.into(),
+                explain: true,
+                by_words: true,
+            };
+            let told = preview(&deps, request).await.unwrap();
+            (told.retrieval, told.injects_memories)
+        };
+        let none = |injects| ("none".to_string(), injects);
+        assert_eq!(said(true, "shop", "").await, none(true));
+        assert!(said(true, "shop", "sync").await.1);
+        // A new install has no bank yet: nothing to look in, and not off.
+        assert_eq!(said(true, "main", "sync").await, none(true));
+        assert_eq!(said(true, "gone", "sync").await, none(false));
+        assert_eq!(said(false, "shop", "sync").await, none(false));
+        assert_eq!(said(false, "shop", "").await, none(false));
     }
 
     #[tokio::test]

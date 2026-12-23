@@ -198,6 +198,28 @@ describe('what it learnt', () => {
 })
 
 describe('what it is told', () => {
+  it('before a question: what every chat gets, and nothing is off', async () => {
+    await wide(2)
+    expect(read(host, 'head')).toEqual(['Every chat is told 1 memory'])
+    expect(read(host, 'fits')).toEqual(['As a new chat in acme/shop. Everything fits. Nothing was cut.'])
+    expect(read(host, 'told-text')).toContain('WITH ITS FIRST MESSAGE')
+    expect(read(host, 'told-text')).not.toContain('WITH THIS QUESTION')
+  })
+
+  it('the side that says why has a width of its own: a long text beside it takes none of it', async () => {
+    for (const [width, side] of [
+      [1354, 609],
+      [900, 405],
+      [0, 480],
+    ]) {
+      await wide(2, world(), width)
+      expect([host.prop('told-why', 'width'), host.prop('told-why', 'weight')]).toEqual([side, undefined])
+      expect(host.prop('told-text', 'weight')).toBe(1)
+      host.dispose()
+    }
+    await wide(2)
+  })
+
   it('why on one side, the very text on the other', async () => {
     await wide(2)
     await host.type('question', 'Why did the stock sync fail?')

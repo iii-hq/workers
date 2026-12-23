@@ -447,7 +447,13 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
         memories: [...pins.map((x) => line(x, true)), ...told.map((x) => line(x))],
         pinned_skipped: [],
         message: `<memory>\n${[...pins, ...told].map((x) => `- ${x.m.text}`).join('\n')}\n</memory>`,
-        retrieval: w.semantic && !p.by_words ? 'bm25-entity-semantic' : 'bm25-entity',
+        // No question, nothing looked for: the word it has for memories that are off too.
+        retrieval: !String(p.query).trim()
+          ? 'none'
+          : w.semantic && !p.by_words
+            ? 'bm25-entity-semantic'
+            : 'bm25-entity',
+        injects_memories: true,
         left_out: [
           ...near.slice(6).map((x) => ({ ...line(x), reason: 'limit' })),
           ...all

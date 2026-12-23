@@ -304,6 +304,7 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
   const keys = useHeld(() => lines().map((t) => t.memory.key), opened)
   const none = () => {
     const { meaning, leftOut } = props.told
+    if (!props.told.injects) return 'Memories are off here, so no question brings one.'
     if (!props.asking.query()) return 'Type a question, and the memories that join it show here.'
     if (leftOut.some((l) => l.why !== 'one_word' && l.why !== 'weak')) {
       return 'The ones that share its words are not told. Each says why below.'

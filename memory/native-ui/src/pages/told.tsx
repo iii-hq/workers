@@ -3,7 +3,7 @@
  * line on one side, and on the other the very text the agent reads.
  */
 
-import { CodeView, Column, createMemo, Divider, Row, Scroll, Show, Text, untrack } from '@iii-dev/native-ui'
+import { CodeView, Column, createMemo, Divider, iii, Row, Scroll, Show, Text, untrack } from '@iii-dev/native-ui'
 import { questions, useAsking } from '../asking'
 import type { Preview } from '../model/api'
 import { count, grouped } from '../model/time'
@@ -12,6 +12,12 @@ import { memory, place } from '../store'
 import { Heading, useOpened } from '../ui'
 import { Always, Because, Close, Copy, Failed, From, fits, Question, Size, Tried } from './ask'
 import { shown } from './book'
+
+/**
+ * How wide the side that says why is. A width and not a weight: the long
+ * lines of the text beside it would take the room of a weight.
+ */
+const why = (): number => Math.round((iii.env.width || 1067) * 0.45)
 
 export function ToldWide() {
   const first = untrack(questions)[0] ?? ''
@@ -40,13 +46,13 @@ export function ToldWide() {
       <Show when={asking.told()}>
         {(p) => (
           <Row weight={1}>
-            <Scroll weight={0.45} padding={[14, 0, 20, 0]} testTag="told-why">
+            <Scroll width={why()} padding={[14, 0, 20, 0]} testTag="told-why">
               <Because asking={asking} told={p()} opened={opened} />
               <Close told={p()} opened={opened} />
               <Always bank={asking.bank()} told={p()} />
             </Scroll>
             <Divider vertical />
-            <Scroll weight={0.55} testTag="told-text">
+            <Scroll weight={1} testTag="told-text">
               <Size asking={asking} told={p()} />
               <Row gap={8} align="center" padding={[0, 16, 6, 16]}>
                 <Text testTag="fits" role="small" tone="muted" weight={1}>
@@ -56,7 +62,7 @@ export function ToldWide() {
               </Row>
               <Exact
                 testTag="message"
-                title="With this question"
+                title={asking.query() ? 'With this question' : 'With its first message'}
                 text={p().message}
                 line={lineOf(p(), (m) => opened.is(memory(m)))}
               />

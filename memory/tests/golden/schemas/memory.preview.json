@@ -352,6 +352,10 @@
       "bank": {
         "type": "string"
       },
+      "injects_memories": {
+        "description": "Whether sessions here are given memories at all (`inject_memories`); false for a deleted bank too.",
+        "type": "boolean"
+      },
       "left_out": {
         "description": "With `explain`: the closest memories the turn is not given, best first, 20 at most.",
         "items": {
@@ -384,7 +388,7 @@
         "type": "array"
       },
       "retrieval": {
-        "description": "Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`; `none` when memories are not injected).",
+        "description": "Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`; `none` when none did: no question, a bank with nothing yet, or memories that are not injected).",
         "type": "string"
       },
       "rules": {
@@ -403,6 +407,7 @@
     },
     "required": [
       "bank",
+      "injects_memories",
       "memories",
       "pinned_skipped",
       "retrieval",
