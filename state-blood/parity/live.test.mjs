@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync,
   symlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
+import { once } from 'node:events'
+import { createConnection } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -1886,6 +1888,58 @@ test('stops in time while the engine does not answer the upgrade', async () => {
   } finally {
     relay.close()
   }
+})
+
+/** Listens on the port and takes no connection: the kernel drops the SYN of each new one. The process
+ * blocks right after listen, so it never accepts, and a few connections fill its queue. */
+async function deafAddress(port) {
+  const code = `require('net').createServer().listen({ port: ${port}, host: '127.0.0.1', backlog: 1 }, () => {
+    require('fs').writeSync(1, 'listening')
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+  })`
+  const proc = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const queue = []
+  const close = () => (queue.forEach((socket) => socket.destroy()), proc.kill('SIGKILL'))
+  try {
+    await once(proc.stdout, 'data', { signal: AbortSignal.timeout(5000) })
+    for (let taken = true; taken && queue.length < 16; ) {
+      const socket = createConnection(port, '127.0.0.1').on('error', () => {})
+      queue.push(socket)
+      taken = await once(socket, 'connect', { signal: AbortSignal.timeout(300) }).then(() => true, () => false)
+    }
+    // The one that waits would count as an attempt of the worker.
+    queue.pop().destroy()
+  } catch (error) {
+    close()
+    throw error
+  }
+  return { close }
+}
+
+/** How many connections to this port wait for the answer to their SYN. */
+const unanswered = (port) => {
+  const remote = ':' + port.toString(16).toUpperCase().padStart(4, '0')
+  return readFileSync('/proc/net/tcp', 'utf8').split('\n').map((line) => line.trim().split(/\s+/))
+    .filter(([, , to, state]) => to?.endsWith(remote) && state === '02').length
+}
+
+test('stops in time while the address of the engine does not answer', () => {
+  const dataDir = join(tempDir(), 'data')
+  return withFakeEngine(async (fake, link, worker) => {
+    invoke(link, 'i0', 'state::set', { scope: 's', key: 'k', value: 42 })
+    await replyTo(link, 'i0')
+    const port = Number(new URL(fake.url).port)
+    fake.close()
+    const deaf = await deafAddress(port)
+    try {
+      await waitFor(() => unanswered(port) === 1, 8000)
+      assert.deepEqual(readdirSync(dataDir), [])
+      await stopsInTime(worker)
+      assert.match(readFileSync(join(dataDir, 's.bin'), 'latin1'), /"k":42/)
+    } finally {
+      deaf.close()
+    }
+  }, { dataDir })
 })
 
 test('connects again while a save hangs', async () => {

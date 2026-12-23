@@ -214,8 +214,9 @@ worker binaries. We ran them with Node 24.
   large scope you can see this pause.
 - A new connection attempt waits up to 10 s for a save that runs. A save that is due can wait up to 10 s
   for an attempt to end, plus the lookup of the host name. `state` does both at once.
-- If the engine does not read, a stop takes about 1 s longer, and a save can wait up to 60 s for each part
-  of a message.
+- If the engine does not read, or its address does not answer, a stop takes about 1 s longer. While the
+  engine does not read, a save can wait up to 60 s for each part of a message.
+- A lookup of the engine's host name that hangs can still delay a stop: nothing ends it.
 - If the engine closes the connection during a write, one reply or one event can be lost while somebody
   observes `state::on-changed`.
 - One scope that cannot be saved makes each call with `durable: true` fail with `FLUSH_ERROR`, for all

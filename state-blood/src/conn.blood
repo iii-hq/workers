@@ -282,10 +282,38 @@ priv fn parse(url: str) -> http.Url fails { ConnError } {
     try { http.ws_parse_url(url)? } catch { _ => fail ConnError { why: "not a ws:// or wss:// address: $url" } }
 }
 
+/// As Net.connect, which does not end when the scope is cancelled.
+priv fn reach(at: std.sys.SocketAddr, deadline: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    match std.sys.Net.connect_start(at)? {
+        .Connected { fd } => fd,
+        .InProgress { fd } => {
+            let why: Option<std.sys.IoError> = try {
+                let poll = std.sys.Poll.open()?
+                defer { let _ = try std.sys.Poll.close(mut poll) }
+                std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+                let events: Vec<std.sys.PollEvent> = []
+                if !(http.poll.wait_until(mut poll, mut events, .Some(deadline))? is .Ready) {
+                    fail std.sys.io(std.sys.IoKind.TimedOut, "connect")
+                }
+                std.sys.Net.connect_finish(fd)?
+                .None
+            } catch { e => .Some(e) }
+            if why is .Some(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail e
+            }
+            fd
+        },
+    }
+}
+
 /// Tries each IPv4 address until one takes the connection. Like http.WsConn it skips IPv6: a wait
 /// on a dead ::1 would hold the worker for the whole timeout.
 priv fn dial(addresses: [str], port: u16, deadline: u64) -> std.os.Fd
-    needs { std.sys.Net, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { ConnError }
 {
     let why = "the host has no IPv4 address"
@@ -293,10 +321,8 @@ priv fn dial(addresses: [str], port: u16, deadline: u64) -> std.os.Fd
         let .Ok(ip) = try std.sys.Ipv4Addr.parse(address) else { continue }
         let now = std.sys.Clock.now()
         if now >= deadline { fail ConnError { why: "timed out" } }
-        let left = deadline - now
-        let wait = std.os.Timespec { sec: (left / 1_000_000_000).to_i64(), nsec: (left % 1_000_000_000).to_i64() }
         try {
-            return std.sys.Net.connect(std.sys.SocketAddr.v4(ip, port), .Some(wait))?
+            return reach(std.sys.SocketAddr.v4(ip, port), deadline)?
         } catch {
             e => why = "$e",
         }
