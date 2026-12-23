@@ -51,7 +51,7 @@ import {
   weekAsk,
   wordsAsk,
 } from '../store'
-import { Figure, Heading, room } from './parts'
+import { Figure, Heading, room, Small } from './parts'
 
 // ── What a page of versions reads ───────────────────────────────────────────
 
@@ -153,6 +153,24 @@ export function Strip(props: { steps: readonly Step[]; label: string; testTag?: 
   )
 }
 
+/** A file and how many of its lines changed. */
+export const FileRow = (props: {
+  path: string
+  added: number | null
+  removed: number | null
+  onPress?: () => void
+  children?: string
+}) => (
+  <Row gap={8} align="center" testTag={`file:${props.path}`}>
+    <Text role="codeSmall" weight={1} maxLines={1} overflow="middle" onPress={props.onPress}>
+      {props.path}
+    </Text>
+    <Text role="codeSmall" tone="success" visible={!!props.added}>{`+${grouped(props.added ?? 0)}`}</Text>
+    <Text role="codeSmall" tone="danger" visible={!!props.removed}>{`−${grouped(props.removed ?? 0)}`}</Text>
+    <Small visible={!!props.children}>{props.children ?? ''}</Small>
+  </Row>
+)
+
 /** The files and the settings that are not the same in two versions, or why that can't be said. */
 export function ChangeList(props: {
   env: Env
@@ -180,32 +198,20 @@ export function ChangeList(props: {
           when={kept().value}
           fallback={
             <Show when={kept().error} fallback={<Spinner padding={4} />}>
-              {(e) => (
-                <Text role="small" tone="muted" maxLines={3}>
-                  {`Couldn’t compare them: ${why(e())}`}
-                </Text>
-              )}
+              {(e) => <Small maxLines={3}>{`Couldn’t compare them: ${why(e())}`}</Small>}
             </Show>
           }
         >
           <For each={files().slice(0, props.most)}>
             {(f) => (
-              <Row gap={8} align="center" testTag={`file:${f.path}`}>
-                <Text
-                  role="codeSmall"
-                  weight={1}
-                  maxLines={1}
-                  overflow="middle"
-                  onPress={props.onFile && !f.secret ? () => props.onFile?.(f.path) : undefined}
-                >
-                  {f.path}
-                </Text>
-                <Text role="codeSmall" tone="success" visible={!!f.added}>{`+${grouped(f.added ?? 0)}`}</Text>
-                <Text role="codeSmall" tone="danger" visible={!!f.removed}>{`−${grouped(f.removed ?? 0)}`}</Text>
-                <Text role="small" tone="muted" visible={f.status !== 'changed'}>
-                  {f.status === 'added' ? 'new' : f.status === 'removed' ? 'gone' : 'moved'}
-                </Text>
-              </Row>
+              <FileRow
+                path={f.path}
+                added={f.added}
+                removed={f.removed}
+                onPress={props.onFile && !f.secret ? () => props.onFile?.(f.path) : undefined}
+              >
+                {f.status === 'changed' ? '' : f.status === 'added' ? 'new' : f.status === 'removed' ? 'gone' : 'moved'}
+              </FileRow>
             )}
           </For>
           <For each={settings().slice(0, props.most)}>
@@ -220,12 +226,10 @@ export function ChangeList(props: {
               </Row>
             )}
           </For>
-          <Text role="small" tone="muted" visible={files().length === 0 && settings().length === 0}>
-            The same files and settings
-          </Text>
-          <Text role="small" tone="muted" visible={left() > 0 || kept().value?.cut === true}>
+          <Small visible={files().length === 0 && settings().length === 0}>The same files and settings</Small>
+          <Small visible={left() > 0 || kept().value?.cut === true}>
             {left() > 0 ? `And ${grouped(left())} more${kept().value?.cut ? ', at least' : ''}` : 'There may be more'}
-          </Text>
+          </Small>
         </Show>
       </Column>
     </Show>
@@ -290,18 +294,16 @@ export function FileChange(props: { env: Env; path: string; from: string; to: st
         when={patch()}
         fallback={
           <Show when={said()} fallback={<Spinner padding={8} />}>
-            <Text role="small" tone="muted">
-              {said() ?? ''}
-            </Text>
+            <Small>{said() ?? ''}</Small>
           </Show>
         }
       >
         {(p) => (
           <>
             <CodeView text={p().text} language="diff" lineNumbers numbers={p().numbers} />
-            <Text role="small" tone="muted" visible={p().cut || !!kept().value?.to.cut || !!kept().value?.from.cut}>
+            <Small visible={p().cut || !!kept().value?.to.cut || !!kept().value?.from.cut}>
               Only the beginning is here
-            </Text>
+            </Small>
           </>
         )}
       </Show>
@@ -344,13 +346,13 @@ export function Words(props: {
           <Show
             when={kept().value === null && !kept().error}
             fallback={
-              <Text role="small" tone="muted" testTag="no-words">
+              <Small testTag="no-words">
                 {kept().error
                   ? `Couldn’t read the log: ${why(kept().error)}`
                   : props.moving
                     ? 'It said nothing yet'
                     : 'Its log is gone, or it said nothing: logs are kept for 7 days'}
-              </Text>
+              </Small>
             }
           >
             <Spinner padding={4} />
@@ -383,9 +385,7 @@ export function Sent(props: { history: History; d: Deployment }) {
   const who = () => props.history.who(props.d)
   return (
     <Row gap={4} align="center" wrap>
-      <Text role="small" tone="muted" maxLines={1}>
-        {who() ? `${who()},` : 'Sent'}
-      </Text>
+      <Small maxLines={1}>{who() ? `${who()},` : 'Sent'}</Small>
       <Timestamp at={props.d.createdAt} style="dateTime" role="small" tone="muted" />
     </Row>
   )
@@ -423,7 +423,7 @@ export function VersionDetail(props: {
       <Show when={!props.bare}>
         <Column gap={4}>
           <Row gap={8} align="center">
-            <Text role="strong" weight={1} maxLines={3}>
+            <Text role="large" weight={1} maxLines={3}>
               {titleOf(d(), h().all())}
             </Text>
             <Text role="codeSmall" tone="muted">
@@ -482,9 +482,9 @@ export function VersionDetail(props: {
               .join('. ')}
           />
           <Row gap={8} align="center">
-            <Text role="small" tone="muted" weight={1} maxLines={2}>
+            <Small weight={1} maxLines={2}>
               {longest()?.took ? `${longest().title} took ${clock(longest().took as number)} of it` : ''}
-            </Text>
+            </Small>
             <Button
               testTag="see-how"
               kind="ghost"

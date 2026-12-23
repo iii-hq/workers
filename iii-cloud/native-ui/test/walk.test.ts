@@ -6,6 +6,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, inject, it } from 'vitest'
 import { app, DESK, FOLD, type Worker, worker } from './fake'
+import { asked, asking, feed, mended, watching, withHands } from './hands'
 import { type Json, status, world } from './world'
 
 let host: TestHost
@@ -32,6 +33,10 @@ function buttons(): string[] {
 
 const connection = (more: Json): Json => status({ connection: { ...(status().connection as Json), ...more } })
 const SCENES: Record<string, () => Worker> = {
+  'agents at work': () =>
+    withHands(worker(mended(false), { without: new Set() }), () => [asking(), watching({ id: 'hand-2' })], {
+      feed: () => feed([asked()]),
+    }),
   everything: () => worker(world(), { without: new Set() }),
   'an old worker': () => worker(world(), { status: { ...status(), can: [] } }),
   'signed out': () => worker(world(), { status: connection({ status: 'signed_out', user: null, teams: [] }) }),
@@ -67,6 +72,9 @@ const SCENES: Record<string, () => Worker> = {
 const PAGES: [string, Json][] = [
   ['root', {}],
   ['day', {}],
+  ['agents', {}],
+  ['agent', { id: 'hand-courier-7c1e' }],
+  ['agent', { id: 'hand-2' }],
   ['versions', {}],
   ...['cour-prod', 'cour-stg', 'supp-prod', 'shop-prod', 'shop-dev', 'nope'].map((id): [string, Json] => [
     'env',

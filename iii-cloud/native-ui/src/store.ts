@@ -21,9 +21,9 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
+import { type Feed, type Given, type Hand, readFeed, readGiven } from './model/agents'
 import {
   type Act,
-  type Agent,
   type Bars,
   type Changes,
   type Commit,
@@ -76,6 +76,11 @@ export const FN = {
   provide: 'iii-cloud::secret::provide',
   handoff: 'iii-cloud::handoff',
   handoffs: 'iii-cloud::handoffs',
+  brief: 'iii-cloud::handoff::brief',
+  reach: 'iii-cloud::handoff::reach',
+  stop: 'iii-cloud::handoff::stop',
+  feed: 'iii-cloud::agent::feed',
+  answer: 'iii-cloud::agent::answer',
   clone: 'iii-cloud::clone',
   said: 'iii-cloud::logs::said',
   changes: 'iii-cloud::version::changes',
@@ -306,11 +311,29 @@ const lookAsk: Ask<Look> = {
   every: 30 * SECOND,
   run: async () => readLook(await iii.call(FN.status, {}, { timeoutMs: 15_000 })),
 }
-const handoffsAsk: Ask<readonly Agent[]> = {
+const handoffsAsk: Ask<readonly Hand[]> = {
   key: 'handoffs',
   every: 30 * SECOND,
   run: async () => readHandoffs(await iii.call(FN.handoffs, { open: true }, { timeoutMs: 15_000 })),
 }
+/** The ones that are over too: the newest sixty or so, as the worker keeps them. */
+export const allHandoffsAsk: Ask<readonly Hand[]> = {
+  key: 'handoffs all',
+  every: 30 * SECOND,
+  run: async () => readHandoffs(await iii.call(FN.handoffs, {}, { timeoutMs: 15_000 })),
+}
+/** What it was given: written once, when it was handed over. */
+export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({
+  key: `given ${id}`,
+  every: 10 * MINUTE,
+  run: async () => ({ given: readGiven(await iii.call(FN.brief, { handoff_id: id }, { timeoutMs: 20_000 })) }),
+})
+/** Read on this computer, and not from iii cloud: often while it is at work. */
+export const feedAsk = (id: string): Ask<Feed> => ({
+  key: `feed ${id}`,
+  every: 5 * SECOND,
+  run: async () => sure(readFeed, await iii.call(FN.feed, { handoff_id: id }, { timeoutMs: 15_000 })),
+})
 const summaryAsk = (team: Team): Ask<Summary> => ({
   key: `summary ${team.id}`,
   every: 30 * SECOND,
@@ -456,7 +479,7 @@ export interface World {
   projects: Accessor<readonly Project[]>
   envs: Accessor<readonly Env[]>
   env: (id: string | null | undefined) => Env | undefined
-  agents: Accessor<readonly Agent[]>
+  agents: Accessor<readonly Hand[]>
   /** The teams that couldn't be read, or whose reading is old. */
   silent: Accessor<readonly { team: Team; at: number | null; error: Error }[]>
   /** Whether the worker says that it has a function (`status.can`): what it doesn't name has no button. */
@@ -487,7 +510,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   )
   const envs = createMemo<readonly Env[]>(() => projects().flatMap((p) => p.envs), [], { equals: sameList })
   const byId = createMemo(() => new Map(envs().map((e) => [e.id, e])))
-  const handoffs = useRead<readonly Agent[]>(() => (signedIn() && can(FN.handoffs) ? handoffsAsk : null))
+  const handoffs = useRead<readonly Hand[]>(() => (signedIn() && can(FN.handoffs) ? handoffsAsk : null))
 
   // The troubled first, then production, the busiest before the others. The troubled are read again every minute, the others every five.
   const troubled = createMemo(
@@ -583,7 +606,7 @@ export function useNews(): void {
     const off = iii.on(FN.onChange, {}, () => {
       // A deploy says every stage: one reading for all of them.
       clearTimeout(soon)
-      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic|changes|file|values)/.test(k)), 400)
+      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic|changes|file|values|given)/.test(k)), 400)
     })
     off.ready.catch(() => undefined)
     onCleanup(() => {

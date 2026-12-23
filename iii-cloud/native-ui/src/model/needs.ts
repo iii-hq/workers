@@ -1,6 +1,7 @@
 /** What needs the person, in the order it matters. One sentence each. */
 
-import type { Agent, Bars, Deployment, Env, Project, Vitals } from './api'
+import { type Hand, stageOf } from './agents'
+import type { Bars, Deployment, Env, Project, Vitals } from './api'
 import { beganAt, failingNow, isBad, type State, stateOf, sum } from './day'
 import { changeBefore, type Ready, readyOf } from './versions'
 import { and, called, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
@@ -16,7 +17,7 @@ export interface Need {
   title: string
   detail: string
   deployment: Deployment | null
-  agent: Agent | null
+  agent: Hand | null
   ready: Ready | null
 }
 
@@ -74,7 +75,7 @@ export function troubleDetail(e: Env, known: Known, since: number | null): strin
 
 export function needsOfAll(
   projects: readonly Project[],
-  agents: readonly Agent[],
+  agents: readonly Hand[],
   known: (envId: string) => Known = () => ({}),
 ): Need[] {
   const out: Need[] = []
@@ -139,7 +140,7 @@ export function needsOfAll(
   }
   for (const agent of agents) {
     const env = agent.environmentId ? byId.get(agent.environmentId) : undefined
-    if (agent.state !== 'asks' || !env) continue
+    if (stageOf(agent) !== 'asks' || !env) continue
     out.push({
       ...blank,
       key: `question:${agent.handoff}`,

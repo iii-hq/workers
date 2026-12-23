@@ -40,7 +40,7 @@ import { Axis, DayBars, MomentLine } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { Gate } from '../ui/gate'
 import { openEnv } from '../ui/need'
-import { Each, EnvTag, huesOf, isLong, Silence, StateMark, toneOf } from '../ui/parts'
+import { Each, EnvTag, huesOf, isLong, Silence, Small, StateMark, toneOf } from '../ui/parts'
 
 /** The environments in the order a person asks about them: the worst first, then the busiest. */
 export function worstFirst(envs: readonly Env[], world: World): Env[] {
@@ -272,9 +272,9 @@ function Then(props: { env: Env; said: string; at: number | null; served: Deploy
           </Text>
           <EnvTag env={props.env} />
         </Row>
-        <Text role="small" tone="muted" maxLines={2} testTag="then-said">
+        <Small maxLines={2} testTag="then-said">
           {props.said}
-        </Text>
+        </Small>
       </Column>
       <Show when={props.served}>
         {(d) => <Badge text={`#${d().number} ${props.at === null ? 'serves' : 'served'}`} />}

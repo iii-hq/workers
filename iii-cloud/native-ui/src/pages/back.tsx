@@ -28,7 +28,7 @@ import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { changesAsk, FN, now, previewAsk, useRead, useWorld, type World } from '../store'
 import { DayBars } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
-import { Heading, HoldButton, How, room } from '../ui/parts'
+import { Heading, HoldButton, How, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { type History, OpenChanges, Sent, useHistory } from '../ui/version'
 
@@ -141,9 +141,9 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                   {`Hold to go back to #${b().target.number}`}
                 </HoldButton>
               </Row>
-              <Text role="small" tone="muted" align="center" maxLines={3} testTag="then">
+              <Small align="center" maxLines={3} testTag="then">
                 {`#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
-              </Text>
+              </Small>
             </Column>
           </>
         )}
@@ -185,9 +185,7 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
         const served = () => servedFor(t(), now())
         return (
           <Card weight={1} testTag={`side:${t().d.number}`} gap={8} selected={!t().d.current}>
-            <Text role="small" tone="muted" maxLines={1}>
-              {props.word}
-            </Text>
+            <Small maxLines={1}>{props.word}</Small>
             <Row gap={8} align="center">
               <Release state={t().d.current ? 'live' : 'past'} size="large" />
               <Column weight={1}>
@@ -274,9 +272,9 @@ function Stays(props: { env: Env; target: string }) {
           <Part testTag="returns" title="COMES BACK" of={p().returns} />
           <Part testTag="stays" title="STAYS AS IT IS NOW" of={p().stays} />
           <Part testTag="effects" title="KNOW BEFORE" of={p().effects} loud />
-          <Text role="small" tone="muted" maxLines={3} visible={!!p().queue}>
+          <Small maxLines={3} visible={!!p().queue}>
             {p().queue ?? ''}
-          </Text>
+          </Small>
         </Column>
       )}
     </Show>
@@ -304,15 +302,11 @@ function Differs(props: { history: History; back: Back; file: string | null; onF
                 <Text weight={1} maxLines={2}>
                   {c.message}
                 </Text>
-                <Text role="small" tone="muted" maxLines={1}>
-                  {c.author}
-                </Text>
+                <Small maxLines={1}>{c.author}</Small>
               </Row>
             )}
           </For>
-          <Text role="small" tone="muted" visible={undone().length > 5}>
-            {`And ${undone().length - 5} more`}
-          </Text>
+          <Small visible={undone().length > 5}>{`And ${undone().length - 5} more`}</Small>
         </Column>
       </Show>
       <OpenChanges

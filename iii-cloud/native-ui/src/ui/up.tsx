@@ -5,6 +5,7 @@ import { isBusy, openUrl, pullRequest, takenUp, takeUp, upKey } from '../actions
 import type { Commit } from '../model/api'
 import type { Ready } from '../model/versions'
 import { FN, type World } from '../store'
+import { Small } from './parts'
 
 export function WayUp(props: {
   ready: Ready
@@ -78,13 +79,13 @@ export function WayUp(props: {
             )}
           </Show>
           <Show when={props.told}>
-            <Text role="small" tone="muted">
+            <Small>
               {opened()
                 ? 'Nothing goes live until it is merged, on GitHub.'
                 : able() && !failed()
                   ? `It takes what ${props.ready.from.name} runs, and nothing newer. Nothing goes live until it is merged.`
                   : 'GitHub opens it with every commit of the branch. Nothing goes live until it is merged.'}
-            </Text>
+            </Small>
           </Show>
         </Column>
       )}

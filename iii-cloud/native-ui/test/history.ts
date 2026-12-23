@@ -112,8 +112,23 @@ const FILES: Record<string, Record<string, Record<number, string>>> = {
     'tracker/src/history.ts': {
       44: HISTORY(['export const add = (route: Route) => save(route)']),
       57: HISTORY(['export function add(route: Route) {', '  routes.set(route.id, route)', '  save(route)', '}']),
+      // #58 is #56 again, and #59 an agent's fix.
+      58: HISTORY(['export const add = (route: Route) => save(route)']),
+      59: HISTORY([
+        'const KEEP = 24 * HOUR',
+        'export function add(route: Route) {',
+        '  if (age(route) < KEEP) routes.set(route.id, route)',
+        '  // older ones are read from the database',
+        '  save(route)',
+        '}',
+      ]),
     },
-    'tracker/src/index.ts': { 44: 'serve(add)', 57: 'serve(add)\nserve(routes)' },
+    'tracker/src/index.ts': {
+      44: 'serve(add)',
+      57: 'serve(add)\nserve(routes)',
+      58: 'serve(add)',
+      59: 'serve(add)\nserve(routes)',
+    },
     'notify/photo.ts': { 44: 'export const size = 640', 56: 'export const size = 1080' },
     '.env.example': { 44: 'SMTP_URL=', 56: 'SMTP_URL=\nPHOTO_KEY=' },
   },

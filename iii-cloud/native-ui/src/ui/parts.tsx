@@ -201,9 +201,7 @@ export function How(props: {
             {(at) => (
               <>
                 <Timestamp at={at()} style="time" role="code" tone="danger" />
-                <Text role="small" tone="muted" testTag="for">
-                  {`for ${short(now() - at())}`}
-                </Text>
+                <Small testTag="for">{`for ${short(now() - at())}`}</Small>
               </>
             )}
           </Show>
@@ -312,9 +310,7 @@ export function Silence(props: { world: World }) {
             </Text>
             <Show when={old()[0]?.at}>
               <Row gap={4}>
-                <Text role="small" tone="muted">
-                  What is here was read
-                </Text>
+                <Small>What is here was read</Small>
                 <Timestamp at={old()[0].at} style="relative" role="small" tone="muted" />
               </Row>
             </Show>
@@ -335,12 +331,13 @@ export function Figure(props: { value: string; label: string; tone?: Tone; testT
       <Text role="heading" tone={props.tone} maxLines={1}>
         {props.value}
       </Text>
-      <Text role="small" tone="muted" maxLines={2}>
-        {props.label}
-      </Text>
+      <Small maxLines={2}>{props.label}</Small>
     </Column>
   )
 }
+
+/** What is said beside something bigger. */
+export const Small = (props: Parameters<typeof Text>[0]) => <Text role="small" tone="muted" {...props} />
 
 /** A small heading over a part of a page. */
 export function Heading(props: { title: string; aside?: string }) {
@@ -349,9 +346,9 @@ export function Heading(props: { title: string; aside?: string }) {
       <Text role="micro" tone="muted" maxLines={1}>
         {props.title}
       </Text>
-      <Text role="small" tone="muted" maxLines={1} weight={1} align="end" visible={!!props.aside}>
+      <Small maxLines={1} weight={1} align="end" visible={!!props.aside}>
         {props.aside ?? ''}
-      </Text>
+      </Small>
     </Row>
   )
 }

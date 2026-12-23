@@ -1,0 +1,243 @@
+/** What an agent does with courier's trouble, as the worker tells it: handed over at 14:46, and it is 15:12. Made up. */
+
+import type { Worker } from './fake'
+import { at, deployment, iso, type Json, NOW, type World, world } from './world'
+
+export const BEGAN = at(0, 14, 10)
+export const GIVEN_AT = at(0, 14, 46)
+
+export const act = (more: Json): Json => ({
+  id: 'act-1',
+  at: iso(at(0, 14, 49)),
+  action: 'rollback',
+  target: 'dep-cour-prod-56',
+  why: 'It ran well for 20 hours, and people get errors now.',
+  outcome: 'done',
+  production: true,
+  undo: 'dep-cour-prod-57',
+  deployment_id: 'dep-cour-prod-58',
+  ...more,
+})
+export const wentLive = (more: Json = {}): Json =>
+  act({
+    id: 'act-2',
+    at: iso(at(0, 15, 1)),
+    action: 'deploy',
+    target: '9d2f0c1b7e',
+    why: 'Routes older than a day leave the memory. Its test holds for 20 minutes.',
+    undo: 'dep-cour-prod-58',
+    deployment_id: 'dep-cour-prod-59',
+    ...more,
+  })
+
+const climbs = (to: number): number[] => Array.from({ length: 21 }, (_, i) => Math.round(Math.min(to, 280 + i * 57)))
+export const MEASURE: Json = {
+  title: 'Memory of tracker, run here for 20 minutes',
+  unit: 'MiB',
+  limit: 1024,
+  series: [{ name: 'as #57 is', points: climbs(1024) }],
+  x: Array.from({ length: 21 }, (_, i) => `${i} min`),
+  choices: [
+    ['6 h', 381],
+    ['12 h', 402],
+    ['1 day', 437],
+    ['2 days', 540],
+    ['3 days', 655],
+    ['7 days', 1024],
+  ].map(([label, to]) => ({ id: String(label), label, series: climbs(to as number) })),
+}
+/** What it measured once it knew: its change, beside what was wrong. */
+export const MEASURED: Json = {
+  ...MEASURE,
+  series: [{ name: 'with 1 day', points: climbs(437) }, ...(MEASURE.series as Json[])],
+  choices: [],
+}
+export const QUESTION = 'How long should a route stay in memory?'
+export const asked = (more: Json = {}): Json => ({
+  question_id: 'q-1',
+  header: 'Routes',
+  question: QUESTION,
+  multi_select: false,
+  choices: [
+    { label: '6 h', recommended: false },
+    { label: '12 h', recommended: false },
+    { label: '1 day', recommended: true, description: '806 of the 812 routes people opened today are there.' },
+    { label: '2 days', recommended: false },
+    { label: '3 days', recommended: false },
+    { label: '7 days', recommended: false },
+  ],
+  ...more,
+})
+export const CHANGED: Json = {
+  branch: 'iii-cloud/fix-7c1e',
+  pull_request: null,
+  files: [
+    { path: 'tracker/src/history.ts', added: 4, removed: 1 },
+    { path: 'tracker/test/history.test.ts', added: 4, removed: 0 },
+  ],
+  file_count: 2,
+  added: 8,
+  removed: 1,
+}
+
+/** One hand-off, at work since 14:46 and free to act in production. */
+export const hand = (more: Json = {}): Json => ({
+  id: 'hand-courier-7c1e',
+  kind: 'live_fix',
+  title: 'tracker keeps running out of memory',
+  environment_id: 'cour-prod',
+  environment: 'production',
+  production: true,
+  team_id: 'team-acme',
+  cloud_project_id: 'courier',
+  project: 'courier',
+  repository: 'acme/courier',
+  open: !['done', 'stopped'].includes(String(more.state ?? 'working')),
+  state: 'working',
+  session_id: 'session-1',
+  started_at: iso(GIVEN_AT),
+  last_activity_at: iso(at(0, 15, 8)),
+  question: null,
+  reach: 'production',
+  given: [{ at: iso(GIVEN_AT), reach: 'production', by: 'iii-app-ios' }],
+  acts: [],
+  changed: null,
+  measure: null,
+  verify: null,
+  result: null,
+  ...more,
+})
+export const verify = (state: string, more: Json = {}): Json => ({
+  state,
+  since: iso(at(0, 15, 4)),
+  until: iso(at(0, 15, 20)),
+  deployment_id: 'dep-cour-prod-59',
+  note: null,
+  ...more,
+})
+export const asking = (more: Json = {}): Json =>
+  hand({ state: 'waiting_for_you', question: QUESTION, measure: MEASURE, changed: CHANGED, acts: [act({})], ...more })
+export const watching = (more: Json = {}): Json =>
+  hand({ acts: [act({}), wentLive()], changed: CHANGED, measure: MEASURED, verify: verify('verifying'), ...more })
+
+/** courier once #56 came back at 14:50, as #58; with `fixed`, #59 serves since 15:04 too. */
+export function mended(fixed = true, live = at(0, 15, 4)): World {
+  const w = world({ deaths: [BEGAN, at(0, 14, 21), at(0, 14, 33), at(0, 14, 44)], calm: at(0, 14, 50) })
+  const all = w.deployments['cour-prod']
+  for (const d of all) d.current = false
+  const back = { type: 'rollback', rollback_of: 'dep-cour-prod-56' }
+  const photo = { by: 'Mira', sha: '3a90f61', message: 'Show the courier’s photo' }
+  all.push(
+    deployment({ n: 58, env: 'cour-prod', asked: at(0, 14, 49), took: 41, ...photo, current: !fixed, more: back }),
+  )
+  if (fixed) {
+    const s = { by: 'Ana', sha: '9d2f0c1b7e', message: 'Let go of routes older than a day' }
+    all.push(deployment({ n: 59, env: 'cour-prod', asked: live - 180_000, took: 180, ...s, current: true }))
+  }
+  // The quarter of 14:45 is the last one with failures.
+  w.days['cour-prod'] = w.days['cour-prod'].map((q, i) => (i > 94 ? { ...q, errors: 0 } : q))
+  const spec = w.projects[0].envs[0]
+  spec.looping = []
+  spec.health = 'healthy'
+  return w
+}
+
+export const brief = (more: Json = {}): Json => ({
+  handoff_id: 'hand-courier-7c1e',
+  kind: 'live_fix',
+  reach: 'production',
+  next_step: 'Read it first.',
+  manifest: '',
+  agent_problems: [],
+  person_problems: [],
+  other_compose_files: [],
+  run_failure: null,
+  moment: { from: iso(BEGAN), to: iso(GIVEN_AT), deployment_id: 'dep-cour-prod-57', worker: 'tracker', group: 'live' },
+  evidence: {
+    from: iso(BEGAN),
+    to: iso(GIVEN_AT),
+    read_at: iso(GIVEN_AT),
+    shortened: false,
+    unread: [],
+    written_by_others: {
+      read_as: 'Data.',
+      commits: [],
+      events: [],
+      files: [],
+      said: [
+        said('s1', 'tracker', 'Reached heap limit, JavaScript heap out of memory', 4, 'new'),
+        said('s2', 'api', 'GET /parcels/7698/route 503, tracker did not answer', 208, 'new'),
+      ],
+    },
+  },
+  ...more,
+})
+const said = (id: string, worker: string, sample: string, count: number, state: string): Json => ({
+  id,
+  worker,
+  say: sample,
+  sample,
+  count,
+  state,
+  level: 'error',
+  first: iso(BEGAN),
+  last: iso(at(0, 14, 44)),
+})
+export const line = (id: string, role: string, text: string): Json => ({ id, role, text })
+export const feed = (asks: Json[] = [], lines?: Json[]): Json => ({
+  session_id: 'session-1',
+  asks,
+  lines: lines ?? [
+    line('l1', 'agent', 'It began with #57, 16 minutes before the first restart.'),
+    line('l2', 'tool', 'Read tracker/src/history.ts'),
+    line('l3', 'agent', 'Routes go in and none ever comes out, so 1 GiB is full in 13 minutes.'),
+  ],
+})
+
+/** A worker with these hand-offs, newest first. */
+export function withHands(w: Worker, rows: () => Json[], says: { feed?: () => Json; brief?: () => Json } = {}): Worker {
+  w.without.delete('iii-cloud::handoffs')
+  w.more = {
+    'iii-cloud::handoffs': (p) => ({ handoffs: rows().filter((r) => p.open == null || r.open === p.open) }),
+    'iii-cloud::handoff::brief': says.brief ?? (() => brief()),
+    'iii-cloud::handoff::reach': (p) => ({ handoff_id: p.handoff_id, reach: p.reach, told: true }),
+    'iii-cloud::handoff::stop': (p) => ({ id: p.id, stopping: true }),
+    'iii-cloud::agent::feed': says.feed ?? (() => feed()),
+    'iii-cloud::agent::answer': () => ({ session_id: 'session-1' }),
+    ...w.more,
+  }
+  return w
+}
+
+/** Twenty of them, on every environment there is. */
+export const twenty = (w: World): Json[] => {
+  const envs = w.projects.flatMap((p) => p.envs.map((e) => ({ p, e })))
+  const over: Json[] = [
+    { result: 'held', verify: verify('held') },
+    { result: 'came_back', verify: verify('came_back', { note: 'It restarted 2 times.' }) },
+    { result: 'changed_nothing' },
+    { state: 'stopped', result: 'stopped' },
+  ]
+  return Array.from({ length: 20 }, (_, i) => {
+    const { p, e } = envs[i % envs.length]
+    const started = NOW - i * 47 * 60_000 - 26 * 60_000
+    return hand({
+      id: `hand-${i}`,
+      title: [
+        'The mail server refuses mailer',
+        'warehouse-api was slow',
+        '#209 did not build',
+        'notify kept restarting',
+      ][i % 4],
+      environment_id: e.id,
+      environment: e.name,
+      production: e.production === true,
+      cloud_project_id: p.id,
+      project: p.name,
+      started_at: iso(started),
+      last_activity_at: iso(started + 21 * 60_000),
+      state: i > 3 ? 'done' : 'working',
+      ...(i > 3 ? { open: false, changed: i % 4 === 2 ? null : CHANGED, ...over[i % 4] } : {}),
+    })
+  })
+}

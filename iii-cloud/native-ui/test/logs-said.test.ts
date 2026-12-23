@@ -295,7 +295,7 @@ describe('an agent', () => {
     const [sent] = called(host, 'iii-cloud::handoff')
     expect(sent).toMatchObject({
       environment_id: 'cour-prod',
-      reach: 'look',
+      kind: 'ask',
       moment: { from: '2026-12-18T16:53:56.000Z', to: '2026-12-18T18:12:00.000Z', deployment_id: 'dep-cour-prod-57' },
     })
     expect(sent.text).toContain('The log says 8 things since #57 that it never said before.')

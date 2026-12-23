@@ -17,10 +17,12 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { clone, hand, handKey, isBusy, isReach, type Problem, suggestedPath } from '../actions'
+import { clone, type Handed, hand, handKey, isBusy, type Problem, suggestedPath } from '../actions'
+import { isReach } from '../model/agents'
 import { num, obj, str } from '../model/api'
 import { FN, useWorld } from '../store'
 import { Gate } from '../ui/gate'
+import { CameOf, openAgent } from '../ui/hand'
 
 const readProblem = (raw: unknown): Problem | null => {
   const o = obj(raw)
@@ -56,12 +58,16 @@ export function CodePage(props: { params: JsonObject }) {
   const [since, setSince] = createSignal<number | null>(null)
   const [failed, setFailed] = createSignal('')
   const [here, setHere] = createSignal<string | null>(null)
+  const [came, setCame] = createSignal<Exclude<Handed, 'no folder'> | null>(null)
 
   const goOn = async () => {
     const e = env()
     if (!e || !problem) return
+    const said = await hand(e, problem, reach)
+    if (said === null || said === 'no folder') return void setFailed('Its folder isn’t known yet. Hand it over again')
+    if ('failed' in said || said.note || said.draft) return void setCame(said)
     iii.nav.pop(me)
-    await hand(e, problem, reach)
+    openAgent(said.id)
   }
   const bring = async () => {
     const repo = repository()
@@ -119,7 +125,17 @@ export function CodePage(props: { params: JsonObject }) {
                 {failed()}
               </Text>
             </Show>
-            <Row gap={8} wrap>
+            <Show when={came() && env()}>
+              {(e) => (
+                <CameOf
+                  of={came() as Exclude<Handed, 'no folder'>}
+                  env={e()}
+                  world={world}
+                  onDone={() => iii.nav.pop(me)}
+                />
+              )}
+            </Show>
+            <Row gap={8} wrap visible={!came()}>
               <Button
                 testTag="bring"
                 kind="primary"

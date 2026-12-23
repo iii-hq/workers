@@ -11,6 +11,7 @@ import {
   createSignal,
   For,
   type Hue,
+  Icon,
   iii,
   Row,
   Show,
@@ -20,6 +21,7 @@ import {
 } from '@iii-dev/native-ui'
 import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
+import { sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, lastHours, type State, startOf, sum } from '../model/day'
 import { usualText } from '../model/logs'
@@ -69,12 +71,13 @@ import {
   vitalsAsk,
   type World,
 } from '../store'
+import { StageMark } from './agent'
 import { AtMoment, Axis, Clocked, DayBars, Marks, type Span } from './clock'
-import { HandButton } from './hand'
+import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
-import { Figure, Heading, HoldButton, How, room, StateMark, TONE } from './parts'
+import { Figure, Heading, HoldButton, How, room, Small, StateMark, TONE } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -231,6 +234,17 @@ export function StateLine(props: {
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="trouble">
         {title()}
       </Text>
+      <Show when={p().world.can(FN.handoffs) && agentAt(p().world, p().env())}>
+        {(h) => (
+          <Row gap={8} align="center">
+            <StageMark of={h()} />
+            <Text role="small" weight={1} maxLines={2} testTag="at-it" onPress={() => openAgent(h().handoff)}>
+              {`An agent has it. ${sentenceOf(h(), () => null)}`}
+            </Text>
+            <Icon name="chevron-right" size={14} tone="muted" />
+          </Row>
+        )}
+      </Show>
     </Column>
   )
 }
@@ -243,9 +257,9 @@ export function RequestsChart(props: { place: Place; height: number }) {
     <Show
       when={isCounted(p().bars())}
       fallback={
-        <Text role="small" tone="muted" padding={[8, 0]} testTag="uncounted">
+        <Small padding={[8, 0]} testTag="uncounted">
           {p().bars().asOf === null ? 'Its requests aren’t counted' : 'No requests in this time'}
-        </Text>
+        </Small>
       }
     >
       <DayBars
@@ -495,9 +509,9 @@ export function ChangeCard(props: { place: Place }) {
             <Release state={c().d.current ? 'live' : 'past'} size="large" />
             <Column weight={1} gap={2}>
               <Text role="strong" maxLines={2}>{`#${c().d.number} ${c().text}`}</Text>
-              <Text role="small" tone="muted" maxLines={2}>
+              <Small maxLines={2}>
                 {[titleOf(c().d, p().deployments().value ?? []), p().who(c().d)].filter((x) => x).join(' · ')}
-              </Text>
+              </Small>
             </Column>
             <Timestamp at={c().d.finishedAt} style="short" role="small" tone="muted" />
           </Row>
@@ -552,23 +566,12 @@ export function LogCard(props: { place: Place; most: number }) {
         when={rows()}
         fallback={
           <Show when={p().log().error} fallback={<Spinner padding={8} />}>
-            {(e) => (
-              <Text role="small" tone="muted" testTag="log-error">
-                {`Couldn’t read the log: ${why(e())}`}
-              </Text>
-            )}
+            {(e) => <Small testTag="log-error">{`Couldn’t read the log: ${why(e())}`}</Small>}
           </Show>
         }
       >
         {(all) => (
-          <Show
-            when={all().length}
-            fallback={
-              <Text role="small" tone="muted" testTag="log-empty">
-                It said nothing in this time
-              </Text>
-            }
-          >
+          <Show when={all().length} fallback={<Small testTag="log-empty">It said nothing in this time</Small>}>
             <For each={all()}>
               {(l) => (
                 <Row gap={8} align="start">
@@ -606,11 +609,7 @@ export function WorkersNow(props: { place: Place }) {
       <Heading title="WORKERS NOW" />
       <Show
         when={v().value}
-        fallback={
-          <Text role="small" tone="muted">
-            {v().error ? `Couldn’t read them: ${why(v().error)}` : 'Reading…'}
-          </Text>
-        }
+        fallback={<Small>{v().error ? `Couldn’t read them: ${why(v().error)}` : 'Reading…'}</Small>}
       >
         {(vitals) => (
           <For each={vitals().workers}>
@@ -742,9 +741,9 @@ export function Steps(props: { place: Place; small?: boolean }) {
       </Row>
       <Show when={line()}>
         {(l) => (
-          <Text role="small" tone="muted" align="center" maxLines={2} testTag="back-line">
+          <Small align="center" maxLines={2} testTag="back-line">
             {l()}
-          </Text>
+          </Small>
         )}
       </Show>
     </Column>
@@ -787,9 +786,7 @@ export function Walk(props: { place: Place }) {
         {(h) => (
           <>
             <Row gap={4} align="center">
-              <Text role="small" tone="muted">
-                {step.way === 'before' ? 'Before,' : 'After,'}
-              </Text>
+              <Small>{step.way === 'before' ? 'Before,' : 'After,'}</Small>
               <Timestamp at={h().at} style="time" role="codeSmall" tone="muted" />
             </Row>
             <Button

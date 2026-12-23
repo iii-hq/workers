@@ -29,7 +29,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
-import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, toneOf } from '../ui/parts'
+import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { openDeploy } from '../ui/version'
 import { worstFirst } from './day'
@@ -233,9 +233,7 @@ function EnvLine(props: {
             <Show when={full()}>
               {(g) => (
                 <Column gap={2} padding={[6, 0, 0, 0]} testTag={`memory-of:${props.env.id}`}>
-                  <Text role="small" tone="muted" maxLines={1}>
-                    {memoryTitle(g())}
-                  </Text>
+                  <Small maxLines={1}>{memoryTitle(g())}</Small>
                   <Memory usage={usage().value} vitals={vitals()} span={span()} at={props.at} group={g()} height={36} />
                 </Column>
               )}
@@ -284,7 +282,7 @@ function EnvLine(props: {
               gap={8}
               testTag={n().key}
             >
-              <Text role="strong" maxLines={3}>
+              <Text role={n().kind === 'question' ? 'body' : 'strong'} maxLines={3}>
                 {titleOfNeed(n(), n().ready ? props.commits : null)}
               </Text>
               <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>
@@ -310,9 +308,9 @@ function Calm(props: { env: Env; state: State }) {
         <Show when={d()}>
           {(v) => (
             <Row gap={6} align="center">
-              <Text role="small" tone="muted" maxLines={1} weight={1}>
+              <Small maxLines={1} weight={1}>
                 {titleOf(v())}
-              </Text>
+              </Small>
               <Timestamp at={v().finishedAt} style="relative" role="small" tone="faint" />
             </Row>
           )}

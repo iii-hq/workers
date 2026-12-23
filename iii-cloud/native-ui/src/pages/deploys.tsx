@@ -25,7 +25,7 @@ import { clock, pageOf, type Turn } from '../model/deploys'
 import { backTo, between, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
 import { grouped, lasting, many, titleOf, why } from '../model/words'
 import { againEnv, commitsAsk, now, useRead, type World } from '../store'
-import { How, room } from '../ui/parts'
+import { How, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
 import { WayUp } from '../ui/up'
@@ -68,9 +68,9 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={3} testTag="deploys-title">
         {titleNow(h, now())}
       </Text>
-      <Text role="small" tone="muted" maxLines={3} visible={!!rhythm(h)} testTag="rhythm">
+      <Small maxLines={3} visible={!!rhythm(h)} testTag="rhythm">
         {rhythm(h) ?? ''}
-      </Text>
+      </Small>
       <Show when={h.kept().error}>
         {(e) => (
           <Row gap={12} align="center">
@@ -201,13 +201,13 @@ function Known(props: { env: Env }) {
               }
             />
             <Column weight={1} gap={2}>
-              <Text role="strong" maxLines={2} onPress={() => openDeploy(props.env, d.id)}>
+              <Text maxLines={2} onPress={() => openDeploy(props.env, d.id)}>
                 {`#${d.number}, ${titleOf(d)}`}
               </Text>
               <Row gap={4} align="center">
-                <Text role="small" tone="muted" maxLines={1}>
+                <Small maxLines={1}>
                   {d.current ? 'Serves since' : isGoing(d) ? 'On its way since' : 'Newest, from'}
-                </Text>
+                </Small>
                 <Timestamp at={d.finishedAt ?? d.createdAt} style="dateTime" role="small" tone="muted" />
               </Row>
             </Column>
@@ -285,9 +285,9 @@ function Weeks(props: {
           />
         )}
       </For>
-      <Text role="small" tone="muted" maxLines={2}>
+      <Small maxLines={2}>
         {`The taller, the longer it took to go live. A red one never did.${h().week() ? ' The bars under the last week are its requests.' : ''}`}
-      </Text>
+      </Small>
     </Column>
   )
 }
@@ -369,9 +369,9 @@ function Next(props: { history: History; turn: Turn; small?: boolean }) {
             </Button>
           </Match>
           <Match when={is('blocked')}>
-            <Text role="small" tone="muted" weight={1} maxLines={2} testTag="blocked">
+            <Small weight={1} maxLines={2} testTag="blocked">
               {`#${inTheWay(h().all())?.number} is on its way or waits: going back can come after it`}
-            </Text>
+            </Small>
           </Match>
           <Match when={is('back')}>
             {(b) => (

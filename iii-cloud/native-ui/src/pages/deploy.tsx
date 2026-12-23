@@ -31,7 +31,7 @@ import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
 import { Held } from '../ui/held'
-import { Heading, HoldButton, How, room, StateMark } from '../ui/parts'
+import { Heading, HoldButton, How, room, Small, StateMark } from '../ui/parts'
 import { type History, logOf, OpenChanges, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
 export function DeployPage(props: { params: JsonObject }) {
@@ -283,9 +283,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
         <Text role="small" tone="danger" maxLines={2} testTag="stopped">
           {`${stageName(d().failure?.stage ?? stopped()?.name ?? 'On its way')}${stopped()?.took ? `, after ${clock(stopped()?.took ?? 0)}` : ''}`}
         </Text>
-        <Text role="small" tone="muted" maxLines={1}>
-          {before() ? 'visitors never moved' : ''}
-        </Text>
+        <Small maxLines={1}>{before() ? 'visitors never moved' : ''}</Small>
       </Row>
     </Column>
   )
@@ -327,9 +325,9 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
           </Show>
           <HandButton env={env()} world={h().world} problem={problem} gets={gets} kind="primary" weight={1} />
           <Show when={!canRetry() && !h().world.canHand()}>
-            <Text role="small" tone="muted" weight={1} align="center" maxLines={2} testTag="after">
+            <Small weight={1} align="center" maxLines={2} testTag="after">
               {newest() ? 'Push a fix, and it goes up by itself' : `#${all()[0]?.number} came after it`}
-            </Text>
+            </Small>
           </Show>
         </>
       }
@@ -405,9 +403,7 @@ function Excerpt(props: { env: Env; spot: Spot; before: Deployment; d: Deploymen
         <Show
           when={seen()}
           fallback={
-            <Text role="small" tone="muted">
-              {side() ? 'These lines can’t be shown' : 'It isn’t in this version, or not so far down'}
-            </Text>
+            <Small>{side() ? 'These lines can’t be shown' : 'It isn’t in this version, or not so far down'}</Small>
           }
         >
           {(s) => (

@@ -1,0 +1,237 @@
+/** What an agent is at, in words: from the worker's rows, with nothing guessed. */
+import { describe, expect, it } from 'vitest'
+import {
+  actNote,
+  actSays,
+  deploysOf,
+  type Hand,
+  headlineOf,
+  inTurn,
+  proofOf,
+  readFeed,
+  readGiven,
+  readHand,
+  sentenceOf,
+  sentSoFar,
+  stageOf,
+  stretchOf,
+  undoOf,
+  watchedTo,
+} from '../src/model/agents'
+import { readDeployments } from '../src/model/api'
+import {
+  act,
+  asked,
+  asking,
+  brief,
+  CHANGED,
+  feed,
+  hand,
+  line,
+  mended,
+  twenty,
+  verify,
+  watching,
+  wentLive,
+} from './hands'
+import { at, iso, type Json, MINUTE, NOW, world } from './world'
+
+const of = (more: Json = {}): Hand => readHand(hand(more)) as Hand
+const numbered = (id: string | null) => (id?.startsWith('dep-') ? `#${id.split('-').pop()}` : null)
+const versions = (w = mended()) => readDeployments({ deployments: w.deployments['cour-prod'] })
+
+describe('what it is at', () => {
+  const at15 = verify('verifying')
+  const cases: [string, Json, string][] = [
+    ['starting', { state: 'starting' }, 'It is starting'],
+    ['looking', {}, 'It looks for the cause'],
+    ['looking', { kind: 'ask', reach: 'look' }, 'It looks for an answer'],
+    ['preparing', { changed: CHANGED }, 'It prepares the fix'],
+    ['acting', { acts: [act({}), wentLive({ outcome: 'sent' })], verify: at15 }, '#59 is going live'],
+    ['acting', { acts: [act({ outcome: 'sending', deployment_id: null })] }, 'Putting #56 back'],
+    ['maybe', { acts: [wentLive({ outcome: 'unknown' })], changed: CHANGED }, 'It may have gone out'],
+    ['maybe', { acts: [wentLive({ outcome: 'unknown' })], state: 'done', result: 'changed' }, 'It may have gone out'],
+    ['asks', { state: 'waiting_for_you', acts: [wentLive({ outcome: 'sending' })] }, 'It waits for your answer'],
+    ['watching', { verify: at15 }, '#59 holds so far'],
+    [
+      'watching',
+      { verify: verify('verifying', { restart: { group: 'live', ready: false } }) },
+      'It waits for the restart',
+    ],
+    ['back', { verify: verify('came_back') }, 'It came back. The agent looks again'],
+    ['waiting', { state: 'waiting' }, 'It waits for something to finish'],
+    ['quiet', { state: 'stalled' }, 'Nothing is heard from it'],
+    ['held', { state: 'done', result: 'held', verify: verify('held') }, '#59 held'],
+    ['came_back', { state: 'done', result: 'came_back', verify: verify('came_back') }, 'It came back'],
+    ['not_known', { state: 'done', result: 'changed', verify: verify('not_known') }, 'Nobody knows if it held'],
+    ['yours', { state: 'done', result: 'changed', changed: CHANGED }, 'Its fix is ready. You deploy it'],
+    ['changed', { state: 'done', result: 'changed', acts: [act({})], changed: CHANGED }, 'It is done'],
+    ['nothing', { state: 'done', result: 'changed_nothing' }, 'It changed nothing'],
+    ['stopped', { state: 'stopped', result: 'stopped', acts: [act({})] }, 'It was stopped'],
+  ]
+  it.each(cases)('%s: %j', (stage, row, sentence) => {
+    expect([stageOf(of(row)), sentenceOf(of(row), numbered)]).toEqual([stage, sentence])
+  })
+  it('tells held, came back and not known apart, each with what shows it', () => {
+    const over = (state: string, note: string | null = null) =>
+      proofOf(
+        of({ state: 'done', result: state === 'not_known' ? 'changed' : state, verify: verify(state, { note }) }),
+        NOW,
+      )
+    expect([over('held'), over('came_back', 'It restarted 2 times.'), over('not_known')]).toEqual([
+      'The problem didn’t come back in 16 minutes.',
+      'It restarted 2 times.',
+      'What would show it couldn’t be read.',
+    ])
+    expect(over('held', 'Nobody used it in that time, so this says little.')).toMatch(/16 minutes\. Nobody used it/)
+  })
+  it('reads a state of a newer worker as at work, and an outcome as not known', () => {
+    expect(stageOf(of({ state: 'dreaming' }))).toBe('looking')
+    expect(of({ acts: [act({ outcome: 'perhaps' })] }).acts[0].outcome).toBe('unknown')
+    expect(of({ verify: verify('perhaps') }).verify?.state).toBe('not_known')
+    expect(readHand({ title: 'no id' })).toBeNull()
+  })
+})
+
+describe('what it did', () => {
+  const says = (more: Json) => actSays(of({ acts: [act(more)] }).acts[0], numbered)
+  it('is said as done only when it is', () => {
+    expect(['done', 'sending', 'sent', 'failed', 'not_sent', 'unknown'].map((outcome) => says({ outcome }))).toEqual([
+      'Put #56 back',
+      'Putting #56 back',
+      'Putting #56 back',
+      'Failed: putting #56 back',
+      'Not sent: putting #56 back',
+      'Not known: putting #56 back',
+    ])
+  })
+  it('names what each kind changed', () => {
+    const made = { action: 'deploy', target: '9d2f0c1b7e' }
+    expect([
+      says({ ...made, deployment_id: 'dep-cour-prod-59' }),
+      says({ ...made, deployment_id: null }),
+      says({ ...made, deployment_id: null, outcome: 'unknown' }),
+      says({ action: 'retry', target: 'dep-cour-prod-57' }),
+      says({ action: 'cancel', target: 'dep-cour-prod-57' }),
+      says({ action: 'restart', target: 'live' }),
+      says({ action: 'restart', target: 'engine' }),
+      says({ action: 'set', target: 'KEEP_HOURS', value: '24' }),
+      says({ action: 'set', target: 'KEEP_HOURS', value: null }),
+      says({ target: 'gone' }),
+    ]).toEqual([
+      '#59 went live',
+      'Deployed 9d2f0c1',
+      'Not known: deploying 9d2f0c1',
+      'Sent #57 again',
+      'Stopped #57 on its way',
+      'Restarted live',
+      'Restarted the engine',
+      'Set KEEP_HOURS to 24',
+      'Set KEEP_HOURS',
+      'Put an earlier version back',
+    ])
+  })
+  it('says of what may have gone out just that, whatever its note says', () => {
+    const [a] = of({ acts: [wentLive({ outcome: 'unknown', note: 'It failed.' })] }).acts
+    expect(actNote(a)).toBe('It may have gone out. Look at the version that serves.')
+  })
+  it('says what is out already when it is stopped', () => {
+    const acts = [act({}), wentLive({ outcome: 'unknown' }), act({ id: 'x', action: 'restart', target: 'live' })]
+    expect(sentSoFar(of({ acts }), numbered)).toBe(
+      'Already sent: Restarted live and put #56 back. 1 thing may have gone out',
+    )
+    expect(sentSoFar(of({ acts: [act({ outcome: 'not_sent' })] }), numbered)).toBeNull()
+    expect(proofOf(of({ state: 'stopped' }), NOW)).toBe('Nothing of it went to production.')
+  })
+  it('counts deploys since the person last said how far it goes', () => {
+    const acts = [
+      act({}),
+      wentLive({ id: 'a', at: iso(at(0, 14, 50)) }),
+      wentLive({ id: 'b', outcome: 'unknown' }),
+      wentLive({ id: 'c', outcome: 'not_sent' }),
+      wentLive({ id: 'd', action: 'retry', outcome: 'failed' }),
+      wentLive({ id: 'e', production: false }),
+    ]
+    expect(deploysOf(of({ acts }))).toBe(3)
+    const given = [...(hand().given as Json[]), { at: iso(at(0, 14, 55)), reach: 'production', by: 'iii-app-ios' }]
+    expect(deploysOf(of({ acts, given }))).toBe(2)
+  })
+})
+
+describe('undo', () => {
+  it('stands on the act whose version serves, and nowhere else', () => {
+    const h = readHand(watching()) as Hand
+    expect([undoOf(h, versions())?.act.id, undoOf(h, versions())?.target.number]).toEqual(['act-2', 58])
+    // Someone put another version there since: nothing of the agent's serves.
+    const w = mended()
+    for (const d of w.deployments['cour-prod']) d.current = d.id === 'dep-cour-prod-56'
+    expect(undoOf(h, versions(w))).toBeNull()
+  })
+  it('is only there when the worker gives a way back', () => {
+    expect(undoOf(of({ acts: [wentLive({ undo: null })] }), versions())).toBeNull()
+    expect(undoOf(of({ acts: [wentLive({ undo: 'dep-cour-prod-1' })] }), versions())).toBeNull()
+  })
+})
+
+describe('its chat', () => {
+  it('keeps what was said as plain text, without what hides in it', () => {
+    const said = readFeed(feed([], [line('l1', 'agent', 'Look\u202e here\u0007 **now**'), line('l2', 'tool', '')]))
+    expect(said?.lines).toEqual([{ id: 'l1', role: 'agent', text: 'Look here **now**' }])
+  })
+  it('reads a question with its options, and the ones that come with it', () => {
+    const ask = readFeed(feed([asked({ more: [asked({ header: 'Size', choices: [], multi_select: true })] })]))?.ask
+    expect(ask?.questions.map((q) => [q.header, q.choices.length, q.several])).toEqual([
+      ['Routes', 6, false],
+      ['Size', 0, true],
+    ])
+    expect(readFeed(feed([asked({ question: ' ' })]))?.ask).toBeNull()
+  })
+})
+
+describe('what it was given', () => {
+  it('is what the worker kept, and nothing where it kept no moment', () => {
+    expect(readGiven(brief())).toMatchObject({
+      deployment: 'dep-cour-prod-57',
+      group: 'live',
+      said: [{ count: 4 }, {}],
+    })
+    expect(readGiven(brief({ moment: null }))).toBeNull()
+  })
+  const day = { from: NOW - 24 * 60 * MINUTE, every: 15 * MINUTE }
+  it('gives the graph an hour before it at most, and room for what is still watched', () => {
+    const given = readGiven(brief()) as NonNullable<ReturnType<typeof readGiven>>
+    const v = (readHand(watching()) as Hand).verify
+    expect(stretchOf(given, v, NOW, day)).toEqual({ from: at(0, 13, 30), to: at(0, 15, 45) })
+    expect(stretchOf(given, null, NOW, day)).toEqual({ from: at(0, 13, 30), to: at(0, 15, 15) })
+    // The next day its requests aren't counted any more.
+    expect(stretchOf(given, v, NOW, { ...day, from: at(0, 14, 15) })).toBeNull()
+  })
+  it('ends what is over by now, whatever was planned', () => {
+    const v = (state: string) => (of({ verify: verify(state) }).verify ?? {}) as never
+    expect([watchedTo(v('verifying'), NOW), watchedTo(v('came_back'), NOW)]).toEqual([at(0, 15, 20), NOW])
+  })
+})
+
+describe('all of them', () => {
+  const read = (rows: Json[]) => rows.map((r) => readHand(r) as Hand)
+  it('come with the ones that ask first, then at work, then over, newest first', () => {
+    const rows = [
+      hand({ id: 'over', state: 'done', started_at: iso(NOW) }),
+      hand({ id: 'old', started_at: iso(at(-1, 9)) }),
+      hand({ id: 'new' }),
+      asking({ id: 'asks', started_at: iso(at(-2, 9)) }),
+    ]
+    expect(inTurn(read(rows)).map((h) => h.handoff)).toEqual(['asks', 'new', 'old', 'over'])
+  })
+  it('are counted in one sentence', () => {
+    expect(headlineOf(read([asking(), hand({ id: 'b' }), hand({ id: 'c' })])).title).toBe('One asks you, two at work')
+    expect(headlineOf(read([hand({ state: 'stopped' })]))).toEqual({
+      title: 'No agent is at work',
+      detail: 'Of 1 done, 1 stopped.',
+    })
+    expect(headlineOf(read(twenty(world())))).toEqual({
+      title: 'Four at work',
+      detail: 'Of 16 done, 4 held, 4 came back, 4 changed nothing and 4 stopped.',
+    })
+  })
+})

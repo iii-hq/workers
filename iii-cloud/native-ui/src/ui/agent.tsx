@@ -1,0 +1,534 @@
+/**
+ * An agent's work, in the pieces its page and the lists share: what it is at,
+ * how far it may go with Stop beside it, its question, what it did, and
+ * whether it held. What the agent wrote is plain text: never bold, never
+ * followed, never what a button of this app says.
+ */
+
+import {
+  Button,
+  Card,
+  Chart,
+  Checkbox,
+  Column,
+  createMemo,
+  createSignal,
+  For,
+  type Hue,
+  Icon,
+  type IconName,
+  Meter,
+  Row,
+  Segmented,
+  Sheet,
+  Show,
+  Spacer,
+  Spinner,
+  Text,
+  TextField,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import {
+  answerKey,
+  backKey,
+  goBack,
+  isBusy,
+  openChat,
+  reachKey,
+  sendAnswer,
+  setReach,
+  stopAgent,
+  stopKey,
+} from '../actions'
+import {
+  type Acted,
+  actNote,
+  actSays,
+  DEPLOYS,
+  deploysOf,
+  type Feed,
+  type Hand,
+  isOpen,
+  type Measure,
+  type Numbered,
+  onlyReads,
+  type Question,
+  type Reach,
+  type Stage,
+  stageOf,
+  undoOf,
+  type Verify,
+} from '../model/agents'
+import type { Deployment, Env } from '../model/api'
+import { oneLine } from '../model/text'
+import { fraction } from '../model/versions'
+import { called, grouped, why } from '../model/words'
+import { FN, feedAsk, useRead, type World } from '../store'
+import { along } from './along'
+import type { Span } from './clock'
+import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
+import { Heading, HoldButton, Small } from './parts'
+
+/** What each stage looks like, and what it is called at the end of its row. */
+type Look = readonly [icon: IconName, tone: Tone, short: string]
+const AT_WORK: Look = ['loader-circle', 'accent', 'At work']
+const BACK: Look = ['square', 'danger', 'Came back']
+const DONE: Look = ['circle-check', 'muted', 'Done']
+const UNKNOWN: Look = ['circle-question-mark', 'attention', 'Not known']
+const LOOKS: Record<Stage, Look> = {
+  starting: AT_WORK,
+  looking: AT_WORK,
+  preparing: AT_WORK,
+  acting: AT_WORK,
+  waiting: AT_WORK,
+  maybe: UNKNOWN,
+  asks: ['message-circle-question-mark', 'attention', 'Asks you'],
+  watching: ['eye', 'accent', 'Holds so far'],
+  quiet: ['circle-question-mark', 'attention', 'Quiet'],
+  back: BACK,
+  came_back: BACK,
+  held: ['circle-check', 'success', 'Held'],
+  not_known: ['circle-question-mark', 'muted', 'Not known'],
+  yours: ['circle-dashed', 'attention', 'Yours to deploy'],
+  changed: DONE,
+  nothing: ['circle', 'faint', 'Changed nothing'],
+  stopped: ['circle-minus', 'faint', 'Stopped'],
+}
+export const lookOf = (h: Hand): Look => LOOKS[stageOf(h)]
+export const StageMark = (props: { of: Hand }) => (
+  <Icon name={lookOf(props.of)[0]} tone={lookOf(props.of)[1]} size={16} />
+)
+
+// ── How far it may go ───────────────────────────────────────────────────────
+
+const REACH: Record<Reach, { squares: string; word: string; says: string }> = {
+  look: { squares: '■□□', word: 'Reads', says: 'It only reads now.' },
+  prepare: { squares: '■■□', word: 'Prepares', says: 'It prepares now, and you deploy.' },
+  production: { squares: '■■■', word: 'Deploys', says: 'It may deploy to production now.' },
+}
+/** How far it may go, and Stop: always in sight while it works, and never on somebody else's. */
+export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbered; small?: boolean }) {
+  const h = () => props.of
+  const [open, setOpen] = createSignal(false)
+  const [note, setNote] = createSignal<string | null>(null)
+  const [going, setGoing] = createSignal<Reach | null>(null)
+  const busy = () => isBusy(reachKey(h()))
+  const go = async (reach: Reach) => {
+    setGoing(reach)
+    const said = await setReach(h(), reach)
+    if (said?.note) setNote(said.note)
+    else if (said) close()
+  }
+  const close = () => {
+    setOpen(false)
+    setNote(null)
+  }
+  const used = () => deploysOf(h())
+  const fixed = () => onlyReads(h()) || !props.world.can(FN.reach)
+  const ways = (): Way[] => {
+    const { production } = props.env
+    return [
+      ...(h().reach === 'look' ? [] : [ONLY_READ]),
+      ...(h().reach === 'prepare' ? [] : [prepares(production, production ? 'Prepare it' : FIX_THERE)]),
+      ...(production && (h().reach !== 'production' || used() > 0)
+        ? [
+            {
+              reach: 'production',
+              wide: 3,
+              label:
+                h().reach === 'production' ? `Hold to let it deploy ${DEPLOYS} more times` : 'Hold to let it deploy',
+            } as const,
+          ]
+        : []),
+    ]
+  }
+  return (
+    <Show when={isOpen(h()) && h().mine}>
+      <Button
+        testTag="reach"
+        kind="outline"
+        small={props.small}
+        weight={props.small ? undefined : 1}
+        trailingIcon={fixed() ? undefined : 'chevron-down'}
+        enabled={!fixed()}
+        a11yLabel={`How far it may go: ${REACH[h().reach].word}`}
+        onPress={() => setOpen(true)}
+      >
+        {`${REACH[h().reach].squares} ${REACH[h().reach].word}`}
+      </Button>
+      <Show when={props.world.can(FN.stop)}>
+        <Button
+          testTag="stop"
+          kind="outline"
+          icon="circle-stop"
+          small={props.small}
+          weight={props.small ? undefined : 1}
+          loading={isBusy(stopKey(h()))}
+          onPress={() => void stopAgent(h(), props.numbered)}
+        >
+          Stop it
+        </Button>
+      </Show>
+      <Sheet open={open()} title="How far it may go" onDismiss={close}>
+        <Column gap={12} testTag="reach-sheet">
+          <Text tone="secondary">{REACH[h().reach].says}</Text>
+          <Show when={note() ?? h().reachNote}>
+            {(n) => (
+              <Text tone="attention" testTag="reach-note">
+                {n()}
+              </Text>
+            )}
+          </Show>
+          <Ways ways={ways()} tag="reach" loading={busy() ? going() : null} busy={busy()} onGo={(to) => void go(to)} />
+          <Show when={ways().some((w) => w.reach === 'production')}>
+            <Small testTag="reach-means">
+              {`By itself it may then deploy to ${called(props.env)}, go back, restart it and set its variables.`}
+            </Small>
+          </Show>
+          <Small>{limits(props.env.production)}</Small>
+        </Column>
+      </Sheet>
+    </Show>
+  )
+}
+
+// ── Its question ────────────────────────────────────────────────────────────
+
+const SHORT = 10
+/** The lines it measured, one for each option: then the options are a dial, and the line moves with it. */
+const dialOf = (q: Question, m: Measure | null) =>
+  m && q.choices.length > 1 && q.choices.length <= 7 && !q.several
+    ? q.choices.every((c) => c.label.length <= SHORT && m.choices.some((x) => x.label === oneLine(c.label, 80)))
+    : false
+
+export function Ask(props: {
+  of: Hand
+  world: World
+  hue: Hue
+  /** One of a list: its options and the way to its page, where the rest is. */
+  brief?: boolean
+}) {
+  const h = () => props.of
+  const feed = useRead<Feed>(() => (props.world.can(FN.feed) ? feedAsk(h().handoff) : null))
+  const ask = () => (h().mine && props.world.can(FN.answer) ? feed().value?.ask : null)
+  return (
+    <Card tone="attention" gap={12} testTag="ask">
+      <Row gap={8} align="center">
+        <StageMark of={h()} />
+        <Text role="smallStrong" tone="attention" weight={1} maxLines={1}>
+          {(ask()?.questions.length ?? 1) > 1
+            ? `It asks you ${ask()?.questions.length} things`
+            : 'It asks you one thing'}
+        </Text>
+        <Timestamp at={h().since} style="time" role="small" tone="muted" />
+      </Row>
+      <Show
+        when={ask()?.id}
+        keyed
+        fallback={
+          <>
+            <Text role="large" size={20} testTag="question">
+              {h().question ?? 'It needs an answer to go on.'}
+            </Text>
+            <Show
+              when={h().mine && (feed().value || feed().error || !props.world.can(FN.feed))}
+              fallback={<Spinner visible={h().mine} />}
+            >
+              <Small>
+                {feed().error ? `Its question can’t be read here: ${why(feed().error)}` : 'It is answered in its chat.'}
+              </Small>
+              <ToChat of={h()} kind="primary" />
+            </Show>
+          </>
+        }
+      >
+        {(id: string) => (
+          <Questions id={id} questions={ask()?.questions ?? []} of={h()} hue={props.hue} brief={props.brief} />
+        )}
+      </Show>
+    </Card>
+  )
+}
+
+function Questions(props: { id: string; questions: readonly Question[]; of: Hand; hue: Hue; brief?: boolean }) {
+  // The ones it began with: a later reading of the same question changes nothing under the finger.
+  const questions = props.questions
+  const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
+    questions.map((q) =>
+      q.choices.flatMap((c) => (c.recommended ? [c.label] : [])).slice(0, q.several ? undefined : 1),
+    ),
+  )
+  const [own, setOwn] = createSignal<readonly string[]>(questions.map(() => ''))
+  const put = <T,>(all: readonly T[], i: number, v: T): T[] => all.map((x, k) => (k === i ? v : x))
+  const toggle = (i: number, label: string, on: boolean) => {
+    const rest = questions[i].several ? picked()[i].filter((l) => l !== label) : []
+    setPicked((all) => put(all, i, on ? [...rest, label] : rest))
+    if (on && !questions[i].several) setOwn((all) => put(all, i, ''))
+  }
+  const answers = () =>
+    questions.map((q, i) => ({ header: q.header, several: q.several, own: own()[i].trim(), picked: picked()[i] }))
+  const ready = () => answers().every((a) => a.own || a.picked.length)
+  return (
+    <>
+      <For each={questions}>
+        {(q, i) => {
+          const mine = () => (own()[i()].trim() && !q.several ? [] : picked()[i()])
+          const dial = () => (i() === 0 && dialOf(q, props.of.measure) ? props.of.measure : null)
+          const said = () => q.choices.find((c) => c.label === mine()[0])?.description
+          return (
+            <Column gap={12} testTag={`question:${i()}`}>
+              <Text role="large" size={i() ? undefined : 20} testTag="question">
+                {q.text}
+              </Text>
+              <Show
+                when={dial()}
+                fallback={
+                  <For each={q.choices}>
+                    {(c, k) => (
+                      <Column gap={2}>
+                        <Checkbox
+                          testTag={`choice:${i()}:${k()}`}
+                          text={oneLine(c.label, 200)}
+                          checked={mine().includes(c.label)}
+                          onChange={(on: boolean) => toggle(i(), c.label, on)}
+                        />
+                        <Small padding={[0, 0, 0, 32]} visible={!!c.description}>
+                          {c.description ?? ''}
+                        </Small>
+                      </Column>
+                    )}
+                  </For>
+                }
+              >
+                {(m) => (
+                  <>
+                    <Show when={!props.brief}>
+                      <Measured of={m()} hue={props.hue} picked={mine()[0]} />
+                    </Show>
+                    <Segmented
+                      testTag="dial"
+                      width={-1}
+                      options={q.choices.map((c) => oneLine(c.label, SHORT))}
+                      selected={q.choices.findIndex((c) => c.label === mine()[0])}
+                      onSelect={(k: number) => toggle(i(), q.choices[k].label, true)}
+                    />
+                    <Text tone="secondary" visible={!!said()} testTag="choice-said">
+                      {said() ?? ''}
+                    </Text>
+                  </>
+                )}
+              </Show>
+              <Show when={!props.brief || !q.choices.length}>
+                <TextField
+                  testTag={`own:${i()}`}
+                  placeholder={q.choices.length ? 'Or in your own words' : 'In your own words'}
+                  lines={2}
+                  value={own()[i()]}
+                  onChange={(text: string) => setOwn((all) => put(all, i(), text))}
+                />
+              </Show>
+            </Column>
+          )
+        }}
+      </For>
+      <Column gap={6}>
+        <Row gap={8}>
+          <Button
+            testTag="send-answer"
+            kind="primary"
+            weight={1}
+            enabled={ready()}
+            loading={isBusy(answerKey(props.of))}
+            onPress={() => void sendAnswer(props.of, props.id, answers())}
+          >
+            Answer
+          </Button>
+          <Show when={props.brief}>
+            <Button testTag="see-work" kind="outline" onPress={() => openAgent(props.of.handoff)}>
+              See its work
+            </Button>
+          </Show>
+        </Row>
+        <Small align="center" testTag="then">
+          {props.of.reach !== 'production' || !props.of.production
+            ? 'Then it goes on.'
+            : deploysOf(props.of) < DEPLOYS
+              ? 'Then it goes on, and may deploy to production.'
+              : `Then it goes on. It deploys again once you let it, under “${REACH.production.word}”.`}
+        </Small>
+      </Column>
+    </>
+  )
+}
+
+/** Its numbers as lines; with an option picked, that option's line and what it comes to. */
+export function Measured(props: { of: Measure; hue: Hue; picked?: string | null; height?: number }) {
+  const m = () => props.of
+  const choice = () => m().choices.find((c) => c.label === oneLine(props.picked ?? '', 80) && c.points.length > 1)
+  const lines = () => [
+    ...(choice() ? [{ name: choice()?.label ?? '', points: choice()?.points ?? [] }] : []),
+    ...m().series,
+  ]
+  // Lines of one chart are all as long: what one doesn't have is a gap.
+  const long = () => Math.max(...lines().map((l) => l.points.length))
+  const most = () => Math.max(...(choice()?.points ?? m().series[0]?.points ?? [0]))
+  const unit = () => (m().unit ? `${/^[a-z]/i.test(m().unit) ? ' ' : ''}${m().unit}` : '')
+  return (
+    <Show when={lines().length > 0}>
+      <Column gap={6} testTag="measure">
+        <Small maxLines={2}>{[m().title, choice() ? '' : m().series[0]?.name].filter(Boolean).join(': ')}</Small>
+        <Text role="strong" testTag="at-most">
+          {`${grouped(most())}${unit()} at most${m().limit === null ? '' : `, of ${grouped(m().limit ?? 0)}${unit()}`}`}
+        </Text>
+        <Chart
+          kind="line"
+          width={-1}
+          height={props.height ?? 140}
+          axes
+          unit={m().unit || null}
+          series={lines().map((l) => Array.from({ length: long() }, (_, i) => l.points[i] ?? null))}
+          legend={lines().some((l) => l.name) ? lines().map((l) => l.name) : null}
+          hues={lines().map((_, i) => (i === 0 ? props.hue : i === 1 ? 'rose' : 'amber'))}
+          labels={m().x.length ? [...m().x] : null}
+          min={0}
+          max={m().limit === null ? null : Math.max(m().limit ?? 0, ...lines().flatMap((l) => l.points))}
+          thresholds={m().limit === null ? null : [{ value: m().limit ?? 0, tone: 'danger' }]}
+          a11yLabel={m().title}
+        />
+      </Column>
+    </Show>
+  )
+}
+
+/** The way to its conversation, where it has one. */
+export const ToChat = (props: { of: Hand; kind?: 'primary' | 'outline' }) => (
+  <Show when={props.of.mine && props.of.session}>
+    {(session) => (
+      <Row>
+        <Button
+          testTag="to-chat"
+          kind={props.kind ?? 'outline'}
+          icon="message-circle"
+          onPress={() => void openChat(session())}
+        >
+          Open the chat
+        </Button>
+      </Row>
+    )}
+  </Show>
+)
+
+// ── What it did ─────────────────────────────────────────────────────────────
+
+const WENT: Record<Acted['outcome'], Look> = {
+  done: DONE,
+  sent: AT_WORK,
+  sending: AT_WORK,
+  failed: BACK,
+  not_sent: LOOKS.stopped,
+  unknown: UNKNOWN,
+}
+/** Every act, the newest first: what it changed, its reason, its time. */
+export function Acts(props: {
+  of: Hand
+  env: Env
+  all: readonly Deployment[]
+  numbered: Numbered
+  /** The version the trouble was in: going back to it is going back to the trouble. */
+  trouble?: string | null
+}) {
+  const h = () => props.of
+  const undo = createMemo(() => (h().mine ? undoOf(h(), props.all) : null))
+  const counts = () => props.env.production && (h().reach === 'production' || deploysOf(h()) > 0)
+  return (
+    <Column gap={10} testTag="acts">
+      <Heading
+        title="WHAT IT DID THERE"
+        aside={counts() ? `${deploysOf(h())} of ${DEPLOYS} deploys to production` : undefined}
+      />
+      <Text
+        role="small"
+        tone="attention"
+        visible={counts() && isOpen(h()) && deploysOf(h()) >= DEPLOYS}
+        testTag="used-up"
+      >
+        It used its deploys, and asks you before another one.
+      </Text>
+      <Small visible={!h().acts.length}>{isOpen(h()) ? 'Nothing so far.' : 'Nothing.'}</Small>
+      <For each={h().acts}>
+        {(a) => (
+          <Row gap={10} align="start" testTag={`act:${a.id}`}>
+            <Timestamp at={a.at} style="time" role="codeSmall" tone="muted" />
+            <Icon name={WENT[a.outcome][0]} tone={WENT[a.outcome][1]} size={14} />
+            <Column weight={1} gap={2}>
+              <Text maxLines={3}>{actSays(a, props.numbered)}</Text>
+              <Text role="small" tone="secondary" maxLines={4} visible={!!a.why}>
+                {a.why}
+              </Text>
+              <Text
+                role="small"
+                tone={a.outcome === 'unknown' ? 'attention' : 'muted'}
+                maxLines={4}
+                visible={!!actNote(a)}
+              >
+                {actNote(a) ?? ''}
+              </Text>
+              <Show when={undo()?.act.id === a.id && undo()}>
+                {(u) => (
+                  <Small testTag="undo-means">
+                    {`Undo puts #${u().target.number} back${u().target.id === props.trouble ? ', the one it broke with' : ''}.`}
+                  </Small>
+                )}
+              </Show>
+            </Column>
+            <Show when={undo()?.act.id === a.id && undo()}>
+              {(u) => (
+                <HoldButton
+                  testTag="undo"
+                  production={props.env.production}
+                  kind="outline"
+                  icon="undo-2"
+                  small
+                  loading={isBusy(backKey(props.env))}
+                  onHeld={() => void goBack(props.env, { target: u().target, serving: u().serving, served: null })}
+                >
+                  Undo
+                </HoldButton>
+              )}
+            </Show>
+          </Row>
+        )}
+      </For>
+    </Column>
+  )
+}
+
+// ── Whether it held ─────────────────────────────────────────────────────────
+
+/** A stretch of the clock as a bar at its own place: how much of it is gone, and what is left. */
+export function Stretch(props: { span: Span; from: number; to: number; done: number; tone: Tone; label: string }) {
+  const [a, b] = [
+    () => fraction(Math.max(props.from, props.span.from), props.span.from, props.span.to) ?? 0,
+    () => fraction(Math.min(props.to, props.span.to), props.span.from, props.span.to) ?? 1,
+  ]
+  const none = 0.0001
+  return (
+    <Row width={-1} height={6} testTag="stretch">
+      {along([
+        <Spacer weight={Math.max(none, a())} />,
+        <Meter
+          weight={Math.max(0.012, b() - a())}
+          thickness={6}
+          max={1}
+          values={[Math.min(1, Math.max(0, props.done))]}
+          tones={[props.tone]}
+          a11yLabel={props.label}
+        />,
+        <Spacer weight={Math.max(none, 1 - b())} />,
+      ])}
+    </Row>
+  )
+}
+export const toneOfVerify = (v: Verify): Tone =>
+  v.state === 'held' ? 'success' : v.state === 'came_back' ? 'danger' : v.state === 'not_known' ? 'muted' : 'secondary'
