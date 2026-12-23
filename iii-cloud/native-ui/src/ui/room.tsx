@@ -213,9 +213,7 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
           when={other() && seen()}
           fallback={
             <>
-              <Show when={!past()}>
-                <Restart house={h()} m={m()} />
-              </Show>
+              <Restart house={h()} m={m()} />
               <Show when={used()?.falls.length && !past() && p().env().current}>
                 <HandButton
                   env={p().env()}
@@ -249,7 +247,7 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
         </Show>
       </Row>
       <Small
-        visible={!other() && !past() && mayTouch(h()) && !isStopped(h()) && m().name !== 'iii-cron' && !m().later}
+        visible={!other() && mayTouch(h()) && !isStopped(h()) && m().name !== 'iii-cron' && !m().later}
         testTag="restart-does"
       >
         {restartText(m())}
