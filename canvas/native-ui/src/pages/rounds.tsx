@@ -1,0 +1,260 @@
+/** The rounds of a canvas: the last one before and after, and the earlier ones, each with the way back to it. */
+
+import {
+  type Accessor,
+  Button,
+  Column,
+  Compare,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  EmptyState,
+  For,
+  type JsonObject,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+} from '@iii-dev/native-ui'
+import { bringBackWithUndo } from '../actions'
+import { useDrawing, useRound } from '../drawing'
+import { type Changed, list, type Note, obj, type Round, type RoundView, readRound } from '../model/api'
+import { fileFor, strip } from '../model/library'
+import { momentText } from '../model/time'
+import { roundLine, why } from '../model/words'
+import { clock, FN, now, read } from '../store'
+import { isWide, Shot, Waiting } from '../ui'
+
+/** Earlier rounds read at a time: each brings its pictures. */
+const PAGE = 6
+
+export function RoundsPage(props: { params: JsonObject }) {
+  const id = typeof props.params.id === 'string' ? props.params.id : ''
+  const { drawing, error, reload } = useDrawing(id)
+  const [older, setOlder] = createSignal<readonly Round[]>([])
+  const [more, setMore] = createSignal(false)
+  const [shown, setShown] = createSignal(PAGE)
+  const [moreError, setMoreError] = createSignal('')
+  createEffect(() => setMore(drawing()?.moreRounds ?? false))
+  const all = createMemo(() => {
+    const mine = drawing()?.rounds ?? []
+    const known = new Set(mine.map((r) => r.round))
+    return [...mine, ...older().filter((r) => !known.has(r.round))].filter((r) => r.status === 'done')
+  })
+  const last = () => all()[0]
+  const seeMore = async () => {
+    const until = shown() + PAGE
+    if (until > all().length && more()) {
+      const oldest = Math.min(...all().map((r) => r.round))
+      try {
+        const answer = obj(await read(FN.rounds, { canvas_id: id, before: oldest, limit: 30 }))
+        setOlder((had) => [...had, ...list(answer?.rounds).flatMap((r) => readRound(r) ?? [])])
+        setMore(answer?.more === true)
+        setMoreError('')
+      } catch (e) {
+        return void setMoreError(why(e))
+      }
+    }
+    setShown(until)
+  }
+  const under = () => {
+    const r = last()
+    const when = r?.doneAt ? momentText(clock(), r.doneAt, now()).replace('Today, ', 'today ') : ''
+    return [drawing()?.head.title, [r && `round ${r.round}`, when].filter(Boolean).join(', ')]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  return (
+    <Page title="Rounds" subtitle={under()}>
+      <Show when={drawing()} fallback={<Waiting what="the rounds" error={error()} retry={() => void reload()} />}>
+        <Show
+          when={last()}
+          fallback={
+            <EmptyState
+              testTag="none"
+              icon="history"
+              title="No round is done yet"
+              description="Each time the agent draws, what was there before stays here, and it can come back."
+            />
+          }
+        >
+          {(r: Accessor<Round>) => (
+            <Scroll testTag="rounds" weight={1}>
+              <Show when={r().round} keyed>
+                {(n) => <LastRound id={id} round={n} />}
+              </Show>
+              <For each={all().slice(1, shown())}>
+                {(earlier) => <Earlier id={id} round={earlier} now={r().round} open={!!drawing()?.drawing} />}
+              </For>
+              <Show when={moreError()}>
+                <Text tone="danger" padding={[8, 16]}>
+                  {moreError()}
+                </Text>
+              </Show>
+              <Show when={more() || all().length > shown()}>
+                <Button testTag="older" kind="ghost" alignSelf="center" onPress={() => void seeMore()}>
+                  Older rounds
+                </Button>
+              </Show>
+              <Column padding={12} />
+            </Scroll>
+          )}
+        </Show>
+      </Show>
+    </Page>
+  )
+}
+
+/** The screens a round changed that can be seen on both sides, else the ones there are now. */
+const seenIn = (view: RoundView | null): readonly Changed[] => {
+  const some = (view?.boards ?? []).filter((b) => b.after?.files.length || b.before?.files.length)
+  const both = some.filter((b) => b.after && b.before && b.what !== 'moved')
+  return both.length ? both : some
+}
+
+export const notesOf = (view: RoundView | null, board: string | undefined): readonly Note[] =>
+  (view?.notes ?? []).filter((n) => n.board === board)
+
+const COMPARE = 392
+
+/** The last round: the line to drag over the first screen it changed, and the others to pick. */
+function LastRound(props: { id: string; round: number }) {
+  const view = useRound(props.id, () => props.round)
+  const boards = createMemo(() => seenIn(view.value()))
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const one = () => boards().find((b) => b.board === picked()) ?? boards()[0]
+  const said = () => {
+    const [note] = notesOf(view.value(), one()?.board)
+    return note?.answer ?? note?.words ?? view.value()?.round.summary ?? ''
+  }
+  return (
+    <Show when={view.value()} fallback={<Waiting what="this round" error={view.error()} retry={view.retry} />}>
+      <Show
+        when={one()}
+        fallback={
+          <Text testTag="no-change" tone="muted" padding={[20, 16]}>
+            {view.value()?.dropped
+              ? 'Its pictures were thrown away to save room.'
+              : (view.value()?.round.summary ?? 'This round changed no screen.')}
+          </Text>
+        }
+      >
+        {(b: Accessor<Changed>) => (
+          <Column gap={12} padding={16}>
+            <Show when={b().board} keyed>
+              {(_id) => (
+                <Compare
+                  testTag="compare"
+                  label={`${b().title}, before and now`}
+                  before={b().before ? fileFor(b().before?.files ?? [], 390) : undefined}
+                  after={b().after ? fileFor(b().after?.files ?? [], 390) : undefined}
+                  beforeLabel="Before"
+                  afterLabel="Now"
+                  mode={isWide() ? 'side' : 'wipe'}
+                  height={isWide() ? 520 : COMPARE}
+                  fit={isWide() ? 'contain' : 'cover'}
+                  radius={12}
+                  aspect={
+                    (b().after ?? b().before)?.w
+                      ? ((b().after ?? b().before)?.w ?? 1) / ((b().after ?? b().before)?.h ?? 1)
+                      : undefined
+                  }
+                />
+              )}
+            </Show>
+            <Scroll axis="horizontal" gap={10}>
+              <For each={boards()}>
+                {(each) => {
+                  const side = each.after ?? each.before
+                  if (!side) return null
+                  const [picture] = strip([{ id: each.board, title: each.title, x: 0, y: 0, ...side }], 64, 96, 0)
+                  return (
+                    <Column gap={4}>
+                      <Shot
+                        testTag={`pick-${each.board}`}
+                        picture={picture}
+                        radius={5}
+                        onPress={() => setPicked(each.board)}
+                      />
+                      <Divider visible={each.board === b().board && boards().length > 1} />
+                    </Column>
+                  )
+                }}
+              </For>
+              <Column width={220} padding={[8, 0, 0, 6]}>
+                <Text testTag="picked" role="strong" maxLines={1}>
+                  {b().title}
+                </Text>
+                <Text role="small" tone="muted" maxLines={2}>
+                  {said()}
+                </Text>
+              </Column>
+            </Scroll>
+          </Column>
+        )}
+      </Show>
+    </Show>
+  )
+}
+
+/** What was there after an earlier round: what was asked, what it drew, and the way back to it. */
+function Earlier(props: { id: string; round: Round; now: number; open: boolean }) {
+  const n = props.round.round
+  const view = useRound(props.id, () => n)
+  const pictures = createMemo(() => {
+    const some = (view.value()?.boards ?? []).flatMap((b) => {
+      const side = b.after ?? b.before
+      return side?.files.length ? [{ id: b.board, title: b.title, x: 0, y: 0, ...side }] : []
+    })
+    return strip(some.slice(0, 6), 89, 208, 6)
+  })
+  const words = () =>
+    props.round.about ??
+    view
+      .value()
+      ?.notes.map((note) => note.words)
+      .join(' ') ??
+    ''
+  return (
+    <Column testTag={`round-${n}`}>
+      <Divider />
+      <Column gap={8} padding={[14, 16]}>
+        <Row gap={10} align="end">
+          <Text role="heading" weight={1} maxLines={2}>
+            {props.round.title}
+          </Text>
+          <Text role="small" tone="muted">
+            {momentText(clock(), props.round.doneAt ?? props.round.createdAt, now())}
+          </Text>
+        </Row>
+        <Text tone="secondary" maxLines={3} visible={words() !== ''}>
+          {words()}
+        </Text>
+        <Row gap={6} align="end">
+          <For each={pictures()}>{(picture) => <Shot picture={picture} radius={6} />}</For>
+          <Column weight={1}>
+            <Text role="small" tone="muted" visible={!pictures().length}>
+              {view.value()?.dropped ? 'Its pictures were thrown away' : roundLine(props.round)}
+            </Text>
+          </Column>
+          <Button
+            testTag={`bring-${n}`}
+            icon="rotate-ccw"
+            enabled={!props.open && view.value()?.dropped !== true}
+            onPress={() =>
+              void bringBackWithUndo(props.id, {
+                round: n,
+                now: props.now,
+                said: (made) => `${props.round.title} is back, as round ${made.round}`,
+              })
+            }
+          >
+            Bring back
+          </Button>
+        </Row>
+      </Column>
+    </Column>
+  )
+}

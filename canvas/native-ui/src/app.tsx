@@ -1,24 +1,30 @@
 /**
- * The canvas worker's screens in the iii app. Published by src/native_ui.rs
- * as canvas/native.js.
+ * The canvas worker's screens in the iii app: the library of what agents
+ * drew, a canvas with its screens on one surface, the notes a person writes
+ * on them and what came of each round. Published by src/native_ui.rs as
+ * canvas/native.js; it needs catalogue 7 (Canvas, Compare, Blocks, Pin).
  *
- * Only a page that says what a canvas is, until the screens themselves are
- * here (phase 5 of the plan): it calls nothing.
+ * No picture and no page goes through this script: it hands the host the
+ * worker's own references to them (src/model/api.ts).
  */
 
-import { defineApp, EmptyState, Page } from '@iii-dev/native-ui'
+import { defineApp } from '@iii-dev/native-ui'
+import { CanvasPage } from './pages/canvas'
+import { RootPage } from './pages/library'
+import { RoundPage } from './pages/round'
+import { RoundsPage } from './pages/rounds'
+import { SearchPage } from './pages/search'
+import { ShelfPage } from './pages/shelf'
+import { screen } from './ui'
 
-function RootPage() {
-  return (
-    <Page title="Canvas">
-      <EmptyState
-        testTag="empty"
-        icon="layout-grid"
-        title="No screens yet"
-        description="Ask an agent to draw the screens of what you have in mind."
-      />
-    </Page>
-  )
-}
-
-defineApp({ catalog: 1, pages: { root: RootPage } })
+defineApp({
+  catalog: 7,
+  pages: {
+    root: screen(RootPage),
+    search: screen(SearchPage),
+    shelf: screen(ShelfPage),
+    canvas: screen(CanvasPage),
+    rounds: screen(RoundsPage),
+    round: screen(RoundPage),
+  },
+})

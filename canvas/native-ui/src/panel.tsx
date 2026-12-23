@@ -1,0 +1,571 @@
+/** What can be done now, by stage: under the surface on a phone, beside it in a wide window. */
+
+import {
+  type Accessor,
+  Button,
+  Column,
+  createMemo,
+  Divider,
+  IconButton,
+  iii,
+  type JSX,
+  Match,
+  Row,
+  Scroll,
+  Show,
+  Spinner,
+  Text,
+} from '@iii-dev/native-ui'
+import { Switch as Choose } from 'solid-js'
+import { bringBackWithUndo } from './actions'
+import type { Desk } from './desk'
+import type { Note, OpenRound, Round } from './model/api'
+import { momentText } from './model/time'
+import { agentName, count, roundTitle } from './model/words'
+import { Drafts, NoteLine, NoteLines, UnderWay, WriteNote } from './notes'
+import { clock, now, toast } from './store'
+
+/** The title of a round on its way: who has it, and whether they began. */
+function wayTitle(desk: Desk, open: OpenRound): string {
+  const agent = desk.drawing()?.head.agent ?? null
+  if (!agent) return `${count(open.notes.length, 'note')} sent`
+  if (open.round.status === 'drawing') return `${agentName(agent)} is drawing`
+  return open.notes.length === 1 ? `Your note is with ${agentName(agent)}` : `Your notes are with ${agentName(agent)}`
+}
+const wayCount = (open: OpenRound): string => {
+  const { round, notes } = open
+  if (notes.length) return `${notes.filter((n) => n.state === 'done').length} of ${notes.length}`
+  return round.steps.length ? `${round.steps.filter((s) => s.state === 'done').length} of ${round.steps.length}` : ''
+}
+
+/** `Round 4, done 14:31`. */
+const doneLine = (round: Round): string =>
+  round.doneAt ? `${round.title}, ${momentText(clock(), round.doneAt, now()).replace('Today, ', 'done ')}` : round.title
+
+/** Pressed, the surface shows the screens as they were; let go, as they are. */
+function HoldButton(props: { desk: Desk; round: Round; weight?: number }) {
+  const { desk } = props
+  /** Which round it was before the notes; the very first has nothing before it. */
+  const word = () => {
+    if (!desk.held()) return 'Hold to see it before'
+    const before = desk.roundOf(props.round.round - 1)
+    return before ? `As after ${before.title}` : 'As it was before'
+  }
+  return (
+    <Button
+      testTag="hold"
+      weight={props.weight ?? 0}
+      alignSelf={props.weight ? undefined : 'stretch'}
+      enabled={desk.round.value() !== null}
+      onHold={(phase) => desk.hold(phase === 'start' || phase === 'back')}
+    >
+      {word()}
+    </Button>
+  )
+}
+
+const undo = (desk: Desk, round: number): void => {
+  const title = desk.roundOf(round)?.title ?? (round === 0 ? 'The start' : `Round ${round}`)
+  void bringBackWithUndo(desk.id, {
+    round,
+    now: desk.last(),
+    said: (made) => `${title} is back, as round ${made.round}. Nothing was lost`,
+  }).then(() => desk.seePast(null))
+}
+
+// ── Beside the surface ──────────────────────────────────────────────────────
+
+const PAD = 20
+
+function Head(props: { title: string; line: string }) {
+  return (
+    <Column gap={4} padding={[0, 0, 8, 0]}>
+      <Text testTag="panel-title" role="title" size={20} maxLines={3}>
+        {props.title}
+      </Text>
+      <Text testTag="panel-line" role="small" tone="muted">
+        {props.line}
+      </Text>
+    </Column>
+  )
+}
+
+export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
+  const { desk } = props
+  return (
+    <>
+      <Scroll testTag="side" weight={1}>
+        <Column gap={6} padding={[20, PAD]}>
+          <Choose>
+            <Match when={desk.stage() === 'past'}>
+              <PastPanel desk={desk} />
+            </Match>
+            <Match when={desk.stage() === 'sent' && desk.underWay()}>
+              {(open: Accessor<OpenRound>) => (
+                <>
+                  <Head
+                    title={wayTitle(desk, open())}
+                    line={[
+                      wayCount(open()) && `${wayCount(open())} done.`,
+                      'You can close this: the work goes on.',
+                    ].join(' ')}
+                  />
+                  <UnderWay desk={desk} open={open()} />
+                  <NextNotes desk={desk} />
+                </>
+              )}
+            </Match>
+            <Match when={desk.stage() === 'done'}>
+              <DonePanel desk={desk} />
+            </Match>
+            <Match when={desk.stage() === 'draft'}>
+              <Head
+                title={
+                  desk.drafts().length || desk.writing() ? `Notes for round ${desk.next()}` : 'What should change?'
+                }
+                line={
+                  desk.drafts().length || desk.writing()
+                    ? 'They go together, and the agent answers each one.'
+                    : 'Pick a spot on any screen and say it in your words. Add as many as you like.'
+                }
+              />
+              <Drafts desk={desk} />
+              <AddNote desk={desk} />
+            </Match>
+          </Choose>
+        </Column>
+      </Scroll>
+      <Divider />
+      <Column padding={[6, 0, PAD, 0]} gap={6}>
+        {props.agent}
+        <Column padding={[0, PAD]}>
+          <Show when={desk.stage() === 'done' && !desk.drafts().length} fallback={<SendButton desk={desk} wide />}>
+            <Button testTag="good" kind="primary" alignSelf="stretch" onPress={desk.looksGood}>
+              Looks good
+            </Button>
+          </Show>
+        </Column>
+      </Column>
+    </>
+  )
+}
+
+/** Where a new note begins: nothing, where to point, or the words. */
+function AddNote(props: { desk: Desk }) {
+  const { desk } = props
+  return (
+    <Column padding={[8, 0, 0, 0]}>
+      <Show when={!desk.writing()} fallback={<WriteNote desk={desk} />}>
+        <Show
+          when={desk.aiming()}
+          fallback={
+            <Button
+              testTag="add-note"
+              icon="plus"
+              alignSelf="stretch"
+              enabled={desk.boards().length > 0}
+              onPress={desk.startNote}
+            >
+              Add a note
+            </Button>
+          }
+        >
+          <Aim desk={desk} />
+        </Show>
+      </Show>
+    </Column>
+  )
+}
+
+function Aim(props: { desk: Desk }) {
+  const { desk } = props
+  return (
+    <Column gap={10} testTag="aiming">
+      <Text role="strong">Click the spot that should change</Text>
+      <Row gap={8}>
+        <Button testTag="whole" small weight={1} onPress={() => desk.write({ board: null, x: null, y: null })}>
+          About all of it
+        </Button>
+        <Button testTag="stop" small onPress={desk.stopNoting}>
+          Stop
+        </Button>
+      </Row>
+    </Column>
+  )
+}
+
+/** Notes written while a round is being drawn: they are the next one. */
+function NextNotes(props: { desk: Desk }) {
+  const { desk } = props
+  return (
+    <Column padding={[14, 0, 0, 0]}>
+      <Show when={desk.drafts().length}>
+        <Text role="strong" padding={[0, 0, 4, 0]}>
+          For the round after this one
+        </Text>
+        <Drafts desk={desk} />
+      </Show>
+      <AddNote desk={desk} />
+    </Column>
+  )
+}
+
+function SendButton(props: { desk: Desk; wide?: boolean }) {
+  const { desk } = props
+  const n = () => desk.drafts().length
+  return (
+    <Button
+      testTag="send"
+      kind="primary"
+      icon="arrow-up"
+      alignSelf={props.wide ? 'stretch' : undefined}
+      visible={n() > 0 && desk.stage() !== 'past'}
+      enabled={iii.env.online}
+      loading={desk.busy() && !desk.writing()}
+      onPress={() => void desk.sendAll()}
+    >
+      {`Send ${count(n(), 'note')}`}
+    </Button>
+  )
+}
+
+function DonePanel(props: { desk: Desk }) {
+  const { desk } = props
+  const round = () => desk.round.value()?.round ?? desk.roundOf(desk.news()?.round ?? null)
+  const earlier = () => (desk.news()?.rounds ?? 1) - 1
+  return (
+    <Show when={round()} fallback={<Spinner />}>
+      {(r: Accessor<Round>) => (
+        <>
+          <Head title={roundTitle(r())} line={`${doneLine(r())}.`} />
+          <Show when={r().about}>
+            <Text tone="muted">{r().about ?? ''}</Text>
+          </Show>
+          <Show when={r().summary}>
+            <Text testTag="summary">{r().summary ?? ''}</Text>
+          </Show>
+          <Show when={desk.round.error()}>
+            <Text tone="danger">{desk.round.error()}</Text>
+          </Show>
+          <NoteLines notes={desk.notes()}>
+            {(note, i) => (
+              <NoteLine note={note} under="none" onPress={() => desk.showNote(i())} onReply={() => desk.reply(note)} />
+            )}
+          </NoteLines>
+          <Column gap={8} padding={[8, 0, 0, 0]}>
+            <HoldButton desk={desk} round={r()} />
+            <Button
+              testTag="compare"
+              icon="columns-2"
+              alignSelf="stretch"
+              visible={r().changes > 0}
+              onPress={() => desk.openRound(r().round, desk.current()?.board ?? undefined)}
+            >
+              Side by side
+            </Button>
+            <Button
+              testTag="earlier"
+              kind="ghost"
+              visible={earlier() > 0}
+              alignSelf="stretch"
+              onPress={desk.openRounds}
+            >
+              {`See the ${count(earlier(), 'round')} before it`}
+            </Button>
+          </Column>
+          <NextNotes desk={desk} />
+        </>
+      )}
+    </Show>
+  )
+}
+
+function PastPanel(props: { desk: Desk }) {
+  const { desk } = props
+  const n = () => desk.past() ?? 0
+  const round = createMemo(() => desk.roundOf(n()))
+  return (
+    <>
+      <Head
+        title={`As it was after round ${n()}`}
+        line={[round()?.title, round()?.doneAt ? momentText(clock(), round()?.doneAt ?? 0, now()) : '']
+          .filter(Boolean)
+          .join(' · ')}
+      />
+      <Show when={round()?.about}>
+        <Text tone="muted">{round()?.about ?? ''}</Text>
+      </Show>
+      <Show when={desk.pastError()}>
+        <Text testTag="past-error" tone="danger">
+          {desk.pastError()}
+        </Text>
+      </Show>
+      <Column gap={8} padding={[10, 0, 0, 0]}>
+        <Button testTag="now" kind="primary" alignSelf="stretch" onPress={() => desk.seePast(null)}>
+          Back to now
+        </Button>
+        <Button
+          testTag="bring-back"
+          icon="rotate-ccw"
+          alignSelf="stretch"
+          enabled={desk.pastReady() && !desk.underWay()}
+          onPress={() => undo(desk, n())}
+        >
+          Bring it back
+        </Button>
+        <Button testTag="what-changed" icon="columns-2" alignSelf="stretch" onPress={() => desk.openRound(n())}>
+          What it changed
+        </Button>
+      </Column>
+      <Show when={desk.underWay()}>
+        <Text role="small" tone="muted">
+          It can come back once the round being drawn is done.
+        </Text>
+      </Show>
+    </>
+  )
+}
+
+// ── Under the surface ───────────────────────────────────────────────────────
+
+/** Notes shown before they scroll. */
+const MOST_LINES = 3
+const LINES = 208
+
+export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
+  const { desk } = props
+  return (
+    <Column testTag="panel">
+      <Divider />
+      <Column padding={[12, 16, 16, 16]} gap={10}>
+        <Choose>
+          <Match when={desk.playing()}>
+            <Row gap={10}>
+              <Text role="strong" weight={1} maxLines={1}>
+                {desk.board(desk.playing())?.title ?? ''}
+              </Text>
+              <Button testTag="stop-playing" icon="square" onPress={desk.stopPlaying}>
+                Stop
+              </Button>
+            </Row>
+          </Match>
+          <Match when={desk.writing()}>
+            <WriteNote desk={desk} compact />
+          </Match>
+          <Match when={desk.aiming()}>
+            <PhoneAim desk={desk} />
+          </Match>
+          <Match when={desk.stage() === 'past'}>
+            <Row gap={10}>
+              <Column weight={1}>
+                <Text role="heading">{`As it was after round ${desk.past() ?? 0}`}</Text>
+                <Text role="small" tone={desk.pastError() ? 'danger' : 'muted'} maxLines={2}>
+                  {desk.pastError() || (desk.roundOf(desk.past())?.title ?? '')}
+                </Text>
+              </Column>
+              <Button testTag="now" kind="primary" onPress={() => desk.seePast(null)}>
+                Back to now
+              </Button>
+            </Row>
+          </Match>
+          <Match when={desk.stage() === 'sent' && desk.underWay()}>
+            {(open: Accessor<OpenRound>) => (
+              <>
+                <Row gap={10} align="end">
+                  <Text testTag="panel-title" role="heading" weight={1} maxLines={2}>
+                    {wayTitle(desk, open())}
+                  </Text>
+                  <Text role="small" tone="muted">
+                    {wayCount(open())}
+                  </Text>
+                </Row>
+                <Scroll height={open().notes.length > MOST_LINES ? LINES : undefined}>
+                  <UnderWay desk={desk} open={open()} />
+                </Scroll>
+                <Row gap={10}>
+                  <Button testTag="add-note" icon="plus" weight={1} onPress={desk.startNote}>
+                    Add a note
+                  </Button>
+                  <SendButton desk={desk} />
+                </Row>
+              </>
+            )}
+          </Match>
+          <Match when={desk.stage() === 'done'}>
+            <PhoneDone desk={desk} />
+          </Match>
+          <Match when={desk.stage() === 'draft'}>
+            <PhoneLook desk={desk} onCopy={props.onCopy} />
+          </Match>
+        </Choose>
+      </Column>
+    </Column>
+  )
+}
+
+/** What can be done with a screen, or with all of them. */
+function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
+  const { desk } = props
+  const picked = () => desk.picked()
+  const n = () => desk.drafts().length
+  const play = () => {
+    const of = picked() ?? desk.boards().find((b) => b.page && b.state === 'ready')
+    if (of?.page) desk.play(of.id)
+    else toast('It is a picture: there is nothing to play', 'info')
+  }
+  return (
+    <>
+      <Row gap={10} align="end">
+        <Text testTag="panel-title" role="heading" weight={1} maxLines={1}>
+          {picked()?.title ?? 'All screens'}
+        </Text>
+        <Text role="small" tone={picked()?.trouble ? 'danger' : 'muted'} maxLines={2}>
+          {picked()?.trouble ?? (picked() ? `${picked()?.w} × ${picked()?.h}` : '')}
+        </Text>
+      </Row>
+      <Row justify="spaceBetween" padding={[2, 8]}>
+        <Act testTag="play" icon="circle-play" text="Play" onPress={play} />
+        <Act testTag="note" icon="message-square-plus" text="Note" onPress={desk.startNote} />
+        <Act
+          testTag="copy-it"
+          icon="copy"
+          text="Copy"
+          onPress={() => (picked() ? props.onCopy() : toast('Tap the screen you want first', 'info'))}
+        />
+        <Act testTag="rounds" icon="history" text="Rounds" onPress={desk.openRounds} />
+      </Row>
+      <Show when={n()}>
+        <Divider />
+        <Row gap={12} padding={[4, 0, 0, 0]}>
+          <Column weight={1}>
+            <Text testTag="drafts" role="strong" onPress={desk.startNote}>
+              {`${count(n(), 'note')}, not sent`}
+            </Text>
+            <Text role="small" tone="muted">
+              {n() === 1 ? 'Send it, or add others to it' : 'They go together, as one round'}
+            </Text>
+          </Column>
+          <Button
+            testTag="send"
+            kind="primary"
+            icon="arrow-up"
+            enabled={iii.env.online}
+            loading={desk.busy()}
+            onPress={() => void desk.sendAll()}
+          >
+            Send
+          </Button>
+        </Row>
+      </Show>
+    </>
+  )
+}
+
+function Act(props: { testTag: string; icon: string; text: string; onPress: () => void }) {
+  return (
+    <Column align="center" width={76}>
+      <IconButton
+        testTag={props.testTag}
+        icon={props.icon}
+        label={props.text}
+        tone="default"
+        size={44}
+        onPress={props.onPress}
+      />
+      <Text role="small" onPress={props.onPress}>
+        {props.text}
+      </Text>
+    </Column>
+  )
+}
+
+function PhoneAim(props: { desk: Desk }) {
+  const { desk } = props
+  const n = () => desk.drafts().length
+  return (
+    <Column gap={10} testTag="aiming">
+      <Row gap={10}>
+        <Text role="heading" weight={1}>
+          Tap the spot that should change
+        </Text>
+        <Text
+          role="small"
+          tone="muted"
+          padding={[8, 0]}
+          onPress={() => desk.write({ board: null, x: null, y: null })}
+          testTag="whole"
+        >
+          All of it
+        </Text>
+      </Row>
+      <Show when={n()}>
+        <Scroll height={n() > MOST_LINES ? LINES : undefined}>
+          <Drafts desk={desk} />
+        </Scroll>
+      </Show>
+      <Row gap={10}>
+        <Button testTag="stop" weight={1} onPress={desk.stopNoting}>
+          Stop noting
+        </Button>
+        <SendButton desk={desk} />
+      </Row>
+    </Column>
+  )
+}
+
+/** What came of the notes, one at a time, with its screen above. */
+function PhoneDone(props: { desk: Desk }) {
+  const { desk } = props
+  const round = () => desk.round.value()?.round ?? desk.roundOf(desk.news()?.round ?? null)
+  const many = () => desk.notes().length
+  const isLast = () => desk.at() >= many() - 1
+  return (
+    <Show when={round()} fallback={<Spinner alignSelf="center" />}>
+      {(r: Accessor<Round>) => (
+        <>
+          <Row gap={10} align="end">
+            <Text testTag="panel-title" role="title" weight={1} maxLines={1}>
+              {roundTitle(r())}
+            </Text>
+            <Text role="small" tone="muted" onPress={desk.openRounds} testTag="which-round">
+              {r().title}
+            </Text>
+          </Row>
+          <Show
+            when={desk.current()}
+            fallback={
+              <Column gap={2}>
+                <Text tone="muted" maxLines={3} visible={!!r().about}>
+                  {r().about ?? ''}
+                </Text>
+                <Text maxLines={4} visible={!!r().summary}>
+                  {r().summary ?? ''}
+                </Text>
+                <Text tone="danger" visible={!!desk.round.error()}>
+                  {desk.round.error()}
+                </Text>
+              </Column>
+            }
+          >
+            {(note: Accessor<Note>) => <NoteLine note={note()} under="none" onReply={() => desk.reply(note())} />}
+          </Show>
+          <Row gap={10}>
+            <HoldButton desk={desk} round={r()} weight={1} />
+            <Show
+              when={isLast()}
+              fallback={
+                <Button testTag="next" kind="primary" weight={1} onPress={() => desk.showNote(desk.at() + 1)}>
+                  {`Next, ${desk.at() + 2} of ${many()}`}
+                </Button>
+              }
+            >
+              <Button testTag="good" kind="primary" weight={1} onPress={desk.looksGood}>
+                Looks good
+              </Button>
+            </Show>
+          </Row>
+        </>
+      )}
+    </Show>
+  )
+}

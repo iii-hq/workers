@@ -1,0 +1,255 @@
+/**
+ * What the pages share: the library and the canvas that is open, kept current
+ * by the worker's event while something of the app is on screen. One VM runs
+ * them all, so three widgets ask once.
+ */
+
+import {
+  type Accessor,
+  createContext,
+  createEffect,
+  createRoot,
+  createSignal,
+  iii,
+  type JsonObject,
+  type JsonValue,
+  onCleanup,
+  untrack,
+  useContext,
+} from '@iii-dev/native-ui'
+import { type Canvas, type Listing, readChange, readListing } from './model/api'
+import { type Kept, readKept, withHues } from './model/hues'
+import { type Clock, MINUTE } from './model/time'
+import { why } from './model/words'
+
+export const FN = {
+  list: 'canvas::list',
+  get: 'canvas::get',
+  find: 'canvas::find',
+  update: 'canvas::update',
+  remove: 'canvas::delete',
+  export: 'canvas::export',
+  noteAdd: 'canvas::notes::add',
+  noteEdit: 'canvas::notes::edit',
+  noteRemove: 'canvas::notes::remove',
+  send: 'canvas::notes::send',
+  rounds: 'canvas::rounds::list',
+  round: 'canvas::rounds::get',
+  bringBack: 'canvas::rounds::bring-back',
+  onChange: 'canvas::on-change',
+} as const
+
+/** Whether the calling page is on screen: not under another one. */
+export const OnScreen = createContext<Accessor<boolean>>(() => true)
+/** The pages open now, the one on top last. */
+const [pages, setPages] = createSignal<readonly symbol[]>([])
+
+/** In a page: whether it is the one on top. */
+export function usePlace(): Accessor<boolean> {
+  const me = Symbol()
+  setPages((all) => [...all, me])
+  onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
+  return () => pages()[pages().length - 1] === me
+}
+
+const [listing, setListing] = createSignal<Listing | null>(null)
+const [loadError, setLoadError] = createSignal('')
+const [now, setNow] = createSignal(Date.now())
+const [clock, setClock] = createSignal<Clock | null>(null)
+
+export { clock, listing, loadError, now }
+
+export const canvas = (id: string): Canvas | undefined => listing()?.canvases.find((c) => c.id === id)
+
+/** An answer with the person's clock in it, wherever it came from. */
+export function keepClock(sent: Clock | null): void {
+  setNow(Date.now())
+  if (sent) setClock(sent)
+}
+
+// ── Colours ─────────────────────────────────────────────────────────────────
+
+const HUES = 'hues'
+const [hues, setHues] = createSignal<Kept>(new Map())
+let huesRead: Promise<void> | null = null
+/** The colours this device gave before: read before the first listing is shown, so none changes. */
+function readHues(): Promise<void> {
+  huesRead ??= iii.storage.get(HUES).then(
+    (stored) => {
+      setHues(readKept(stored))
+    },
+    () => undefined,
+  )
+  return huesRead
+}
+
+function giveHues(of: Listing): void {
+  const kept = untrack(hues)
+  const all = withHues(
+    of.projects.map((p) => p.name),
+    kept,
+  )
+  if (all.size === kept.size) return
+  setHues(all)
+  void iii.storage.set(HUES, Object.fromEntries(all)).catch(() => undefined)
+}
+
+export { hues }
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+/** Every read of this app: it says so when no answer comes. */
+export const read = (fn: string, payload: JsonObject): Promise<unknown> => iii.call(fn, payload, { timeoutMs: 20_000 })
+
+/** Canvases in one answer, and answers read for the library: past that, looking for one finds it. */
+const PAGE = 200
+const PAGES = 5
+
+// Bumped on each read, so an older answer never overwrites a newer one.
+let generation = 0
+/** Something changed since the library was read. */
+let stale = true
+/** The worker's event is observed. */
+let following = false
+/** Goes up each time the worker is followed anew; 0 until it is, and nothing is read before that. */
+const [followed, setFollowed] = createSignal(0)
+
+export { followed }
+
+/** Views on screen that show it: with none, it is read again when one comes back. */
+let wanted = 0
+
+export async function load(): Promise<void> {
+  const mine = ++generation
+  stale = false
+  try {
+    const [first] = await Promise.all([read(FN.list, { limit: PAGE }).then(readListing), readHues()])
+    let whole = first
+    for (let page = 1; whole.cursor && page < PAGES; page++) {
+      const more = readListing(await read(FN.list, { limit: PAGE, cursor: whole.cursor }))
+      const known = new Set(whole.canvases.map((c) => c.id))
+      // One that changed meanwhile moved to the first page: it is there twice or not at all, until the event comes.
+      whole = {
+        ...whole,
+        canvases: [...whole.canvases, ...more.canvases.filter((c) => !known.has(c.id))],
+        cursor: more.cursor,
+      }
+    }
+    if (mine !== generation) return
+    keepClock(first.clock)
+    giveHues(whole)
+    setListing(whole)
+    setLoadError('')
+  } catch (e) {
+    if (mine !== generation) return
+    stale = true
+    setLoadError(why(e))
+  }
+}
+
+/** In a page that shows the library, or something of it. */
+export function useListing(): void {
+  const shown = useContext(OnScreen)
+  createEffect(() => {
+    if (!shown() || !iii.env.visible) return
+    // Until it is followed, following it reads it.
+    wanted++
+    if (following && stale) void load()
+    onCleanup(() => wanted--)
+  })
+}
+
+/** Who wants to hear that a canvas changed, by its id. */
+const changeHandlers = new Set<(id: string, what: string) => void>()
+
+/** While the calling scope lives, `handler` runs when `canvas::on-change` says something of `id`. */
+export function onCanvas(id: string, handler: (what: string) => void): void {
+  const mine = (of: string, what: string) => {
+    if (of === id) handler(what)
+  }
+  changeHandlers.add(mine)
+  onCleanup(() => changeHandlers.delete(mine))
+}
+
+/** Several changes come together while an agent draws: one reading for all of them. */
+export const TOGETHER = 250
+
+/** Follows the worker until the returned function is called. Observe first, then read: nothing falls between. */
+function follow(): () => void {
+  return createRoot((dispose) => {
+    let soon: ReturnType<typeof setTimeout> | undefined
+    let over = false
+    stale = true
+    const refresh = () => {
+      if (wanted > 0 && stale) void load()
+    }
+    /** Observed, or connected again: what was read before this may be old. */
+    const begin = () => {
+      if (over) return
+      following = true
+      stale = true
+      setFollowed((n) => n + 1)
+      refresh()
+    }
+    const changed = iii.on(FN.onChange, {}, (payload) => {
+      const change = readChange(payload)
+      if (!change) return
+      for (const handler of [...changeHandlers]) handler(change.id, change.what)
+      stale = true
+      // The first of several is not kept waiting by the ones after it.
+      soon ??= setTimeout(() => {
+        soon = undefined
+        refresh()
+      }, TOGETHER)
+    })
+    // `Today` becomes `Wed`, and nothing else here goes by itself.
+    const later = setInterval(() => setNow(Date.now()), 10 * MINUTE)
+    onCleanup(() => {
+      over = true
+      clearTimeout(soon)
+      clearInterval(later)
+      changed()
+    })
+    // A worker whose event can't be observed still answers: it is read once.
+    void changed.ready.then(begin, begin)
+
+    let wasOnline = iii.env.online
+    createEffect(() => {
+      const online = iii.env.online
+      if (online && !wasOnline) untrack(begin)
+      wasOnline = online
+    })
+    return dispose
+  })
+}
+
+let followers = 0
+let stop: (() => void) | null = null
+
+/** In a page or a widget: follow the worker while it is on screen. */
+export function useCanvases(): void {
+  createEffect(() => {
+    if (!iii.env.visible) return
+    if (followers++ === 0) {
+      setNow(Date.now())
+      stop = untrack(follow)
+    }
+    onCleanup(() => {
+      if (--followers > 0) return
+      stop?.()
+      stop = null
+      following = false
+    })
+  })
+}
+
+// ── On this device ──────────────────────────────────────────────────────────
+
+/** What the device keeps under `key`; null when it has nothing, or doesn't answer. */
+export const kept = (key: string): Promise<JsonValue | null> => iii.storage.get(key).catch(() => null)
+export function keep(key: string, value: JsonValue | null): void {
+  const done = value === null ? iii.storage.remove(key) : iii.storage.set(key, value)
+  void done.catch(() => undefined)
+}
+
+/** Says how an action went, unless another one's toast is what matters. */
+export const toast = (text: string, kind: 'success' | 'error' | 'info' = 'success'): void => iii.ui.toast(text, kind)

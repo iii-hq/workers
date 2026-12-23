@@ -1,0 +1,369 @@
+/**
+ * The library. On a phone: what changed since last time, then a shelf per
+ * project. Wide: the list beside a canvas, or the table when there is room.
+ */
+
+import {
+  type Accessor,
+  Blocks,
+  Button,
+  Chip,
+  Column,
+  createMemo,
+  createSignal,
+  Divider,
+  For,
+  IconButton,
+  iii,
+  ListRow,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  StatusDot,
+  StatusPanel,
+  Text,
+} from '@iii-dev/native-ui'
+import { ask, canvasMenu, open } from '../actions'
+import type { Canvas, Listing, News } from '../model/api'
+import { type Group, groupsOf, projectCount, strip, tagsOf } from '../model/library'
+import {
+  agentName,
+  blocksLabel,
+  canvases,
+  canvasLine,
+  count,
+  newsLine,
+  newsTitle,
+  openBlocks,
+  openLine,
+} from '../model/words'
+import { clock, hues, listing, load, loadError, now, useListing } from '../store'
+import { isRoomy, isWide, NoCanvas, NoPicturesNotice, Shot, Waiting } from '../ui'
+import { PairPage } from './pair'
+import { TablePage } from './table'
+
+export function RootPage() {
+  useListing()
+  /** The size of the page decides, not the canvases: a list that changes never swaps the page. */
+  const ready = () => listing()
+  return (
+    <Show
+      when={ready()}
+      fallback={
+        <Page title="Canvas">
+          <Waiting what="the canvases" error={loadError()} retry={() => void load()} />
+        </Page>
+      }
+    >
+      {(l: Accessor<Listing>) => (
+        <Show
+          when={l().total}
+          fallback={
+            <Page title="Canvas">
+              <NoCanvas />
+              <Show when={l().archived}>
+                <Away count={l().archived} />
+              </Show>
+              <Unreadable listing={l()} />
+            </Page>
+          }
+        >
+          <Show when={isWide()} fallback={<ShelvesPage listing={l()} />}>
+            <Show when={isRoomy()} fallback={<PairPage listing={l()} />}>
+              <TablePage listing={l()} />
+            </Show>
+          </Show>
+        </Show>
+      )}
+    </Show>
+  )
+}
+
+/** `48 canvases in 6 projects`. */
+export function libraryLine(l: Listing): string {
+  const projects = projectCount(l.canvases)
+  return projects ? `${canvases(l.total)} in ${count(projects, 'project')}` : canvases(l.total)
+}
+
+/** The ones put away, and the folders nobody can read: at the end of every way to see the library. */
+export const Away = (props: { count: number }) => (
+  <ListRow
+    testTag="away"
+    icon="archive"
+    title="Put away"
+    subtitle={canvases(props.count)}
+    chevron
+    onPress={() => void iii.nav.push('shelf', { away: true })}
+  />
+)
+
+export function Unreadable(props: { listing: Listing }) {
+  const first = () => props.listing.unreadable[0]
+  return (
+    <StatusPanel
+      testTag="unreadable"
+      visible={!!first()}
+      variant="warn"
+      padding={[10, 16]}
+      headline={`${count(props.listing.unreadable.length, 'folder')} can’t be read`}
+      detail={first() ? `${first().folder}: ${first().why}` : ''}
+    />
+  )
+}
+
+/** A shelf's pictures: their height, and the most width one canvas takes. */
+const SHELF = { h: 158, w: 300, gap: 5 }
+/** Canvases on a shelf before `See all`, and shelves before the projects are only named. */
+const ON_SHELF = 8
+const MOST_SHELVES = 12
+/** The pictures of what is new. */
+const NEW = { w: 104, h: 212 }
+
+function ShelvesPage(props: { listing: Listing }) {
+  const [tag, setTag] = createSignal<string | null>(null)
+  const tags = createMemo(() => tagsOf(props.listing))
+  /** A tag that nothing has any more filters nothing. */
+  const only = () => (tag() !== null && tags().includes(tag() as string) ? tag() : null)
+  const groups = createMemo(() => {
+    const by = only()
+    const mine = by === null ? props.listing.canvases : props.listing.canvases.filter((c) => c.tags.includes(by))
+    return groupsOf(mine, 'project', { clock: clock(), now: now(), hues: hues() })
+  })
+  const news = createMemo(() => props.listing.canvases.filter((c) => c.news))
+  const drawing = createMemo(() => props.listing.canvases.filter((c) => c.open))
+  return (
+    <Page
+      title="Canvas"
+      subtitle={libraryLine(props.listing)}
+      actions={
+        <>
+          <IconButton
+            testTag="search"
+            icon="search"
+            label="Find words on any screen"
+            onPress={() => void iii.nav.push('search')}
+          />
+          <IconButton testTag="new" icon="plus" label="Ask an agent for a canvas" onPress={() => void ask()} />
+        </>
+      }
+    >
+      <Scroll testTag="library" weight={1} onRefresh={() => void load()}>
+        <NoPicturesNotice why={props.listing.noPictures} />
+        <Show when={news()[0]}>{(c: Accessor<Canvas>) => <NewsHero canvas={c()} />}</Show>
+        <For each={news().slice(1, 4)}>
+          {(c) => (
+            <>
+              <ListRow
+                testTag={`news-${c.id}`}
+                title={newsTitle(c.news as News, c.last)}
+                subtitle={c.title}
+                chevron
+                onPress={() => open(c.id)}
+              />
+              <Divider />
+            </>
+          )}
+        </For>
+        <For each={drawing().slice(0, 4)}>
+          {(c) => (
+            <>
+              <DrawingRow canvas={c} />
+              <Divider />
+            </>
+          )}
+        </For>
+        <Show when={tags().length}>
+          <Scroll axis="horizontal" gap={8} padding={[14, 16, 6, 16]} testTag="tags">
+            <Chip testTag="tag-all" text="All" selected={only() === null} onPress={() => setTag(null)} />
+            <For each={tags().slice(0, 40)}>
+              {(name) => (
+                <Chip testTag={`tag-${name}`} text={name} selected={only() === name} onPress={() => setTag(name)} />
+              )}
+            </For>
+          </Scroll>
+        </Show>
+        <For each={groups().slice(0, MOST_SHELVES)}>{(group) => <Shelf group={group} tag={only()} />}</For>
+        <For each={groups().slice(MOST_SHELVES)}>
+          {(group) => (
+            <ListRow
+              title={group.name}
+              subtitle={canvases(group.canvases.length)}
+              leading={<StatusDot hue={group.hue} />}
+              chevron
+              onPress={() => openShelf(group, only())}
+            />
+          )}
+        </For>
+        <Column padding={[12, 0, 24, 0]}>
+          <Show when={props.listing.archived}>
+            <Divider />
+            <Away count={props.listing.archived} />
+          </Show>
+          <Unreadable listing={props.listing} />
+        </Column>
+      </Scroll>
+    </Page>
+  )
+}
+
+/** What an agent did since the person looked: the screens it changed, and the way to them. */
+function NewsHero(props: { canvas: Canvas }) {
+  const news = () => props.canvas.news as News
+  const pictures = createMemo(() => {
+    const { boards, last } = props.canvas
+    const changed = last?.changed.map((c) => c.board) ?? []
+    const mine = boards.filter((b) => b.drawn && changed.includes(b.id))
+    const some = mine.length ? mine : boards.filter((b) => b.drawn)
+    // Two phones, or one screen that is wider.
+    const [first] = some
+    if (!first) return []
+    if (first.w > first.h * 0.9) return strip([first], NEW.h, NEW.w * 2, 0)
+    return some.slice(0, 2).flatMap((b) => strip([b], NEW.h, NEW.w, 0))
+  })
+  return (
+    <>
+      <Row gap={14} padding={16} align="stretch" testTag="news">
+        <Row gap={10} align="start">
+          <For each={pictures()}>
+            {(picture) => (
+              <Shot picture={picture} radius={10} onPress={() => open(props.canvas.id, { board: picture.board })} />
+            )}
+          </For>
+        </Row>
+        <Column weight={1} height={NEW.h} justify="spaceBetween">
+          <Column gap={6}>
+            <Text testTag="news-title" role="title" size={22} maxLines={4}>
+              {newsTitle(news(), props.canvas.last)}
+            </Text>
+            <Text testTag="news-line" role="small" tone="muted" maxLines={4}>
+              {newsLine(props.canvas, news())}
+            </Text>
+          </Column>
+          <Button testTag="see" kind="primary" alignSelf="stretch" onPress={() => open(props.canvas.id)}>
+            {news().boards === 1 ? 'See it' : 'See them'}
+          </Button>
+        </Column>
+      </Row>
+      <Divider />
+    </>
+  )
+}
+
+/** A canvas being drawn, or whose notes wait: how far it is. */
+export const DrawingRow = (props: { canvas: Canvas }) => (
+  <Show when={props.canvas.open}>
+    {(round) => (
+      <ListRow
+        testTag={`open-${props.canvas.id}`}
+        title={props.canvas.title}
+        subtitle={openLine(round())}
+        subtitleTone={round().stuck ? 'warning' : 'default'}
+        onPress={() => open(props.canvas.id)}
+        trailing={
+          <Blocks
+            label={blocksLabel(round())}
+            size="tile"
+            height={28}
+            items={openBlocks(round(), props.canvas.boards)}
+          />
+        }
+      />
+    )}
+  </Show>
+)
+
+const openShelf = (group: Group, tag: string | null) =>
+  void iii.nav.push('shelf', { project: group.canvases[0]?.project ?? null, ...(tag === null ? {} : { tag }) })
+
+function Shelf(props: { group: Group; tag: string | null }) {
+  const many = () => props.group.canvases.length
+  return (
+    <Column testTag={`shelf-${props.group.name}`}>
+      <Row gap={8} padding={[14, 16, 0, 16]}>
+        <StatusDot hue={props.group.hue} visible={props.group.hue !== 'none'} />
+        <Text role="heading" weight={1} maxLines={1} padding={[6, 0]} onPress={() => openShelf(props.group, props.tag)}>
+          {props.group.name}
+        </Text>
+        <Text role="small" tone="muted" padding={[8, 0]} onPress={() => openShelf(props.group, props.tag)}>
+          {props.tag === null ? canvases(many()) : `${many()} with this tag`}
+        </Text>
+      </Row>
+      <Scroll axis="horizontal" snap="start" gap={18} padding={[6, 16, 0, 16]}>
+        <For each={props.group.canvases.slice(0, ON_SHELF)}>{(c) => <OnShelf canvas={c} />}</For>
+        <Show when={many() > ON_SHELF}>
+          <Button
+            testTag={`all-${props.group.name}`}
+            kind="ghost"
+            trailingIcon="chevron-right"
+            onPress={() => openShelf(props.group, props.tag)}
+          >
+            {`All ${many()}`}
+          </Button>
+        </Show>
+      </Scroll>
+    </Column>
+  )
+}
+
+/** A canvas on a shelf: its first screens at one height, its name, how many and when. */
+function OnShelf(props: { canvas: Canvas }) {
+  const pictures = createMemo(() => {
+    const drawn = props.canvas.boards.filter((b) => b.drawn)
+    return strip(drawn.length ? drawn : props.canvas.boards, SHELF.h, SHELF.w, SHELF.gap)
+  })
+  const width = () =>
+    Math.max(
+      140,
+      pictures().reduce((w, p) => w + p.w + SHELF.gap, -SHELF.gap),
+    )
+  const press = () => open(props.canvas.id)
+  return (
+    <Column gap={10} width={width()} testTag={`canvas-${props.canvas.id}`}>
+      <Row gap={SHELF.gap} height={SHELF.h} align="start">
+        <For
+          each={pictures()}
+          fallback={
+            <Shot
+              picture={{ board: '', title: 'No screens yet', file: undefined, w: 73, h: SHELF.h }}
+              radius={7}
+              onPress={press}
+            />
+          }
+        >
+          {(picture) => (
+            <Shot picture={picture} radius={7} label={`${props.canvas.title}, ${picture.title}`} onPress={press} />
+          )}
+        </For>
+      </Row>
+      <Column>
+        <Text
+          role="strong"
+          maxLines={1}
+          onPress={press}
+          onLongPress={() => void canvasMenu(props.canvas, props.canvas.count, null)}
+        >
+          {props.canvas.title}
+        </Text>
+        <Text role="small" tone="muted" maxLines={1}>
+          {canvasLine(props.canvas, clock(), now())}
+        </Text>
+      </Column>
+    </Column>
+  )
+}
+
+/** Who hears the notes of a canvas, with the way to talk to it. */
+export function AgentRow(props: { canvas: Pick<Canvas, 'agent'>; line: string }) {
+  const agent = () => props.canvas.agent
+  return (
+    <ListRow
+      testTag="agent"
+      icon="bot"
+      title={agentName(agent())}
+      subtitle={props.line}
+      chevron={!!agent()}
+      onPress={agent() ? () => void iii.chat.open(agent()?.session as string) : undefined}
+    />
+  )
+}

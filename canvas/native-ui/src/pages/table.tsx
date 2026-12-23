@@ -1,0 +1,318 @@
+/**
+ * The library on a computer: one table with every canvas on it. Project, Tag
+ * and When lay it another way, words light the screens that have them, and a
+ * canvas is gone to before it is opened.
+ */
+
+import {
+  type Accessor,
+  Blocks,
+  Box,
+  Button,
+  type CanvasView,
+  Card,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  For,
+  IconButton,
+  Image,
+  iii,
+  ListRow,
+  on,
+  onCleanup,
+  Page,
+  Row,
+  Segmented,
+  Show,
+  Canvas as Surface,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { ask, canvasMenu, open } from '../actions'
+import { foundLine, useFind } from '../find'
+import { type BoardView, type Canvas, type Listing, type News, readDrawing } from '../model/api'
+import { BYS, type By, fileFor, groupsOf } from '../model/library'
+import { boardId, canvasOf, tableOf } from '../model/table'
+import { blocksLabel, canvasLine, newsTitle, openBlocks, openLine, screens } from '../model/words'
+import { canvas, clock, FN, hues, keep, kept, now, read } from '../store'
+import { NoPicturesNotice } from '../ui'
+import { Away, libraryLine, Unreadable } from './library'
+
+const LAID = 'laid'
+
+export function TablePage(props: { listing: Listing }) {
+  const [by, setBy] = createSignal<By>('project')
+  void kept(LAID).then((said) => BYS.includes(said as By) && setBy(said as By))
+  const [text, setText] = createSignal('')
+  const finding = useFind(text)
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const [sharp, setSharp] = createSignal<ReadonlyMap<string, BoardView['files']>>(new Map())
+  const [view, setView] = createSignal<CanvasView | null>(null, { equals: false })
+  const [zoom, setZoom] = createSignal(1)
+
+  /** The pictures of the library are small: the canvas gone to is read whole, to be sharp. */
+  createEffect(
+    on(picked, (id) => {
+      setSharp(new Map())
+      if (!id) return
+      let here = true
+      onCleanup(() => (here = false))
+      read(FN.get, { canvas_id: id }).then(
+        (answer) => here && setSharp(new Map(readDrawing(answer).boards.map((b) => [b.id, b.files]))),
+        () => undefined,
+      )
+    }),
+  )
+
+  const groups = createMemo(() => groupsOf(props.listing.canvases, by(), { clock: clock(), now: now(), hues: hues() }))
+  const lit = createMemo(() => {
+    const found = finding.found()
+    if (!found) return null
+    return new Map(found.canvases.flatMap((c) => c.boards.map((b) => [boardId(c.id, b.board), b.files] as const)))
+  })
+  /** Under a name: how many screens and when, or how many have the words. */
+  const line = (c: Canvas) => {
+    const found = finding.found()
+    if (!found) return canvasLine(c, clock(), now())
+    const n = found.canvases.find((f) => f.id === c.id)?.boards.length
+    return n ? `${screens(n)} with it` : ''
+  }
+  // The window's shape, in steps: a window being resized doesn't lay the table again at each pixel.
+  const shape = createMemo(() => Math.round(((iii.env.width || 1368) / ((iii.env.height || 844) - 196)) * 4) / 4)
+  const table = createMemo(() =>
+    tableOf(
+      groups(),
+      { w: shape() * 1000, h: 1000 },
+      { now: now(), line, lit: lit(), picked: picked() ? { id: picked() as string, files: sharp() } : null },
+    ),
+  )
+  const all = () => {
+    setPicked(null)
+    setView({ ...table().whole })
+  }
+  const goTo = (id: string) => {
+    const boards = table().boards.filter((b) => canvasOf(b.id) === id)
+    if (!boards.length) return
+    setPicked(id)
+    setView({ boards: boards.map((b) => b.id), pad: 72 })
+  }
+  // Laid another way, the table is seen whole again.
+  createEffect(on([by, () => shape()], () => setView({ ...table().whole })))
+
+  const mine = () => (picked() ? canvas(picked() as string) : undefined)
+  const chosen = () =>
+    picked()
+      ? table()
+          .boards.filter((b) => canvasOf(b.id) === picked())
+          .map((b) => b.id)
+      : null
+  const change = (to: By) => {
+    setPicked(null)
+    setBy(to)
+    keep(LAID, to)
+  }
+  const said = () => {
+    const found = finding.found()
+    return finding.error() || (found ? foundLine(found) : libraryLine(props.listing))
+  }
+  return (
+    <Page
+      title="Canvas"
+      subtitle={said()}
+      shortcuts={[
+        { id: 'open', keys: 'enter', label: 'Open the canvas' },
+        { id: 'all', keys: 'escape', label: 'See every canvas' },
+      ]}
+      onShortcut={(id) => {
+        if (id === 'all') all()
+        else if (picked()) open(picked() as string)
+      }}
+      actions={
+        <Row gap={10}>
+          <Segmented
+            testTag="by"
+            options={['Project', 'Tag', 'When']}
+            selected={BYS.indexOf(by())}
+            width={272}
+            onSelect={(i) => change(BYS[i] ?? 'project')}
+          />
+          <TextField
+            testTag="find"
+            width={300}
+            value={text()}
+            placeholder="Words on any screen"
+            leadingIcon="search"
+            keyboard="search"
+            imeAction="search"
+            clearable
+            onChange={setText}
+            onSubmit={() => {
+              const first = finding.found()?.canvases[0]
+              if (first) goTo(first.id)
+            }}
+          />
+          <Button testTag="new" kind="primary" icon="plus" onPress={() => void ask()}>
+            New
+          </Button>
+        </Row>
+      }
+    >
+      <NoPicturesNotice why={props.listing.noPictures} />
+      <Box weight={1} contentAlign="bottomEnd">
+        <Surface
+          testTag="table"
+          width={-1}
+          height={-1}
+          label={`${libraryLine(props.listing)}, laid by ${by()}`}
+          boards={table().boards}
+          labels={table().labels}
+          selected={chosen()}
+          view={view()}
+          map={false}
+          onPress={(board) => (board ? goTo(canvasOf(board)) : setPicked(null))}
+          onSelect={(id) => {
+            const of = id.startsWith('head ') ? null : id.includes('/') ? canvasOf(id) : id
+            if (of) goTo(of)
+            else goToGroup(id.slice(5))
+          }}
+          onLongPress={(board) => {
+            const c = board && canvas(canvasOf(board))
+            if (c) void canvasMenu(c, c.count, null)
+          }}
+          onRegion={(_x, _y, _w, _h, z) => setZoom(z)}
+          bar={
+            <>
+              <Column padding={[0, 8]} justify="center" testTag="picked">
+                <Text role="smallStrong" maxLines={1}>
+                  {mine()?.title ?? ''}
+                </Text>
+                <Text role="small" tone="muted" maxLines={1}>
+                  {mine() ? canvasLine(mine() as Canvas, clock(), now()) : ''}
+                </Text>
+              </Column>
+              <Button
+                testTag="open"
+                small
+                kind="ghost"
+                icon="arrow-right"
+                onPress={() => picked() && open(picked() as string)}
+              >
+                Open
+              </Button>
+              <Button testTag="all" small kind="ghost" icon="layout-grid" onPress={all}>
+                All canvases
+              </Button>
+            </>
+          }
+        />
+        <ZoomControl zoom={zoom()} onStep={(n) => setView({ by: n })} onAll={all} all="See every canvas" />
+      </Box>
+      <WhatIsNew listing={props.listing} />
+    </Page>
+  )
+
+  function goToGroup(key: string): void {
+    const group = groups().find((g) => g.key === key)
+    if (!group) return
+    const inside = new Set(group.canvases.map((c) => c.id))
+    setPicked(null)
+    setView({
+      boards: table()
+        .boards.filter((b) => inside.has(canvasOf(b.id)))
+        .map((b) => b.id),
+      pad: 72,
+    })
+  }
+}
+
+/** How close the surface is, with the two steps and the way back to all of it. */
+export function ZoomControl(props: { zoom: number; all: string; onStep: (n: number) => void; onAll: () => void }) {
+  return (
+    <Column padding={16}>
+      <Card padding={[1, 4]} testTag="zoom">
+        <Row gap={2}>
+          <IconButton testTag="zoom-out" icon="minus" label="Smaller" onPress={() => props.onStep(1 / 1.35)} />
+          <Text
+            testTag="zoom-all"
+            role="codeSmall"
+            width={52}
+            align="center"
+            padding={[10, 0]}
+            a11yLabel={props.all}
+            onPress={() => props.onAll()}
+          >
+            {`${Math.round(props.zoom * 100)}%`}
+          </Text>
+          <IconButton testTag="zoom-in" icon="plus" label="Larger" onPress={() => props.onStep(1.35)} />
+        </Row>
+      </Card>
+    </Column>
+  )
+}
+
+/** The table's edge: what changed since last time and what is being drawn, three at most. */
+function WhatIsNew(props: { listing: Listing }) {
+  const some = createMemo(() => {
+    const { canvases } = props.listing
+    return [...canvases.filter((c) => c.news), ...canvases.filter((c) => c.open && !c.news)].slice(0, 3)
+  })
+  return (
+    <Show when={some().length || props.listing.archived || props.listing.unreadable.length}>
+      <Column testTag="what-is-new">
+        <Divider />
+        <Unreadable listing={props.listing} />
+        <Row gap={4} padding={[6, 8]} align="center">
+          <For each={some()}>
+            {(c) => (
+              <Column weight={1}>
+                <Show when={c.news} fallback={<NewRow canvas={c} title={c.open ? openLine(c.open) : ''} />}>
+                  {(news: Accessor<News>) => <NewRow canvas={c} title={newsTitle(news(), c.last)} />}
+                </Show>
+              </Column>
+            )}
+          </For>
+          <Show when={props.listing.archived}>
+            <Column width={some().length ? 220 : -1}>
+              <Away count={props.listing.archived} />
+            </Column>
+          </Show>
+        </Row>
+      </Column>
+    </Show>
+  )
+}
+
+function NewRow(props: { canvas: Canvas; title: string }) {
+  const file = () => {
+    const changed = props.canvas.last?.changed.map((c) => c.board) ?? []
+    const { boards } = props.canvas
+    const board = boards.find((b) => changed.includes(b.id) && b.files.length) ?? boards.find((b) => b.files.length)
+    return fileFor(board?.files ?? [], 40)
+  }
+  return (
+    <ListRow
+      testTag={`new-${props.canvas.id}`}
+      title={props.title}
+      subtitle={props.canvas.title}
+      onPress={() => open(props.canvas.id)}
+      leading={
+        <Show
+          when={props.canvas.news || !props.canvas.open}
+          fallback={
+            <Blocks
+              label={props.canvas.open ? blocksLabel(props.canvas.open) : ''}
+              size="tile"
+              height={40}
+              items={props.canvas.open ? openBlocks(props.canvas.open, props.canvas.boards) : []}
+            />
+          }
+        >
+          <Image file={file()} width={26} height={52} fit="cover" anchor="top" radius={4} visible={!!file()} />
+        </Show>
+      }
+    />
+  )
+}
