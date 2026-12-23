@@ -26,7 +26,7 @@ import { shortName } from '../model/text'
 import { why } from '../model/words'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
-import { Cellar, type House, HouseTitle, Rooms, Sky, useHouse } from '../ui/house'
+import { Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
 import { EnvTag, room, Small } from '../ui/parts'
@@ -133,6 +133,9 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
         onWorker={pick}
       />
       <Cellar house={house} />
+      <Show when={running()}>
+        <SpeedButton place={place} />
+      </Show>
       <Small testTag="house-hint">
         {!running()
           ? 'What it keeps stays. Its rooms are empty until it starts.'

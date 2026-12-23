@@ -145,22 +145,24 @@ export function Sky(props: { house: House; height: number }) {
       <DayMarks place={p()} />
       <RequestsChart place={p()} height={props.height} />
       <DayAxis place={p()} />
-      <Show when={p().bars().asOf !== null}>
-        <Row>
-          <Button
-            testTag="open-speed"
-            kind="ghost"
-            small
-            trailingIcon="chevron-right"
-            onPress={() => void iii.nav.push('speed', { id: p().env().id, at: p().at() ?? 0 })}
-          >
-            How fast it answers
-          </Button>
-        </Row>
-      </Show>
     </Column>
   )
 }
+
+/** The way to how fast it answers, where its requests are counted. */
+export const SpeedButton = (props: { place: Place }) => (
+  <Row visible={props.place.bars().asOf !== null}>
+    <Button
+      testTag="open-speed"
+      kind="ghost"
+      small
+      trailingIcon="chevron-right"
+      onPress={() => void iii.nav.push('speed', { id: props.place.env().id, at: props.place.at() ?? 0 })}
+    >
+      How fast it answers
+    </Button>
+  </Row>
+)
 
 /** A bigger machine is a higher room. */
 const high = (limit: number | null, by: number): number =>
@@ -186,7 +188,7 @@ export function Rooms(props: {
   const p = () => h().place
   const at = () => p().at()
   return (
-    <Column gap={8} testTag="rooms">
+    <Column gap={4} testTag="rooms">
       <For each={h().groups()}>
         {(m) => {
           const u = createMemo(() => h().used(m))
