@@ -481,6 +481,44 @@ async fn the_browser_flow_waits_backs_off_and_stores_the_token_only_in_the_vault
     assert_eq!(h.fake.kinds(), vec!["connection:false", "connection:true"]);
 }
 
+/// Signed in over the one before, who didn't sign out: what was read of a log for that one is forgotten.
+#[tokio::test]
+async fn another_sign_in_keeps_nothing_of_the_one_before() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let signed = || h.ctx.crashes.lock().unwrap().signed;
+    let first = signed();
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device"))
+        .respond_with(device_start())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token": "iiia_leos", "session_id": "s", "expires_at": "2027-02-01T00:00:00Z", "user": {"id": "u2", "email": "leo@example.test", "name": "Leo"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"user": {"id": "u2", "email": "leo@example.test", "name": "Leo"}, "teams": []}),
+        ))
+        .mount(&server)
+        .await;
+    connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
+    let conn = wait_for(&h, ConnStatus::Connected).await;
+    assert_eq!(conn.method, Some(Method::Browser));
+    let second = signed();
+    assert!(second > first, "a browser over a key");
+    let key = ConnectRequest::ApiKey {
+        secret: "MY_KEY".into(),
+        team_id: None,
+        environment_id: None,
+    };
+    connect(&h.ctx, key).await.unwrap();
+    assert!(signed() > second, "a key over a browser");
+}
+
 #[tokio::test]
 async fn an_expired_device_code_ends_the_wait() {
     let server = MockServer::start().await;
