@@ -14,6 +14,8 @@ use super::words;
 pub(crate) const GAP: i64 = 2_000_000_000;
 /// Lines of a body kept to be shown.
 const BODY: usize = 60;
+/// Bytes of a line of it: a message is no longer.
+const MESSAGE: usize = 8 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Level {
@@ -1014,7 +1016,7 @@ fn tidy(text: &str) -> String {
         .map(|c| if c == '\t' { 4 } else { 1 })
         .sum();
     let mut out = " ".repeat(deep.min(12));
-    out.push_str(&super::sentence::clean(text, 4_000));
+    out.push_str(&super::sentence::clean(text, MESSAGE));
     out
 }
 

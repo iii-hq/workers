@@ -1380,11 +1380,20 @@ fn short(value: &str) -> String {
     if value.len() <= VALUE {
         return value.to_string();
     }
-    let mut end = VALUE;
-    while !value.is_char_boundary(end) {
-        end -= 1;
+    format!("{}…", &value[..between(value, VALUE)])
+}
+
+/// Where to cut `text`, at `at` or a little before: between two words. Half a secret is told from no word, and a longer
+/// half is known by how it begins.
+pub fn between(text: &str, at: usize) -> usize {
+    let at = text.floor_char_boundary(at);
+    let near = text.floor_char_boundary(at.saturating_sub(100));
+    if text[at..].starts_with(char::is_whitespace) {
+        return at;
     }
-    format!("{}…", &value[..end])
+    text[near..at]
+        .rfind(char::is_whitespace)
+        .map_or(at, |n| near + n)
 }
 
 /// What a value is, when the whole of it is one thing.

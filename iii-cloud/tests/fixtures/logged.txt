@@ -1,0 +1,195 @@
+# Lines of a log. `- ` has a secret and `+ ` is how it is told, with `[*]` for what was hidden; the others stay as they
+# are. `⏎` is a line break inside a record. Everything here is made up.
+# By name
+- API_KEY=Zx81qmLeRcPa57Vb
++ API_KEY=[*]
+- boot DB_PASSWORD=natal57 PORT=8080 LOG_LEVEL=debug
++ boot DB_PASSWORD=[*] PORT=8080 LOG_LEVEL=debug
+- DB_PASSWORD=natal
++ DB_PASSWORD=[*]
+- config["SECRET_KEY"] = "Zx81qmLeRcPa57Vb"
++ config["SECRET_KEY"] = "[*]"
+- {"level":"info","msg":"signed in","password":"natal57"}
++ {"level":"info","msg":"signed in","password":"[*]"}
+- {"user":"ana","password":"natal","ok":true}
++ {"user":"ana","password":"[*]","ok":true}
+- {"msg":"env","name":"DB_PASSWORD","value":"natal57"}
++ {"msg":"env","name":"DB_PASSWORD","value":"[*]"}
+- {"body":"{\"user\":\"ana\",\"password\":\"natal57\"}","status":200}
++ {"body":"{\"user\":\"ana\",\"password\":\"[*]\"}","status":200}
+- {"body":"{\"inner\":\"{\\\"token\\\":\\\"natal57\\\"}\"}"}
++ {"body":"{\"inner\":\"{\\\"token\\\":\\\"[*]\\\"}\"}"}
+- {"msg":"env\nDB_PASSWORD=natal57\nPORT=3000"}
++ {"msg":"env\nDB_PASSWORD=[*]\nPORT=3000"}
+- can't sign in as ana: password='natal57'
++ can't sign in as ana: password='[*]'
+- refreshed token: 9f8e7d6c5b4a for ana
++ refreshed token: [*] for ana
+- Your OTP: 483920
++ Your OTP: [*]
+- GET /callback?state=ok&token=q81mzx57&next=/ 302
++ GET /callback?state=ok&token=[*]&next=/ 302
+- x-api-key: 9f8e7d6c5b4a
++ x-api-key: [*]
+- { host: 'db', password: 'natal57', port: 5432 }
++ { host: 'db', password: '[*]', port: 5432 }
+- options {⏎  host: 'db',⏎  password: 'natal57',⏎  port: 5432⏎}
++ options {⏎  host: 'db',⏎  password: '[*]',⏎  port: 5432⏎}
+- {'client_secret': 'Zx81qmLeRcPa57Vb', 'client_id': 'courier'}
++ {'client_secret': '[*]', 'client_id': 'courier'}
+- ENCRYPTION_KEY=9f8e7d6c5b4a3b2c1d0e
++ ENCRYPTION_KEY=[*]
+- session=s57a9b2c4d6e8f0a1 opened
++ session=[*] opened
+- run: migrate --password natal57 --host db
++ run: migrate --password [*] --host db
+- Step 5/9 : ENV DB_PASSWORD natal57
++ Step 5/9 : ENV DB_PASSWORD [*]
+- ENV DB_PASSWORD natal57
++ ENV DB_PASSWORD [*]
+# By place
+- Authorization: Bearer q81mzx57natal
++ Authorization: Bearer [*]
+- calling the bank with Bearer q81mzx57natal
++ calling the bank with Bearer [*]
+- curl -u ana:natal57 http://bank/pay
++ curl -u ana:[*] http://bank/pay
+- posting to https://hooks.test/services/T0/9f8e7d6c5b4a3b2c1d0e
++ posting to https://hooks.test/services/T0/[*]
+- sentry at https://9f8e7d6c5b4a3b2c1d0e@o1.test/2
++ sentry at https://[*]@o1.test/2
+- CREATE USER shop IDENTIFIED BY 'natal57'
++ CREATE USER shop IDENTIFIED BY '[*]'
+# By look
+- pushed with ghp_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7
++ pushed with [*]
+- using key iii_live_aB3xK9mQ2vL7aB3xK9mQ2vL7
++ using key [*]
+- key iii_0123456789abcdef_9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e9f8e refused
++ key [*] refused
+- signed in with iiia_9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e9f8e
++ signed in with [*]
+- charge with hf_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2v failed
++ charge with [*] failed
+- {"key":"sk-proj-aB3xK9mQ2vL7aB3xK9mQ2vL7"}
++ {"key":"[*]"}
+- s3 as AKIAQ3EGRL5XB7M2WZTN
++ s3 as [*]
+- jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbmEiLCJuIjo1N30.q81mzx57natalq81mzx57natal ok
++ jwt [*] ok
+- jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbmEiLCJuIjo1N30 cut
++ jwt [*] cut
+- -----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASC -----END PRIVATE KEY-----
++ -----BEGIN PRIVATE KEY----- [*] -----END PRIVATE KEY-----
+- {"pem":"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n"}
++ {"pem":"-----BEGIN PRIVATE KEY-----\n[*]\n-----END PRIVATE KEY-----\n"}
+- -----BEGIN RSA PRIVATE KEY-----⏎MIIEvQIBADANBgkqhkiG9w0BAQEFAASC⏎q81mzx57natalq81mzx57natal0000==⏎-----END RSA PRIVATE KEY-----
++ -----BEGIN RSA PRIVATE KEY-----⏎[*]⏎-----END RSA PRIVATE KEY-----
+- MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj
++ [*]
+- stored $2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy
++ stored [*]
+# Ordinary lines: ids, hashes, traces, counts, places
+Order 48213 accepted for van 7
+Order 0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b accepted
+trace_id=4bf92f3577b34da6a3ce929d0e0e4736 span_id=00f067aa0ba902b7 pay ok
+{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","msg":"pay ok"}
+commit 9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e deployed
+image shop@sha256:9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e9f8e pulled
+etag "9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a" kept
+checksum=9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a md5
+request_id=req_9f8e7d6c5b4a user_id=57 session_id=s_9f8e7d6c5b4a
+{"id":"evt_1NG8Du2eZvKYlo2C","type":"charge.failed"}
+{"key":"order-9f8e7d6c5b4a3b2c","hit":true}
+cache hit key=cart:9f8e7d6c5b4a3b2c1d0e
+cache_key=cart:9f8e7d6c5b4a3b2c1d0e idempotency_key=9f8e7d6c5b4a3b2c1d0e
+{"name":"shop-7f9c8d6b5-x2x9k","ready":true}
+pod name=shop-7f9c8d6b5-x2x9k restarted
+key: labels/2026/12/order-9f8e7d6c5b4a3b2c.pdf stored
+seed=9f8e7d6c5b4a3b2c random order
+GET /orders/48213 200 57ms
+POST /webhooks/orders/9f8e7d6c5b4a 204 12ms
+at login (/app/auth.ts:57:12)
+	at com.acme.auth.TokenService.verify(TokenService.java:157)
+  File "/app/token.py", line 157, in refresh
+src/token.rs:157:12: no token
+TokenExpiredError: jwt expired
+com.acme.InvalidTokenException: JWT57 is too old
+AuthError: code57xx from the bank
+SyntaxError: Unexpected token < in JSON at position 57
+SyntaxError: Unexpected token '<', "<!DOCTYPE "... is not valid JSON
+SyntaxError: Unexpected token: punc (})
+Invalid token: expected 3 parts
+token: expired
+token=expired user=57
+{"token":"missing","status":401}
+{"auth":"failed","user":"ana"}
+password: must have 8 characters
+{"errors":{"password":"must have 8 characters"}}
+password authentication failed for user "shop"
+FATAL: password authentication failed for user "shop"
+wrong password for ana
+Password reset sent to ana
+no secret named DB_PASSWORD
+secret DB_PASSWORD is not set
+missing environment variable: STRIPE_SECRET_KEY
+reading secret from /run/secrets/db_password
+password: ${DB_PASSWORD}
+DB_PASSWORD=[redacted] PORT=8080
+{"password":[redacted],"user":"ana"}
+tokens: 1532 in, 57 out
+prompt_tokens=1532 completion_tokens=57 total_tokens=1589
+{"usage":{"input_tokens":153200,"output_tokens":5700}}
+max_tokens=4096
+token bucket: 57% full
+compaction pass: 1500ms
+12 pass: 157 tests in 1500ms
+pass: 1500ms
+auth: 12:57:03 ok
+secret: 2026-12-23 rotated
+authorization: denied for role viewer
+session: opened for ana
+session expired after 1800s
+cookie: none
+pin 57 is out of range
+connected to postgres://db:5432/shop
+connected to redis://cache:6379/0
+listening on http://0.0.0.0:8080/
+fetching https://api.acme.test/orders/9f8e7d6c5b4a3b2c1d0e
+x-request-id: 9f8e7d6c5b4a3b2c
+KeyError: 'van'
+KeyError: 'token'
+TypeError: Cannot read properties of undefined (reading 'token')
+TypeError: no van for order
+thread 'main' panicked at src/main.rs:57:5:
+called `Result::unwrap()` on an `Err` value: Timeout
+panic: runtime error: index out of range [5] with length 3
+goroutine 57 [running]:
+Caused by: java.net.ConnectException: Connection refused
+level=info msg="stock short" left=3 wanted=5 sku=BX-1057
+ts=2026-12-23T10:05:03Z level=warn msg="slow query" took=1.57s rows=1200
+2026-12-23 10:05:03,123 ERROR shop Order 57: label refused
+[2026-12-23 10:05:03] production.ERROR: no ink {"printer":"P57"}
+10.0.3.57 - - [23/Dec/2026:10:05:03 +0000] "GET /orders?page=57 HTTP/1.1" 200 1532 "-" "curl/8.5.0"
+Killed
+Segmentation fault (core dumped)
+Label 57 printed in 12ms
+MeanAbsoluteError: 0.12
+memory rss=157MB heap=57MB
+retrying in 5s (attempt 3 of 5)
+user ana@acme.test signed in from 10.0.3.57
+sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= matches
+iii_config_v2 loaded
+sk-loading-spinner-size-24 shown
+worker courier-57 left: exit code 137
+key "orders" not found in bucket "labels"
+{"level":50,"time":1766484303123,"pid":57,"hostname":"shop-7f9c8d6b5-x2x9k","msg":"pay failed"}
+{"ts":1766484303.123,"caller":"auth/login.go:57","msg":"no session"}
+{"author":"Leo","title":"Labels"}
+{"tokens":["the","van"],"n":2}
+accessKeyId is not set
+signature mismatch for order 57
+keycloak ready
+passenger=57 seat=12A
+passed: 57, failed: 3
+compass: 157deg

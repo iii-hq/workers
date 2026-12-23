@@ -10,6 +10,7 @@ use iii_cloud::types::*;
 use iii_cloud::version::*;
 use serde_json::{Value, json};
 use support::Harness;
+use support::keys;
 use support::repo::*;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -750,6 +751,38 @@ async fn an_error_of_github_is_an_absence_only_for_the_path() {
             Err(e) => assert!(!told && e.code == "GITHUB_UNREADABLE", "{answer}: {e}"),
         }
     }
+}
+
+/// A private key is hidden however it is written: in a file, in a log, and in what an agent reads of a version.
+#[tokio::test]
+async fn a_private_key_is_shown_nowhere_however_it_is_written() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    write(root, "x", "x");
+    let a = commit(root, "a");
+    let ways = keys::ways();
+    let mut wrong = String::new();
+    let mut look = |name: &str, place: &str, told: &str| {
+        if keys::shown(told).is_some() || keys::coded_shown(told) {
+            wrong += &format!("── {name}, {place}:\n{told}\n");
+        }
+    };
+    for (n, (name, path, text)) in ways.iter().enumerate() {
+        look(name, "a file", &iii_cloud::veil::veil(path, text));
+        let spans = iii_cloud::veil::logged(text);
+        let told = iii_cloud::veil::masked(text, (0, text.len()), &spans);
+        look(name, "a log", &told);
+        write(root, &format!("k{n}/{path}"), text);
+    }
+    let b = commit(root, "b");
+    w.versions(&a, &b).await;
+    for (n, (name, path, _)) in ways.iter().enumerate() {
+        let told = w.file(&format!("k{n}/{path}")).await.unwrap().to;
+        assert_eq!(told.state, FileState::Text, "{name}");
+        assert!(told.hidden > 0, "{name}: {told:?}");
+        look(name, "a version", &told.text.unwrap());
+    }
+    assert!(ways.len() > 50 && wrong.is_empty(), "{wrong}");
 }
 
 /// What a person opens after a bad deploy: shown as it is when it only names a secret, and with each

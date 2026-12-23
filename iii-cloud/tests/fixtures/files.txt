@@ -463,7 +463,11 @@
  <Field placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
  const isKey = (s: string) => s.startsWith("-----BEGIN PRIVATE KEY-----\n");
  const city = "Natal";
- const end = "-----END PRIVATE KEY-----";
+@ src/keys.tsx
+ const isKey = (s: string) => s.startsWith("-----BEGIN PRIVATE KEY-----\n");
+-const city = "Natal";
+-const end = "-----END PRIVATE KEY-----";
++X = "-----END PRIVATE KEY-----";
 @ docs/key.md
  It begins with
  -----BEGIN PRIVATE KEY-----

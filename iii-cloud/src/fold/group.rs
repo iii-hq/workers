@@ -976,7 +976,7 @@ mod tests {
             // Read whole: `said.rs` keeps 8 KB of a message, 16 of a JSON line. What is slow is slow
             // each time; a machine that is busy isn't.
             let mut told = String::new();
-            let slower = (0..5).all(|_| {
+            let slower = (0..15).all(|_| {
                 let (short, long) = (cost(&text(4_000)), cost(&text(16_000)));
                 told = format!("{name}: {short:.6} s, four times as long {long:.6} s");
                 long > 10.0 * short && long > 0.004

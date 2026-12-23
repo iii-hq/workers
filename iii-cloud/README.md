@@ -178,18 +178,25 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   may not be. Print the level as iii cloud understands it.
 - **A crash that says no level is looked for by three words**: `Error`, `Exception` and `panic`. Each makes iii cloud
   go through the whole time, in the one store it has for everybody's logs. So: none where the log has about 30,000
-  lines or fewer, which are read instead; at most two at once; in the time before the version only the words that
-  found something since, and not more than twice through it; no part of a log twice. What was found is kept in this
-  worker's memory until it ends or you sign out. If iii cloud is slow or refuses, the searches stop for a minute,
-  everything else is still told, and `capped` says that a crash may be missing.
+  lines or fewer, which are read instead; at most two at once; in the time before the version only the words that found
+  something since, and not more than twice through it; hardly any part of a log twice (the last 10 seconds, and what
+  lies between two parts that are searched as one). What was found is kept in this worker's memory until it ends or you
+  sign out, as it was written but for the values of the `.env` files. If iii cloud is slow or refuses, the searches
+  stop for a minute, everything else is still told, and `capped` says that a crash may be missing.
 - **It isn't looked for each time the log is opened.** What was written since the last time waits for a minute. It
-  waits for 15 minutes when no worker left, no crash was found and fewer than 5 errors were written. `crashes_until`
-  says since when nothing was looked for.
+  waits for 15 minutes when no worker left, no crash was found, fewer than 5 errors were written and the version that
+  serves was live for 15 minutes the last time. A version that went live since then ends the wait. `crashes_until` says
+  since when nothing was looked for.
 - **`Killed`, `Segmentation fault`, `FATAL`, `Unhandled` and `Traceback` aren't looked for in a busy log.** They are
-  found in the last 10 seconds of a worker that left, which iii cloud tells for its newest 50 events, and on the pages
-  that are read anyway. An exception with an odd name (`shop.NoLabel: ...`) that doesn't end the worker may be missing
-  from a busy log, and so may a crash written in another way (`terminate called after throwing`). A line that only
-  begins as a crash does (`OnError: continue`) is told as one.
+  found in the last 10 seconds of a worker that left, for the newest 10 that left in the time asked for and among iii
+  cloud's newest 50 events, and on the pages that are read anyway. When iii cloud doesn't say which workers left, they
+  are found on those pages alone. An exception with none of the three words in its name
+  (`requests.exceptions.ReadTimeout`, `stripe.CardDeclined`) that doesn't end the worker may be missing from a busy
+  log, and so may a crash written in another way (`terminate called after throwing`). `capped` says so, but not when
+  only errors are asked for. A line that only begins as a crash does (`OnError: continue`) is told as one.
+- **A line that comes late is told when it comes within 10 seconds.** iii cloud passes a line on in about a second and
+  its own live log waits 3, so the last 10 seconds of what was searched are searched again. A crash that comes later
+  than that to a time that was searched already is told only once this worker is started again or you sign out.
 - **A crash that was said before the version and isn't any more** is told as `gone` only when its word was looked for
   before the version too. A failure that has a level is told as `gone` for sure.
 - **A panic says why on the next line, and Java writes `Caused by:` on a line of its own.** Those lines are read for
@@ -201,17 +208,33 @@ What the log, the versions and the files can't tell, so that nobody takes them f
 - **A number from 400 to 599 beside `ERROR` is read as a status**, so an app whose ids are that small has more groups
   than it should.
 - **iii cloud keeps the log for 7 days.** A version that went live before that can't be compared with what came before
-  it. With an API key there is no `total`: iii cloud tells it only to a person.
+  it. With an API key there is no `total`: iii cloud tells it only to a person. In a time that goes on, only what was
+  written since the last count is counted: a line that came late is not in it.
 - **What is hidden is what this machine knows, and what looks like a secret.** The values come from the `.env` files
   (`.env.local`, `.env.production`, `prod.env`, not `.env.example`) in the project's folder, in the folders right
   inside it and where the environment runs. A file deeper than that isn't read, and neither is a value that was only
   typed in iii cloud: such a value is hidden only when its name or its look tells. A value with an ordinary name and
   look (`COLOR=blue`) is shown, or it would hide that word everywhere.
-- **In a file, each secret it can tell by its name, its place or its look is hidden, and no other**. Shown are: a
-  password in the values of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters
-  only and a short one; the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token
-  whose beginning it doesn't know.
+- **In the log, each secret it can tell by its name, its place or its look is hidden where it is answered**: in a
+  sentence, its values, its sample and its lines. A value that is a secret and new is told as a new one, hidden. The
+  ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers and `token expired` stay
+  readable. What an ordinary log loses is the id after `token=`, `session=` or `cookie=`, a quoted value under a name
+  such as `password`, `secret` or `token`, the random part of an address with `hook` in it, a line of nothing but 60 to
+  76 signs of Base64, and the smallest and the largest number of a place where one was hidden. Shown are: a password of
+  letters only after a colon with no quotes (`password: natal`), one of several words, one with no name beside it, one
+  under a name in another language, and a token whose beginning it doesn't know.
+- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line, in
+  strings that are joined, in a comment. So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and
+  `-----END PRIVATE KEY-----`) loses what is between them, up to 200 lines. Of a key with no last line, what looks like
+  Base64 after its first one is hidden, but not one whose pieces are shorter than 24 signs and have no line breaks.
+- **In a file, each secret it can tell in the same way is hidden, and no other**. Shown are: a password in the values
+  of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters only and a short one;
+  the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token whose beginning it
+  doesn't know.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
+- **Code that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make a
+  secret is refused, and `code-runner` refuses the last two to the code it runs. That code can still deploy and
+  promote, and reach all four through `engine::queue::enqueue` or a schedule.
 
 ## Automatic mode
 
