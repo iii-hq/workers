@@ -21,7 +21,7 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Feed, type Given, type Hand, readFeed, readGiven } from './model/agents'
+import { type Feed, type Free, freeOf, type Given, type Hand, readFeed, readGiven } from './model/agents'
 import {
   type Act,
   type Bars,
@@ -480,6 +480,8 @@ export interface World {
   envs: Accessor<readonly Env[]>
   env: (id: string | null | undefined) => Env | undefined
   agents: Accessor<readonly Hand[]>
+  /** The ones that may act on production now, whichever screen let them. */
+  free: Accessor<readonly Free[]>
   /** The teams that couldn't be read, or whose reading is old. */
   silent: Accessor<readonly { team: Team; at: number | null; error: Error }[]>
   /** Whether the worker says that it has a function (`status.can`): what it doesn't name has no button. */
@@ -541,6 +543,10 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   const vitals = useReads<Vitals>(() => broken().map(vitalsAsk))
   const deployments = useReads<readonly Deployment[]>(() => broken().map(deploymentsAsk))
 
+  const agents = (): readonly Hand[] => {
+    const all = handoffs().value
+    return all?.length ? all : (look().value?.agents ?? [])
+  }
   return {
     look,
     ready: () => {
@@ -555,10 +561,8 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
     projects,
     envs,
     env: (id) => (id ? byId().get(id) : undefined),
-    agents: () => {
-      const all = handoffs().value
-      return all?.length ? all : (look().value?.agents ?? [])
-    },
+    agents,
+    free: createMemo(() => freeOf(agents(), look().value?.free ?? [])),
     silent: () =>
       (look().value?.teams ?? []).flatMap((team) => {
         const s = summaries().get(`summary ${team.id}`)

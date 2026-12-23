@@ -424,7 +424,8 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
     }
   })
 
-const ofHand = (id: string) => again((k) => k.startsWith('handoffs') || k.includes(id))
+/** `status` says who may act on production, so it is read again too. */
+const ofHand = (id: string) => again((k) => k === 'look' || k.startsWith('handoffs') || k.includes(id))
 
 export const reachKey = (h: Hand): string => `reach ${h.handoff}`
 const NOW: Record<Reach, string> = {
@@ -460,7 +461,8 @@ export const stopAgent = (h: Hand, numbered: Numbered): Promise<boolean | null> 
   once(stopKey(h), async () => {
     try {
       await iii.call(FN.stop, { id: h.handoff }, { timeoutMs: 30_000 })
-      toast(`Stopped. ${sentSoFar(h, numbered) ?? 'It had sent nothing'}`, 'success')
+      const sent = sentSoFar(h, numbered) ?? (h.whole ? 'It had sent nothing' : 'What it had sent is in its work')
+      toast(`Stopped. ${sent}`, 'success')
       return true
     } catch (e) {
       toast(`Couldn’t stop it: ${why(e)}`, 'error')

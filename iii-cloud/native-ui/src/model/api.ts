@@ -4,7 +4,7 @@
  * newer or an older one never empties a screen. Times come out in epoch ms.
  */
 
-import { type Hand, readHand } from './agents'
+import { type Free, type Hand, readFree, readHand } from './agents'
 import { oneLine } from './text'
 
 export type Json = Record<string, unknown>
@@ -59,6 +59,8 @@ export interface Look {
   who: string | null
   teams: readonly Team[]
   agents: readonly Hand[]
+  /** Which of them may act on production now. */
+  free: readonly Free[]
   /** The folders of the projects this computer has, the ones that are gone left out. */
   folders: readonly Folder[]
   /** The environment the worker's own page works in: some of its functions take no other. Never changed here. */
@@ -100,6 +102,7 @@ export function readLook(raw: unknown): Look {
       return id ? { id, name: str(t.name) ?? 'A team', role: str(t.role) } : null
     }),
     agents: each(o.agents, readHand),
+    free: each(o.production, readFree),
     folders,
     inUse: projectId ? { projectId, environmentId: str(obj(project?.environment)?.id) } : null,
     code: code && url ? { code, url } : null,

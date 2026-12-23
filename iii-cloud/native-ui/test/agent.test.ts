@@ -2,7 +2,21 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, confirms, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
-import { act, asked, asking, feed, hand, line, mended, twenty, verify, watching, wentLive, withHands } from './hands'
+import {
+  act,
+  asked,
+  asking,
+  feed,
+  hand,
+  inProduction,
+  line,
+  mended,
+  twenty,
+  verify,
+  watching,
+  wentLive,
+  withHands,
+} from './hands'
 import { at, iso, type Json, NOW, status, type World, world } from './world'
 
 let host: TestHost
@@ -303,7 +317,7 @@ describe('how far it goes', () => {
     expect(read(host, 'reach-note')).toEqual([note])
   })
   const LET = [
-    { at: '2026-12-23T18:12:30.000Z', reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d' },
+    { at: '2026-12-23T18:12:30.000Z', reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d', screen: 'android' },
     { at: '2026-12-23T18:13:00.000Z', reach: 'prepare', by: 'cron' },
   ]
   /** The first page, once it knows who is at work. */
@@ -336,7 +350,7 @@ describe('how far it goes', () => {
     expect(called(host, 'iii-cloud::handoff::stop')).toEqual([{ id: ID }])
   })
   it('says when the screen that let it may not be the person’s', async () => {
-    const given = [{ ...LET[0], by: 'browser:0a1b2c3d', new_connection: true }]
+    const given = [{ ...LET[0], by: 'browser:0a1b2c3d', screen: 'web', new_connection: true }]
     const says = [
       'It may deploy to production.',
       'Given at',
@@ -351,6 +365,25 @@ describe('how far it goes', () => {
     // Somebody else’s is said as well, with nothing to press.
     await agent(hand({ given, own: false }))
     expect([read(host, 'loose'), there('stop')]).toEqual([says.slice(0, 3), false])
+  })
+  it('is said by `status` alone, when the list of them can’t be read', async () => {
+    const w = withHands(worker(world()), () => [])
+    w.status = { ...w.status, production: inProduction([hand({ given: LET })]) }
+    w.more['iii-cloud::handoffs'] = () => {
+      throw new Error('gone')
+    }
+    await open('root', {}, w)
+    await host.tick(200)
+    expect(read(host, 'loose-ones')).toEqual([
+      'An agent on courier',
+      'It may deploy to production.',
+      'Given on Android at',
+      'Stop it',
+    ])
+    await host.press('stop')
+    expect(called(host, 'iii-cloud::handoff::stop')).toEqual([{ id: ID }])
+    // What it did isn’t known here, so nothing is claimed of it.
+    expect(host.toasts.at(-1)?.text).toBe('Stopped. What it had sent is in its work')
   })
   it('says nothing of it when it only prepares, is over, or works where nothing is production', async () => {
     for (const more of [

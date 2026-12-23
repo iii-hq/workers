@@ -51,8 +51,8 @@ import {
   DEPLOYS,
   deploysOf,
   type Feed,
+  type Free,
   type Hand,
-  isLoose,
   isOpen,
   type Measure,
   type Numbered,
@@ -138,14 +138,14 @@ function StopIt(props: { of: Hand; world: World; numbered: Numbered; small?: boo
 export const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
 
 /** One that may act on production is never silent about it: which screen let it, and when. Stop stands beside this. */
-export function Loose(props: { of: Hand; onPress?: () => void }) {
+export function Loose(props: { of: Free | null | undefined; onPress?: () => void }) {
   return (
-    <Show when={isLoose(props.of)}>
+    <Show when={props.of}>
       <Column gap={2} testTag="loose">
         <Text role="small" onPress={props.onPress}>
           It may deploy to production.
         </Text>
-        <Show when={props.of.let}>
+        <Show when={props.of?.let}>
           {(l) => (
             <Row gap={4} align="center" wrap>
               <Small>{l().stranger || !l().on ? 'Given at' : `Given ${l().on} at`}</Small>
@@ -154,7 +154,7 @@ export function Loose(props: { of: Hand; onPress?: () => void }) {
                 <Text role="small" tone="attention">
                   by a screen that connected after this began.
                 </Text>
-                <Text role="small" tone="attention" visible={props.of.mine}>
+                <Text role="small" tone="attention" visible={props.of?.hand.mine}>
                   Not you? Stop it.
                 </Text>
               </Show>
@@ -168,33 +168,30 @@ export function Loose(props: { of: Hand; onPress?: () => void }) {
 
 /** The first thing of the first page: each agent that may act on production, whichever screen let it, with Stop. */
 export function LooseCards(props: { world: World; hue: (projectId: string) => Hue }) {
-  const all = createMemo(() => props.world.agents().filter(isLoose))
+  const place = (f: Free) => props.world.env(f.hand.environmentId)
+  const nameOf = (f: Free) => place(f)?.project ?? f.project
   return (
-    <Show when={all().length}>
+    <Show when={props.world.free().length}>
       <Column gap={8} testTag="loose-ones">
-        <Each of={all()} id={(h) => h.handoff}>
-          {(h) => (
+        <Each of={props.world.free()} id={(f) => f.hand.handoff}>
+          {(f) => (
             <Card
               padding={[12, 14]}
               width={room() === 'desk' ? 420 : undefined}
-              tone={h().let?.stranger ? 'attention' : undefined}
+              tone={f().let?.stranger ? 'attention' : undefined}
             >
               <Row gap={12} align="center">
                 <Column weight={1} gap={6}>
-                  <Show when={props.world.env(h().environmentId)}>
-                    {(e) => (
-                      <Row gap={8} align="center">
-                        <StageMark of={h()} />
-                        <StatusDot hue={props.hue(e().projectId)} />
-                        <Text role="small" maxLines={1} onPress={() => openAgent(h().handoff)}>
-                          {`An agent on ${e().project}`}
-                        </Text>
-                      </Row>
-                    )}
-                  </Show>
-                  <Loose of={h()} onPress={() => openAgent(h().handoff)} />
+                  <Row gap={8} align="center">
+                    <StageMark of={f().hand} />
+                    <Show when={place(f())}>{(e) => <StatusDot hue={props.hue(e().projectId)} />}</Show>
+                    <Text role="small" maxLines={1} onPress={() => openAgent(f().hand.handoff)}>
+                      {nameOf(f()) ? `An agent on ${nameOf(f())}` : 'An agent'}
+                    </Text>
+                  </Row>
+                  <Loose of={f()} onPress={() => openAgent(f().hand.handoff)} />
                 </Column>
-                <StopIt of={h()} world={props.world} numbered={() => null} small />
+                <StopIt of={f().hand} world={props.world} numbered={() => null} small />
               </Row>
             </Card>
           )}
