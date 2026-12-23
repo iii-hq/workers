@@ -19,6 +19,8 @@ export interface Value {
   variable: boolean
   /** What a variable is worth; null for a secret, always. */
   value: string | null
+  /** The same as it is kept, to the letter: to compare and to change it. What is shown may be only its beginning. */
+  raw: string | null
   /** What the code takes when nothing is set; null: nothing. It is written in the repository. */
   fallback: string | null
   /** The workers that read it. */
@@ -59,6 +61,7 @@ export function readValues(raw: unknown): Values | null {
           required: v.need === 'required',
           variable,
           value: variable && had === 'set' && typeof v.value === 'string' ? clean(v.value, 200) : null,
+          raw: variable && had === 'set' && typeof v.value === 'string' ? v.value : null,
           fallback: v.need === 'has_default' && typeof v.default === 'string' ? clean(v.default, 200) : null,
           readers: list(v.containers).flatMap((c) => str(c) ?? []),
           at: had === 'set' ? time(v.updated_at) : null,
