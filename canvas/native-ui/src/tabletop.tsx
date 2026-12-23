@@ -136,6 +136,7 @@ export function Tabletop(props: Given) {
           <Question
             notes={questions()}
             round={askingRound(drawing())}
+            room={beside() ? (iii.env.width || 882) - SCREENS - 49 : phoneRoom()}
             lines={3}
             onReply={(note) => answer(props.id, note)}
           />

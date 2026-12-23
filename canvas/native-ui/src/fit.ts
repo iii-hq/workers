@@ -5,6 +5,7 @@
  */
 
 import { iii } from '@iii-dev/native-ui'
+import { askOf } from './model/ask'
 import { type ButtonLook, buttonWidth, wordsWidth } from './model/letters'
 import { isRoomy, isTight } from './ui'
 
@@ -29,6 +30,28 @@ export const holds = (room: number, word: string): boolean => wordsWidth(word, 1
 export const unbroken = (room: number, words: string, sizes: readonly number[]): number =>
   sizes.find((size) => words.split(' ').every((word) => wordsWidth(word, size) * largest() <= room)) ??
   sizes[sizes.length - 1]
+
+/** Whether words may need no more than so many lines there. */
+function inLines(room: number, words: string, lines: number, size: number): boolean {
+  const wide = (some: string) => wordsWidth(some, size) * largest()
+  let [line, x] = [1, 0]
+  for (const word of words.trim().split(/( |\n)/)) {
+    const w = wide(word)
+    if (word === '\n' || (x > 0 && word !== ' ' && x + w > room - SPARE)) {
+      line++
+      x = 0
+    }
+    if (word !== '\n') x += w
+    // One that is wider than its place goes on in the next line. A place not measured yet has no width.
+    for (; x > room && line <= lines; x -= room) line++
+    if (line > lines) return false
+  }
+  return true
+}
+
+/** What an agent asks, where it has `lines` lines of letters of this size: the part that asks, unless all of it has room. */
+export const askIn = (question: string, room: number, lines: number, size = 14): string =>
+  askOf(question, (words) => inLines(room, words, lines, size))
 
 /** Beside a canvas on a fold an icon would take the room of the words. */
 export const roomyIcon = (icon: string): string | undefined => (isTight() && grows() ? undefined : icon)

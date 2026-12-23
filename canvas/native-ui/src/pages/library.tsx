@@ -27,7 +27,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { ask, askRepair, canvasMenu, open } from '../actions'
-import { phoneRoom, say, unbroken } from '../fit'
+import { askIn, phoneRoom, say, unbroken } from '../fit'
 import type { Canvas, Listing, News } from '../model/api'
 import { type Group, goesOn, groupsOf, type Picture, projectCount, strip, tagsOf } from '../model/library'
 import {
@@ -263,20 +263,24 @@ function ShelvesPage(props: { listing: Listing }) {
   )
 }
 
+/** The arrow at a row's end, and what is before it. */
+const CHEVRON = 16 + 12
+
 function NewsRow(props: { canvas: Canvas }) {
   const news = useNews(() => props.canvas)
   const questions = () => props.canvas.news?.questions ?? 0
+  const under = () =>
+    news.question() && questions() > 1
+      ? `${props.canvas.title} · ${count(questions(), 'question')}`
+      : props.canvas.title
   return (
     <ListRow
       testTag={`news-${props.canvas.id}`}
       padding={ROW}
-      title={news.title()}
+      title={news.question() ? askIn(news.title(), phoneRoom() - CHEVRON, 2) : news.title()}
       titleLines={news.question() ? 2 : 1}
-      subtitle={
-        news.question() && questions() > 1
-          ? `${props.canvas.title} · ${count(questions(), 'question')}`
-          : props.canvas.title
-      }
+      a11yLabel={news.question() ? `${news.question()} ${under()}` : undefined}
+      subtitle={under()}
       chevron
       onPress={() => open(props.canvas.id)}
     />
@@ -300,6 +304,7 @@ function NewsHero(props: { canvas: Canvas }) {
   })
   /** What the pictures leave. */
   const room = () => phoneRoom() - 14 - pictures().reduce((w, one, i) => w + one.w + (i ? 10 : 0), 0)
+  const title = () => (said.question() ? askIn(said.title(), room(), 5, 22) : said.title())
   return (
     <>
       <Row gap={14} padding={16} align="start" testTag="news">
@@ -315,8 +320,14 @@ function NewsHero(props: { canvas: Canvas }) {
           <Row width={-1} align="start">
             <Column height={NEW.h} />
             <Column weight={1} gap={6} padding={[0, 0, 52, 0]}>
-              <Text testTag="news-title" role="title" size={unbroken(room(), said.title(), [22, 18, 16])} maxLines={5}>
-                {said.title()}
+              <Text
+                testTag="news-title"
+                role="title"
+                size={unbroken(room(), title(), [22, 18, 16])}
+                maxLines={5}
+                a11yLabel={said.question() ?? undefined}
+              >
+                {title()}
               </Text>
               <Text testTag="news-line" role="small" tone="muted" maxLines={4}>
                 {newsLine(props.canvas, news())}

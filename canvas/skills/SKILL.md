@@ -130,7 +130,9 @@ conversation.
    each: what is there now, not how you did it. "The total stays in view while
    the list scrolls." If you did something else, say so and why. What you can't
    know goes in `question`, alone or beside the `text` of what you did: the
-   note then waits for the person.
+   note then waits for the person. Only the question goes there, since it is often
+   shown without the rest: `{"note": "n2", "text": "The list has all 18 classes
+   now", "question": "Hide the full ones?"}`.
 6. What was decided for good goes to `canvas::agreed::write`, one line each:
    "Prices always with R$". Only what the person said or accepted, never your
    own choice. An exception is written in the same line: "Prices say 'from',

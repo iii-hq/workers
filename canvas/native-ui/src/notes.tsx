@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { openChat, tellAgain } from './actions'
 import type { Desk } from './desk'
-import { grows, phoneRoom, say, sideRoom } from './fit'
+import { askIn, grows, phoneRoom, say, sideRoom } from './fit'
 import type { Agent, BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
@@ -65,11 +65,16 @@ export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => 
   </Show>
 )
 
+/** A pin and what is between it and the words. */
+const PIN = 24 + 12
+
 /** What waits for the person's answer: the first question, and how many there are more. */
 export const Question = (props: {
   notes: readonly Note[]
   /** The round it was asked in. */
   round: number | null
+  /** How wide it is, and how many lines the question has. */
+  room: number
   lines: number
   /** To all that was said in that round. */
   onOpen?: () => void
@@ -80,8 +85,14 @@ export const Question = (props: {
       <Row gap={12} align="start" padding={[8, 0]} testTag="asks">
         <Pin n={note().n || undefined} state={pinState(note())} hue="amber" />
         <Column weight={1} gap={6} padding={[2, 0, 0, 0]}>
-          <Text testTag="asks-words" role="strong" maxLines={props.lines} onPress={props.onOpen}>
-            {note().question ?? ''}
+          <Text
+            testTag="asks-words"
+            role="strong"
+            maxLines={props.lines}
+            a11yLabel={note().question ?? ''}
+            onPress={props.onOpen}
+          >
+            {askIn(note().question ?? '', props.room - PIN, props.lines)}
           </Text>
           <Text testTag="asks-more" role="small" tone="muted" maxLines={2} onPress={props.onOpen}>
             {[`Asked in round ${props.round}`, props.notes.length > 1 ? count(props.notes.length - 1, 'other') : '']

@@ -368,7 +368,7 @@ async function readQuestion(c: Canvas, news: News): Promise<void> {
   }
 }
 
-/** What is new on a canvas: the question itself, when its agent asks one. */
+/** What is new on a canvas: the question itself, when its agent asks one. All of it: `askIn` has the part for a small place. */
 export function useNews(of: Accessor<Canvas>): { title: Accessor<string>; question: Accessor<string | null> } {
   createEffect(() => {
     const c = of()

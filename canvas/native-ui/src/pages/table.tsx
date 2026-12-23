@@ -32,7 +32,7 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, canvasMenu, open } from '../actions'
 import { foundLine, useFind } from '../find'
-import { grows } from '../fit'
+import { askIn, grows } from '../fit'
 import { type BoardView, type Canvas, type Listing, readDrawing } from '../model/api'
 import { BYS, type By, groupsOf, thumb } from '../model/library'
 import { ZOOM_ROOM } from '../model/look'
@@ -295,12 +295,22 @@ export function ZoomControl(props: { zoom?: number; all?: string; onStep: (n: nu
   )
 }
 
+/** The way to what was put away. */
+const AWAY = 220
+/** A row's own margins, its picture, and what is between that and the words. */
+const BEFORE = 2 * 16 + 26 + 12
+
 /** The table's edge: what changed since last time and what is being drawn, three at most. */
 function WhatIsNew(props: { listing: Listing }) {
   const some = createMemo(() => {
     const { canvases } = props.listing
     return [...canvases.filter((c) => c.news), ...canvases.filter((c) => c.open && !c.news)].slice(0, 3)
   })
+  /** What each of them has. */
+  const room = () => {
+    const all = (iii.env.width || 1200) - 16 - (props.listing.archived ? AWAY + 4 : 0)
+    return (all - 4 * (some().length - 1)) / Math.max(1, some().length)
+  }
   return (
     <Show when={some().length || props.listing.archived || props.listing.unreadable.length || props.listing.cursor}>
       <Column testTag="what-is-new">
@@ -311,12 +321,12 @@ function WhatIsNew(props: { listing: Listing }) {
           <For each={some()}>
             {(c) => (
               <Column weight={1}>
-                <NewRow canvas={c} />
+                <NewRow canvas={c} room={room()} />
               </Column>
             )}
           </For>
           <Show when={props.listing.archived}>
-            <Column width={some().length ? 220 : -1}>
+            <Column width={some().length ? AWAY : -1}>
               <Away count={props.listing.archived} />
             </Column>
           </Show>
@@ -326,7 +336,7 @@ function WhatIsNew(props: { listing: Listing }) {
   )
 }
 
-function NewRow(props: { canvas: Canvas }) {
+function NewRow(props: { canvas: Canvas; room: number }) {
   const news = useNews(() => props.canvas)
   const picture = pictured(() => {
     const changed = props.canvas.last?.changed.map((c) => c.board) ?? []
@@ -337,8 +347,17 @@ function NewRow(props: { canvas: Canvas }) {
   return (
     <ListRow
       testTag={`new-${props.canvas.id}`}
-      title={props.canvas.news ? news.title() : props.canvas.open ? openLine(props.canvas.open) : ''}
+      title={
+        news.question()
+          ? askIn(news.title(), props.room - BEFORE, 2)
+          : props.canvas.news
+            ? news.title()
+            : props.canvas.open
+              ? openLine(props.canvas.open)
+              : ''
+      }
       titleLines={news.question() ? 2 : 1}
+      a11yLabel={news.question() ? `${news.question()} ${props.canvas.title}` : undefined}
       subtitle={props.canvas.title}
       onPress={() => open(props.canvas.id)}
       leading={

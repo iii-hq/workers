@@ -161,6 +161,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
               <Question
                 notes={desk.questions()}
                 round={desk.asking()}
+                room={sideRoom()}
                 lines={3}
                 onOpen={desk.seeAnswers}
                 onReply={desk.reply}
@@ -565,6 +566,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
         <Question
           notes={desk.questions()}
           round={desk.asking()}
+          room={phoneRoom()}
           lines={2}
           onOpen={() => desk.openRound(desk.asking() as number, desk.questions()[0]?.board ?? undefined)}
           onReply={desk.reply}

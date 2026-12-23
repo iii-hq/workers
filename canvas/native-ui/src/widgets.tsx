@@ -30,7 +30,7 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, open, play, send } from './actions'
 import { useDrawing } from './drawing'
-import { say, takes } from './fit'
+import { askIn, say, takes } from './fit'
 import type { BoardView, Canvas, Drawing, News, Round } from './model/api'
 import { filling, forHome, homeLine, momentOf, type Said, SILENT, speaks, type Wanted, whole } from './model/home'
 import { fileFor, type Picture, thumb } from './model/library'
@@ -179,6 +179,7 @@ function Saying(props: {
   const said = useNews(c)
   const justSent = () => props.sent() === c().id && moment() === 'waiting' && !c().open?.stuck
   const title = (): string => {
+    if (moment() === 'asks' && said.question()) return askIn(said.title(), room(), props.small ? 3 : 2, 20)
     if (moment() === 'asks' || moment() === 'new') return said.title()
     if (moment() === 'notes') return `${count(c().drafts, 'note')}, not sent`
     if (justSent()) return 'Sent'
@@ -208,6 +209,8 @@ function Saying(props: {
     const h = Math.floor(props.box.h)
     return [thumb(of, Math.floor(Math.min(props.box.w * 0.36, (of.w * h) / of.h, h * 1.5)), h)]
   })
+  /** What the picture leaves for the words. */
+  const room = () => props.box.w - picture().reduce((w, one) => w + one.w + 14, 0)
   const sendThem = async () => {
     if (busy()) return
     setBusy(true)
@@ -225,6 +228,7 @@ function Saying(props: {
         c().open?.stuck && moment() !== 'new' && moment() !== 'asks' && moment() !== 'notes' ? 'warning' : 'default'
       }
       maxLines={props.small ? 3 : buttons() ? 1 : 2}
+      a11yLabel={(moment() === 'asks' && said.question()) || undefined}
     >
       {title()}
     </Text>
