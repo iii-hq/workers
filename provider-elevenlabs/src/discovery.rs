@@ -5,6 +5,7 @@
 //! unusable rows.
 use crate::answers::{MOST_LIST_BYTES, said, up_to};
 use crate::errors::{Refusal, refusal, upstream_status};
+use crate::live::live_model;
 use crate::speech::{api_url_or_default, secret_of};
 use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
@@ -76,7 +77,7 @@ fn speech_model(
         speech: Some(SpeechModel {
             modality,
             languages,
-            streaming: false,
+            streaming: modality == SpeechModality::Stt && live_model(id).is_some(),
             r#trait: trait_of(id),
         }),
     }

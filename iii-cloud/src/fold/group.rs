@@ -642,6 +642,28 @@ mod tests {
                 Box::new(move |size| format!("error {} end", unit.repeat(size / unit.len()))),
             ));
         }
+        // One path, one host, one version, one run of letters, as long as the line.
+        for (head, unit) in [
+            ("/", "-5"),
+            ("/", "~a"),
+            ("/", "ORA-"),
+            ("https://", "_A"),
+            ("https://", "/1.2"),
+            ("http://", "-5"),
+            ("", "/2s1A"),
+            ("", "/Monse9"),
+            ("", "v10.0.0.7"),
+            ("", "2s1ORA-10.0.0.7"),
+            ("", "Dec 23:e9"),
+            ("", "Z“"),
+            ("", "日A"),
+            ("", "A«"),
+        ] {
+            texts.push((
+                format!("{head:?} {unit:?}"),
+                Box::new(move |size| format!("{head}{}", unit.repeat(size / unit.len()))),
+            ));
+        }
         let mut rng = StdRng::seed_from_u64(57);
         for _ in 0..150 {
             let unit: String = (0..rng.gen_range(2..6))
@@ -669,12 +691,16 @@ mod tests {
         }
         let mut slow = Vec::new();
         for (name, text) in &texts {
-            // Read whole: `said.rs` keeps 8 KB of a message, 16 of a JSON line.
-            let (short, long) = (cost(&text(4_000)), cost(&text(16_000)));
-            if long > 10.0 * short && long > 0.004 {
-                slow.push(format!(
-                    "{name}: {short:.6} s, four times as long {long:.6} s"
-                ));
+            // Read whole: `said.rs` keeps 8 KB of a message, 16 of a JSON line. What is slow is slow
+            // each time; a machine that is busy isn't.
+            let mut told = String::new();
+            let slower = (0..5).all(|_| {
+                let (short, long) = (cost(&text(4_000)), cost(&text(16_000)));
+                told = format!("{name}: {short:.6} s, four times as long {long:.6} s");
+                long > 10.0 * short && long > 0.004
+            });
+            if slower {
+                slow.push(told);
             }
         }
         assert!(slow.is_empty(), "{}", slow.join("\n"));

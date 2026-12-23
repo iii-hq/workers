@@ -11,8 +11,9 @@ use crate::errors::upstream_status;
 pub(crate) const MOST_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// The words of a recording, each with its times.
 pub(crate) const MOST_TRANSCRIPT_BYTES: usize = 64 * 1024 * 1024;
-/// An hour as WAV, and more than two as their default MP3.
-pub(crate) const MOST_SOUND_BYTES: usize = 128 * 1024 * 1024;
+/// The engine carries 64 MiB a message, and sound grows by a third in base64:
+/// 25 minutes as WAV, 51 as their default MP3. More was paid for in vain.
+pub(crate) const MOST_SOUND_BYTES: usize = 47 * 1024 * 1024;
 /// A refusal says it in a few lines.
 const MOST_REFUSAL_BYTES: usize = 64 * 1024;
 /// The part of somebody else's words that goes into an error.

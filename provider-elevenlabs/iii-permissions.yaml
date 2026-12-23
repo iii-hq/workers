@@ -6,6 +6,7 @@ rules:
   # Direct provider calls bypass the router's accounting and credential
   # handling; agents go through router::transcribe / router::speak.
   - '!provider::elevenlabs::transcribe'
+  - '!provider::elevenlabs::transcribe_live'
   - '!provider::elevenlabs::speak'
   - '!provider::elevenlabs::voices'
   - '!provider::elevenlabs::check'
