@@ -284,7 +284,7 @@ impl Pictures {
             Err(refusal) if refusal.code == UNMEASURED && had.is_none() => {
                 let page = Render {
                     measure: None,
-                    ..page
+                    ..page.clone()
                 };
                 self.render(page).await?
             }
