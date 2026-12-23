@@ -531,14 +531,16 @@ page after page while each leaves nothing in it: when a page's process goes on,
 or the memory it took doesn't come back (on Linux), the next one gets a new
 Chromium. One with nothing to draw closes after 30 s. The tabs are not involved.
 
-**It takes the memory that is free.** That is the container's (its cgroup v2
-limit) or the machine's, whichever has less:
+**It takes the memory that is free.** That is the container's (its cgroup's
+limit, version 1 or 2) or the machine's, whichever has less. Swap isn't counted:
+a page in it would slow down the tabs.
 
 - Two pages are drawn at once only with 4.25 GiB free: 2 GiB for each and
   256 MiB for the tabs. With less, one at a time, so in a container of 4 GiB a
   page that never ends holds the next one for its `timeout_ms`.
 - A page is ended when it takes over 2 GiB, or when less than 256 MiB are left.
-- With less than 768 MiB free, none is drawn: the call fails at once.
+- With less than 768 MiB free, none is drawn: the call fails. Behind another
+  page it waits its turn first, as there may be more free by then.
 
 This is looked at on Linux only. Elsewhere two are drawn at once, with no bound
 but their time.
@@ -550,9 +552,10 @@ worker to start there removes. Known on Windows: only a Chromium's main process
 is ended and the others are left to end after it, and a killed worker leaves its
 Chromium running.
 
-A call can wait up to 90 s for its turn, some seconds for Chromium to start and
-30 s for its page, so give it a `timeout_ms` on the bus of 150 s. An error starts
-with a code:
+A call can take nearly three minutes at worst: 90 s for its turn, 20 s for
+Chromium to start (twice, where it has to start again without its sandbox), 30 s
+for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
+180 s. An error starts with a code:
 
 | code | what happened |
 | --- | --- |
