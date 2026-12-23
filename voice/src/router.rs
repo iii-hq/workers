@@ -9,6 +9,7 @@
 //! the sentence, and its own words stay out of it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use futures::StreamExt;
@@ -32,6 +33,8 @@ const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
 const LIVE_TIMEOUT_MS: u64 = 1_800_000;
 const SPEAK_TIMEOUT_MS: u64 = 120_000;
 const LIST_TIMEOUT_MS: u64 = 10_000;
+/// A dictation starts without live words rather than later than this.
+const LIVE_LOOK: Duration = Duration::from_millis(700);
 /// What a chooser asks the router for, all at once: it draws without the late.
 const LOOK_TIMEOUT_MS: u64 = 5_000;
 /// The router gives a provider 10 seconds to list its voices.
@@ -515,6 +518,33 @@ pub async fn check(
         }
         Err(e) => Err(problem_of(side, &format!("{provider}::"), FUNCTION, &e)),
     }
+}
+
+/// Whether `model` of `provider` writes while words are said.
+pub fn is_live(models: &[RouterSpeechModel], provider: &str, model: &str) -> bool {
+    let mut its = models.iter().filter(|model| model.provider == provider);
+    its.any(|it| it.speech.streaming && crate::choices::bare(provider, &it.id) == model)
+}
+
+/// Whether the live words that the settings ask of a service can come: a router
+/// or a provider of before has none, and one without a key writes nothing.
+/// `false` too when the router takes longer than a person waits to speak.
+pub async fn writes_live(iii: &IIIClient, cfg: &WorkerConfig) -> bool {
+    let model = cfg.stt.router.model.trim();
+    let (Some(id), Some((_, model))) = (cfg.live_service(), model.split_once("::")) else {
+        return false;
+    };
+    let look = async { tokio::join!(providers(iii), speech_functions(iii), models(iii, "stt")) };
+    let Ok((listed, serves, models)) = tokio::time::timeout(LIVE_LOOK, look).await else {
+        return false;
+    };
+    let serves = serves
+        .iter()
+        .any(|(it, name)| it == id && name == "transcribe_live");
+    let mut listed = listed.iter().flatten();
+    serves
+        && listed.any(|provider| provider.id == id && provider.configured)
+        && models.is_ok_and(|models| is_live(&models, id, model))
 }
 
 /// Every provider the router knows, speech or not. `None`: no router.

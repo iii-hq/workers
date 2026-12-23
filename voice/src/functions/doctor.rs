@@ -186,28 +186,34 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 final_load_ms: None,
             }
         }
-        SttBackend::Router => SttReport {
-            backend: "router".into(),
-            model: if cfg.stt.router.model.trim().is_empty() {
-                "router picks".into()
-            } else {
-                cfg.stt.router.model.clone()
-            },
-            installed: true,
-            loaded: true,
-            whisper_device: None,
-            live_model: live_model.clone(),
-            live_installed,
-            live_loaded,
-            live_service: cfg.live_service().map(|id| Service::of(id).name),
-            load_ms: None,
-            models_dir: dir.to_string_lossy().into_owned(),
-            problem: crate::router::problem(&state.iii, "stt").await,
-            final_model: String::new(),
-            final_state: FinalState::Off,
-            final_device: None,
-            final_load_ms: None,
-        },
+        SttBackend::Router => {
+            let live_works = crate::router::writes_live(&state.iii, &cfg).await;
+            SttReport {
+                backend: "router".into(),
+                model: if cfg.stt.router.model.trim().is_empty() {
+                    "router picks".into()
+                } else {
+                    cfg.stt.router.model.clone()
+                },
+                installed: true,
+                loaded: true,
+                whisper_device: None,
+                live_model: live_model.clone(),
+                live_installed,
+                live_loaded,
+                live_service: cfg
+                    .live_service()
+                    .filter(|_| live_works)
+                    .map(|id| Service::of(id).name),
+                load_ms: None,
+                models_dir: dir.to_string_lossy().into_owned(),
+                problem: crate::router::problem(&state.iii, "stt").await,
+                final_model: String::new(),
+                final_state: FinalState::Off,
+                final_device: None,
+                final_load_ms: None,
+            }
+        }
         SttBackend::Off => SttReport {
             backend: "off".into(),
             model: String::new(),

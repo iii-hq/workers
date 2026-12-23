@@ -21,7 +21,7 @@ use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
 use voice::functions::{AppState, catalog, choices, dictation, setup, speak, transcribe, voices};
 use voice::problem::Problem;
-use voice::session::Sessions;
+use voice::session::{Output, Sessions};
 use voice::steps::Steps;
 use voice::store::Store;
 use voice::tts::Speaker;
@@ -122,6 +122,8 @@ async fn called_by<T>(who: Option<&str>, handler: impl Future<Output = T>) -> T 
     iii_sdk::scope(invocation, handler).await
 }
 
+const ELEVEN: &str = "service:elevenlabs";
+
 /// Who is not one of the person's screens: an agent of the harness, `iii call`,
 /// a machine over the mesh, a call the engine doesn't say whose it is.
 const OTHERS: [Option<&str>; 4] = [Some("harness"), Some("iii-cli:call"), Some("mesh"), None];
@@ -178,13 +180,17 @@ impl World {
         }
     }
 
-    fn eleven(&self, configured: bool) {
+    fn eleven_key(&self, configured: bool) {
         self.bus.answer(
             "router::provider::list",
             json!({ "providers": [{
                 "id": "elevenlabs", "display_name": "ElevenLabs", "configured": configured,
                 "available": true, "locality": "remote", "credential_env_var": "ELEVENLABS_API_KEY" }] }),
         );
+    }
+
+    fn eleven(&self, configured: bool) {
+        self.eleven_key(configured);
         self.bus.answer(
             "engine::functions::list",
             json!({ "functions": [
@@ -234,6 +240,60 @@ impl World {
 
     fn kept(&self) -> Value {
         self.bus.configuration.lock().unwrap().clone()
+    }
+
+    /// ElevenLabs with its key, on a router and with a provider that write
+    /// while words are said.
+    fn eleven_live(&self) {
+        self.eleven(true);
+        self.bus.answer(
+            "engine::functions::list",
+            json!({ "functions": [
+                { "function_id": "provider::elevenlabs::transcribe" },
+                { "function_id": "provider::elevenlabs::transcribe_live" } ] }),
+        );
+        self.bus.answer(
+            "router::models::list",
+            json!({ "models": [{ "id": "scribe_v3", "provider": "elevenlabs",
+                                 "speech": { "modality": "stt", "streaming": true } }] }),
+        );
+    }
+
+    /// Listens with ElevenLabs, whose live words the person said yes to.
+    async fn said_yes() -> Self {
+        let world = Self::new(json!({ "max_sessions": 3 })).await;
+        world.eleven_live();
+        world.say_yes().await;
+        world
+    }
+
+    async fn say_yes(&self) {
+        self.set(json!({ "for": "listening", "option": ELEVEN, "live_words": true, "live_words_from": ELEVEN }))
+            .await
+            .unwrap();
+        assert!(self.live().await);
+    }
+
+    /// Whether what is said now goes live to ElevenLabs.
+    async fn live(&self) -> bool {
+        let live = self.list().await["listening"]["live_words"].clone();
+        let on = (&live["on"], &live["from"]) == (&json!(true), &json!(ELEVEN));
+        let kept = &self.kept()["stt"]["live_words_from"];
+        assert_eq!(on, kept == ELEVEN, "the settings say {kept}");
+        on
+    }
+
+    /// Another screen writes the settings, and this worker reads them.
+    async fn form(&self, change: impl FnOnce(&mut Value)) {
+        let mut settings = self.kept();
+        change(&mut settings["stt"]);
+        self.wrote(settings).await;
+    }
+
+    async fn wrote(&self, settings: Value) {
+        *self.bus.configuration.lock().unwrap() = settings.clone();
+        *self.state.cfg.write().await = Arc::new(WorkerConfig::from_json(&settings).unwrap());
+        choices::look_at_the_yes(&self.state, false).await.unwrap();
     }
 
     fn events(&self) -> Vec<(String, String)> {
@@ -387,17 +447,7 @@ async fn a_service_s_own_live_words_are_chosen_with_nothing_to_download() {
     assert!(error.contains("live_from"), "{error}");
     assert_eq!(world.bus.asked("configuration::set"), [] as [Value; 0]);
 
-    world.bus.answer(
-        "engine::functions::list",
-        json!({ "functions": [
-            { "function_id": "provider::elevenlabs::transcribe" },
-            { "function_id": "provider::elevenlabs::transcribe_live" } ] }),
-    );
-    world.bus.answer(
-        "router::models::list",
-        json!({ "models": [{ "id": "scribe_v3", "provider": "elevenlabs",
-                             "speech": { "modality": "stt", "streaming": true } }] }),
-    );
+    world.eleven_live();
     let set = world.set(ask).await.unwrap();
     assert_eq!(set["applied"], true);
     let live = &set["listening"]["live_words"];
@@ -413,6 +463,211 @@ async fn a_service_s_own_live_words_are_chosen_with_nothing_to_download() {
     let set = world.set(quiet).await.unwrap();
     assert_eq!(set["listening"]["live_words"]["on"], false);
     assert_eq!(world.kept()["stt"]["live_words_from"], "");
+}
+
+/// The service charges for them, so each road by which it goes and comes back
+/// ends without them, until the person says yes again.
+#[tokio::test]
+async fn the_yes_to_live_words_goes_away_with_what_it_was_given_to() {
+    let back = |stt: &mut Value| {
+        stt["backend"] = json!("router");
+        stt["router"]["model"] = json!("elevenlabs::scribe_v3");
+        stt["live_words"] = json!(true);
+    };
+
+    // Removed on Voice's page, or off; then chosen again by a settings form.
+    let world = World::said_yes().await;
+    let remove = serde_json::from_value(json!({ "option": ELEVEN, "apply": true })).unwrap();
+    called_by(Some("browser:1"), choices::remove(&world.state, remove))
+        .await
+        .unwrap();
+    assert!(!world.live().await);
+    world.form(back).await;
+    assert!(!world.live().await, "removed");
+    world.say_yes().await;
+    world
+        .set(json!({ "for": "listening", "option": "off" }))
+        .await
+        .unwrap();
+    world.form(back).await;
+    assert!(!world.live().await, "off");
+
+    // A form alone: live words off and on, off and on, another provider and
+    // back, as the router's page does it too.
+    let aways: [(&str, fn(&mut Value)); 4] = [
+        ("live words off", |stt| stt["live_words"] = json!(false)),
+        ("off", |stt| stt["backend"] = json!("off")),
+        ("of this engine", |stt| stt["backend"] = json!("local")),
+        ("another provider", |stt| {
+            stt["router"]["model"] = json!("acme::one")
+        }),
+    ];
+    for (which, away) in aways {
+        world.say_yes().await;
+        world.form(away).await;
+        assert!(!world.live().await, "{which}");
+        world.form(back).await;
+        assert!(!world.live().await, "{which} and back");
+        assert_eq!(world.kept()["max_sessions"], 3, "and nothing else");
+    }
+
+    // An old copy of the settings, with the yes in it.
+    world.say_yes().await;
+    let copy = world.kept();
+    world.form(|stt| stt["live_words"] = json!(false)).await;
+    world.wrote(copy).await;
+    assert!(!world.live().await, "an old copy");
+}
+
+#[tokio::test]
+async fn the_yes_to_live_words_holds_while_the_service_listens() {
+    let world = World::said_yes().await;
+    let writes = world.bus.asked("configuration::set").len();
+    world
+        .form(|stt| stt["silence_after_speech_secs"] = json!(1.2))
+        .await;
+    world
+        .form(|stt| stt["router"]["model"] = json!("elevenlabs::scribe_v3"))
+        .await;
+    choices::look_at_the_yes(&world.state, true).await.unwrap();
+    assert!(world.live().await);
+    assert_eq!(world.bus.asked("configuration::set").len(), writes);
+
+    // The worker begins again: with a yes, and with what is left of one.
+    let mut settings = world.kept();
+    for (model, holds) in [("elevenlabs::scribe_v3", true), ("acme::one", false)] {
+        settings["stt"]["router"]["model"] = json!(model);
+        let again = World::new(settings.clone()).await;
+        again.eleven_live();
+        choices::look_at_the_yes(&again.state, true).await.unwrap();
+        assert_eq!(again.live().await, holds, "{model}");
+    }
+}
+
+/// Starts a dictation, throws it away, and answers whether words were to come
+/// while it went on.
+async fn starts_live(world: &World) -> bool {
+    let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
+    let start = serde_json::from_value(start).unwrap();
+    let started = dictation::start(&world.state, start).await.unwrap();
+    world
+        .state
+        .sessions
+        .stop(&started.session_id, true, "discarded")
+        .await
+        .unwrap();
+    started.live_words
+}
+
+#[tokio::test]
+async fn a_dictation_says_that_words_come_live_only_when_they_can() {
+    let world = World::said_yes().await;
+    let says_who = async || {
+        let doctor = serde_json::from_value(json!({})).unwrap();
+        let report = voice::functions::doctor::handle(&world.state, doctor).await;
+        report.unwrap().stt.live_service
+    };
+    assert!(starts_live(&world).await);
+    assert_eq!(says_who().await.as_deref(), Some("ElevenLabs"));
+
+    // A provider of before, a router of before, no key, nobody.
+    let functions = |names: &[&str]| {
+        let ids = names
+            .iter()
+            .map(|name| json!({ "function_id": format!("provider::elevenlabs::{name}") }));
+        json!({ "functions": ids.collect::<Vec<_>>() })
+    };
+    let whole = functions(&["transcribe"]);
+    let live = functions(&["transcribe", "transcribe_live"]);
+    let model = |speech: Value| json!({ "models": [{ "id": "scribe_v3", "provider": "elevenlabs", "speech": speech }] });
+    let streams = model(json!({ "modality": "stt", "streaming": true }));
+    let cases = [
+        ("a provider of before", whole, streams.clone(), true),
+        (
+            "a router of before",
+            live.clone(),
+            model(json!({ "modality": "stt" })),
+            true,
+        ),
+        ("no key", live, streams, false),
+    ];
+    for (which, functions, models, key) in cases {
+        world.bus.answer("engine::functions::list", functions);
+        world.bus.answer("router::models::list", models);
+        world.eleven_key(key);
+        assert!(!starts_live(&world).await, "{which}");
+        assert_eq!(says_who().await, None, "{which}");
+        assert_eq!(
+            world.kept()["stt"]["live_words_from"],
+            ELEVEN,
+            "the yes stays"
+        );
+    }
+    world.eleven_live();
+    assert!(starts_live(&world).await, "it is back");
+}
+
+/// A call goes on in one session after another. The service of this one breaks
+/// at its first sentence.
+#[tokio::test]
+async fn live_words_that_stopped_stay_so_in_the_same_call_alone() {
+    let world = World::said_yes().await;
+    let sessions = &world.state.sessions;
+    let open = async || {
+        let (words, _) = tokio::sync::mpsc::unbounded_channel();
+        let language = Some("pt-BR".to_string());
+        sessions
+            .open(Output::Reader(words), language)
+            .await
+            .unwrap()
+    };
+    let first = open().await;
+    assert!(first.lock().await.live_words());
+    let second = sessions.open_next(&first).await.unwrap();
+    assert!(second.lock().await.live_words());
+    let tone = |i: usize| 0.1 * (i as f32 * 0.09).sin();
+    for seq in 1..=20 {
+        let sound = (0..1600).map(tone).collect();
+        sessions.feed(&first, seq, sound).await.unwrap();
+    }
+    for _ in 0..200 {
+        if !first.lock().await.live_words() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!first.lock().await.live_words());
+    assert!(!second.lock().await.live_words());
+    let third = sessions.open_next(&second).await.unwrap();
+    assert!(!third.lock().await.live_words());
+    assert!(open().await.lock().await.live_words(), "another dictation");
+}
+
+#[tokio::test]
+async fn the_service_hears_which_language_is_spoken() {
+    let world = World::said_yes().await;
+    let end =
+        |direction: &str| json!({ "channel_id": "c", "access_key": "k", "direction": direction });
+    world.bus.answer(
+        "engine::channels::create",
+        json!({ "reader": end("read"), "writer": end("write") }),
+    );
+    let (words, _heard) = tokio::sync::mpsc::unbounded_channel();
+    let language = Some("pt-BR".to_string());
+    let sessions = &world.state.sessions;
+    let session = sessions
+        .open(Output::Reader(words), language)
+        .await
+        .unwrap();
+    for seq in 1..=20 {
+        let sound = (0..1600).map(|i| 0.1 * (i as f32 * 0.09).sin()).collect();
+        sessions.feed(&session, seq, sound).await.unwrap();
+    }
+    let asked = || world.bus.asked("router::transcribe_live");
+    soon("a live sentence", || !asked().is_empty()).await;
+    let asked = asked().remove(0);
+    assert_eq!(asked["language"], "pt");
+    assert_eq!(asked["model"], "elevenlabs::scribe_v3");
 }
 
 #[tokio::test]

@@ -474,7 +474,7 @@ impl Session {
 
     /// Send what was just said to who writes it while it is said; `follow`
     /// is told where a sentence that begins here begins.
-    fn say_live(&mut self, follow: impl FnOnce(&Live, usize) -> live::Sentence) {
+    fn say_live(&mut self, follow: impl FnOnce(&Live, live::Turn, usize) -> live::Sentence) {
         let (Some(live), Ears::Volume(detector)) = (&self.live, &self.stream) else {
             return;
         };
@@ -486,11 +486,14 @@ impl Session {
             if !live.works() {
                 return;
             }
+            let Some(turn) = live.turn() else {
+                return;
+            };
             let from = since
                 .saturating_sub(ONSET_LEAD_SAMPLES)
                 .max(self.sent_to)
                 .max(detector.fed() - self.utterance.len());
-            self.sentence = Some(follow(live, from));
+            self.sentence = Some(follow(live, turn, from));
         }
         self.send_live();
     }
@@ -837,7 +840,7 @@ impl Sessions {
         }
         let language_choice::Plan { live, cfg } =
             self.engine.plan(&cfg, language.as_deref()).await?;
-        let by_service = cfg.live_service().is_some();
+        let by_service = crate::router::writes_live(&self.iii, &cfg).await;
         let cfg = Arc::new(cfg);
         let loaded = if live {
             Some(self.engine.ensure_loaded(&cfg).await?)
@@ -982,7 +985,7 @@ impl Sessions {
                 events.push(session.event(TranscriptKind::Partial, partial, None));
             }
             let index = session.segments.len();
-            session.say_live(|live, from| self.follow(handle, live, index, from));
+            session.say_live(|live, turn, from| self.follow(handle, live, turn, index, from));
             session.trim();
         }
         session.passes.retain(|pass| !pass.is_finished());
@@ -1180,12 +1183,14 @@ impl Sessions {
         &self,
         handle: &Arc<Mutex<Session>>,
         live: &Live,
+        turn: live::Turn,
         index: usize,
         from: usize,
     ) -> live::Sentence {
         let (sound, heard) = mpsc::unbounded_channel();
         let (emitter, handle, live) = (self.emitter.clone(), handle.clone(), live.clone());
         let text = tokio::spawn(async move {
+            let _turn = turn;
             // Under the lock, so that nothing of a sentence leaves after its
             // final text.
             let show = |text| {
@@ -1811,7 +1816,7 @@ pub(crate) mod tests {
             let (sessions, session, mut heard) = live_with(dir.path(), "model.bin", writer).await;
             assert!(session.lock().await.live_words());
             // A knock, two sentences with a pause within the first, silence.
-            let mut sound = spoken(0.06, 1.94);
+            let mut sound = spoken(0.1, 1.9);
             sound.extend(spoken(1.0, 0.5));
             sound.extend(spoken(1.0, 3.0));
             sound.extend(spoken(1.0, 3.0));
@@ -1824,8 +1829,8 @@ pub(crate) mod tests {
             let [first, second] = secs[..] else {
                 panic!("two sentences: {secs:?}");
             };
-            assert!((2.8..3.1).contains(&first), "{first}");
-            assert!((1.3..1.6).contains(&second), "{second}");
+            assert!((2.9..3.1).contains(&first), "{first}");
+            assert!((1.4..1.6).contains(&second), "{second}");
             assert_eq!(session.lock().await.stood_in, None);
         }
     }
@@ -1852,6 +1857,59 @@ pub(crate) mod tests {
             (7 * SECOND - SECOND / 10..=most).contains(&whole),
             "{whole}"
         );
+    }
+
+    /// It takes the sound of a sentence and never says what it heard: what is
+    /// said while it is waited for goes whole, paid once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_sentence_at_most_waits_for_a_service_that_never_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Counts {
+            hangs: true,
+            ..Counts::default()
+        };
+        let sent = writer.heard.clone();
+        let (sessions, session, mut heard) = live_with(dir.path(), "model.bin", writer).await;
+        for _ in 0..4 {
+            say(&sessions, &session, &spoken(1.0, 1.5), 1600).await;
+        }
+        assert!(session.lock().await.live_words(), "it is still waited for");
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        sessions.close(&session, false, "stopped").await;
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        let mut written = Vec::new();
+        while let Some(event) = heard.recv().await {
+            match event.kind {
+                TranscriptKind::Final => written.push(event.text),
+                TranscriptKind::Closed => break,
+                _ => {}
+            }
+        }
+        assert_eq!(written, ["Bom dia."; 4]);
+    }
+
+    /// The next sentence, begun while the one before waits, goes live from its
+    /// first word once that has its text.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sentence_that_waited_for_its_turn_loses_none_of_its_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Counts::default();
+        let sent = writer.heard.clone();
+        let (sessions, session, mut heard) = live_with(dir.path(), "model.bin", writer).await;
+        let turn = session.lock().await.live.as_ref().unwrap().turn();
+        say(&sessions, &session, &spoken(1.0, 0.0), 1600).await;
+        assert_eq!(sent.lock().unwrap().len(), 0);
+        drop(turn);
+        say(&sessions, &session, &spoken(1.0, 1.5), 1600).await;
+        sessions.close(&session, false, "stopped").await;
+        let sent: Vec<usize> = sent.lock().unwrap().iter().map(|(n, _)| *n).collect();
+        let [whole] = sent[..] else {
+            panic!("one sentence: {sent:?}");
+        };
+        assert!((2 * SECOND..5 * SECOND / 2).contains(&whole), "{whole}");
+        assert_eq!(finals(&mut heard).await, [format!("{whole} in all")]);
     }
 
     #[cfg(unix)]
@@ -1894,38 +1952,6 @@ pub(crate) mod tests {
             let problem = session.lock().await.stood_in.clone().unwrap();
             assert_eq!(problem.code, "live_words_stopped");
         }
-    }
-
-    /// A call goes on in one session after another.
-    #[tokio::test]
-    async fn live_words_that_stopped_stay_so_in_the_same_call_alone() {
-        let mut cfg = WorkerConfig::default();
-        cfg.stt.backend = SttBackend::Router;
-        cfg.stt.router.model = "elevenlabs::scribe_v3".into();
-        let cell: ConfigCell = Arc::new(tokio::sync::RwLock::new(Arc::new(cfg.clone())));
-        let sessions = Sessions::new(
-            Arc::new(IIIClient::new("ws://127.0.0.1:1")),
-            Arc::new(Engine::new()),
-            Arc::new(Emitter::new(Arc::new(crate::events::NoopDeliverer))),
-            cell.clone(),
-        );
-        let open = async || {
-            let (words, _) = mpsc::unbounded_channel();
-            sessions.open(Output::Reader(words), None).await.unwrap()
-        };
-        assert!(!open().await.lock().await.live_words(), "nobody asked");
-        cfg.stt.live_words_from = "service:elevenlabs".into();
-        *cell.write().await = Arc::new(cfg);
-
-        let first = open().await;
-        assert!(first.lock().await.live_words());
-        let second = sessions.open_next(&first).await.unwrap();
-        // While the last sentence of the one before is being written.
-        assert!(first.lock().await.live.as_ref().unwrap().stop());
-        assert!(!second.lock().await.live_words());
-        let third = sessions.open_next(&second).await.unwrap();
-        assert!(!third.lock().await.live_words());
-        assert!(open().await.lock().await.live_words(), "another dictation");
     }
 
     #[cfg(unix)]

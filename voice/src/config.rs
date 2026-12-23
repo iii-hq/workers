@@ -695,6 +695,12 @@ impl WorkerConfig {
         (asked && from == provider).then_some(from)
     }
 
+    /// A yes to live words, which the service charges for, that is left of one
+    /// that no longer listens.
+    pub fn has_an_old_yes(&self) -> bool {
+        !self.stt.live_words_from.trim().is_empty() && self.live_service().is_none()
+    }
+
     /// The setup of an older version, which settled both sides at once. Once
     /// either was chosen on its own, each speaks for itself.
     pub fn set_up_as_one(&self) -> bool {

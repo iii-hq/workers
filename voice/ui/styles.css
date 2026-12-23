@@ -891,11 +891,10 @@
   font-size: 0.8125rem;
 }
 
+/* It wraps: the newest words are at the end. */
 [data-iii-ui='voice'] .voice-live-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   color: var(--color-ink);
 }
 

@@ -140,6 +140,14 @@ iii call voice::choices::set for=listening option=service:elevenlabs \
   live_words=true live_words_from=service:elevenlabs
 ```
 
+That yes holds while that service listens and live words are on. Turn either
+off, remove the service, or put another in its place, here, in a settings form or
+on the llm-router's page, and it is over: when the service comes back it writes
+nothing live until you say yes again, and only `voice::choices::set` takes it. A
+yes that another screen writes into the settings does not count. What changes
+while this worker is stopped is seen when it starts, by the settings alone: a
+service that left and came back in between keeps its yes.
+
 With a service each sentence is one call of `router::transcribe_live`:
 
 - **Only what you say is sent**, from a fifth of a second before the sentence to
@@ -147,15 +155,24 @@ With a service each sentence is one call of `router::transcribe_live`:
   nor does a short knock. A loud noise of a fifth of a second or more is taken
   for speech until the service answers with nothing: about a second of sound,
   sent live and once more whole.
-- **The answer is the final text.** The sentence is not sent a second time,
-  except one of less than 3 seconds that comes back empty: a service may need
-  the first seconds to begin.
+- **The answer is the final text.** The sentence is not sent, or paid, a second
+  time, with three exceptions: one of less than 3 seconds that comes back empty
+  (a service may need the first seconds to begin), the one in which the service
+  fails, and one in which the microphone brings nothing for 8 seconds.
+- **One sentence at a time.** The next goes live once the one before has its
+  text, with what was said of it so far; one that ended by then goes whole. So a
+  service that takes the sound and never answers is paid for one sentence more,
+  not for all that you say in the 8 seconds in which Voice waits for it.
 - **When it fails nothing is lost.** The sentence goes whole, as without live
   words, and so does the rest of the dictation. A `partial` with empty text and
   the problem `live_words_stopped` says it once, and `stop` repeats it. If
   the service cannot write the whole sentence either, the words you saw stand.
 - **ElevenLabs begins to write after 2 seconds of sound**, so a shorter sentence
   shows no words before its final text.
+- **`live_words` in the answer of `start` is what will happen**, not what the
+  settings ask: `false` when the router or the provider is of before live words,
+  the key is gone, or neither says so within 0.7 s. The sentences then go whole,
+  with no notice.
 
 ## Memory
 

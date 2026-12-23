@@ -1,17 +1,19 @@
 /**
  * The `voice-live` turn summary: while a dictation runs, a row right above
- * the composer shows a pulsing dot and the words as they arrive. The slot
- * renders on every layout, so phones (where the chat header hides chips)
- * still see what the recognizer heard before it lands in the composer.
+ * the composer shows a pulsing dot, the words as they arrive and what the
+ * person should know meanwhile. The slot renders on every layout, so phones
+ * (where the chat header hides chips) still see what the recognizer heard
+ * before it lands in the composer. Where the composer's own bar says that it
+ * listens, the row comes with the first words, and not without them.
  */
 
-import { type Host, type SessionTurnSummaryProps, type SessionTurnSummaryRegistration, StatusDot } from '@iii-dev/console-ui'
+import { type SessionTurnSummaryProps, type SessionTurnSummaryRegistration, StatusDot } from '@iii-dev/console-ui'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 
 const PARTIAL_MAX_CHARS = 160
 
-export function createVoiceLiveSummary(_host: Host, controller: DictationController): SessionTurnSummaryRegistration {
+export function createVoiceLiveSummary(controller: DictationController, besideTheBar: boolean): SessionTurnSummaryRegistration {
   function VoiceLiveSummary(_props: SessionTurnSummaryProps) {
     const { state } = useDictation(controller)
     const listening = state.status === 'listening' || state.status === 'starting'
@@ -19,6 +21,7 @@ export function createVoiceLiveSummary(_host: Host, controller: DictationControl
     // model run before the text lands, so the row stays with a label.
     const finishing = state.status === 'stopping'
     if (!listening && !finishing) return null
+    if (besideTheBar && state.committed.length === 0 && !state.partial && !state.notice) return null
     const settled = state.committed.slice(-2).join(' ')
     const room = Math.max(0, PARTIAL_MAX_CHARS - state.partial.length)
     const settledShown = settled.length > room ? `…${settled.slice(settled.length - room)}` : settled

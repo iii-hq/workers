@@ -113,17 +113,17 @@ const NOTICE_MS = 12_000
 
 /** What a dictation came to when no text says it: nothing was understood, or a service did not write. */
 export function DictationNotice({ controller }: { controller: DictationController }) {
-  const { notice } = useSyncExternalStore(controller.subscribe, controller.getState)
+  const { outcome } = useSyncExternalStore(controller.subscribe, controller.getState)
   useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(controller.dismissNotice, NOTICE_MS)
+    if (!outcome) return
+    const timer = window.setTimeout(controller.dismissOutcome, NOTICE_MS)
     return () => window.clearTimeout(timer)
-  }, [notice, controller])
-  if (!notice) return null
+  }, [outcome, controller])
+  if (!outcome) return null
   return (
     <div className="voice-said-bar" role="status">
-      <span className="voice-said-notice">{notice}</span>
-      <button type="button" className="voice-turn-action" aria-label="Close" onClick={controller.dismissNotice}><X size={16} /></button>
+      <span className="voice-said-notice">{outcome}</span>
+      <button type="button" className="voice-turn-action" aria-label="Close" onClick={controller.dismissOutcome}><X size={16} /></button>
     </div>
   )
 }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -54,6 +54,12 @@ pub struct Live {
     pub writer: Arc<dyn Writer>,
     /// It failed once: the rest of the dictation, or of the call, goes whole.
     stopped: Arc<AtomicBool>,
+    turn: Arc<Semaphore>,
+}
+
+/// Held by a sentence until its final text is here, or won't come.
+pub struct Turn {
+    _only_one: OwnedSemaphorePermit,
 }
 
 impl Live {
@@ -61,7 +67,17 @@ impl Live {
         Self {
             writer,
             stopped: Arc::default(),
+            turn: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    /// None while the sentence before waits for its text. The next one goes on
+    /// its way as soon as that came, with what was said of it so far; ended by
+    /// then, it goes whole. So a service that takes the sound and never answers
+    /// was given one sentence for nothing, not all that were said meanwhile.
+    pub fn turn(&self) -> Option<Turn> {
+        let permit = self.turn.clone().try_acquire_owned().ok()?;
+        Some(Turn { _only_one: permit })
     }
 
     pub fn works(&self) -> bool {
@@ -76,6 +92,7 @@ impl Live {
     /// The same dictation goes on in another session.
     pub fn goes_on_from(&mut self, before: &Live) {
         self.stopped = before.stopped.clone();
+        self.turn = before.turn.clone();
     }
 }
 
@@ -314,8 +331,10 @@ pub(crate) mod tests {
     async fn a_microphone_that_stops_gives_the_sentence_up_and_a_silent_service_broke() {
         let writer = Counts::default();
         let heard = writer.heard.clone();
+        let started = Instant::now();
         let (end, _) = run(writer, 2, false).await;
         assert_eq!(end, End::GivenUp);
+        assert!(started.elapsed() < Duration::from_secs(10));
         tokio::task::yield_now().await;
         assert_eq!(*heard.lock().unwrap(), [(3200, true)], "and is told");
 

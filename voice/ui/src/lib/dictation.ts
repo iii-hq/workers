@@ -41,7 +41,7 @@ export interface DictationState {
   /** Shown in a dialog until the person closes it. */
   help?: MicHelpKind
   /** What the last dictation came to, when the text does not say it: shown in a small bar for a while. */
-  notice?: string
+  outcome?: string
 }
 
 /** Internal reducer state: `lastSeq` guards ordering and is not exposed. */
@@ -165,8 +165,8 @@ export class DictationController {
     if (this.state.help) this.set((s) => ({ ...s, help: undefined }))
   }
 
-  dismissNotice = (): void => {
-    if (this.state.notice) this.set((s) => ({ ...s, notice: undefined }))
+  dismissOutcome = (): void => {
+    if (this.state.outcome) this.set((s) => ({ ...s, outcome: undefined }))
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -439,9 +439,11 @@ export class DictationController {
       this.lastDiscard = mode.discard
       const [text, raw] = [res?.text.trim() ?? '', res?.raw_text?.trim() ?? '']
       this.said = !mode.discard && text && raw && raw !== text ? { text, raw } : null
+      // What was said while the words came is not said again.
+      const outcome = res?.error ?? (res?.problem?.message === this.state.notice ? undefined : res?.problem?.message)
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
-        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', notice: res?.error ?? res?.problem?.message })
+        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()

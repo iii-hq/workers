@@ -509,7 +509,7 @@ fn goes(side: Side, place: Place, name: &str) -> GoesTo {
 
 /// The id of `provider::model` that the provider knows, whichever way the
 /// router wrote it.
-fn bare<'a>(provider: &str, model: &'a str) -> &'a str {
+pub(crate) fn bare<'a>(provider: &str, model: &'a str) -> &'a str {
     model
         .trim()
         .strip_prefix(provider)
@@ -1232,9 +1232,7 @@ fn live_service(facts: &Facts, option: &Choice) -> Option<LiveSource> {
         .filter(|_| option.ready)?;
     let provider = facts.providers.iter().find(|p| p.id == id)?;
     let model = option.model.as_deref()?;
-    let writes_live =
-        |m: &RouterSpeechModel| m.provider == id && bare(id, &m.id) == model && m.speech.streaming;
-    if !provider.listens_live || !facts.listens.iter().any(writes_live) {
+    if !provider.listens_live || !crate::router::is_live(&facts.listens, id, model) {
         return None;
     }
     let name = &option.name;
@@ -1355,6 +1353,9 @@ pub fn apply(
         Side::Listening => "stt",
         Side::Reading => "tts",
     };
+    if (side, pick) == (Side::Listening, &Pick::Off) {
+        forget_the_yes(stored);
+    }
     let mut set = |path: &[&str], value: Value| put(stored, section, path, value);
     match (side, pick) {
         (_, Pick::Off) => set(&["backend"], json!("off")),
@@ -1648,9 +1649,19 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
     })
 }
 
+/// Nobody writes live for money until the person says yes again.
+pub fn forget_the_yes(stored: &mut Value) {
+    if let Some(stt) = stored.get_mut("stt").and_then(Value::as_object_mut) {
+        stt.remove("live_words_from");
+    }
+}
+
 /// `stored` without the service: the sides that used it are off, never
 /// another service or a model by themselves.
 pub fn forget(stored: &mut Value, pick: &Pick, removal: &Removal) {
+    if stored["stt"]["live_words_from"] == pick.id() {
+        forget_the_yes(stored);
+    }
     let off = removal.sides();
     for (side, section) in [(Side::Listening, "stt"), (Side::Reading, "tts")] {
         if off.contains(&side) {
@@ -2063,6 +2074,10 @@ mod tests {
         );
         assert!(its.charges.as_ref().unwrap().contains("silence too"));
         assert_eq!(live.sources[0].charges, None);
+        // A model that can says nothing of the worker that is here.
+        facts.providers[0].listens_live = false;
+        assert_eq!(sources(&facts, &cfg).0, [ENGINE]);
+        facts.providers[0].listens_live = true;
         facts.providers[0].local = true;
         assert!(sources(&facts, &cfg).1.sources[1].charges.is_some());
         facts.providers[0].local = false;
@@ -2084,6 +2099,14 @@ mod tests {
         let mut other = on.clone();
         other.stt.router.model = "acme::one".into();
         assert_eq!(other.live_service(), None);
+        // Turned off by another screen, which knows nothing of who wrote them.
+        let mut quiet = on.clone();
+        quiet.stt.live_words = false;
+        assert_eq!(quiet.live_service(), None);
+        assert!(!sources(&facts, &quiet).1.on);
+        // What is left of the yes in these is told from one that holds.
+        let old = [&on, &by_engine, &off, &other, &quiet].map(WorkerConfig::has_an_old_yes);
+        assert_eq!(old, [false, false, false, true, true]);
 
         // Its key is gone: it is not offered, and nothing says it is on.
         facts.providers[0].configured = false;

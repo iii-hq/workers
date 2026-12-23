@@ -85,6 +85,9 @@ pub struct Desk {
     on_the_way: Mutex<HashMap<Side, OnTheWay>>,
     /// Who brings a model, when it is not the engine.
     carrier: Option<Carrier>,
+    /// The yes to live words that a service charges for, as it was given on
+    /// Voice's own screens.
+    yes: Mutex<Option<String>>,
     /// Names of the voices listed, for the one that is chosen by its id.
     names: Mutex<HashMap<(String, String), String>>,
 }
@@ -414,11 +417,46 @@ async fn write(
     let _alone = state.desk.writing.lock().await;
     let mut stored = configuration::stored(&state.iii).await?;
     let cfg = state.cfg.read().await.clone();
+    let before = stored["stt"]["live_words_from"].clone();
     change(&mut stored, &cfg);
+    let yes = &stored["stt"]["live_words_from"];
+    if *yes != before {
+        *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
+    }
     configuration::store(&state.iii, stored).await?;
     let cfg = configuration::fetch_config(&state.iii).await?;
     configuration::apply_config(&state.cfg, cfg).await;
     Ok(state.cfg.read().await.clone())
+}
+
+/// The settings were read: when the worker `begins`, or another screen changed
+/// them. A yes to what a service charges for live words holds while that
+/// service listens and live words are on. Turned off, or with another in its
+/// place, it is over, and only Voice's own choice gives a new one: a settings
+/// form or the router's page may bring the service back, or an old copy of the
+/// settings the yes itself, and nobody was asked there.
+pub async fn look_at_the_yes(state: &AppState, begins: bool) -> Result<(), String> {
+    let is_old = |cfg: &WorkerConfig| {
+        let from = cfg.stt.live_words_from.trim();
+        let yes = locked(&state.desk.yes);
+        cfg.has_an_old_yes() || !from.is_empty() && yes.as_deref() != Some(from)
+    };
+    if begins {
+        let cfg = state.cfg.read().await;
+        let from = cfg.live_service().map(|_| cfg.stt.live_words_from.trim());
+        *locked(&state.desk.yes) = from.map(str::to_string);
+    }
+    if !is_old(&*state.cfg.read().await) {
+        return Ok(());
+    }
+    // A choice that is being made is waited for, and looked at again.
+    write(state, |stored, cfg| {
+        if is_old(cfg) {
+            choices::forget_the_yes(stored);
+        }
+    })
+    .await
+    .map(|_| ())
 }
 
 fn plain_name(name: &str) -> bool {
