@@ -40,6 +40,31 @@ fn the_catalog_lists_every_public_function_in_order() {
     );
 }
 
+/// The rules an agent meets, in the worker's own file and in the repository's.
+#[test]
+fn an_agent_may_look_and_never_spends() {
+    let rules = |file: &str| -> Vec<String> {
+        let file: serde_json::Value = serde_yaml_ng::from_str(file).unwrap();
+        let rules = file["rules"].as_array().unwrap().iter();
+        let ours = rules.filter_map(|rule| rule.as_str());
+        ours.filter(|rule| rule.trim_start_matches('!').starts_with("voice::"))
+            .map(String::from)
+            .collect()
+    };
+    let own = rules(include_str!("../iii-permissions.yaml"));
+    assert_eq!(
+        own,
+        [
+            "!voice::choices::check",
+            "!voice::voices::sample",
+            "voice::choices::list",
+            "voice::voices::list",
+            "voice::doctor",
+        ]
+    );
+    assert_eq!(rules(include_str!("../../iii-permissions.yaml")), own);
+}
+
 #[test]
 fn the_event_functions_are_pinned() {
     let ids: Vec<&str> = voice::events::EventKind::all()
