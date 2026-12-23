@@ -179,7 +179,9 @@ fp::batch { calls: [
   control), `workflow::start` (the harness hook stamps the caller's session
   and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
-  `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks
+  `cron::state::*` and `cron::schedules::options` (the cron worker's own), every `canvas::*` that does more than read
+  (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
+  `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), event hooks
   (any id whose last segment starts `on-` or `on_`), terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
