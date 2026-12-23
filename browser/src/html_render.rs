@@ -3,8 +3,9 @@
 //! this uses and that has no way out.
 //!
 //! Two pages are drawn at a time, each in its own Chromium. One that drew its
-//! page draws the next, in a new context; one whose page crashed, never ended
-//! or ate the machine's memory is ended with it.
+//! page draws the next, in a new context, once nothing of the page is left in
+//! it; one whose page crashed, never ended or ate the machine's memory is ended
+//! with it.
 
 mod page;
 mod sealed;
@@ -12,8 +13,8 @@ mod sealed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
 
 use crate::config::WorkerConfig;
@@ -28,6 +29,11 @@ const QUEUE: Duration = Duration::from_secs(90);
 /// How long a browser with nothing to draw is kept: a caller that draws a
 /// screen after each change finds it warm.
 const LINGER: Duration = Duration::from_secs(30);
+/// How long the end of the pages being drawn may take when the worker stops.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The browser of a worker killed just now may take seconds to end, when its
+/// page never does: its folder is looked at again this much later.
+const SWEEP_AGAIN: Duration = Duration::from_secs(60);
 
 /// A drawn page.
 pub struct Rendered {
@@ -43,9 +49,14 @@ pub struct Rendered {
 /// The browsers that draw pages, and whose turn it is.
 pub struct Renderer {
     /// First come, first served.
-    turns: Semaphore,
+    turns: Arc<Semaphore>,
     idle: Arc<Idle>,
+    closed: watch::Sender<bool>,
 }
+
+/// Its turn is over when the call and its browser both let go of it: what the
+/// page held is free by then.
+type Turn = Arc<OwnedSemaphorePermit>;
 
 /// A browser that waits for a page, and since when.
 type Idle = Mutex<Vec<(Sealed, Instant)>>;
@@ -53,8 +64,9 @@ type Idle = Mutex<Vec<(Sealed, Instant)>>;
 impl Default for Renderer {
     fn default() -> Self {
         Self {
-            turns: Semaphore::new(AT_ONCE),
+            turns: Arc::new(Semaphore::new(AT_ONCE)),
             idle: Arc::default(),
+            closed: watch::Sender::new(false),
         }
     }
 }
@@ -63,30 +75,48 @@ fn lock(idle: &Idle) -> std::sync::MutexGuard<'_, Vec<(Sealed, Instant)>> {
     idle.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Clears the folders of browsers whose worker was killed. For the worker's
+/// start.
+pub async fn sweep() {
+    for wait in [Duration::ZERO, SWEEP_AGAIN] {
+        tokio::time::sleep(wait).await;
+        let _ = tokio::task::spawn_blocking(sealed::sweep).await;
+    }
+}
+
 impl Renderer {
     /// Draws one page. A caller that goes away takes its page with it: the
-    /// browser is this future's own, and ends when it drops.
+    /// browser is this future's own, and ends when it drops. So it is when
+    /// the worker stops.
     pub async fn render(&self, config: &WorkerConfig, job: &Job) -> Result<Rendered, String> {
-        let turn = tokio::time::timeout(QUEUE, self.turns.acquire()).await;
-        let Ok(Ok(_turn)) = turn else {
+        let mut closed = self.closed.subscribe();
+        tokio::select! {
+            biased;
+            _ = closed.wait_for(|closed| *closed) => {
+                Err("stopping: the browser worker is stopping; try again once it is back".into())
+            }
+            drawn = self.draw(config, job) => drawn,
+        }
+    }
+
+    async fn draw(&self, config: &WorkerConfig, job: &Job) -> Result<Rendered, String> {
+        let turn = tokio::time::timeout(QUEUE, self.turns.clone().acquire_owned()).await;
+        let Ok(Ok(turn)) = turn else {
             return Err(format!(
                 "busy: other pages took all of {} s; try again",
                 QUEUE.as_secs()
             ));
         };
-        let browser = self.take(config).await?;
-        let context = browser
-            .call(
-                "Target.createBrowserContext",
-                json!({ "disposeOnDetach": true }),
-            )
-            .await
-            .map_err(|e| format!("failed to open a render context: {e}"))?;
-        let context = context["browserContextId"]
-            .as_str()
-            .ok_or("failed to open a render context: Chromium gave none")?;
+        let browser = self.take(config, &Arc::new(turn)).await?;
+        let mut context = None;
+        // All of it in the page's time: a browser that waited here for this
+        // page may answer nothing any more.
+        let drawing = async {
+            let context = context.insert(browser.open_context().await?);
+            page::draw(&browser, context, job).await
+        };
         let (drawn, spent) = tokio::select! {
-            drawn = page::draw(&browser, context, job) => (drawn, false),
+            drawn = drawing => (drawn, false),
             () = browser.eats_too_much() => (Err(format!(
                 "too_much_memory: the page took over {} MiB",
                 sealed::MAX_MEMORY / (1024 * 1024)
@@ -96,28 +126,40 @@ impl Renderer {
                 job.timeout_ms
             )), true),
         };
-        if !spent && browser.dispose(context).await {
+        let clean = match &context {
+            Some(context) if !spent => browser.forget(context).await,
+            _ => false,
+        };
+        if clean {
             self.keep(browser);
         } else {
-            // Before the turn passes on: what the page held is free by then.
-            let _ = tokio::task::spawn_blocking(move || drop(browser)).await;
+            browser.end().await;
         }
         drawn
     }
 
-    async fn take(&self, config: &WorkerConfig) -> Result<Sealed, String> {
+    async fn take(&self, config: &WorkerConfig, turn: &Turn) -> Result<Sealed, String> {
         loop {
-            let Some((browser, _)) = lock(&self.idle).pop() else {
-                return Sealed::launch(config).await;
+            let Some((mut browser, _)) = lock(&self.idle).pop() else {
+                return Sealed::launch(config, turn).await;
             };
             if browser.serves(config) {
+                browser.set_turn(Some(turn.clone()));
                 return Ok(browser);
             }
         }
     }
 
-    fn keep(&self, browser: Sealed) {
-        lock(&self.idle).push((browser, Instant::now()));
+    fn keep(&self, mut browser: Sealed) {
+        {
+            let mut idle = lock(&self.idle);
+            // `close` says so before it takes those that wait.
+            if *self.closed.borrow() {
+                return;
+            }
+            browser.set_turn(None);
+            idle.push((browser, Instant::now()));
+        }
         let idle = Arc::downgrade(&self.idle);
         tokio::spawn(async move {
             tokio::time::sleep(LINGER).await;
@@ -128,8 +170,19 @@ impl Renderer {
         });
     }
 
-    /// Ends the browsers that wait for a page.
-    pub fn close(&self) {
-        lock(&self.idle).clear();
+    /// The worker stops: ends every browser, with the page it draws, and
+    /// refuses the calls that wait or come later. Nothing of them is left
+    /// when it returns.
+    pub async fn close(&self) {
+        self.closed.send_replace(true);
+        let idle = std::mem::take(&mut *lock(&self.idle));
+        for (browser, _) in idle {
+            browser.end().await;
+        }
+        // Each turn comes back when its browser is gone.
+        let all = self.turns.acquire_many(AT_ONCE as u32);
+        if tokio::time::timeout(CLOSE_TIMEOUT, all).await.is_err() {
+            tracing::warn!("a browser that drew a page didn't end in time");
+        }
     }
 }

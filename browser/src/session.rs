@@ -4268,7 +4268,7 @@ impl Sessions {
     /// Worker shutdown: close every page and the browser. Regular tabs stay
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
-        self.html_renderer.close();
+        self.html_renderer.close().await;
         for session in self.live_sessions() {
             self.sleep_inner(&session.id, "stopped", false).await;
         }

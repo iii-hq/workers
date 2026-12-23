@@ -7,16 +7,18 @@
 //! can a name that is looked up. And a page that never ends goes with its
 //! process, which nobody else is using.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::Turn;
 use crate::chromium;
 use crate::config::{BrowserEngine, WorkerConfig};
 use crate::pdf_render::RenderProxy;
-use crate::scrapling::cdp::{CdpClient, CdpError, CdpSession};
+use crate::scrapling::cdp::{CdpClient, CdpError, CdpSession, EventReceiver};
 
 /// A launch that takes longer has failed.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -24,11 +26,24 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const END_TIMEOUT: Duration = Duration::from_secs(2);
 /// Closing a page that works takes milliseconds.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long what a closed page took may take to be given back. Most is by
+/// then; a gigabyte of textures takes about a second, and another browser
+/// starts sooner.
+const CLEAN_TIMEOUT: Duration = Duration::from_millis(300);
+const CLEAN_CHECK: Duration = Duration::from_millis(10);
 /// Most memory for one page's browser, all its processes together. An
 /// ordinary screen takes about 200 MiB; 40 megapixels of noise in a canvas,
 /// 1.7 GiB.
 pub(super) const MAX_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const MEMORY_CHECK: Duration = Duration::from_millis(200);
+/// Most that a browser may hold over what it started with and still draw
+/// another page, which has [`MAX_MEMORY`] for both.
+const MAX_LEFT: u64 = 256 * 1024 * 1024;
+
+/// How a browser's folder is called, and the file in it that says that it is
+/// one: locked for as long as the folder is in use.
+const FOLDER: &str = "browser-render-";
+const OWNER: &str = "in-use.log";
 
 /// What the browser does by itself (updates, sync, casting, reporting) is off:
 /// it would find no network, and only take time.
@@ -39,7 +54,8 @@ const ARGS: &[&str] = &[
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--force-webrtc-ip-handling-policy",
     "--disable-quic",
-    "--disable-features=DialMediaRouteProvider,MediaRouter,OptimizationHints,PaintHolding,Translate",
+    // The spare renderer too: every process that runs a page is of a page.
+    "--disable-features=DialMediaRouteProvider,MediaRouter,OptimizationHints,PaintHolding,SpareRendererForSitePerProcess,Translate",
     "--deny-permission-prompts",
     "--disable-background-networking",
     "--disable-client-side-phishing-detection",
@@ -75,12 +91,14 @@ const ARGS: &[&str] = &[
 ];
 
 /// The browser's folder, gone when this drops.
-struct Profile(PathBuf);
+struct Profile {
+    path: PathBuf,
+    owner: File,
+}
 
 impl Profile {
     fn new() -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("browser-render-{}", uuid::Uuid::new_v4().simple()));
+        let path = std::env::temp_dir().join(format!("{FOLDER}{}", uuid::Uuid::new_v4().simple()));
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -91,24 +109,89 @@ impl Profile {
         builder
             .create(&path)
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-        Ok(Self(path))
+        match Self::claim(&path) {
+            Ok(owner) => Ok(Self { path, owner }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&path);
+                Err(format!("cannot write in {}: {e}", path.display()))
+            }
+        }
     }
 
-    fn log(&self) -> std::io::Result<std::fs::File> {
-        std::fs::File::options()
+    fn claim(path: &Path) -> std::io::Result<File> {
+        let new = path.join("new.log");
+        let owner = File::options()
             .read(true)
             .append(true)
             .create_new(true)
-            .open(self.0.join("stderr.log"))
+            .open(&new)?;
+        // It gets the name `sweep` looks for only once it is locked. Where
+        // files have no locks it never does, and the folder is nobody's to sweep.
+        if owner.try_lock().is_ok() {
+            std::fs::rename(new, path.join(OWNER))?;
+        }
+        Ok(owner)
     }
+
+    /// Where Chromium writes what goes wrong. The lock goes with the file:
+    /// a Chromium that still ends when its worker is gone holds its folder.
+    #[cfg(unix)]
+    fn log(&self) -> std::io::Result<File> {
+        self.owner.try_clone()
+    }
+
+    /// Nobody else can write in a locked file there.
+    #[cfg(not(unix))]
+    fn log(&self) -> std::io::Result<File> {
+        File::options()
+            .read(true)
+            .append(true)
+            .create_new(true)
+            .open(self.path.join("stderr.log"))
+    }
+}
+
+/// Removes the folders whose worker was killed, and whose browser ended with
+/// it. Another worker's on this machine are locked.
+pub(super) fn sweep() {
+    let Ok(folders) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        let named = folder.file_name().to_string_lossy().starts_with(FOLDER);
+        if !named || !is_ours(&folder) {
+            continue;
+        }
+        let free = File::open(folder.path().join(OWNER)).is_ok_and(|it| it.try_lock().is_ok());
+        if free && let Err(error) = std::fs::remove_dir_all(folder.path()) {
+            tracing::warn!(%error, folder = %folder.path().display(), "a killed worker's browser folder stays");
+        }
+    }
+}
+
+/// Whether it is a folder, no link, of the person who runs this.
+fn is_ours(folder: &std::fs::DirEntry) -> bool {
+    // Not the target's of a link, for both.
+    let Ok(about) = folder.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: it only answers.
+        if about.uid() != unsafe { libc::geteuid() } {
+            return false;
+        }
+    }
+    about.is_dir()
 }
 
 impl Drop for Profile {
     fn drop(&mut self) {
         // Windows keeps a file while a process that ends has it open.
         until(|| {
-            let _ = std::fs::remove_dir_all(&self.0);
-            !self.0.exists()
+            let _ = std::fs::remove_dir_all(&self.path);
+            !self.path.exists()
         });
     }
 }
@@ -121,18 +204,74 @@ fn until(so: impl Fn() -> bool) {
     }
 }
 
-/// Dropping it ends its processes.
+/// A Chromium that draws pages. Dropping it ends its processes.
 pub(super) struct Sealed {
     client: CdpClient,
-    #[cfg(not(unix))]
-    child: std::process::Child,
     executable: PathBuf,
-    // Dropped after `Drop` ended the processes that use them.
-    _profile: Profile,
-    _proxy: RenderProxy,
+    /// What it had before any page.
+    first: Held,
+    running: Option<Running>,
+}
+
+/// What a browser runs and holds.
+struct Held {
+    /// Its processes that run pages: one, of the empty tab it opens with,
+    /// when it draws none.
+    pages: Vec<u64>,
+    /// `None` where the system has no cheap way to say.
+    memory: Option<u64>,
+}
+
+impl Held {
+    /// Whether nothing of a page is left in `now`.
+    fn is_all_of(&self, now: &Held) -> bool {
+        let left = now
+            .memory
+            .zip(self.memory)
+            .map(|(now, first)| now.saturating_sub(first));
+        now.pages.len() <= 1
+            && now.pages.iter().all(|page| self.pages.contains(page))
+            && left.is_none_or(|left| left <= MAX_LEFT)
+    }
 }
 
 impl Drop for Sealed {
+    /// Its processes are waited for, and its folder removed, where nothing
+    /// else has to wait: this may drop on a thread that runs other calls.
+    fn drop(&mut self) {
+        let running = self.running.take();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || drop(running));
+        }
+    }
+}
+
+/// The browser's processes and what is theirs. Dropping it ends them, and
+/// waits until they are gone.
+struct Running {
+    client: CdpClient,
+    #[cfg(not(unix))]
+    _child: Child,
+    // Dropped after the processes that use them.
+    _profile: Profile,
+    _proxy: RenderProxy,
+    /// The turn of the page it draws, which passes on when all this is gone.
+    turn: Option<Turn>,
+}
+
+/// Ended when it drops, also when the launch gives up on it halfway.
+#[cfg(not(unix))]
+struct Child(std::process::Child);
+
+#[cfg(not(unix))]
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Running {
     fn drop(&mut self) {
         // The renderers are in the browser's group. One in an endless loop
         // would notice only after a while that its browser went.
@@ -145,11 +284,6 @@ impl Drop for Sealed {
             unsafe {
                 libc::kill(group, libc::SIGKILL);
             }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
         }
         let _ = self.client.close();
         // Only the browser itself was waited for. Until the others are gone
@@ -180,22 +314,23 @@ fn executable(config: &WorkerConfig) -> Result<chromium::Resolved, String> {
 }
 
 impl Sealed {
-    pub(super) async fn launch(config: &WorkerConfig) -> Result<Self, String> {
+    pub(super) async fn launch(config: &WorkerConfig, turn: &Turn) -> Result<Self, String> {
         let resolved = executable(config)?;
         let no_sandbox = chromium::needs_no_sandbox(&resolved);
-        match Self::start(&resolved.path, no_sandbox).await {
+        let launched = match Self::start(&resolved.path, no_sandbox, turn).await {
             Err(error)
                 if !no_sandbox
                     && crate::session::sandbox_abort_on_cache_copy(&resolved, &error) =>
             {
                 tracing::warn!(%error, "chromium has no usable sandbox here; relaunching without it");
-                Self::start(&resolved.path, true).await
+                Self::start(&resolved.path, true, turn).await
             }
             started => started,
-        }
+        };
+        launched.map_err(|error| format!("failed: {error}"))
     }
 
-    async fn start(executable: &Path, no_sandbox: bool) -> Result<Self, String> {
+    async fn start(executable: &Path, no_sandbox: bool, turn: &Turn) -> Result<Self, String> {
         let profile = Profile::new()?;
         let proxy =
             RenderProxy::reserve().map_err(|e| format!("failed to reserve a render proxy: {e}"))?;
@@ -213,7 +348,7 @@ impl Sealed {
         command
             .args(ARGS)
             .arg(format!("--proxy-server={nowhere}"))
-            .arg(format!("--user-data-dir={}", profile.0.display()))
+            .arg(format!("--user-data-dir={}", profile.path.display()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr);
@@ -221,85 +356,41 @@ impl Sealed {
             command.arg("--no-sandbox");
         }
         let started = async {
-            let sealed = Self::spawn(command, executable, profile, proxy).await?;
+            let running = Running::spawn(command, profile, proxy, turn.clone()).await?;
+            let mut sealed = Self {
+                client: running.client.clone(),
+                executable: executable.to_path_buf(),
+                first: Held {
+                    pages: Vec::new(),
+                    memory: None,
+                },
+                running: Some(running),
+            };
             sealed.spend_the_external_address().await?;
+            sealed.first = sealed.held().await?;
             Ok::<_, CdpError>(sealed)
         };
         match tokio::time::timeout(LAUNCH_TIMEOUT, started).await {
             Ok(Ok(sealed)) => Ok(sealed),
-            Ok(Err(error)) => Err(format!(
-                "failed to launch Chromium: {error}{}",
-                last_words(log)
-            )),
+            Ok(Err(error)) => Err(format!("Chromium didn't start: {error}{}", last_words(log))),
             Err(_) => Err(format!(
-                "failed to launch Chromium: it said nothing for {} s",
+                "Chromium didn't start: it said nothing for {} s",
                 LAUNCH_TIMEOUT.as_secs()
             )),
         }
     }
 
-    #[cfg(unix)]
-    async fn spawn(
-        mut command: Command,
-        executable: &Path,
-        profile: Profile,
-        proxy: RenderProxy,
-    ) -> Result<Self, CdpError> {
-        use std::os::unix::process::CommandExt;
-
-        // A group of its own, to end every process at once. The pipe is what
-        // keeps Chromium alive: it goes with this worker, however that ends.
-        command.process_group(0).arg("about:blank");
-        let client = CdpClient::launch_pipe(&mut command)?;
-        Ok(Self {
-            client,
-            executable: executable.to_path_buf(),
-            _profile: profile,
-            _proxy: proxy,
-        })
+    /// Whose turn its page has; `None` while it waits for one.
+    pub(super) fn set_turn(&mut self, turn: Option<Turn>) {
+        if let Some(running) = &mut self.running {
+            running.turn = turn;
+        }
     }
 
-    /// No pipe there: Chromium picks a loopback port and writes it, with a
-    /// secret path, in its folder.
-    #[cfg(not(unix))]
-    async fn spawn(
-        mut command: Command,
-        executable: &Path,
-        profile: Profile,
-        proxy: RenderProxy,
-    ) -> Result<Self, CdpError> {
-        let mut child = command
-            .arg("--remote-debugging-port=0")
-            .arg("about:blank")
-            .spawn()
-            .map_err(|error| CdpError::Transport(format!("launching Chrome: {error}")))?;
-        let port = profile.0.join("DevToolsActivePort");
-        let connected = loop {
-            if let Ok(text) = std::fs::read_to_string(&port)
-                && let Some((port, path)) = text.trim().split_once('\n')
-            {
-                let url = format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
-                break CdpClient::connect_websocket_url(&url).await;
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                break Err(CdpError::Transport(format!("Chrome ended: {status}")));
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        };
-        match connected {
-            Ok(client) => Ok(Self {
-                client,
-                child,
-                executable: executable.to_path_buf(),
-                _profile: profile,
-                _proxy: proxy,
-            }),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(error)
-            }
-        }
+    /// Ends it, and returns when nothing of it is left.
+    pub(super) async fn end(mut self) {
+        let running = self.running.take();
+        let _ = tokio::task::spawn_blocking(move || drop(running)).await;
     }
 
     /// `mailto:` and its like leave the browser for the person's own programs,
@@ -337,18 +428,72 @@ impl Sealed {
         Ok(self.client.session(session))
     }
 
+    /// A session of something the page started, such as a worker.
+    pub(super) fn session(&self, id: &str) -> CdpSession {
+        self.client.session(id)
+    }
+
+    /// The events of every session.
+    pub(super) fn events(&self) -> EventReceiver {
+        self.client.subscribe_any()
+    }
+
     pub(super) async fn call(&self, method: &str, params: Value) -> Result<Value, CdpError> {
         self.client.send(method, params)?.await
     }
 
-    /// Closes a drawn page's context. `false` when it didn't go: the browser
-    /// is then not one to draw another page in.
-    pub(super) async fn dispose(&self, context: &str) -> bool {
-        let gone = self.call(
-            "Target.disposeBrowserContext",
-            json!({ "browserContextId": context }),
-        );
-        matches!(tokio::time::timeout(DISPOSE_TIMEOUT, gone).await, Ok(Ok(_)))
+    /// A context of its own for a page.
+    pub(super) async fn open_context(&self) -> Result<String, String> {
+        let context = self
+            .call(
+                "Target.createBrowserContext",
+                json!({ "disposeOnDetach": true }),
+            )
+            .await
+            .map_err(|e| format!("failed: Chromium opened no context for the page: {e}"))?;
+        context["browserContextId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "failed: Chromium opened no context for the page".into())
+    }
+
+    /// Closes a drawn page's context. `false` when the page didn't go, or
+    /// left something: the browser is then not one to draw another page in.
+    pub(super) async fn forget(&self, context: &str) -> bool {
+        let gone = async {
+            self.call(
+                "Target.disposeBrowserContext",
+                json!({ "browserContextId": context }),
+            )
+            .await?;
+            let until = tokio::time::Instant::now() + CLEAN_TIMEOUT;
+            while !self.first.is_all_of(&self.held().await?) {
+                if tokio::time::Instant::now() >= until {
+                    return Ok(false);
+                }
+                tokio::time::sleep(CLEAN_CHECK).await;
+            }
+            Ok::<_, CdpError>(true)
+        };
+        matches!(
+            tokio::time::timeout(DISPOSE_TIMEOUT, gone).await,
+            Ok(Ok(true))
+        )
+    }
+
+    async fn held(&self) -> Result<Held, CdpError> {
+        let listed = self.call("SystemInfo.getProcessInfo", json!({})).await?;
+        let pages = listed["processInfo"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|process| process["type"] == "renderer")
+            .filter_map(|process| process["id"].as_u64())
+            .collect();
+        Ok(Held {
+            pages,
+            memory: self.client.process_id().and_then(memory),
+        })
     }
 
     /// Whether it still runs, and is the Chromium `config` asks for now.
@@ -369,8 +514,68 @@ impl Sealed {
     }
 }
 
+impl Running {
+    #[cfg(unix)]
+    async fn spawn(
+        mut command: Command,
+        profile: Profile,
+        proxy: RenderProxy,
+        turn: Turn,
+    ) -> Result<Self, CdpError> {
+        use std::os::unix::process::CommandExt;
+
+        // A group of its own, to end every process at once. The pipe is what
+        // keeps Chromium alive: it goes with this worker, however that ends.
+        command.process_group(0).arg("about:blank");
+        let client = CdpClient::launch_pipe(&mut command)?;
+        Ok(Self {
+            client,
+            _profile: profile,
+            _proxy: proxy,
+            turn: Some(turn),
+        })
+    }
+
+    /// No pipe there: Chromium picks a loopback port and writes it, with a
+    /// secret path, in its folder.
+    #[cfg(not(unix))]
+    async fn spawn(
+        mut command: Command,
+        profile: Profile,
+        proxy: RenderProxy,
+        turn: Turn,
+    ) -> Result<Self, CdpError> {
+        let mut child = command
+            .arg("--remote-debugging-port=0")
+            .arg("about:blank")
+            .spawn()
+            .map(Child)
+            .map_err(|error| CdpError::Transport(format!("launching Chrome: {error}")))?;
+        let port = profile.path.join("DevToolsActivePort");
+        let client = loop {
+            if let Ok(text) = std::fs::read_to_string(&port)
+                && let Some((port, path)) = text.trim().split_once('\n')
+            {
+                let url = format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
+                break CdpClient::connect_websocket_url(&url).await?;
+            }
+            if let Ok(Some(status)) = child.0.try_wait() {
+                return Err(CdpError::Transport(format!("Chrome ended: {status}")));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        Ok(Self {
+            client,
+            _child: child,
+            _profile: profile,
+            _proxy: proxy,
+            turn: Some(turn),
+        })
+    }
+}
+
 /// What Chromium wrote before it ended, for the launch error.
-fn last_words(mut log: std::fs::File) -> String {
+fn last_words(mut log: File) -> String {
     use std::io::{Read, Seek};
 
     let mut text = Vec::new();
@@ -417,4 +622,28 @@ fn memory(group: u32) -> Option<u64> {
 #[cfg(not(target_os = "linux"))]
 fn memory(_group: u32) -> Option<u64> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_is_clean_when_nothing_of_a_page_is_left() {
+        let held = |pages: &[u64], mib: Option<u64>| Held {
+            pages: pages.to_vec(),
+            memory: mib.map(|mib| mib * 1024 * 1024),
+        };
+        let first = held(&[7], Some(150));
+        assert!(first.is_all_of(&held(&[7], Some(150 + 256))));
+        assert!(first.is_all_of(&held(&[], Some(90))));
+        // A page's process that goes on, or memory it didn't give back.
+        assert!(!first.is_all_of(&held(&[7, 9], Some(150))));
+        // Nor one that was there before, for the first page to take.
+        assert!(!held(&[7, 9], None).is_all_of(&held(&[7, 9], None)));
+        assert!(!first.is_all_of(&held(&[7], Some(150 + 257))));
+        // Where memory can't be told, the processes are.
+        assert!(held(&[7], None).is_all_of(&held(&[7], None)));
+        assert!(!held(&[7], None).is_all_of(&held(&[9], None)));
+    }
 }

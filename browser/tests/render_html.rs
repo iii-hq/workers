@@ -381,6 +381,34 @@ async fn it_tells_the_pages_errors_and_no_other() {
     );
 }
 
+// Prevents: a page whose worker asked for something, or threw, told as one
+// where nothing went wrong.
+#[tokio::test]
+async fn it_tells_the_errors_of_the_pages_workers() {
+    if !chromium_present() {
+        return;
+    }
+    let page = "<p>Hi<script>\
+        const start = (text) => \"new Worker(URL.createObjectURL(new Blob([\" + JSON.stringify(text) + \"])))\";\
+        const own = \"fetch('https://api.acme.test/more').catch(() => {}); throw new Error('no stock')\";\
+        const first = \"fetch('https://api.acme.test/orders').catch(() => {});\" + start(own) + \"; throw new TypeError('no cart')\";\
+        eval(start(first))</script>";
+    let drawn = draw(&Renderer::default(), page, json!({ "wait_ms": 1000 }))
+        .await
+        .unwrap();
+    let mut told = told(&drawn);
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            "refused https://api.acme.test/more",
+            "refused https://api.acme.test/orders",
+            "script Error: no stock",
+            "script TypeError: no cart",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn pictures_as_big_as_they_go() {
     if !chromium_present() {
@@ -504,6 +532,26 @@ impl Watched {
         alive
     }
 
+    /// The processes of the browsers launched so far, but those that only
+    /// wait for their parent.
+    fn processes(&self) -> std::collections::BTreeSet<i32> {
+        let groups = self.launched();
+        let listed = std::process::Command::new("ps")
+            .args(["-axo", "pgid=,pid=,stat="])
+            .output()
+            .expect("ps");
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let group: i32 = parts.next()?.parse().ok()?;
+                let pid = parts.next()?.parse().ok()?;
+                let ended = parts.next()?.starts_with('Z');
+                (groups.contains(&group) && !ended).then_some(pid)
+            })
+            .collect()
+    }
+
     /// Of the browsers' own folders, those still there.
     fn folders(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("arguments"))
@@ -564,8 +612,208 @@ async fn a_browser_draws_page_after_page_and_ends_with_the_worker() {
         .await;
     chromium.draw(&renderer, page, json!({})).await.unwrap();
     assert_eq!(chromium.launched().len(), 1);
-    renderer.close();
+    renderer.close().await;
     chromium.until_alive(0).await;
+}
+
+// Prevents: what one page started running on beside the next.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_page_started_ends_with_it() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    chromium.draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    let before = chromium.processes();
+    let workers = "<p id=it>w</p><script>\
+        const it = URL.createObjectURL(new Blob(['postMessage(1); for (;;) {}']));\
+        let n = 0; for (let i = 0; i < 4; i++) new Worker(it).onmessage = () => { document.title = ++n }</script>";
+    let more = json!({ "measure": "new Promise((all) => { const at = setInterval(() => {\
+        if (document.title === '4') { clearInterval(at); all(4) } }, 5) })" });
+    let drawn = chromium.draw(&renderer, workers, more).await.unwrap();
+    assert_eq!(drawn.measured, Some(json!(4)), "the four run");
+    assert_eq!(chromium.processes(), before);
+    let page = "<!DOCTYPE html><body style='margin:0;background:blue'>";
+    let next = chromium.draw(&renderer, page, json!({})).await.unwrap();
+    assert_eq!(picture(&next).get_pixel(9, 9).0, BLUE);
+    assert_eq!(chromium.launched().len(), 1);
+}
+
+// Prevents: a page that gets less memory for what the ones before it left.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_that_gives_no_memory_back_draws_no_other_page() {
+    if !chromium_present() {
+        return;
+    }
+    // Something of the browser's that takes 400 MB when it is told to.
+    let chromium = Watched::new(
+        "(until [ -e \"$DIR/eat\" ]; do sleep 0.05; done; \
+         held=$(head -c 400000000 /dev/zero | tr '\\0' a); : > \"$DIR/ate\"; sleep 60; :) &",
+        "",
+    );
+    let renderer = Renderer::default();
+    for _ in 0..2 {
+        chromium.draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    }
+    assert_eq!(chromium.launched().len(), 1);
+    std::fs::write(chromium.dir.join("eat"), "").unwrap();
+    for _ in 0..400 {
+        if chromium.dir.join("ate").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::fs::remove_file(chromium.dir.join("eat")).unwrap();
+    std::fs::remove_file(chromium.dir.join("ate")).expect("it took the memory");
+    // Under the most a page may take: this one is drawn.
+    chromium.draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    assert_eq!(chromium.alive(), [0; 0]);
+    chromium.draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    assert_eq!(chromium.launched().len(), 2);
+}
+
+// Prevents: a call that holds its turn for three minutes when the browser
+// kept from before answers nothing any more.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_stopped_answering_costs_only_the_pages_time() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    chromium.draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    // SAFETY: plain libc call on a process this test started.
+    unsafe { libc::kill(chromium.launched()[0], libc::SIGSTOP) };
+    let from = Instant::now();
+    let error = chromium
+        .draw(&renderer, "<p>Hi", json!({ "timeout_ms": 1000 }))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.starts_with("timeout:"), "{error}");
+    assert!(
+        from.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        from.elapsed()
+    );
+    assert_eq!(chromium.alive(), [0; 0]);
+    chromium
+        .draw(&renderer, "<p>Next", json!({}))
+        .await
+        .expect("the next page");
+}
+
+// Prevents: a worker that stops and leaves the browser of the page it was
+// drawing, or starts another for a call that waited.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_that_stops_ends_the_pages_it_draws_and_those_that_wait() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    let endless = "<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>";
+    let slow = "<p>Hi";
+    let more = || json!({ "wait_ms": 20_000 });
+    let stop = async {
+        // One draws, one starts or draws, and two wait.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(chromium.alive().len(), 2);
+        renderer.close().await;
+        (chromium.alive(), chromium.folders())
+    };
+    let (one, two, three, four, left) = tokio::join!(
+        chromium.draw(&renderer, endless, more()),
+        chromium.draw(&renderer, slow, more()),
+        chromium.draw(&renderer, slow, more()),
+        chromium.draw(&renderer, slow, more()),
+        stop,
+    );
+    assert_eq!(left, (vec![], vec![]));
+    for drawn in [one, two, three, four] {
+        let error = drawn.err().expect("no picture");
+        assert!(error.starts_with("stopping:"), "{error}");
+    }
+    let later = chromium.draw(&renderer, slow, json!({})).await;
+    assert!(later.err().unwrap().starts_with("stopping:"));
+    assert_eq!(chromium.launched().len(), 2);
+}
+
+/// The worker that `a_killed_workers_folder_is_swept` kills.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "started by another test"]
+async fn a_worker_to_kill() {
+    let config = WorkerConfig {
+        executable: std::env::var("RENDER_HTML_CHROMIUM").expect("started by the test"),
+        ..WorkerConfig::default()
+    };
+    let page = job("<p>Hi", json!({ "wait_ms": 25_000 }));
+    let _ = Renderer::default().render(&config, &page).await;
+}
+
+// Prevents: a folder for good for each worker killed while it draws; and
+// the folder of a browser another worker uses swept from under it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_killed_workers_folder_is_swept() {
+    if !chromium_present() {
+        return;
+    }
+    let swept = || async {
+        // It looks twice, the second time a minute later.
+        let _ =
+            tokio::time::timeout(Duration::from_millis(500), browser::html_render::sweep()).await;
+    };
+    let killed = Watched::new("", "");
+    let mut worker = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_worker_to_kill", "--ignored"])
+        .env("RENDER_HTML_CHROMIUM", &killed.config.executable)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if killed.launched().len() == 1 && !killed.folders().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let folders = killed.folders();
+    assert_eq!(folders.len(), 1);
+    swept().await;
+    assert_eq!(killed.folders(), folders, "the other worker uses it");
+
+    // One of this worker's, that waits for a page.
+    let live = Watched::new("", "");
+    let renderer = Renderer::default();
+    live.draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    // And one that only has the name.
+    let other = std::env::temp_dir().join(format!("browser-render-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&other).unwrap();
+
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    for _ in 0..200 {
+        if killed.alive().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(killed.alive(), [0; 0]);
+    assert_eq!(killed.folders(), folders, "nobody was there to remove it");
+    swept().await;
+    assert_eq!(killed.folders(), [""; 0]);
+    assert_eq!(live.folders().len(), 1);
+    assert!(other.exists());
+    std::fs::remove_dir(&other).unwrap();
+    live.draw(&renderer, "<p>Next", json!({})).await.unwrap();
+    assert_eq!(live.launched().len(), 1);
 }
 
 #[cfg(unix)]
@@ -1045,7 +1293,7 @@ async fn a_hostile_page_reaches_nobody_and_looks_no_name_up() {
     assert_eq!(chromium.launched().len(), 1);
     // Chromium writes its log a little later.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    renderer.close();
+    renderer.close().await;
 
     assert_eq!(outside.came(), [""; 0]);
     let log = NetLog::read(&chromium.dir.join("net.json"));
@@ -1113,7 +1361,7 @@ async fn without_the_browsers_locks_the_same_page_gets_out() {
         .await;
     assert!(drawn.is_ok(), "{:?}", drawn.err());
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    renderer.close();
+    renderer.close().await;
     let log = NetLog::read(&chromium.dir.join("net.json"));
     assert_ne!(outside.came(), [""; 0]);
     assert_ne!(log.lookups, [""; 0]);

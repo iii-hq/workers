@@ -1,5 +1,6 @@
 //! One document drawn in a sealed browser.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -45,7 +46,7 @@ const AS_JSON: &str = "(it, most) => { const text = JSON.stringify(it) ?? 'null'
 
 /// How the error of a command that Chromium refused starts, and how long the
 /// event that says why (the page went elsewhere, or crashed) may take.
-const REFUSED: &str = "drawing the page failed: ";
+const REFUSED: &str = "failed: drawing the page: ";
 const GRACE: Duration = Duration::from_secs(1);
 /// How much of a picture's base64 is read for its size.
 const HEAD_CHARS: usize = 64 * 1024;
@@ -72,11 +73,14 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
         .map_err(failed)?;
     let target = target["targetId"]
         .as_str()
-        .ok_or("Chromium opened no page")?;
+        .ok_or("failed: Chromium opened no page")?;
+    // Before there is a session: a worker of the page's has its own.
+    let mut events = browser.events();
     let session = browser.attach(target).await.map_err(failed)?;
-    let mut events = session.subscribe();
     let mut page = Page {
+        browser,
         session: &session,
+        workers: HashSet::new(),
         job,
         main_frame: target,
         served: false,
@@ -121,7 +125,10 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
 }
 
 struct Page<'a> {
+    browser: &'a Sealed,
     session: &'a CdpSession,
+    /// The sessions of its workers, and of theirs.
+    workers: HashSet<String>,
     job: &'a Job,
     /// A page's target and its main frame have the same id.
     main_frame: &'a str,
@@ -141,6 +148,13 @@ impl Page<'_> {
 
     fn hear(&mut self, event: CdpEvent) -> Result<(), String> {
         let params = &event.params;
+        match &event.session_id {
+            Some(from) if from == self.session.id() => {}
+            Some(from) if self.workers.contains(from) => {
+                return self.hear_worker(&event.method, params);
+            }
+            _ => return Ok(()),
+        }
         match event.method.as_str() {
             "Fetch.requestPaused" => self.answer(params)?,
             "Page.javascriptDialogOpening" => {
@@ -171,30 +185,59 @@ impl Page<'_> {
                 if world.is_some() && world == self.own_world {
                     return Ok(());
                 }
-                let thrown = &details["exception"];
-                let text = thrown["description"]
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| match &thrown["value"] {
-                        Value::Null => None,
-                        Value::String(value) => Some(value.clone()),
-                        value => Some(value.to_string()),
-                    })
-                    .or_else(|| details["text"].as_str().map(str::to_string))
-                    .unwrap_or_default();
                 let line = details["lineNumber"]
                     .as_u64()
                     .and_then(|line| u32::try_from(line + 1).ok());
-                self.errors.add(PageErrorKind::Script, &text, line);
+                self.errors
+                    .add(PageErrorKind::Script, &words(details), line);
             }
-            "Audits.issueAdded" => {
-                let violation = &params["issue"]["details"]["contentSecurityPolicyIssueDetails"];
-                if let Some(blocked) = violation["blockedURL"].as_str() {
-                    self.refuse(blocked);
-                }
-            }
+            "Audits.issueAdded" => self.hear_issue(params),
+            "Target.attachedToTarget" => self.listen(params)?,
             _ => {}
         }
+        Ok(())
+    }
+
+    fn hear_worker(&mut self, method: &str, params: &Value) -> Result<(), String> {
+        match method {
+            "Runtime.exceptionThrown" => {
+                let details = &params["exceptionDetails"];
+                // One of a worker that this one started comes here as null,
+                // and is told by itself. The line is not of the document.
+                if details["exception"]["subtype"] != "null" {
+                    self.errors
+                        .add(PageErrorKind::Script, &words(details), None);
+                }
+            }
+            "Audits.issueAdded" => self.hear_issue(params),
+            "Target.attachedToTarget" => self.listen(params)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn hear_issue(&mut self, params: &Value) {
+        let violation = &params["issue"]["details"]["contentSecurityPolicyIssueDetails"];
+        if let Some(blocked) = violation["blockedURL"].as_str() {
+            self.refuse(blocked);
+        }
+    }
+
+    /// Hears a worker that the page, or another worker, started. It didn't
+    /// wait for this: Chromium tells what it refused until now.
+    fn listen(&mut self, attached: &Value) -> Result<(), String> {
+        let Some(id) = attached["sessionId"].as_str() else {
+            return Ok(());
+        };
+        let worker = self.browser.session(id);
+        for (method, params) in [
+            ("Runtime.enable", json!({})),
+            ("Audits.enable", json!({})),
+            ("Target.setAutoAttach", attach_workers()),
+        ] {
+            worker.send(method, params).map(drop).map_err(failed)?;
+        }
+        self.workers.insert(id.to_string());
         Ok(())
     }
 
@@ -240,6 +283,27 @@ impl Page<'_> {
             self.errors.add(PageErrorKind::Refused, address(url), None);
         }
     }
+}
+
+/// What a script threw.
+fn words(details: &Value) -> String {
+    let thrown = &details["exception"];
+    thrown["description"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| match &thrown["value"] {
+            Value::Null => None,
+            Value::String(value) => Some(value.clone()),
+            value => Some(value.to_string()),
+        })
+        .or_else(|| details["text"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// A worker goes on when it starts: what it does is over before a page is
+/// drawn, or is not waited for.
+fn attach_workers() -> Value {
+    json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true })
 }
 
 /// An address as the page wrote it: a relative one is not told with the
@@ -306,6 +370,7 @@ async fn work(
         call("Audits.enable", json!({})),
         call("Inspector.enable", json!({})),
         call("Fetch.enable", json!({})),
+        call("Target.setAutoAttach", attach_workers()),
         call(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": NO_PEERS })
@@ -438,7 +503,7 @@ async fn work(
     }
     let mut shot = call("Page.captureScreenshot", shot).await?;
     let Value::String(data) = shot["data"].take() else {
-        return Err("drawing the page failed: Chromium gave no picture".into());
+        return Err("failed: Chromium gave no picture".into());
     };
     if data.len() > MAX_DATA_BYTES {
         return Err(too_heavy());
@@ -448,7 +513,7 @@ async fn work(
         .decode(data.get(..HEAD_CHARS).unwrap_or(&data))
         .ok()
         .and_then(|head| picture_size(job.format, &head))
-        .ok_or("drawing the page failed: Chromium gave no picture")?;
+        .ok_or("failed: Chromium gave no picture")?;
     Ok(Rendered {
         data,
         width,
