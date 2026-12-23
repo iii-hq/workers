@@ -613,8 +613,18 @@ async fn handle_with_delivery_lock(
     })
 }
 
+/// The key of the notice that a question got no answer in time. Reserved, as `ask:` is.
+const ASK_EXPIRY: &str = "ask-expiry:";
+
 fn is_ask_idempotency_key(key: &str) -> bool {
-    key.starts_with("ask:") || key.starts_with("ask-expiry:")
+    key.starts_with("ask:") || key.starts_with(ASK_EXPIRY)
+}
+
+/// The origin of a send, by its key: only that notice has one, which is the harness's word and
+/// nobody's answer.
+pub(super) fn expiry_origin(key: Option<&str>) -> Option<serde_json::Value> {
+    key?.starts_with(ASK_EXPIRY)
+        .then(|| serde_json::json!({ "ask_expired": true }))
 }
 
 /// The text a person typed, as the `command` row keeps it.
@@ -1293,6 +1303,7 @@ async fn start_with_delivery_lock(
         .idempotency_key
         .as_ref()
         .map(|k| ids::idem_user_entry_id(k));
+    let origin = expiry_origin(req.idempotency_key.as_deref());
 
     // Queue path: a `Running` step may be streaming — park the message as a
     // durable queue row the loop drains after the stream ends, instead of
@@ -1312,7 +1323,7 @@ async fn start_with_delivery_lock(
                     .and_then(|o| o.continuation_entry_id.as_deref()),
                 message: &message,
                 entry_id: entry_id.as_deref(),
-                origin: None,
+                origin: origin.as_ref(),
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: caller_holds_target_session_lock,
                 skills_explicit: req
@@ -1592,7 +1603,8 @@ pub struct EditQueuedResponse {
 
 /// Edit a still-parked queued message IN PLACE — the console's "edit queued
 /// message" preserving its delivery position. Replaces the row's `message`
-/// while keeping the same internal id, `entry_id`, `queued_at`, and `origin`,
+/// while keeping the same internal id, `entry_id`, `queued_at`, and `origin`
+/// (but for the mark of a note the harness wrote),
 /// so re-writing the same state key leaves the message where it was in the
 /// queue order (unlike remove + re-queue, which moves it to the tail). Emits
 /// `harness::on-message-queued` so other clients refetch the new content.
@@ -1614,6 +1626,10 @@ pub async fn edit_queued(
         return Ok(EditQueuedResponse { updated: false });
     };
     let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    // Written over one of the harness's own notes, it is not the harness's any more.
+    row.origin = row
+        .origin
+        .filter(|origin| !iii_activity::harness_wrote(Some(origin)));
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,

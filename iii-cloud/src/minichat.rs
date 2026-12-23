@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
-use crate::handoff::{blocks, call_label, env_values, first_text, function_missing, is_call};
+use crate::handoff::{
+    blocks, call_label, env_values, first_text, function_missing, is_call, is_sent,
+};
 use crate::redact::redact;
 use crate::types::*;
 
@@ -65,14 +67,6 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
         ) else {
             continue;
         };
-        // A notification the harness put in the chat (an observer firing) is not the person's words.
-        if item
-            .pointer("/origin/notification")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            continue;
-        }
         let line = |id: String, role: FeedRole, text: String| FeedLine {
             id,
             role,
@@ -80,7 +74,8 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
             path: None,
         };
         match message.get("role").and_then(Value::as_str) {
-            Some("user") => {
+            // What the harness put in the chat (an event, a list of skills) is not the person's words.
+            Some("user") if is_sent(item) => {
                 let text = person_text(message);
                 if !text.is_empty() {
                     out.push(line(id.to_string(), FeedRole::Person, text));

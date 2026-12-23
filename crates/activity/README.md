@@ -68,6 +68,12 @@ opaque id (a truncated SHA-256 of a channel's thread key, a ticket's activity id
 `tokio::spawn`, `ctx.child(activity_id)` acts as another activity. Work that outlives the invocation
 must store the context in the provider's own record and restore it with `with_context`.
 
+## Who wrote it
+
+The harness writes in a chat too, as `user` messages, because the model has to read them. `harness_wrote(origin)`
+tells them from the person's, by the origin of the entry in session-manager or in the harness's queue. Ask it wherever
+the question is "did the person write?", and give a new note of the harness one of the marks in `src/notes.rs`.
+
 ## Attention channels
 
 `channel` is the contract of a messaging worker that carries "needs you" (Slack, Telegram, WhatsApp, e-mail).

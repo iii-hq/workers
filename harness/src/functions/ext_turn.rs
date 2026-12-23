@@ -616,6 +616,7 @@ pub async fn send(
     )
     .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
+    let origin = super::send::expiry_origin(req.idempotency_key.as_deref());
     let mut last = get_record(deps, &session_id).await?;
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.
@@ -631,7 +632,7 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            steer_locked(deps, &target, record, &message, &entry_id)
+            steer_locked(deps, &target, record, &message, &entry_id, origin.as_ref())
                 .await?
                 .then_some(entry_id)
         }
@@ -651,7 +652,7 @@ pub async fn send(
                 session_id: session_id.clone(),
                 message,
                 entry_id,
-                origin: None,
+                origin,
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
@@ -675,7 +676,7 @@ pub async fn send(
                 message,
                 entry_id.clone(),
                 opts,
-                None,
+                origin.as_ref(),
             )
             .await?;
             (accepted(session_id.clone(), turn_id), entry_id)
@@ -966,6 +967,7 @@ async fn steer_locked(
     record: &ExtTurnRecord,
     message: &AgentMessage,
     entry_id: &str,
+    origin: Option<&Value>,
 ) -> Result<bool, HarnessError> {
     if !record.steer || record.stopping || from_own_worker(target) {
         return Ok(false);
@@ -1005,7 +1007,7 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    append_user(deps, &record.session_id, message, entry_id, None).await?;
+    append_user(deps, &record.session_id, message, entry_id, origin).await?;
     tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
     Ok(true)
 }

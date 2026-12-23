@@ -401,9 +401,6 @@ fn is_streaming(entry: &LoadedEntry) -> bool {
     matches!(&entry.message, Some(AgentMessage::Assistant(reply)) if reply.streaming)
 }
 
-/// The origin flags of the user messages the harness writes itself.
-const MACHINE_NOTES: [&str; 3] = ["notification", "skill_update", "validation"];
-
 /// One entry as a transcript message, `None` when it is not the person's or
 /// the agent's own words (a wake or child report, a message of only calls
 /// and thoughts without a call).
@@ -413,14 +410,7 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
             // What the harness itself writes in the person's place (an event it
             // was told of, a skill list that changed, a validation nudge) is
             // not the person's words (D-24).
-            let harness_note = MACHINE_NOTES.iter().any(|flag| {
-                entry
-                    .origin
-                    .as_ref()
-                    .and_then(|origin| origin.get(*flag))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            });
+            let harness_note = iii_activity::harness_wrote(entry.origin.as_ref());
             let text = ContentBlock::join_text(&user.content);
             (!harness_note && !text.trim().is_empty()).then(|| TranscriptMessage {
                 id: entry.entry_id.clone(),
@@ -521,6 +511,16 @@ mod tests {
                 "e5",
                 user("and pause the other one", 5),
                 Some(json!({ "turn_id": "t2" })),
+            ),
+            entry(
+                "e6",
+                user("Your previous response was cut off.", 6),
+                Some(json!({ "turn_id": "t2", "resume": true })),
+            ),
+            entry(
+                "e7",
+                user("No answer within 1 min to: Builds.", 7),
+                Some(json!({ "ask_expired": true })),
             ),
         ];
         let page = page_of(&entries, None);

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::functions::HANDOFF_PUSH_ID;
-use crate::handoff::first_text;
+use crate::handoff::{first_text, is_a_word, is_sent};
 use crate::leak::holds_secrets;
 use crate::push::{callers, its_copy, own};
 use crate::store::State;
@@ -363,36 +363,34 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
     };
     let since = h.leave.at_ms;
     let after = |at: &Value| at.as_i64().is_none_or(|at| at >= since);
-    // The worker's own messages carry the marker.
-    let theirs = |message: &Value| {
-        message["role"] == "user" && !first_text(message).contains(h.marker.as_str())
-    };
+    // What the page left for them to send, sent as it was, is the press and nothing else.
+    let draft = h.leave.draft.as_deref().map(str::trim);
+    let is_draft =
+        |entry: &Value| draft.is_some_and(|draft| first_text(&entry["message"]).trim() == draft);
+    let theirs = |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry);
 
     let tail = read(
         "session::messages-tail",
         json!({ "limit": 200, "include_image_data": false }),
     )
     .await?;
-    let messages: Vec<&Value> = tail["messages"]
+    let entries: Vec<&Value> = tail["messages"]
         .as_array()?
         .iter()
-        .map(|item| &item["message"])
-        .filter(|message| !message.is_null())
+        .filter(|entry| !entry["message"].is_null())
         .collect();
-    let all_read = tail["has_more"] != json!(true)
-        || messages.first().is_some_and(|m| !after(&m["timestamp"]));
-    let in_chat = messages.iter().any(|m| after(&m["timestamp"]) && theirs(m));
-    let edited = h.leave.draft.as_ref().is_some_and(|draft| {
-        let sent = messages.iter().filter(|m| m["role"] == "user");
-        let first = sent.map(|m| first_text(m)).find(|t| t.contains(&h.marker));
-        first.is_none_or(|first| first.trim() != draft.trim())
-    });
+    let since_the_press = |entry: &Value| after(&entry["message"]["timestamp"]);
+    let all_read =
+        tail["has_more"] != json!(true) || entries.first().is_some_and(|e| !since_the_press(e));
+    let in_chat = entries.iter().any(|e| since_the_press(e) && theirs(e));
+    let edited = draft.is_some() && !entries.iter().any(|e| is_sent(e) && is_draft(e));
 
     let status = read("harness::status", json!({ "verbose": true })).await?;
-    let on_its_way =
-        status["queued"].as_array().into_iter().flatten().any(|q| {
-            q["channel"].as_str().is_none_or(|by| by == "direct") && theirs(&q["message"])
-        });
+    let on_its_way = status["queued"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(theirs);
 
     let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
     let answered = asks["entries"].as_array()?.iter().any(|entry| {
