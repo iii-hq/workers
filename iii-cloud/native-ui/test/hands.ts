@@ -151,7 +151,7 @@ export const queue = (from: number, to: number, more: Json = {}): Json => ({
 export const DOUBTS: Record<string, string> = {
   replaced: 'Not seen in 6 minutes, until POOL_SIZE was changed again.',
   took_longer: 'It took 4 minutes to show the first time.',
-  rare: 'It went about 3 minutes without showing.',
+  rare: 'Before, it could go 3 minutes without showing.',
   still_failing: '1 of 15 requests failed. Before the version that had the problem, 0 of 360 did.',
   around: '2 of 61 requests failed in the 10 minutes around the change.',
   new_error: 'api has a new error, said 2 times: “no letter for the parcel”.',

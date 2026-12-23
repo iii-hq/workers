@@ -7,6 +7,7 @@
  */
 
 import {
+  type Accessor,
   Box,
   Button,
   Chart,
@@ -18,6 +19,7 @@ import {
   iii,
   type JSX,
   Meter,
+  type NodeRef,
   Row,
   Show,
   Spacer,
@@ -29,9 +31,11 @@ import {
 import type { Bars, Deployment } from '../model/api'
 import { badStretches, indexAt, startOf } from '../model/day'
 import { failedHeard, requestsHeard } from '../model/heard'
+import { APART, type Label, numbersOver, numberText, rangeText, stretchAt } from '../model/over'
+import { reuse, sameList } from '../model/same'
 import { fraction } from '../model/versions'
 import { grouped, many } from '../model/words'
-import { along } from './along'
+import { along, left } from './along'
 import { Ink } from './ink'
 import { Small } from './parts'
 import { DRAWN, Release, type ReleaseState, WORD } from './release'
@@ -42,21 +46,37 @@ export interface Span {
   to: number
 }
 
-/** Something at its place along the span, as tall as it is: stretched, it would take all the height a page has left on Android. */
-export function AtMoment(props: { at: number | null; span: Span; children: JSX.Element }) {
+/**
+ * Something at its place along the span, its middle at that time (model/over.ts), and as tall as it is: stretched, it
+ * would take all the height a page has left on Android. `wide`: how wide it is, in dp; missing, it is only a line.
+ */
+export function AtMoment(props: {
+  at: number | null
+  span: Span
+  wide?: number
+  chart?: number
+  children: JSX.Element
+}) {
   const f = () => (props.at === null ? null : fraction(props.at, props.span.from, props.span.to))
+  const place = createMemo(() => stretchAt(f() ?? 0, props.wide ?? 0, props.chart))
   return (
     <Show when={f() !== null}>
       <Row width={-1} align="start">
         {along([
-          <Spacer weight={Math.max(0.0001, f() ?? 0)} />,
-          props.children,
-          <Spacer weight={Math.max(0.0001, 1 - (f() ?? 0))} />,
+          <Spacer weight={Math.max(NONE, place().before)} />,
+          <Show when={props.wide} fallback={props.children}>
+            <Column weight={place().own ? undefined : place().wide} align="center">
+              {props.children}
+            </Column>
+          </Show>,
+          <Spacer weight={Math.max(NONE, place().after)} />,
         ])}
       </Row>
     </Show>
   )
 }
+/** A part of a row that is as good as nothing: 0 is no part. */
+const NONE = 0.0001
 
 /** A chart with the clock's line under it, so that the chart still takes the taps. */
 export function Clocked(props: { at: number | null; span: Span; height: number; children: JSX.Element }) {
@@ -200,64 +220,157 @@ export function Marks(props: {
   span: Span
   serving: string | null
   onMoment?: (at: number) => void
-  /** Side by side with its number, where a row has no room over it. */
-  small?: boolean
+  /** How wide the chart under them is, as far as the page knows: by it the numbers that would touch are said together. */
+  width: number
 }) {
+  const marks = createMemo(() =>
+    props.versions
+      .map((d) => ({ d, at: d.finishedAt ?? props.span.to }))
+      .sort((a, b) => a.at - b.at)
+      .flatMap(({ d, at }): Mark[] => {
+        const f = fraction(at, props.span.from, props.span.to)
+        const state: ReleaseState =
+          d.status === 'failed' ? 'failed' : d.id === props.serving ? 'live' : d.status === 'ready' ? 'past' : 'coming'
+        // One on its way stands at the end, which is no moment of the span.
+        return f === null ? [] : [{ id: d.id, number: d.number, at: f, state, time: Math.min(at, props.span.to - 1) }]
+      }),
+  )
+  return (
+    <Over marks={marks()} width={props.width} onPress={props.onMoment && ((m) => props.onMoment?.(m.time as number))} />
+  )
+}
+
+export interface Mark {
+  id: string
+  number: number
+  /** 0 to 1 along the chart. */
+  at: number
+  state: ReleaseState
+  /** The moment of the span it leads to. */
+  time?: number
+  /** What a screen reader says of it; missing: its number and what it does. */
+  heard?: string
+}
+const markTone = (state: ReleaseState): Tone => (state === 'live' ? 'default' : state === 'failed' ? 'danger' : 'muted')
+/** The widest an "i" is, with room for larger text. */
+const STEM = 10
+const ALL: Span = { from: 0, to: 1 }
+
+/**
+ * Each "i" at its own time, right over the chart, and their numbers in a line
+ * over them. What is pressed and heard is the number: it goes on down over its
+ * "i", so that a finger has both.
+ */
+export function Over(props: { marks: readonly Mark[]; width: number; onPress?: (m: Mark) => void }) {
+  // What says the same is the same, and stays by its id: with each minute that goes by nothing here is drawn again.
+  const marks = createMemo<readonly Mark[]>((had) => reuse(had, props.marks), [])
+  const byId = createMemo(() => new Map(marks().map((m) => [m.id, m])))
+  // One that is leaving is as it was.
+  const markOf = (id: string) => createMemo<Mark>((had) => byId().get(id) ?? had, byId().get(id) as Mark)
+  const ids = createMemo<readonly string[]>(() => marks().map((m) => m.id), [], { equals: sameList })
+  const line = createMemo<{ labels: (Label & { id: string })[]; after: number }>(
+    (had) => {
+      const { labels, after } = numbersOver(marks(), props.width, !!props.onPress)
+      return reuse(had, { labels: labels.map((l) => ({ id: l.of.map((i) => marks()[i].id).join(' '), ...l })), after })
+    },
+    { labels: [], after: 0 },
+  )
+  const labelOf = (key: string) => line().labels.find((l) => l.id === key)
+  const keys = createMemo<readonly string[]>(() => line().labels.map((l) => l.id), [], { equals: sameList })
   return (
     // As tall as what is in it: the number and the "i" are text, and grow with their person's.
-    <Box width={-1} testTag="marks">
-      <For each={props.versions}>
-        {(d) => (
-          <AtMoment at={d.finishedAt ?? props.span.to} span={props.span}>
-            <Mark
-              d={d}
-              small={props.small}
-              state={
-                d.status === 'failed'
-                  ? 'failed'
-                  : d.id === props.serving
-                    ? 'live'
-                    : d.status === 'ready'
-                      ? 'past'
-                      : 'coming'
-              }
-              onPress={props.onMoment && (() => props.onMoment?.(d.finishedAt ?? props.span.to - 1))}
-            />
-          </AtMoment>
-        )}
-      </For>
+    <Box width={-1} contentAlign="bottomStart" testTag="marks">
+      <Box
+        width={-1}
+        contentAlign="bottomStart"
+        a11yLabel={`${many(ids().length, 'version')} at ${ids().length === 1 ? 'its' : 'their'} time`}
+      >
+        <For each={ids()}>
+          {(id) => {
+            const m = markOf(id)
+            return (
+              <AtMoment at={m().at} span={ALL} wide={STEM} chart={props.width}>
+                <Show when={m().state !== 'coming' && m().state} fallback={<Release state="coming" label={null} />}>
+                  {(state) => <Ink of={DRAWN[state() as 'live']} tone={markTone(state())} label={null} />}
+                </Show>
+              </AtMoment>
+            )
+          }}
+        </For>
+      </Box>
+      <Row width={-1} align="start">
+        {along([
+          <For each={along(keys())}>
+            {(key) => {
+              const at = createMemo<Label>((had) => labelOf(key) ?? had, labelOf(key) as Label)
+              return (
+                <>
+                  {along([
+                    <Spacer weight={Math.max(NONE, at().before)} />,
+                    <Numbers of={key.split(' ').map(markOf)} at={at()} onPress={props.onPress} />,
+                  ])}
+                </>
+              )
+            }}
+          </For>,
+          <Spacer weight={Math.max(NONE, line().after)} />,
+        ])}
+      </Row>
     </Box>
   )
 }
 
-/** The number over its "i": one thing to press and to hear, but for one on its way, whose edge is a picture. */
-function Mark(props: { d: Deployment; state: ReleaseState; small?: boolean; onPress?: () => void }) {
-  const own = () => ({
-    testTag: `mark:${props.d.number}`,
-    tone:
-      ({ live: 'default', failed: 'danger' } as Partial<Record<ReleaseState, Tone>>)[props.state] ?? ('muted' as Tone),
-    onPress: props.onPress,
-  })
-  const label = () => `#${props.d.number} ${WORD[props.state]}`
-  const Both = () => (
-    <>
-      <Text role="codeSmall" maxLines={1} a11yLabel={label()} {...own()}>
-        {`#${props.d.number}`}
-      </Text>
-      <Release state={props.state} label={null} />
-    </>
-  )
+/** Over its "i" too: two lines with nothing in them, as tall as that in any size of text. */
+const DOWN = '\n\u00a0\n\u00a0'
+const heardAs = (m: Mark): string => m.heard ?? `#${m.number} ${WORD[m.state]}`
+
+/** One number, or two side by side, each its own; of more the first and the last, and a press asks which. */
+function Numbers(props: { of: readonly Accessor<Mark>[]; at: Label; onPress?: (m: Mark) => void }) {
+  let more: NodeRef | null = null
+  const all = () => props.of.map((m) => m())
+  const pads = (before: number, after: number): [number, number, number, number] =>
+    left() === 'start' ? [0, after, 0, before] : [0, before, 0, after]
+  const ask = async () => {
+    const newest = all().reverse()
+    const i = await iii.ui.actionMenu(more, {
+      title: rangeText(newest.map((m) => m.number)),
+      actions: newest.map((m) => ({ label: heardAs(m) })),
+    })
+    if (newest[i]) props.onPress?.(newest[i])
+  }
+  if (props.of.length < 3)
+    return (
+      <>
+        {along(
+          props.of.map((m, i) => (
+            <Text
+              role="codeSmall"
+              testTag={`mark:${m().number}`}
+              a11yLabel={heardAs(m())}
+              tone={markTone(m().state)}
+              padding={pads(i ? APART : props.at.left, i === props.of.length - 1 ? props.at.right : 0)}
+              onPress={props.onPress && (() => props.onPress?.(m()))}
+            >
+              {`${numberText(m().number)}${DOWN}`}
+            </Text>
+          )),
+        )}
+      </>
+    )
   return (
-    <Show
-      when={props.small || props.state === 'coming'}
-      fallback={<Ink of={`#${props.d.number}/${DRAWN[props.state as 'live']}`} label={label()} {...own()} />}
+    <Text
+      ref={(n: NodeRef) => {
+        more = n
+      }}
+      role="codeSmall"
+      testTag="marks-more"
+      a11yLabel={all().map(heardAs).join(', ')}
+      tone={all().some((m) => m.state === 'live') ? 'default' : 'muted'}
+      padding={pads(props.at.left, props.at.right)}
+      onPress={props.onPress && (() => void ask())}
     >
-      <Show when={props.small} fallback={<Column align="center">{Both()}</Column>}>
-        <Row gap={2} align="center">
-          {Both()}
-        </Row>
-      </Show>
-    </Show>
+      {`${rangeText(all().map((m) => m.number))}${DOWN}`}
+    </Text>
   )
 }
 

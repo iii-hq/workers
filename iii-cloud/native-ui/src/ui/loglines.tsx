@@ -68,7 +68,7 @@ import { high } from './field'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
-import { low, room, TONE } from './parts'
+import { about, low, room, TONE } from './parts'
 import { Refused } from './until'
 
 /** The bars of the hours above: where each begins, and what was said in it. */
@@ -363,7 +363,12 @@ export function Hours(props: { place: LogPlace; stream: Stream }) {
   })
   return (
     <Column gap={2}>
-      <Marks small versions={live()} span={s().bars().span} serving={live()[0]?.id ?? null} />
+      <Marks
+        versions={live()}
+        span={s().bars().span}
+        width={room() === 'phone' ? about(32) : about(32, 0.5)}
+        serving={live()[0]?.id ?? null}
+      />
       <Trouble testTag="hours-above" hour={hour()} at={s().at()} onSelect={(i) => s().toBar(i)} />
       <Axis span={s().bars().span} at={null} every={s().bars().every} />
     </Column>

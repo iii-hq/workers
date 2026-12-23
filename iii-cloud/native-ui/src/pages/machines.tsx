@@ -20,10 +20,11 @@ import type { Env } from '../model/api'
 import { isFalling, talksOf } from '../model/machines'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
+import { TREE } from '../ui/envrow'
 import { Bare, Cellar, type House, HouseTitle, Over, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
-import { Choice, Deed, Deeds, EnvTag, low, room, Small, share } from '../ui/parts'
+import { about, Choice, Deed, Deeds, EnvTag, low, room, Small, share } from '../ui/parts'
 import { RoomView, type Talked, talkAsk, WorkerView } from '../ui/room'
 import { Until } from '../ui/until'
 
@@ -104,7 +105,11 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
     <Scroll weight={1} gap={16} padding={phone() ? [10, 16, 24, 16] : [14, 16, 24, 16]} testTag="house">
       <HouseTitle house={house} big={phone() ? 28 : 26} />
       <Show when={running()} fallback={<Steps place={place} small={!phone()} />}>
-        <Sky house={house} height={phone() ? 84 : 110} />
+        <Sky
+          house={house}
+          height={phone() ? 84 : 110}
+          width={phone() ? about(32) : room() === 'desk' ? about(TREE + PANEL + 32) : about(32, 0.5)}
+        />
       </Show>
       <Rooms
         house={house}

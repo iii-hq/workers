@@ -169,8 +169,8 @@ describe('where the bars stand', () => {
   const span = { from: at(-7, 15), to: at(0, 15) }
   const xs = (...ats: number[]) => laid(ats, span, 700).at.map((b) => b.x)
 
-  it('each at its time, a hundred to the day here', () => {
-    expect(xs(span.from, at(-3, 15), at(0, 3))).toEqual([0, 400, 650])
+  it('each with its middle at its time but on its own day, a hundred to the day here', () => {
+    expect(xs(span.from, at(-3, 15), at(0, 3))).toEqual([0, 400, 645])
     expect(laid([], span, 700)).toEqual({ at: [], each: 10, cut: null })
   })
 

@@ -30,7 +30,7 @@ import { DAY, many } from '../model/words'
 import { trafficAsk, useRead, useWorld, type World, weekAsk } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { DayAxis, DayMarks, RequestsChart, usePlaceOf } from '../ui/moment'
-import { Choice, Deed, Deeds, Footed, Heading, How, room, Small, share } from '../ui/parts'
+import { about, Choice, Deed, Deeds, Footed, Heading, How, room, Small, share } from '../ui/parts'
 import { Until } from '../ui/until'
 
 export function SpeedPage(props: { params: JsonObject }) {
@@ -170,7 +170,7 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
       />
       <Column gap={6}>
         <Heading title="PICK AN HOUR" />
-        <DayMarks place={place} />
+        <DayMarks place={place} width={wide() ? about(32, 0.5) : about(32)} />
         <RequestsChart place={place} height={72} />
         <DayAxis place={place} />
       </Column>

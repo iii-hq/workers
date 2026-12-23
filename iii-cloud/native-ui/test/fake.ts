@@ -266,7 +266,7 @@ export function read(host: TestHost, target?: string): string[] {
     for (const name of ['title', 'text', 'subtitle', 'headline', 'detail', 'description', 'badge']) {
       const value = node.props?.[name]
       // The "i" of a version is drawn with two blocks, under its number at times: a screen reader hears its label.
-      const words = typeof value === 'string' ? value.replace(/(^|\n)[ ▃█\n]+$/, '') : ''
+      const words = typeof value === 'string' ? value.replace(/(^|\n)[\s▃█]+$/, '') : ''
       if (words) out.push(words)
     }
     for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)

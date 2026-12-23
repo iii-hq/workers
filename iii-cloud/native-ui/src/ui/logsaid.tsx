@@ -69,9 +69,8 @@ import { isLive, linesOf } from '../model/logs-read'
 import { fraction, versionBefore } from '../model/versions'
 import { grouped, LEVEL, lasting, many, why } from '../model/words'
 import { now, toast } from '../store'
-import { AtMoment } from './clock'
+import { AtMoment, Over } from './clock'
 import { HandButton } from './hand'
-import { Ink } from './ink'
 import { Narrowed } from './loghead'
 import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
@@ -383,9 +382,18 @@ function VersionOver(props: { place: LogPlace }) {
   return (
     <Show when={liveAt(props.place) !== null && c()?.number}>
       <Column width={CHART} testTag="version-over">
-        <AtMoment at={liveAt(props.place)} span={LINE}>
-          <Ink of={`#${c()?.number}/d/b`} label={`#${c()?.number} went live here`} />
-        </AtMoment>
+        <Over
+          marks={[
+            {
+              id: 'live',
+              number: c()?.number ?? 0,
+              at: liveAt(props.place) ?? 0,
+              state: 'live',
+              heard: `#${c()?.number} went live here`,
+            },
+          ]}
+          width={CHART}
+        />
       </Column>
     </Show>
   )

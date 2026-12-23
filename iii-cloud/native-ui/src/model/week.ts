@@ -151,7 +151,7 @@ export interface Laid {
 /** The narrowest and the widest a bar is, with its gap. */
 const [NARROW, WIDE] = [4, 10]
 /**
- * Each bar at its time, or beside the one before it where that place is taken, and never out of its own twenty-four hours: a busy
+ * Each bar with its middle at its time, or beside the one before it where that place is taken, and never out of its own twenty-four hours: a busy
  * day gives way before it says that something happened on another. `ats`: the oldest first.
  */
 export function laid(ats: readonly number[], span: { from: number; to: number }, width: number): Laid {
@@ -170,7 +170,8 @@ export function laid(ats: readonly number[], span: { from: number; to: number },
     at: of.flatMap((all, day) => {
       const shown = all.slice(-room)
       const [first, end] = [day * wide, (day + 1) * wide - each]
-      const xs = shown.map((i) => ((ats[i] - span.from) / (span.to - span.from)) * width)
+      // Its middle is at its time.
+      const xs = shown.map((i) => ((ats[i] - span.from) / (span.to - span.from)) * width - each / 2)
       for (let i = 0; i < xs.length; i++) xs[i] = Math.max(xs[i], i ? xs[i - 1] + each : first)
       for (let i = xs.length - 1; i >= 0; i--) xs[i] = Math.min(xs[i], i === xs.length - 1 ? end : xs[i + 1] - each)
       return shown.map((i, n) => ({ i, x: Math.round(xs[n]) }))

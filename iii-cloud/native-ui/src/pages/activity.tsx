@@ -48,7 +48,7 @@ import {
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { Gate, Gone } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
-import { Dated, Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
+import { about, Dated, Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
 import { EventRow } from '../ui/thread'
 import { LostOf, Until } from '../ui/until'
 
@@ -57,6 +57,9 @@ const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
   return { acts: sure(readActivity, raw), next: str(obj(raw)?.next_cursor) }
 }
 const newestAsk = (p: Project): Ask<Read> => ({ key: `record ${p.id}`, every: MINUTE, run: () => pageOf(p, null) })
+
+/** On a desk, what stands beside the list. */
+const BESIDE = 376
 
 export function ActivityPage(props: { params: JsonObject }) {
   const world = useWorld()
@@ -322,7 +325,7 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
         </Column>
         <Show when={room() === 'desk'}>
           <Divider vertical />
-          <Column width={376} testTag="beside">
+          <Column width={BESIDE} testTag="beside">
             <Scroll weight={1}>
               <Column gap={24} padding={20}>
                 <Show when={trouble()}>
@@ -401,7 +404,12 @@ function Hours(props: {
       <Show when={isCounted(bars())}>
         <Column gap={2}>
           <Show when={marks().length}>
-            <Marks small versions={marks()} span={span()} serving={props.env.current?.id ?? null} />
+            <Marks
+              versions={marks()}
+              span={span()}
+              width={room() === 'desk' ? BESIDE - 40 : about(32)}
+              serving={props.env.current?.id ?? null}
+            />
           </Show>
           <DayBars
             bars={bars()}

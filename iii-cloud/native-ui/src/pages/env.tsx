@@ -26,6 +26,7 @@ import { bytes, firstComes, lasting } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { MomentLine } from '../ui/clock'
 import { EnvFrame, type Tab } from '../ui/envframe'
+import { TREE } from '../ui/envrow'
 import { begins, FirstFoot, FirstView, useFirst } from '../ui/first'
 import {
   ChangeCard,
@@ -51,7 +52,7 @@ import {
   Walk,
   WorkersNow,
 } from '../ui/moment'
-import { low, room, Small } from '../ui/parts'
+import { about, low, room, Small } from '../ui/parts'
 import { LostOf } from '../ui/until'
 import { Deploys } from './deploys'
 
@@ -193,7 +194,8 @@ function MomentOf(props: { place: Place; named?: boolean }) {
                 <MomentLine at={p.at()} every={p.bars().every} onNow={() => p.setAt(null)} />
                 <HoursPick place={p} />
               </Row>
-              <DayMarks place={p} />
+              {/* Beside a list of all of them it has a little more than half. */}
+              <DayMarks place={p} width={about(32, props.named ? 0.55 : 1)} />
               <RequestsChart place={p} height={wide() ? 160 : 112} />
               <Show when={group()}>
                 {(g) => (
@@ -241,6 +243,7 @@ function MomentOf(props: { place: Place; named?: boolean }) {
 
 /** The width of what names each row, so that every chart begins at one place. */
 const NAMES = 148
+const PANEL = 348
 
 function DayRow(props: { title: string; value?: string | null; children: JSX.Element; testTag?: string }) {
   return (
@@ -287,7 +290,7 @@ function DeskView(props: { place: Place }) {
             <HoursPick place={p} />
           </Row>
           <DayRow title="Changes" value={p.deployments().error ? 'Couldn’t be read' : null}>
-            <DayMarks place={p} />
+            <DayMarks place={p} width={about(TREE + PANEL + NAMES + 16 + 48)} />
           </DayRow>
           <DayRow title="Requests" value={p.bars().asOf === null ? null : dayTotals(p.bars())}>
             <RequestsChart place={p} height={150} />
@@ -330,7 +333,7 @@ function DeskView(props: { place: Place }) {
         </Column>
       </Scroll>
       <Divider vertical />
-      <Column width={348} testTag="panel">
+      <Column width={PANEL} testTag="panel">
         <Scroll weight={1}>
           <Column gap={20} padding={20}>
             <BigTime place={p} />

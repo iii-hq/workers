@@ -32,7 +32,7 @@ import { Again } from './agent'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
-import { Dated, Deed, EnvTag, HoldButton, Small, share } from './parts'
+import { about, Dated, Deed, EnvTag, HoldButton, Small, share } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
 import { openDeploy } from './version'
@@ -281,6 +281,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
           <Marks
             versions={marksIn(props.world.known(env().id).deployments ?? [], span(), span().to)}
             span={span()}
+            width={Math.min(about(64), 326)}
             serving={env().current?.id ?? null}
           />
           <DayBars

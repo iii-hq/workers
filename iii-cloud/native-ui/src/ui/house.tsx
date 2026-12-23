@@ -154,7 +154,7 @@ export function HouseTitle(props: { house: House; big: number }) {
 }
 
 /** Who comes in, by the quarter of an hour; a tap shows the rooms then. */
-export function Sky(props: { house: House; height: number }) {
+export function Sky(props: { house: House; height: number; width: number }) {
   const p = () => props.house.place
   const host = () =>
     p()
@@ -170,7 +170,7 @@ export function Sky(props: { house: House; height: number }) {
         </Text>
         <MomentLine at={p().at()} every={p().bars().every} onNow={() => p().setAt(null)} />
       </Row>
-      <DayMarks place={p()} />
+      <DayMarks place={p()} width={props.width} />
       <RequestsChart place={p()} height={props.height} />
       <DayAxis place={p()} />
     </Column>

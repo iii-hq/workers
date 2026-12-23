@@ -63,6 +63,9 @@ export const TONE: Record<Level, Tone> = { debug: 'faint', info: 'muted', warn: 
 const LOW = 500
 /** A phone on its side, or a window as low as one: only the bar stands still. */
 export const low = (): boolean => high() > 0 && high() < LOW
+/** About how wide a column is that has `of` of the page, less its edges and what stands beside it. */
+export const about = (less: number, of = 1): number => Math.max(200, (iii.env.width || 390) * of - less)
+
 /** Three layouts: a phone, however it is held; a fold or a tablet held upright; a desk. */
 export type Room = 'phone' | 'fold' | 'desk'
 export function room(): Room {

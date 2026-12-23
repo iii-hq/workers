@@ -89,7 +89,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { high } from '../ui/field'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { Heading, How, low, part, room, Small, TONE, theRest } from '../ui/parts'
+import { about, Heading, How, low, part, room, Small, TONE, theRest } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
@@ -408,7 +408,12 @@ function Trial(props: Shared & { given: Given | null }) {
         )
         return (
           <Column gap={6} testTag="trial">
-            <Marks versions={marksIn(props.all(), s(), s().to)} span={s()} serving={env().current?.id ?? null} />
+            <Marks
+              versions={marksIn(props.all(), s(), s().to)}
+              span={s()}
+              width={room() === 'phone' ? about(32) : about(40, room() === 'desk' ? 0.38 : 0.5)}
+              serving={env().current?.id ?? null}
+            />
             <Past>
               <DayBars
                 testTag="trial-requests"

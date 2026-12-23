@@ -441,7 +441,7 @@ function DayView() {
   const bars = createMemo(() => h.world.bars(e(), read()))
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
   /** What the words and the versions over it leave. */
-  const tall = () => h.box().h - (isLow(h.box().h) ? 56 : 64)
+  const tall = () => h.box().h - (isLow(h.box().h) ? 72 : 80)
   return (
     <Frame
       tag="day"
@@ -458,7 +458,7 @@ function DayView() {
       <Show when={versions().value}>
         {(all) => (
           <Marks
-            small
+            width={h.box().w}
             versions={all().filter((d) => (d.finishedAt ?? 0) >= span().from && ['ready', 'failed'].includes(d.status))}
             span={span()}
             serving={e().current?.id ?? null}

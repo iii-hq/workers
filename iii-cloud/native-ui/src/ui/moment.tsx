@@ -15,6 +15,7 @@ import {
   iii,
   Row,
   Show,
+  Spacer,
   Spinner,
   Text,
   Timestamp,
@@ -41,6 +42,7 @@ import {
   tellingFirst,
 } from '../model/moment'
 import { partOf, troubleOf } from '../model/needs'
+import { barsOver } from '../model/over'
 import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
 import {
   bytes,
@@ -74,6 +76,7 @@ import {
   type World,
 } from '../store'
 import { StageMark } from './agent'
+import { along } from './along'
 import { AtMoment, Axis, Clocked, DayBars, Marks, type Span } from './clock'
 import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
@@ -352,7 +355,7 @@ export function Memory(props: {
       />
       <For each={restarts()}>
         {(at) => (
-          <AtMoment at={at} span={props.span}>
+          <AtMoment at={at} span={props.span} wide={KILL}>
             <Boxes color="red" width={KILL} height={KILL} />
           </AtMoment>
         )}
@@ -366,17 +369,32 @@ const MIB = 1024 * 1024
 /** The warnings and the errors of the log, one bar a stretch: red where one was an error. */
 export function ProblemsChart(props: { place: Place; height: number }) {
   const p = () => props.place
+  const all = createMemo(() => barsOver(p().problems().value, p().span()))
+  const most = () => Math.max(1, ...all().parts.flatMap((x) => x.warn.map((n, i) => n + x.error[i])))
   return (
     <Clocked at={p().at()} span={p().span()} height={props.height}>
-      <Chart
-        testTag="problems"
-        kind="bar"
-        width={-1}
-        height={props.height}
-        series={(p().problems().value?.warn ?? []).map((n, i) => n + (p().problems().value?.error[i] ?? 0))}
-        tones={(p().problems().value?.error ?? []).map((n) => (n > 0 ? 'danger' : 'warning'))}
-        a11yLabel={problemsHeard(p().problems().value)}
-      />
+      <Row width={-1} height={props.height} testTag="problems-row">
+        {along([
+          <Spacer weight={Math.max(0.0001, all().before)} />,
+          ...[0, 1].map((k) => (
+            <Show when={all().parts[k]}>
+              {(part) => (
+                <Chart
+                  testTag={k ? undefined : 'problems'}
+                  kind="bar"
+                  weight={part().wide}
+                  height={props.height}
+                  series={part().warn.map((n, i) => n + part().error[i])}
+                  tones={part().error.map((n) => (n > 0 ? 'danger' : 'warning'))}
+                  max={most()}
+                  a11yLabel={k ? undefined : problemsHeard(p().problems().value)}
+                />
+              )}
+            </Show>
+          )),
+          <Spacer weight={Math.max(0.0001, all().after)} />,
+        ])}
+      </Row>
     </Clocked>
   )
 }
@@ -399,7 +417,8 @@ export function groupToShow(
   return groups.find((g) => g.name === looping) ?? fullest(groups, usage, span.from, span.to)[0]?.group ?? null
 }
 
-export function DayMarks(props: { place: Place }) {
+/** `width`: of the charts under it. */
+export function DayMarks(props: { place: Place; width: number }) {
   const p = () => props.place
   const versions = createMemo(() => marksIn(p().deployments().value ?? [], p().span(), p().span().to))
   return (
@@ -407,6 +426,7 @@ export function DayMarks(props: { place: Place }) {
       <Marks
         versions={versions()}
         span={p().span()}
+        width={props.width}
         serving={p().env().current?.id ?? null}
         onMoment={(at) => p().setAt(Math.max(p().span().from, at))}
       />

@@ -67,6 +67,8 @@ export function EnvRow(props: {
   )
 }
 
+/** How wide the side with every project is. */
+export const TREE = 248
 /** Every project and environment down the side: the next one is a tap away. */
 export function Tree(props: {
   world: World
@@ -76,7 +78,7 @@ export function Tree(props: {
   onSelect?: (id: string) => void
 }) {
   return (
-    <Scroll width={248} testTag="tree">
+    <Scroll width={TREE} testTag="tree">
       <Column gap={14} padding={[16, 8]}>
         <Each of={props.world.projects()} id={(p) => p.id} first={5} step={3}>
           {(project) => (

@@ -88,7 +88,7 @@ function Beside(props: { around: Around; at: number; hue: Hue; label: string }) 
     <Column gap={4} align="end" testTag="around">
       <Box width={-1} height={TALL} contentAlign="bottomStart">
         <DayBars bars={b()} hue={props.hue} height={TALL - 6} at={null} label={`${props.label}, before and after`} />
-        <AtMoment at={props.at} span={{ from: b().from, to: startOf(b(), b().requests.length) }}>
+        <AtMoment at={props.at} span={{ from: b().from, to: startOf(b(), b().requests.length) }} wide={2}>
           <Boxes color="grey" width={2} height={TALL} />
         </AtMoment>
       </Box>

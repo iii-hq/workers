@@ -33,7 +33,7 @@ import { briefly } from '../ui/envrow'
 import { useKept } from '../ui/kept'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, NeedTitle, openEnv } from '../ui/need'
-import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
+import { about, Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { openDeploy } from '../ui/version'
 import { worstFirst } from './day'
@@ -234,7 +234,12 @@ function EnvLine(props: {
         >
           <Column gap={2}>
             <Show when={marks().length}>
-              <Marks small versions={marks()} span={span()} serving={current()?.id ?? null} />
+              <Marks
+                versions={marks()}
+                span={span()}
+                width={about(NAME + COUNT + ACTION + 60 + 56)}
+                serving={current()?.id ?? null}
+              />
             </Show>
             <DayBars
               testTag={`bars:${props.env.id}`}
