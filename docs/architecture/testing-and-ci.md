@@ -72,10 +72,10 @@ covers Go workers and Voice, which boots its release archive.
 built console in Chromium with 129 worker page files installed and fails when
 a visit asks for more files or bytes than
 [`cold-start.spec.ts`](../../ade/web/e2e/stress/cold-start.spec.ts) allows. The
-limits are counts and sizes, which the machine hardly moves; times are printed
-only.
-A change that makes opening the console cheaper lowers them
-([README](../../ade/web/e2e/stress/README.md#cold-start)).
+median of three rounds is compared with each limit, so one odd visit does not
+fail a run. The limits are counts and sizes, which the machine hardly moves;
+times are printed only. A change that makes opening the console cheaper lowers
+them ([README](../../ade/web/e2e/stress/README.md#cold-start)).
 
 ### Rust reproducibility and caches
 

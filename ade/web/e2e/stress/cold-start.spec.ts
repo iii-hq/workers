@@ -70,7 +70,7 @@ const LIMITS: Record<Visit, Record<Figure, number>> = {
     files: 139,
     appKilobytes: 25,
     workerFiles: 129,
-    workerKilobytes: 45,
+    workerKilobytes: 50,
     workerFilesInARow: 110,
   },
 }
@@ -140,6 +140,7 @@ async function visit(
     }
   })
   await stack.idle()
+  expect(failures, 'no worker page fails after startup either').toEqual([])
   const files = stack.take()
   await page.close()
   const failed = files.filter(({ status }) => status !== 200 && status !== 304)

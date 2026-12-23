@@ -109,6 +109,9 @@ function recordingProxy(adePort: number) {
       },
       (answer) => {
         file.status = answer.statusCode ?? 0
+        // Status line, headers (`: ` or CRLF after each part), empty line.
+        file.bytes =
+          `HTTP/1.1 ${file.status} ${answer.statusMessage}`.length + 4
         for (const part of answer.rawHeaders) file.bytes += part.length + 2
         response.writeHead(file.status, answer.rawHeaders)
         answer.on('data', (chunk: Buffer) => {
@@ -165,10 +168,11 @@ export async function startColdStartStack(options: {
   adeBin: string
   logDir: string
 }): Promise<ColdStartStack> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'ade-cold-start-'))
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
   const adePort = await freePort()
+  // Last: from here on `abandon` and `stop` clean up.
+  const dir = await mkdtemp(path.join(tmpdir(), 'ade-cold-start-'))
   const engineUrl = `ws://127.0.0.1:${enginePort}`
   const children: ChildProcess[] = []
   const closers: (() => unknown)[] = []
