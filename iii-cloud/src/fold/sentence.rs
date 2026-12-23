@@ -1,0 +1,1728 @@
+//! One log line as a sentence: its words, and the values that change from one time to the next
+//! taken out of it (`Order 57 accepted` is `Order {0} accepted`). One pass over the bytes, no
+//! regular expression: the lines are strangers' text.
+
+use super::words;
+
+/// Where a value was, in a template. Input never holds it: control characters are dropped.
+pub const MARK: char = '\u{1}';
+/// Bytes of a line read as words; what follows is one value.
+const HEAD: usize = 2_000;
+/// Values told apart in one line; what follows them is one value.
+const HOLES: usize = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Number,
+    Duration,
+    Size,
+    Time,
+    Id,
+    Address,
+    Email,
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hole {
+    pub kind: Kind,
+    pub value: String,
+    /// The value as a number: a duration in milliseconds, a size in bytes.
+    pub n: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sentence {
+    pub template: String,
+    pub holes: Vec<Hole>,
+}
+
+impl Sentence {
+    /// The template with its values named: `{0}`, `{1}`.
+    pub fn say(template: &str) -> String {
+        let mut out = String::with_capacity(template.len() + 8);
+        let mut n = 0;
+        for c in template.chars() {
+            if c == MARK {
+                out.push_str(&format!("{{{n}}}"));
+                n += 1;
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+}
+
+/// `text` on one line: no colors, no control or invisible characters, one space for any run of them.
+pub fn clean(text: &str, max: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max));
+    let mut chars = text.chars().peekable();
+    let mut space = false;
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // An escape sequence: `ESC [ … letter`.
+            if chars.next_if_eq(&'[').is_some() {
+                while chars
+                    .next_if(|c| !('\u{40}'..='\u{7e}').contains(c))
+                    .is_some()
+                {}
+                chars.next();
+            }
+            continue;
+        }
+        if c.is_whitespace() || c.is_control() {
+            space = true;
+            continue;
+        }
+        if invisible(c) {
+            continue;
+        }
+        if out.len() + c.len_utf8() >= max {
+            break;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        out.push(c);
+    }
+    out
+}
+
+/// Characters that draw nothing, or turn the text around.
+pub fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// The sentence of one line.
+pub fn sentence(line: &str) -> Sentence {
+    let text = clean(line, HEAD * 2);
+    let start = skip_clock(&text);
+    let mut end = text.len();
+    if end - start > HEAD {
+        end = start + HEAD;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    let mut scan = Scan::new(&text[start..end]);
+    scan.run();
+    if end < text.len() {
+        scan.rest(&text[end..]);
+    }
+    Sentence {
+        template: scan.out,
+        holes: scan.holes,
+    }
+}
+
+/// The time a logger puts first says nothing the line's own time doesn't: `[…]`, `time=…` too.
+fn skip_clock(text: &str) -> usize {
+    let b = text.as_bytes();
+    // `E1223 10:05:03.123456`: the level's letter, the month and the day, then the time.
+    if matches!(b.first(), Some(b'I' | b'W' | b'E' | b'F')) && b.get(5) == Some(&b' ') {
+        let day = run(b, 1, u8::is_ascii_digit);
+        if let Some(end) = time(b, 6).filter(|end| day == 5 && b.get(*end) == Some(&b' ')) {
+            return end + 1;
+        }
+    }
+    let mut i = 0;
+    for key in ["time=", "ts=", "timestamp=", "at="] {
+        if text.starts_with(key) {
+            i = key.len();
+        }
+    }
+    let open = b
+        .get(i)
+        .filter(|c| matches!(c, b'[' | b'"' | b'('))
+        .copied();
+    i += usize::from(open.is_some());
+    let clock = date(b, i).or_else(|| epoch(b, i));
+    let Some(mut end) = clock.or_else(|| named_date(b, i)) else {
+        return 0;
+    };
+    if let Some(open) = open {
+        let close = match open {
+            b'[' => b']',
+            b'(' => b')',
+            q => q,
+        };
+        if b.get(end) != Some(&close) {
+            return 0;
+        }
+        end += 1;
+    }
+    // A time followed by nothing is the whole line; by a letter, it is part of a word.
+    let rest = &b[end.min(b.len())..];
+    let gap = rest
+        .iter()
+        .take_while(|c| matches!(c, b' ' | b'-' | b'|' | b':' | b','))
+        .count();
+    if gap == 0 && open.is_none() || rest.len() == gap {
+        return 0;
+    }
+    end + gap
+}
+
+/// Seconds, or milliseconds, since 1970, as `ts=1766484000.123` writes them.
+fn epoch(b: &[u8], i: usize) -> Option<usize> {
+    let end = i + b[i.min(b.len())..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    ((end - i == 10 || end - i == 13) && b[i] == b'1').then(|| fraction(b, end))
+}
+
+struct Scan<'a> {
+    s: &'a str,
+    b: &'a [u8],
+    i: usize,
+    out: String,
+    holes: Vec<Hole>,
+    /// The last two words, when nothing but punctuation and links stand between them and here.
+    word: &'a str,
+    before: &'a str,
+    /// The text is about a failure; asked once.
+    errorish: Option<bool>,
+    /// It is a database's query; asked once.
+    sql: Option<bool>,
+    /// A method and an address were read, and no status yet.
+    request: bool,
+    /// No closing quote of this kind from here on.
+    unclosed: Vec<char>,
+    /// The end of a quoted text being read as words: its closing quote opens nothing.
+    closing: usize,
+    /// The ends of the runs already found to hold no email address, and no id of mixed letters.
+    no_email: usize,
+    no_mixed: usize,
+    /// The last value is a list of several.
+    list: bool,
+}
+
+impl<'a> Scan<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            s,
+            b: s.as_bytes(),
+            i: 0,
+            out: String::with_capacity(s.len()),
+            holes: Vec::new(),
+            word: "",
+            before: "",
+            errorish: None,
+            sql: None,
+            request: false,
+            unclosed: Vec::new(),
+            closing: usize::MAX,
+            no_email: 0,
+            no_mixed: 0,
+            list: false,
+        }
+    }
+
+    fn at(&self, i: usize) -> u8 {
+        self.b.get(i).copied().unwrap_or(0)
+    }
+
+    fn query(&mut self) -> bool {
+        *self.sql.get_or_insert_with(|| words::sql(self.s))
+    }
+
+    fn failing(&mut self) -> bool {
+        *self.errorish.get_or_insert_with(|| words::errorish(self.s))
+    }
+
+    /// The rest of the text as one value (`from` is what was read of it, if anything).
+    fn rest(&mut self, from: &str) {
+        self.holes.push(Hole {
+            kind: Kind::Text,
+            value: short(from.trim_start()),
+            n: None,
+        });
+        if !self.out.is_empty() && !self.out.ends_with(' ') {
+            self.out.push(' ');
+        }
+        self.out.push(MARK);
+    }
+
+    fn hole(&mut self, end: usize, kind: Kind, n: Option<f64>) {
+        let value = &self.s[self.i..end];
+        self.i = end;
+        self.word = "";
+        self.before = "";
+        // `[1, 2, 3]` is one list, whatever its length; `Order 57, 3 items` is not.
+        let tail = self.out.trim_end_matches(' ');
+        if let Some(last) = self.holes.last_mut()
+            && last.kind == kind
+            && let Some(list) = tail.strip_suffix(',').and_then(|t| t.strip_suffix(MARK))
+            && (self.list || list.ends_with(['[', '(']) || matches!(self.b.get(end), Some(b',')))
+        {
+            let keep = list.len() + MARK.len_utf8();
+            self.list = true;
+            if last.value.len() < VALUE {
+                last.value.push_str(", ");
+                last.value.push_str(&short(value));
+            }
+            last.n = None;
+            self.out.truncate(keep);
+            return;
+        }
+        self.list = false;
+        self.holes.push(Hole {
+            kind,
+            value: short(value),
+            n,
+        });
+        self.out.push(MARK);
+    }
+
+    fn words(&mut self, end: usize) {
+        self.out.push_str(&self.s[self.i..end]);
+        self.i = end;
+    }
+
+    /// `self.i..end` is a word, kept as it is.
+    fn keep(&mut self, end: usize) {
+        let word = &self.s[self.i..end];
+        self.before = self.word;
+        self.word = word;
+        self.words(end);
+    }
+
+    fn run(&mut self) {
+        let mut prev = ' ';
+        while self.i < self.b.len() {
+            if self.holes.len() >= HOLES {
+                let rest = &self.s[self.i..];
+                self.i = self.b.len();
+                if !rest.trim().is_empty() {
+                    self.rest(rest);
+                }
+                return;
+            }
+            let from = self.i;
+            let c = self.at(from);
+            if c.is_ascii() {
+                self.ascii(c, prev);
+            } else {
+                self.wide(prev);
+            }
+            debug_assert!(self.i > from);
+            prev = self.s[..self.i].chars().next_back().unwrap_or(' ');
+        }
+    }
+
+    fn ascii(&mut self, c: u8, prev: char) {
+        let boundary = !prev.is_ascii_alphanumeric() && !latin(prev);
+        match c {
+            b'0'..=b'9' if boundary => self.digits(),
+            b'+' | b'-' if self.at(self.i + 1).is_ascii_digit() && signs(prev) => self.digits(),
+            b'a'..=b'z' | b'A'..=b'Z' if boundary => self.letters(),
+            b'"' | b'\'' if self.i != self.closing && (c == b'"' || boundary) => {
+                self.quoted(char::from(c), char::from(c));
+            }
+            b'/' if signs(prev) || prev == '"' => self.path(self.i),
+            b'$' if self.at(self.i + 1).is_ascii_digit() && boundary => {
+                // A statement's parameter; `$12.50` is an amount.
+                let end = run(self.b, self.i + 1, u8::is_ascii_digit);
+                if self.at(end) == b'.' || self.at(end) == b',' && self.at(end + 1).is_ascii_digit()
+                {
+                    self.words(self.i + 1);
+                } else {
+                    self.hole(end, Kind::Number, None);
+                }
+            }
+            b'=' if self.out.ends_with(')') && self.at(self.i + 1) == b'(' => self.pair(),
+            b'=' => self.assigned(),
+            b':' if boundary && self.at(self.i + 1) == b':' => {
+                if !self.address6_from(self.i) {
+                    self.words(self.i + 2);
+                }
+            }
+            b'[' if self.bracketed6() => {}
+            _ => self.words(self.i + 1),
+        }
+    }
+
+    /// Anything outside ASCII: other quotes, other digits, letters with accents.
+    fn wide(&mut self, prev: char) {
+        let c = self.s[self.i..].chars().next().unwrap_or(' ');
+        let end = self.i + c.len_utf8();
+        let close = match c {
+            '“' | '„' => '”',
+            '‘' => '’',
+            '«' => '»',
+            '「' => '」',
+            '『' => '』',
+            _ => '\0',
+        };
+        if close != '\0' {
+            return self.quoted(c, close);
+        }
+        if latin(c) && !prev.is_ascii_alphanumeric() && !latin(prev) {
+            return self.letters();
+        }
+        if c.is_numeric() {
+            let len: usize = self.s[self.i..]
+                .chars()
+                .take_while(|c| !c.is_ascii() && c.is_numeric())
+                .map(char::len_utf8)
+                .sum();
+            return self.hole(self.i + len, Kind::Number, None);
+        }
+        // 終了コード 134: the words of a language without spaces, whole.
+        let len: usize = self.s[self.i..]
+            .chars()
+            .take_while(|c| !c.is_ascii() && c.is_alphabetic() && !latin(*c))
+            .map(char::len_utf8)
+            .sum();
+        if len > 0 {
+            self.keep(self.i + len);
+        } else {
+            self.words(end);
+        }
+    }
+
+    // ── Numbers ────────────────────────────────────────────────────────────────────────────
+
+    fn digits(&mut self) {
+        let from = self.i;
+        let signed = usize::from(!self.at(from).is_ascii_digit());
+        // `main.rs:10:15` is a line and a column; `labels/12/23/57.pdf` a path.
+        if !self.out.ends_with([':', '/'])
+            && let Some(end) = date(self.b, from)
+        {
+            return self.hole(end, Kind::Time, None);
+        }
+        if let Some(end) = ip4(self.b, from) {
+            return self.hole(end, Kind::Address, None);
+        }
+        if self.address6_from(from) || self.email(from) {
+            return;
+        }
+        if signed == 0
+            && let Some(end) = self.long_id(from)
+        {
+            return self.hole(end, Kind::Id, None);
+        }
+        let first = from + signed;
+        let whole = run(self.b, first, u8::is_ascii_digit);
+        // An id that begins with a digit, or a word that does (`2fa`, `5xx`).
+        let token = run(self.b, first, |c| c.is_ascii_alphanumeric());
+        if signed == 0 && token > whole {
+            if let Some((end, kind, n)) = measure(self.s, from) {
+                return self.hole(end, kind, n);
+            }
+            // `3e8`.
+            let (end, n, _) = number(self.b, from);
+            if end >= token && !self.b[from..token].starts_with(b"0") {
+                return self.hole(end, Kind::Number, n);
+            }
+            return self.letters();
+        }
+        if self.literal_number(from, whole) {
+            return self.keep(whole);
+        }
+        if let Some((end, kind, n)) = measure(self.s, from) {
+            return self.hole(end, kind, n);
+        }
+        let (end, n, version) = number(self.b, from);
+        self.hole(end, if version { Kind::Id } else { Kind::Number }, n);
+    }
+
+    /// The digits at `from..end` are a word: an exit code, an HTTP status, an error's number.
+    fn literal_number(&mut self, from: usize, end: usize) -> bool {
+        let next = self.at(end);
+        let len = end - from;
+        // `{0}` in a line would read as one of our own values.
+        if next == b'}' && self.out.ends_with('{') {
+            return false;
+        }
+        if len > 6 || next == b'.' && self.at(end + 1).is_ascii_digit() || next == b'%' {
+            return false;
+        }
+        let (word, before) = (self.word, self.before);
+        if words::before_number_code(word) && len <= 5 + usize::from(!self.b[from].is_ascii_digit())
+        {
+            return !words::code_of_a_thing(before);
+        }
+        let error = word.eq_ignore_ascii_case("error");
+        if error && before.eq_ignore_ascii_case("os") {
+            return true;
+        }
+        // `ERROR 1062 (23000)`.
+        if error && len == 4 && self.s[end..].starts_with(" (") {
+            return true;
+        }
+        if len == 5 && self.at(end) == b')' && self.out.ends_with("(") && self.after_code() {
+            return true;
+        }
+        if len != 3 || !(b'1'..=b'5').contains(&self.b[from]) {
+            return false;
+        }
+        let digits = &self.s[from..end];
+        let after = self.s[end..].trim_start_matches([' ', ':', ',', '-']);
+        let speaks = word.is_empty() || words::before_status(word) || words::link(word);
+        if words::reason(digits, after, speaks) {
+            self.request = false;
+            return true;
+        }
+        let bad = self.b[from] >= b'4';
+        let piped = self.out.ends_with("| ") && self.s[end..].starts_with(" |");
+        let named = words::before_status(word) || words::link(word) && words::before_status(before);
+        // "returned 503 rows" counts something.
+        let counts = !error
+            && next == b' '
+            && self.at(end + 1).is_ascii_lowercase()
+            && !words::after_status(first_word(&self.s[end + 1..]));
+        let literal = piped
+            || named
+                && !counts
+                && (bad
+                    || next == b':' && word == "failed"
+                    || !matches!(
+                        word,
+                        "got" | "received" | "returned" | "failed" | "completed"
+                    ))
+            || self.request && !counts && (word.is_empty() || words::link(word))
+            || bad && next == b')' && self.out.ends_with('(') && self.failing();
+        if literal {
+            self.request = false;
+        }
+        literal
+    }
+
+    fn after_code(&self) -> bool {
+        self.word.len() == 4 && self.word.bytes().all(|c| c.is_ascii_digit())
+    }
+
+    // ── Words, and ids that look like them ─────────────────────────────────────────────────
+
+    fn letters(&mut self) {
+        let from = self.i;
+        if let Some(end) = named_date(self.b, from) {
+            return self.hole(end, Kind::Time, None);
+        }
+        if self.email(from) || self.address6_from(from) {
+            return;
+        }
+        let end = word_end(self.s, from);
+        if self.b[end..].starts_with(b"://")
+            && self.b[from..end].iter().all(u8::is_ascii_alphanumeric)
+        {
+            return self.url(end);
+        }
+        let token = &self.s[from..end];
+        if token.starts_with("eyJ") && token.len() > 16 {
+            // A signed token: its three parts are one value.
+            let end = run(self.b, from, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-')
+            });
+            return self.hole(end, Kind::Id, None);
+        }
+        // `HTTP/1.1`, `TLSv1.3`: the version of a protocol is part of its name.
+        if matches!(token, "HTTP" | "TLSv1" | "TLS" | "SSH") {
+            let version = run(self.b, end, |c| {
+                c.is_ascii_digit() || matches!(c, b'/' | b'.')
+            });
+            if version > end + 1 && self.b[version - 1].is_ascii_digit() {
+                let end = version;
+                self.before = self.word;
+                self.word = token;
+                return self.words(end);
+            }
+        }
+        if let Some(end) = self.long_id(from).or_else(|| version_named(self.b, from)) {
+            return self.hole(end, Kind::Id, None);
+        }
+        // Who asked, in an access log: `10.0.0.7 - ana [23/Dec/2026…`.
+        if self.out == "\u{1} - " && self.b[end..].starts_with(b" [") {
+            return self.hole(end, Kind::Text, None);
+        }
+        let next = self.at(end);
+        // `sha-256`, `ORA-01555`.
+        if next == b'-' && self.at(end + 1).is_ascii_digit() {
+            let digits = run(self.b, end + 1, u8::is_ascii_digit);
+            if words::dashed_tech(token) || words::dashed_code(token) {
+                let digits = if token == "CVE" || token == "RUSTSEC" {
+                    run(self.b, digits, |c| c.is_ascii_digit() || *c == b'-')
+                } else {
+                    digits
+                };
+                return self.keep(digits);
+            }
+        }
+        if words::method(token) && next == b' ' {
+            self.keep(end);
+            let from = self.i + 1;
+            if self.at(from) == b'/' {
+                self.words(from);
+                self.path(from);
+                self.request = true;
+            } else if self.s[from..].starts_with("http") || self.at(from) == b'"' {
+                self.request = true;
+            }
+            return;
+        }
+        match self.shape(token) {
+            Shape::Word => self.keep(end),
+            Shape::Id => self.hole(end, Kind::Id, None),
+            Shape::Numbered(letters) => {
+                self.words(from + letters);
+                let n = self.s[self.i..end].parse().ok();
+                self.hole(end, Kind::Number, n);
+            }
+        }
+    }
+
+    fn shape(&mut self, token: &str) -> Shape {
+        if !token.bytes().any(|c| c.is_ascii_digit()) {
+            return if random(token.as_bytes()) {
+                Shape::Id
+            } else {
+                Shape::Word
+            };
+        }
+        if words::tech(token) || words::known_code(token) {
+            return Shape::Word;
+        }
+        if words::code_shape(token) && self.code_here(token) {
+            return Shape::Word;
+        }
+        let b = token.as_bytes();
+        let (mut turns, mut digits, mut longest, mut letters) = (0, 0, 0, 0);
+        for (i, c) in b.iter().enumerate() {
+            let digit = c.is_ascii_digit();
+            digits += usize::from(digit);
+            letters = if digit { 0 } else { letters + 1 };
+            longest = longest.max(letters);
+            turns += usize::from(i > 0 && digit != b[i - 1].is_ascii_digit());
+        }
+        let first = b.iter().take_while(|c| !c.is_ascii_digit()).count();
+        if hex(b) || random(b) {
+            return Shape::Id;
+        }
+        match turns {
+            1 if first >= 3 => Shape::Numbered(first),
+            // `OrderV2Handler`, `S3Client`.
+            1 | 2 if first > 0 && digits <= 2 && longest >= 4 => Shape::Word,
+            _ => Shape::Id,
+        }
+    }
+
+    /// `P2002` where an error's code stands; `parcel P1001` is a parcel.
+    fn code_here(&mut self, token: &str) -> bool {
+        if words::before_code(self.word) {
+            return !words::code_of_a_thing(self.before);
+        }
+        let end = self.i + token.len();
+        let start = self.out.is_empty();
+        let alone = self.out.ends_with(['(', '[', '"', '\''])
+            && matches!(self.at(end), b')' | b']' | b'"' | b'\'');
+        // `src/a.ts(5,7): error TS2345: …` has it after the word; `E11000 duplicate key` first.
+        (start || alone) && self.failing()
+    }
+
+    /// A UUID; or, where a run of letters, digits and dashes begins, an id made of all of it.
+    fn long_id(&mut self, from: usize) -> Option<usize> {
+        if let Some(end) = uuid(self.b, from) {
+            return Some(end);
+        }
+        if from < self.no_mixed {
+            return None;
+        }
+        // `cus_9s6XKzkNRiz8i3`: what the id is of stays a word.
+        let kind = run(self.b, from, u8::is_ascii_lowercase);
+        if (2..=6).contains(&(kind - from)) && self.at(kind) == b'_' {
+            self.no_mixed = kind;
+            return None;
+        }
+        let end = mixed(self.b, from);
+        if end.is_err_and(|run| {
+            self.no_mixed = run;
+            true
+        }) {
+            return None;
+        }
+        end.ok()
+    }
+
+    fn email(&mut self, from: usize) -> bool {
+        if from < self.no_email {
+            return false;
+        }
+        let local = run(self.b, from, |c| {
+            c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'%' | b'+' | b'-')
+        });
+        if self.at(local) != b'@' {
+            self.no_email = local;
+            return false;
+        }
+        let end = run(self.b, local + 1, |c| {
+            c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')
+        });
+        let host = self.s[local + 1..end].trim_end_matches(['.', '-']);
+        let top = host.rsplit_once('.').map_or("", |(_, t)| t);
+        if top.len() < 2 || !top.bytes().all(|c| c.is_ascii_alphabetic()) {
+            self.no_email = local;
+            return false;
+        }
+        self.hole(local + 1 + host.len(), Kind::Email, None);
+        true
+    }
+
+    // ── Addresses ──────────────────────────────────────────────────────────────────────────
+
+    /// `scheme` ends where `://` begins.
+    fn url(&mut self, scheme: usize) {
+        self.words(scheme + 3);
+        let from = self.i;
+        let end = run(self.b, from, |c| address_char(*c));
+        let host = from
+            + self.b[from..end]
+                .iter()
+                .take_while(|c| !matches!(c, b'/' | b'?' | b'#'))
+                .count();
+        if let Some(ip) = ip4(self.b, from).filter(|e| *e <= host) {
+            self.hole(ip, Kind::Address, None);
+        } else if self.at(from) == b'[' {
+            let close = run(self.b, from, |c| *c != b']').min(host);
+            let end = run(self.b, close + 1, |c| c.is_ascii_digit() || *c == b':').min(host);
+            if close < host {
+                self.hole(end, Kind::Address, None);
+            }
+        }
+        self.pieces(host, false);
+        self.path(from);
+    }
+
+    /// From here to the end of the address: `/orders/57?page=2`.
+    fn path(&mut self, from: usize) {
+        let mut end = run(self.b, self.i.max(from), |c| address_char(*c));
+        // The sentence's own full stop, or the bracket it stands in.
+        while end > self.i && matches!(self.b[end - 1], b'.' | b',' | b':' | b';' | b')' | b']') {
+            end -= 1;
+        }
+        let query = self.i
+            + self.b[self.i..end]
+                .iter()
+                .take_while(|c| **c != b'?')
+                .count();
+        self.pieces(query, true);
+        while self.i < end {
+            // `?page=`, `&sort=`: the names stay, the values go.
+            let name = run(self.b, self.i + 1, |c| !matches!(c, b'=' | b'&' | b'#')).min(end);
+            self.words(name);
+            if self.at(name) == b'=' && name < end {
+                self.words(name + 1);
+                let value = run(self.b, name + 1, |c| !matches!(c, b'&' | b'#')).min(end);
+                if value > self.i {
+                    let kind = kind_of(&self.s[self.i..value]).0;
+                    self.hole(value, kind, None);
+                }
+            }
+        }
+        self.word = "";
+        self.before = "";
+    }
+
+    /// The parts of a host or of a path, up to `end`: an id among them is a value.
+    fn pieces(&mut self, end: usize, path: bool) {
+        while self.i < end {
+            if !self.at(self.i).is_ascii_alphanumeric() && self.at(self.i) != b'%' {
+                self.words(self.i + char_len(self.b, self.i));
+                continue;
+            }
+            let part = run(self.b, self.i, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'%' | b'~' | b'+')
+            })
+            .min(end);
+            let text = &self.s[self.i..part];
+            if text.contains('%') {
+                self.hole(part, Kind::Text, None);
+            } else if let Some(id) = self.long_id(self.i).filter(|e| *e <= part) {
+                self.hole(id, Kind::Id, None);
+            } else {
+                let word = run(self.b, self.i, |c| c.is_ascii_alphanumeric()).min(part);
+                if word == self.i {
+                    self.words(self.i + 1);
+                    continue;
+                }
+                let token = &self.s[self.i..word];
+                if token.bytes().all(|c| c.is_ascii_digit()) {
+                    let kind = if path { Kind::Id } else { Kind::Number };
+                    self.hole(word, kind, None);
+                    continue;
+                }
+                match self.shape(token) {
+                    Shape::Word => self.words(word),
+                    Shape::Id => self.hole(word, Kind::Id, None),
+                    Shape::Numbered(letters) => {
+                        self.words(self.i + letters);
+                        self.hole(word, if path { Kind::Id } else { Kind::Number }, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `[2001:db8::57]:443`.
+    fn bracketed6(&mut self) -> bool {
+        let near = &self.b[..self.b.len().min(self.i + 48)];
+        let close = run(near, self.i + 1, |c| {
+            c.is_ascii_hexdigit() || matches!(c, b':' | b'.')
+        });
+        if self.at(close) != b']'
+            || self.s[self.i + 1..close]
+                .parse::<std::net::Ipv6Addr>()
+                .is_err()
+        {
+            return false;
+        }
+        let port = run(self.b, close + 2, u8::is_ascii_digit);
+        let port = self.at(close + 1) == b':' && port > close + 2;
+        let end = if port {
+            run(self.b, close + 2, u8::is_ascii_digit)
+        } else {
+            close + 1
+        };
+        self.hole(end, Kind::Address, None);
+        true
+    }
+
+    /// An IPv6 or a hardware address.
+    fn address6_from(&mut self, from: usize) -> bool {
+        // Cheap first: a colon within its first five characters.
+        if !self.b[from..self.b.len().min(from + 5)].contains(&b':') {
+            return false;
+        }
+        let near = &self.b[..self.b.len().min(from + 48)];
+        let end = run(near, from, |c| {
+            c.is_ascii_hexdigit() || matches!(c, b':' | b'.')
+        });
+        let text = self.s[from..end].trim_end_matches('.');
+        let end = from + text.len();
+        let next = self.at(end);
+        if text.len() > 45 || next.is_ascii_alphanumeric() || next == b'_' {
+            return false;
+        }
+        let mac = text.len() == 17
+            && text.split(':').all(|p| p.len() == 2)
+            && text.matches(':').count() == 5;
+        if !mac && text.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        // `db::add` is a name.
+        if !text.bytes().any(|c| c.is_ascii_digit()) && text.matches(':').count() < 4 {
+            return false;
+        }
+        self.hole(end, Kind::Address, None);
+        true
+    }
+
+    // ── Values in quotes, and after an equals sign ─────────────────────────────────────────
+
+    fn quoted(&mut self, open: char, close: char) {
+        let from = self.i + open.len_utf8();
+        if self.unclosed.contains(&close) {
+            return self.words(from);
+        }
+        let mut end = from;
+        loop {
+            let Some(at) = self.s[end..].find(close) else {
+                self.unclosed.push(close);
+                return self.words(from);
+            };
+            end += at;
+            let escaped = self.b[end - 1] == b'\\' && end > from;
+            // An apostrophe inside a word closes nothing: 'can't connect'.
+            let inside = close == '\'' && self.at(end + 1).is_ascii_alphanumeric();
+            if !escaped && !inside {
+                break;
+            }
+            end += close.len_utf8();
+        }
+        let text = &self.s[from..end];
+        let after = end + close.len_utf8();
+        if !text.is_empty() && self.reads(text, after) {
+            self.words(from);
+            self.closing = end;
+            return;
+        }
+        // `'a', 'b', 'c'` is one list.
+        let quote = &self.s[self.i..from];
+        let list = self
+            .out
+            .trim_end_matches(' ')
+            .strip_suffix(',')
+            .filter(|o| {
+                o.strip_suffix(close)
+                    .and_then(|o| o.strip_suffix(MARK))
+                    .is_some_and(|o| o.ends_with(quote))
+            });
+        if let Some(list) = list {
+            let keep = list.len();
+            self.out.truncate(keep);
+            if let Some(last) = self.holes.last_mut() {
+                if last.value.len() < VALUE {
+                    last.value.push_str(", ");
+                    last.value.push_str(&short(text));
+                }
+                last.kind = Kind::Text;
+                last.n = None;
+            }
+            self.i = after;
+            return;
+        }
+        self.list = false;
+        let (kind, n) = kind_of(text);
+        self.words(from);
+        self.holes.push(Hole {
+            kind,
+            value: short(text),
+            n,
+        });
+        self.out.push(MARK);
+        self.i = end;
+        self.words(after);
+        self.word = "";
+        self.before = "";
+    }
+
+    /// The quoted text says what happened, so it is read as words; else it is a value.
+    fn reads(&mut self, text: &str, after: usize) -> bool {
+        let next = self.s[after..].trim_start_matches(' ');
+        let spaced = text.contains(' ');
+        let key = next.starts_with([':', '=']) && !spaced;
+        // `Error: 'Ana' not found` goes on after it: a value.
+        let whole = next.is_empty()
+            || next.starts_with([',', '}', ')', ']', ';'])
+            || next.split(' ').next().is_some_and(|w| w.contains('='));
+        // `msg="ready"`, `Error: "the van is gone"`; `KeyError: 'weight'` names a value.
+        let said = whole
+            && (self.out.ends_with(['=', ':']) || spaced && self.out.ends_with(": "))
+            && words::before_text(self.word);
+        let word = !spaced
+            && !text.bytes().any(|c| c.is_ascii_digit())
+            && (words::before_word(self.word)
+                || words::link(self.word) && words::before_word(self.before));
+        let request = words::method(first_word(text)) && text.contains(" /");
+        key || said
+            || word
+            || request
+            || !spaced && (text.starts_with('/') || text.contains("://"))
+            // A query is its words; so are the names it quotes.
+            || spaced && words::sql(text)
+            || !spaced && self.b[after - 1] == b'"' && self.query()
+            || !text.contains(char::is_alphanumeric)
+            || words::loud_code(text)
+            || words::code_shape(text) && self.failing()
+            || spaced && (words::errorish(text) || text.split(' ').any(words::loud_code))
+    }
+
+    /// Postgres: `Key (email)=(ana@acme.test) already exists.`
+    fn pair(&mut self) {
+        let from = self.i + 2;
+        let close = self.s[from..].find(')').map(|n| from + n);
+        self.words(from);
+        if let Some(close) = close.filter(|c| *c > from) {
+            let (kind, n) = kind_of(&self.s[from..close]);
+            self.hole(close, kind, n);
+        }
+    }
+
+    /// `user=ana`: after a key that names someone or something, a bare word is a value.
+    fn assigned(&mut self) {
+        let key = self.word;
+        self.words(self.i + 1);
+        let c = self.at(self.i);
+        let bare = c != 0
+            && !c.is_ascii_whitespace()
+            && !matches!(c, b'"' | b'\'' | b'{' | b'[' | b'(' | b'=' | b'>');
+        if !bare || !words::names_one(key) {
+            return;
+        }
+        let end = run(self.b, self.i, |c| {
+            !c.is_ascii_whitespace() && !matches!(c, b',' | b';' | b')' | b']' | b'}' | b'&' | b'"')
+        });
+        if end > self.i {
+            let (kind, n) = kind_of(&self.s[self.i..end]);
+            self.hole(end, kind, n);
+        }
+    }
+}
+
+enum Shape {
+    Word,
+    Id,
+    /// Letters, then a number: `worker12`.
+    Numbered(usize),
+}
+
+/// Bytes of a value kept.
+pub const VALUE: usize = 120;
+
+fn short(value: &str) -> String {
+    if value.len() <= VALUE {
+        return value.to_string();
+    }
+    let mut end = VALUE;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &value[..end])
+}
+
+/// What a value is, when the whole of it is one thing.
+fn kind_of(text: &str) -> (Kind, Option<f64>) {
+    if text.len() > 80 {
+        return (Kind::Text, None);
+    }
+    let mut scan = Scan::new(text);
+    // Read alone: a quote or an equals sign in it is only text.
+    if text.bytes().any(|c| matches!(c, b'"' | b'\'' | b'=')) {
+        return (Kind::Text, None);
+    }
+    scan.run();
+    match (scan.out.as_str(), scan.holes.as_slice()) {
+        ("\u{1}", [hole]) => (hole.kind, hole.n),
+        _ => (Kind::Text, None),
+    }
+}
+
+/// The end of the run of bytes that `is` accepts.
+fn run(b: &[u8], from: usize, is: impl Fn(&u8) -> bool) -> usize {
+    let from = from.min(b.len());
+    from + b[from..].iter().take_while(|c| is(c)).count()
+}
+
+fn char_len(b: &[u8], i: usize) -> usize {
+    match b[i] {
+        0..=0x7f => 1,
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        _ => 4,
+    }
+}
+
+/// A letter with an accent: part of a word, unlike the letters of a language without spaces.
+fn latin(c: char) -> bool {
+    ('\u{c0}'..='\u{24f}').contains(&c) && c.is_alphabetic()
+}
+
+/// Letters (accents too) and digits from `from`.
+fn word_end(s: &str, from: usize) -> usize {
+    let b = s.as_bytes();
+    let mut i = from;
+    loop {
+        i = run(b, i, |c| c.is_ascii_alphanumeric());
+        match s[i..].chars().next() {
+            Some(c) if latin(c) => i += c.len_utf8(),
+            _ => return i,
+        }
+    }
+}
+
+/// What may stand before a sign or a path.
+fn signs(prev: char) -> bool {
+    matches!(
+        prev,
+        ' ' | '=' | ':' | '(' | '[' | ',' | '>' | '<' | '|' | '\'' | '{'
+    ) || !prev.is_ascii() && !latin(prev)
+}
+
+fn first_word(text: &str) -> &str {
+    text.split([' ', ',', ';', ':', '.', ')', '"'])
+        .next()
+        .unwrap_or("")
+}
+
+fn address_char(c: u8) -> bool {
+    !c.is_ascii_whitespace()
+        && !matches!(
+            c,
+            b'"' | b'\'' | b'<' | b'>' | b'`' | b'|' | b'\\' | b'{' | b'}' | 1
+        )
+}
+
+/// Seven or more hexadecimal digits with a letter and a digit among them, or `0x…`.
+fn hex(b: &[u8]) -> bool {
+    if b.len() > 2 && b[0] == b'0' && b[1] | 0x20 == b'x' {
+        return b[2..].iter().all(u8::is_ascii_hexdigit);
+    }
+    b.len() >= 7
+        && b.iter().all(u8::is_ascii_hexdigit)
+        && (b.iter().any(u8::is_ascii_digit)
+            || matches!(b.len(), 8 | 12 | 16 | 20 | 24 | 32 | 40 | 64))
+}
+
+/// Nobody wrote it as a word: letters, cases and digits change too often.
+fn random(b: &[u8]) -> bool {
+    let digits = b.iter().any(u8::is_ascii_digit);
+    if b.len() < if digits { 10 } else { 16 } || !b.is_ascii() {
+        return false;
+    }
+    run_length(b) < if digits { 3.2 } else { 2.5 }
+}
+
+/// How long letters of one case, or digits, go on for: a word's are long, an id's are short.
+fn run_length(b: &[u8]) -> f64 {
+    let class = |c: &u8| match c {
+        b'0'..=b'9' => 0,
+        b'A'..=b'Z' => 1,
+        b'a'..=b'z' => 2,
+        _ => 3,
+    };
+    let mut runs = 1;
+    for (i, pair) in b.windows(2).enumerate() {
+        let (a, z) = (class(&pair[0]), class(&pair[1]));
+        // `Order`: a capital begins its word.
+        let begins = a == 1 && z == 2 && (i == 0 || class(&b[i - 1]) != 1);
+        runs += usize::from(a != z && !begins);
+    }
+    b.len() as f64 / runs as f64
+}
+
+fn uuid(b: &[u8], from: usize) -> Option<usize> {
+    let end = from + 36;
+    let text = b.get(from..end)?;
+    let dashed = text.iter().enumerate().all(|(i, c)| {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            *c == b'-'
+        } else {
+            c.is_ascii_hexdigit()
+        }
+    });
+    (dashed && !b.get(end).is_some_and(u8::is_ascii_alphanumeric)).then_some(end)
+}
+
+/// An id of mixed cases and digits with dashes, underscores, or Base64's own signs in it
+/// (`V1StGXR8_Z5jdHi6B-myT`): its end, or the end of the run that isn't one.
+fn mixed(b: &[u8], from: usize) -> Result<usize, usize> {
+    let end = run(b, from, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+' | b'/')
+    });
+    // The dashes it may end with are the sentence's.
+    let text = b[from..end].trim_ascii_end();
+    let any = |is: fn(&u8) -> bool| text.iter().any(is);
+    let id = text.len() >= 16
+        && any(u8::is_ascii_digit)
+        && any(u8::is_ascii_lowercase)
+        && any(u8::is_ascii_uppercase)
+        && run_length(text) < 2.4;
+    if id {
+        Ok(run(b, end, |c| *c == b'='))
+    } else {
+        Err(end)
+    }
+}
+
+/// `v1.4.2`, `v2.1-rc1`.
+fn version_named(b: &[u8], from: usize) -> Option<usize> {
+    if b[from] | 0x20 != b'v' || !b.get(from + 1).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let (end, _, _) = number(b, from + 1);
+    b[from..end].contains(&b'.').then_some(end)
+}
+
+// ── Numbers with a unit ─────────────────────────────────────────────────────────────────────────
+
+fn fraction(b: &[u8], end: usize) -> usize {
+    if matches!(b.get(end), Some(b'.' | b',')) && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        run(b, end + 1, u8::is_ascii_digit)
+    } else {
+        end
+    }
+}
+
+/// `12,099`, `1.234,56`, `-0.5`, `3e8`, `97%`: its end, its value, and whether it is a version (`1.4.2`).
+fn number(b: &[u8], from: usize) -> (usize, Option<f64>, bool) {
+    let signed = usize::from(!b[from].is_ascii_digit());
+    let first = from + signed;
+    let mut end = run(b, first, u8::is_ascii_digit);
+    let mut groups = vec![(b' ', first, end)];
+    while matches!(b.get(end), Some(b'.' | b',' | b'_'))
+        && b.get(end + 1).is_some_and(u8::is_ascii_digit)
+    {
+        let next = run(b, end + 1, u8::is_ascii_digit);
+        // `1, 2` has a space; `1,2,3` is a list, unless its groups have three digits.
+        if b[end] != b'.' && next - end - 1 != 3 && !(b[end] == b',' && groups.len() <= 2) {
+            break;
+        }
+        groups.push((b[end], end + 1, next));
+        end = next;
+    }
+    let dots = groups.iter().filter(|g| g.0 == b'.').count();
+    let threes = groups[1..].iter().all(|g| g.2 - g.1 == 3) && groups[0].2 - groups[0].1 <= 3;
+    if dots >= 2 && !threes && groups[1..].iter().all(|g| g.0 == b'.') {
+        // `1.4.2-rc.1+57` too.
+        let tail = run(b, end, |c| {
+            c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.')
+        });
+        let more = if matches!(b.get(end), Some(b'-' | b'+')) {
+            tail
+        } else {
+            end
+        };
+        let more = more - b[..more].iter().rev().take_while(|c| **c == b'.').count();
+        return (more, None, true);
+    }
+    // The last separator begins the decimals, unless it only groups thousands.
+    let decimals = match groups.last() {
+        Some((b'.', a, z)) if groups.len() > 1 => dots == 1 && (z - a != 3 || groups.len() == 2),
+        Some((b',', a, z)) if groups.len() > 1 => {
+            z - a != 3 && groups[..groups.len() - 1].iter().all(|g| g.0 != b',')
+        }
+        _ => false,
+    };
+    let mut text = String::with_capacity(end - from);
+    if b[from] == b'-' {
+        text.push('-');
+    }
+    for (i, g) in groups.iter().enumerate() {
+        if i > 0 && i == groups.len() - 1 && decimals {
+            text.push('.');
+        }
+        text.push_str(std::str::from_utf8(&b[g.1..g.2]).unwrap_or(""));
+    }
+    if matches!(b.get(end), Some(b'e' | b'E')) {
+        let sign = end + 1 + usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
+        let exponent = run(b, sign, u8::is_ascii_digit);
+        if exponent > sign && !b.get(exponent).is_some_and(u8::is_ascii_alphanumeric) {
+            text.push_str(std::str::from_utf8(&b[end..exponent]).unwrap_or(""));
+            end = exponent;
+        }
+    }
+    let n = text.parse().ok().filter(|n: &f64| n.is_finite());
+    if b.get(end) == Some(&b'%') {
+        end += 1;
+    }
+    (end, n, false)
+}
+
+/// Milliseconds, or bytes, in one of a unit. `apart`: the unit may stand after a space.
+const UNITS: &[(&str, Kind, f64, bool)] = &[
+    ("ms", Kind::Duration, 1.0, true),
+    ("s", Kind::Duration, 1e3, true),
+    ("µs", Kind::Duration, 1e-3, true),
+    ("μs", Kind::Duration, 1e-3, true),
+    ("us", Kind::Duration, 1e-3, false),
+    ("ns", Kind::Duration, 1e-6, true),
+    ("m", Kind::Duration, 6e4, false),
+    ("h", Kind::Duration, 3.6e6, false),
+    ("d", Kind::Duration, 8.64e7, false),
+    ("sec", Kind::Duration, 1e3, true),
+    ("secs", Kind::Duration, 1e3, true),
+    ("second", Kind::Duration, 1e3, true),
+    ("seconds", Kind::Duration, 1e3, true),
+    ("millisecond", Kind::Duration, 1.0, true),
+    ("milliseconds", Kind::Duration, 1.0, true),
+    ("min", Kind::Duration, 6e4, true),
+    ("mins", Kind::Duration, 6e4, true),
+    ("minute", Kind::Duration, 6e4, true),
+    ("minutes", Kind::Duration, 6e4, true),
+    ("hour", Kind::Duration, 3.6e6, true),
+    ("hours", Kind::Duration, 3.6e6, true),
+    ("day", Kind::Duration, 8.64e7, true),
+    ("days", Kind::Duration, 8.64e7, true),
+    ("segundo", Kind::Duration, 1e3, true),
+    ("segundos", Kind::Duration, 1e3, true),
+    ("milissegundos", Kind::Duration, 1.0, true),
+    ("minuto", Kind::Duration, 6e4, true),
+    ("minutos", Kind::Duration, 6e4, true),
+    ("hora", Kind::Duration, 3.6e6, true),
+    ("horas", Kind::Duration, 3.6e6, true),
+    ("dia", Kind::Duration, 8.64e7, true),
+    ("dias", Kind::Duration, 8.64e7, true),
+    ("ミリ秒", Kind::Duration, 1.0, true),
+    ("秒", Kind::Duration, 1e3, true),
+    ("分", Kind::Duration, 6e4, true),
+    ("時間", Kind::Duration, 3.6e6, true),
+    ("日間", Kind::Duration, 8.64e7, true),
+    ("B", Kind::Size, 1.0, true),
+    ("byte", Kind::Size, 1.0, true),
+    ("bytes", Kind::Size, 1.0, true),
+    ("kB", Kind::Size, 1e3, true),
+    ("KB", Kind::Size, 1e3, true),
+    ("kb", Kind::Size, 1e3, true),
+    ("MB", Kind::Size, 1e6, true),
+    ("mb", Kind::Size, 1e6, true),
+    ("GB", Kind::Size, 1e9, true),
+    ("gb", Kind::Size, 1e9, true),
+    ("TB", Kind::Size, 1e12, true),
+    ("KiB", Kind::Size, 1024.0, true),
+    ("MiB", Kind::Size, 1048576.0, true),
+    ("GiB", Kind::Size, 1073741824.0, true),
+    ("TiB", Kind::Size, 1099511627776.0, true),
+    ("K", Kind::Size, 1024.0, false),
+    ("M", Kind::Size, 1048576.0, false),
+    ("G", Kind::Size, 1073741824.0, false),
+    ("Ki", Kind::Size, 1024.0, false),
+    ("Mi", Kind::Size, 1048576.0, false),
+    ("Gi", Kind::Size, 1073741824.0, false),
+    ("k", Kind::Number, 1e3, false),
+    ("x", Kind::Number, 1.0, false),
+    ("st", Kind::Number, 1.0, false),
+    ("nd", Kind::Number, 1.0, false),
+    ("rd", Kind::Number, 1.0, false),
+    ("th", Kind::Number, 1.0, false),
+];
+
+/// The unit right at `i`: how long it is, what it measures.
+fn unit(s: &str, i: usize, apart: bool) -> Option<(usize, Kind, f64)> {
+    let rest = s.get(i..)?;
+    let first = rest.chars().next()?;
+    if first.is_ascii() {
+        let word = word_end(s, i);
+        // `1m30s`: the letters up to the next digit.
+        let letters = run(s.as_bytes(), i, u8::is_ascii_alphabetic);
+        if letters < word && !s.as_bytes()[letters].is_ascii_digit() {
+            return None;
+        }
+        let name = &s[i..letters];
+        return UNITS
+            .iter()
+            .find(|u| u.0 == name && (!apart || u.3))
+            .map(|u| (name.len(), u.1, u.2));
+    }
+    UNITS
+        .iter()
+        .filter(|u| !u.0.is_ascii())
+        .find(|u| {
+            rest.strip_prefix(u.0).is_some_and(|r| {
+                first != 'µ' && first != 'μ' || !r.starts_with(|c: char| c.is_alphanumeric())
+            })
+        })
+        .map(|u| (u.0.len(), u.1, u.2))
+}
+
+/// `1.2s`, `1200 ms`, `1m30s`, `5 minutes`, `4.2 MB`: its end, its kind, and its size.
+fn measure(s: &str, from: usize) -> Option<(usize, Kind, Option<f64>)> {
+    let b = s.as_bytes();
+    let mut i = from;
+    let mut found: Option<(usize, Kind, f64)> = None;
+    loop {
+        let (end, n, version) = number(b, i);
+        if version || b[end - 1] == b'%' {
+            break;
+        }
+        let adjacent = unit(s, end, false).map(|u| (end + u.0, u.1, u.2));
+        let part = adjacent.or_else(|| {
+            (b.get(end) == Some(&b' '))
+                .then(|| unit(s, end + 1, true))
+                .flatten()
+                .map(|u| (end + 1 + u.0, u.1, u.2))
+        });
+        let Some((end, kind, scale)) = part else {
+            break;
+        };
+        let n = n.unwrap_or(0.0) * scale;
+        found = match found {
+            None => Some((end, kind, n)),
+            Some((_, k, total)) if k == kind && kind == Kind::Duration => Some((end, k, total + n)),
+            Some(_) => break,
+        };
+        if kind != Kind::Duration {
+            break;
+        }
+        // `1m30s`, `1h 2m 3s`.
+        i = end + usize::from(b.get(end) == Some(&b' '));
+        if !b.get(i).is_some_and(u8::is_ascii_digit) {
+            break;
+        }
+    }
+    let (end, kind, n) = found?;
+    // Not a unit after all when the word goes on: `5s3cret`.
+    if s[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    // Rounded to what a double holds: 1.1 s is 1100 ms.
+    Some((end, kind, Some((n * 1e6).round() / 1e6)))
+}
+
+/// `10.0.0.7`, with its port or its mask.
+fn ip4(b: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    for part in 0..4 {
+        let end = run(b, i, u8::is_ascii_digit);
+        if end == i || end - i > 3 {
+            return None;
+        }
+        let n = b[i..end]
+            .iter()
+            .fold(0u32, |n, c| n * 10 + u32::from(c - b'0'));
+        if n > 255 {
+            return None;
+        }
+        i = end;
+        if part < 3 {
+            if b.get(i) != Some(&b'.') {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    if matches!(b.get(i), Some(c) if c.is_ascii_alphanumeric())
+        || b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    if matches!(b.get(i), Some(b':' | b'/')) {
+        let end = run(b, i + 1, u8::is_ascii_digit);
+        if end > i + 1 && end - i <= 6 && !b.get(end).is_some_and(u8::is_ascii_alphanumeric) {
+            return Some(end);
+        }
+    }
+    Some(i)
+}
+
+// ── Dates and times ─────────────────────────────────────────────────────────────────────────────
+
+const MONTHS: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+const MONTHS_FULL: &[&str] = &[
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "janeiro",
+    "fevereiro",
+    "março",
+    "marco",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+];
+const DAYS: &[&str] = &[
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri",
+    "sat",
+    "sun",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// `at` digits, from one to `max`, whose value is within `low..=high`: the end.
+fn part(b: &[u8], i: usize, min: usize, max: usize, low: u32, high: u32) -> Option<usize> {
+    let end = run(b, i, u8::is_ascii_digit);
+    let len = end - i.min(end);
+    if len < min || len > max {
+        return None;
+    }
+    let n = b[i..end]
+        .iter()
+        .fold(0u32, |n, c| n * 10 + u32::from(c - b'0'));
+    (low..=high).contains(&n).then_some(end)
+}
+
+fn word_at(b: &[u8], i: usize) -> &[u8] {
+    let end = i.min(b.len())
+        + b[i.min(b.len())..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic() || **c >= 0x80)
+            .count();
+    &b[i.min(b.len())..end]
+}
+
+fn listed(word: &[u8], list: &[&str]) -> bool {
+    word.len() >= 3 && list.iter().any(|w| word.eq_ignore_ascii_case(w.as_bytes()))
+}
+
+fn month(b: &[u8], i: usize) -> Option<usize> {
+    let word = word_at(b, i);
+    (listed(word, MONTHS) || listed(word, MONTHS_FULL)).then(|| i + word.len())
+}
+
+/// `10:05`, `10:05:03.123`, with `AM`, a zone and its name.
+fn time(b: &[u8], i: usize) -> Option<usize> {
+    let end = part(b, i, 1, 2, 0, 24)?;
+    if b.get(end) != Some(&b':') {
+        return None;
+    }
+    let mut end = part(b, end + 1, 2, 2, 0, 59)?;
+    if b.get(end) == Some(&b':') {
+        end = fraction(b, part(b, end + 1, 2, 2, 0, 60)?);
+        // `10:00:00:123`.
+        if b.get(end) == Some(&b':') {
+            end = part(b, end + 1, 3, 9, 0, u32::MAX).unwrap_or(end);
+        }
+    }
+    let half = end + usize::from(b.get(end) == Some(&b' '));
+    if matches!(b.get(half..half + 2), Some(w) if w.eq_ignore_ascii_case(b"am") || w.eq_ignore_ascii_case(b"pm"))
+        && !b.get(half + 2).is_some_and(u8::is_ascii_alphanumeric)
+    {
+        end = half + 2;
+    }
+    Some(zone(b, end))
+}
+
+/// `Z`, `+00:00`, ` UTC`, ` GMT-0300 (Brasilia Standard Time)`.
+fn zone(b: &[u8], end: usize) -> usize {
+    let mut at = end;
+    if b.get(at) == Some(&b'Z') && !b.get(at + 1).is_some_and(u8::is_ascii_alphanumeric) {
+        return at + 1;
+    }
+    let space = usize::from(b.get(at) == Some(&b' '));
+    if matches!(
+        b.get(at + space..at + space + 3),
+        Some(b"UTC" | b"GMT" | b"BRT")
+    ) {
+        at += space + 3;
+    }
+    let space = usize::from(at == end && b.get(at) == Some(&b' '));
+    if matches!(b.get(at + space), Some(b'+' | b'-')) {
+        let hours = at + space + 1;
+        let zone = part(b, hours, 4, 4, 0, 1400).or_else(|| {
+            part(b, hours, 2, 2, 0, 14).map(|e| {
+                if b.get(e) == Some(&b':') {
+                    part(b, e + 1, 2, 2, 0, 59).unwrap_or(e)
+                } else {
+                    e
+                }
+            })
+        });
+        // `10:00 -57 rows` is no zone.
+        if let Some(zone) = zone.filter(|z| space == 0 || z - hours == 4) {
+            at = zone;
+        }
+    }
+    if at > end && b.get(at..at + 2) == Some(b" (") {
+        let close = run(b, at + 2, |c| c.is_ascii_alphabetic() || *c == b' ');
+        if b.get(close) == Some(&b')') {
+            return close + 1;
+        }
+    }
+    at
+}
+
+/// The time after a date, when there is one: `T10:00`, ` 10:00`, `, 10:00`, ` às 10:00`.
+fn then_time(b: &[u8], end: usize) -> usize {
+    for gap in ["T", " ", ", ", ":", "_", " às ", " at ", " - "] {
+        if b[end..].starts_with(gap.as_bytes())
+            && let Some(end) = time(b, end + gap.len())
+        {
+            return end;
+        }
+    }
+    end
+}
+
+/// A date, a time or both, written with digits first.
+fn date(b: &[u8], from: usize) -> Option<usize> {
+    let end = date_digits(b, from).or_else(|| time(b, from))?;
+    // Part of something longer: `2026-12-23-rc1`, `10:00:00:ab`.
+    let next = b.get(end).copied().unwrap_or(b' ');
+    (!next.is_ascii_alphanumeric()
+        && !(matches!(next, b'-' | b'/' | b':')
+            && b.get(end + 1).is_some_and(u8::is_ascii_alphanumeric))
+        && !(next == b'.' && b.get(end + 1).is_some_and(u8::is_ascii_digit)))
+    .then_some(end)
+}
+
+fn date_digits(b: &[u8], i: usize) -> Option<usize> {
+    let len = run(b, i, u8::is_ascii_digit) - i.min(b.len());
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+    if len == 4 {
+        let sep = at(i + 4);
+        if matches!(sep, b'-' | b'/' | b'.') {
+            let end = part(b, i, 4, 4, 1970, 2199).and_then(|_| part(b, i + 5, 1, 2, 1, 12))?;
+            if at(end) != sep {
+                return None;
+            }
+            return Some(then_time(b, part(b, end + 1, 1, 2, 1, 31)?));
+        }
+        // 2026年12月23日 10時05分03秒
+        let mut end = part(b, i, 4, 4, 1900, 2199)?;
+        for (mark, needed) in [("年", true), ("月", true), ("日", false)] {
+            if !b[end..].starts_with(mark.as_bytes()) {
+                return if needed { None } else { Some(end) };
+            }
+            end += mark.len();
+            if mark != "日" {
+                end = part(b, end, 1, 2, 1, 31)?;
+            }
+        }
+        let clock = end + usize::from(at(end) == b' ');
+        if let Some(e) = time(b, clock) {
+            return Some(e);
+        }
+        let mut clock = clock;
+        for mark in ["時", "分", "秒"] {
+            let Some(e) =
+                part(b, clock, 1, 2, 0, 60).filter(|e| b[*e..].starts_with(mark.as_bytes()))
+            else {
+                break;
+            };
+            clock = e + mark.len();
+            end = clock;
+        }
+        return Some(end);
+    }
+    if len == 8 && matches!(at(i + 8), b'T' | b'_' | b'-') {
+        // 20261223T100500Z
+        part(b, i, 8, 8, 19_700_101, 21_991_231)?;
+        let end = part(b, i + 9, 6, 6, 0, 235_960).or_else(|| part(b, i + 9, 4, 4, 0, 2_359))?;
+        return Some(zone(b, end));
+    }
+    if len == 0 || len > 2 {
+        return None;
+    }
+    let day = part(b, i, 1, 2, 1, 31)?;
+    match at(day) {
+        sep @ (b'/' | b'-' | b'.') => {
+            // 23/Dec/2026:10:05:03 +0000, 23-Dec-2026
+            if let Some(end) = month(b, day + 1) {
+                return (at(end) == sep)
+                    .then(|| part(b, end + 1, 4, 4, 1900, 2199))
+                    .flatten()
+                    .map(|e| then_time(b, e));
+            }
+            let end = part(b, day + 1, 1, 2, 1, 31)?;
+            if at(end) != sep {
+                return None;
+            }
+            let year = part(b, end + 1, 4, 4, 1900, 2199).or_else(|| {
+                (sep == b'/')
+                    .then(|| part(b, end + 1, 2, 2, 0, 99))
+                    .flatten()
+            })?;
+            Some(then_time(b, year))
+        }
+        b' ' => {
+            // 23 Dec 2026, 23 de dezembro de 2026
+            let de = |i: usize| {
+                if b[i.min(b.len())..].starts_with(b"de ") {
+                    i + 3
+                } else {
+                    i
+                }
+            };
+            let end = month(b, de(day + 1))?;
+            let year = (at(end) == b' ')
+                .then(|| part(b, de(end + 1), 4, 4, 1900, 2199))
+                .flatten();
+            // `5 may fail` is no date.
+            if year.is_none() && de(day + 1) == day + 1 {
+                return None;
+            }
+            Some(then_time(b, year.unwrap_or(end)))
+        }
+        _ => None,
+    }
+}
+
+/// A date that begins with a name: `Dec 23 10:05:03`, `Wed, 23 Dec 2026 10:05:03 GMT`, `December 23, 2026`.
+fn named_date(b: &[u8], from: usize) -> Option<usize> {
+    // A capital, as every logger writes them: `may 5` is not a date.
+    if !b.get(from).is_some_and(u8::is_ascii_uppercase) {
+        return None;
+    }
+    let word = word_at(b, from);
+    if !(3..=9).contains(&word.len()) {
+        return None;
+    }
+    let mut i = from;
+    if listed(word, DAYS) {
+        i += word.len();
+        i += usize::from(b.get(i) == Some(&b','));
+        if b.get(i) != Some(&b' ') {
+            return None;
+        }
+        i += 1;
+        if b.get(i).is_some_and(u8::is_ascii_digit) {
+            return date_digits(b, i);
+        }
+    }
+    let end = month(b, i)?;
+    if b.get(end) != Some(&b' ') {
+        return None;
+    }
+    let day = part(b, end + 1, 1, 2, 1, 31)?;
+    // `May 5 requests` is no date; `Dec 23, 2026` and `Dec 23 10:05:03 2026` are.
+    let comma = day + usize::from(b.get(day) == Some(&b','));
+    if b.get(comma) == Some(&b' ')
+        && let Some(year) = part(b, comma + 1, 4, 4, 1900, 2199)
+    {
+        return Some(then_time(b, year));
+    }
+    let clock = then_time(b, day);
+    if clock == day {
+        return None;
+    }
+    if b.get(clock) == Some(&b' ')
+        && let Some(year) = part(b, clock + 1, 4, 4, 1900, 2199)
+        && !b.get(year).is_some_and(u8::is_ascii_alphanumeric)
+    {
+        return Some(year);
+    }
+    Some(clock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(line: &str) -> String {
+        Sentence::say(&sentence(line).template)
+    }
+
+    /// Every line of the corpus says its group's sentence, and no two groups say the same.
+    #[test]
+    fn the_corpus_reads_as_it_should() {
+        let corpus = include_str!("../../tests/fixtures/logs/corpus.txt");
+        let (mut want, mut lines, mut wrong) = ("", 0, Vec::new());
+        let mut seen = std::collections::HashMap::new();
+        for line in corpus
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+        {
+            if let Some(next) = line.strip_prefix("= ") {
+                want = next;
+                assert_eq!(seen.insert(want, ()), None, "twice in the corpus: {want}");
+                continue;
+            }
+            lines += 1;
+            let line = if line.starts_with('{') {
+                line.to_string()
+            } else {
+                line.replace("\\e", "\u{1b}").replace("\\n", "\n")
+            };
+            let got = said(&crate::fold::head::head(&line).text);
+            if got != want {
+                wrong.push(format!("{line}\n  want {want}\n  got  {got}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {lines}:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+        assert!(lines >= 400, "{lines} lines");
+    }
+}

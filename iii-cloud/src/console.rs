@@ -89,7 +89,7 @@ struct Entry {
 }
 
 /// `value`'s leaves as dotted keys; lists stay whole, nulls (unset) are left out.
-fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
+pub fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
     match value {
         Value::Object(map) => {
             for (k, child) in map {
@@ -106,7 +106,7 @@ fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
     }
 }
 
-fn secret_key(key: &str) -> bool {
+pub fn secret_key(key: &str) -> bool {
     let last = key.rsplit('.').next().unwrap_or(key).to_uppercase();
     SECRET_WORDS.iter().any(|w| last.contains(w))
 }

@@ -1,0 +1,577 @@
+//! Entries into groups: one sentence, how often it was said, when, and what stood in its places.
+
+use std::collections::HashMap;
+
+use sha2::{Digest, Sha256};
+
+use super::entry::{Entry, Level, Line, entries};
+use super::sentence::{Kind, VALUE};
+
+/// Counts across the window.
+pub const BUCKETS: usize = 24;
+/// The commonest values told of one place in a sentence.
+const TOP: usize = 5;
+
+/// From (included) to (excluded), in nanoseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub from: i64,
+    pub to: i64,
+}
+
+impl Window {
+    pub fn holds(&self, at: i64) -> bool {
+        self.from <= at && at < self.to
+    }
+
+    pub fn len(&self) -> i64 {
+        (self.to - self.from).max(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn bucket(&self, at: i64) -> usize {
+        let part = i128::from(at - self.from) * BUCKETS as i128 / i128::from(self.len().max(1));
+        usize::try_from(part).unwrap_or(0).min(BUCKETS - 1)
+    }
+}
+
+pub struct Group {
+    pub id: String,
+    pub template: String,
+    pub source: String,
+    pub worker: Option<String>,
+    pub level: Level,
+    pub count: u64,
+    /// Of those, the ones `since` said yes to.
+    pub since: u64,
+    pub first: i64,
+    pub last: i64,
+    pub buckets: [u64; BUCKETS],
+    pub places: Vec<Place>,
+    /// The newest entry, among those given.
+    pub sample: usize,
+}
+
+/// What stood in one place of the sentence.
+pub struct Place {
+    pub kind: Kind,
+    /// The commonest, with how often: ties in the order of the text.
+    pub values: Vec<(String, u64)>,
+    pub distinct: u64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+#[derive(Default)]
+struct Seen {
+    kinds: Vec<Kind>,
+    values: HashMap<String, u64>,
+    min: Option<f64>,
+    max: Option<f64>,
+    /// A value that is no number was seen.
+    unnumbered: bool,
+}
+
+/// The id of a sentence: the same words from the same worker, always the same.
+pub fn id(source: &str, worker: Option<&str>, level: Level, template: &str) -> String {
+    let mut hash = Sha256::new();
+    for part in [source, worker.unwrap_or(""), level.as_str(), template] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hex::encode(&hash.finalize()[..8])
+}
+
+/// The id of one entry's sentence.
+pub fn id_of(line: &Line, entry: &Entry) -> String {
+    id(
+        &line.source,
+        line.worker.as_deref(),
+        entry.level,
+        &entry.sentence.template,
+    )
+}
+
+/// Lines in the order they were written. Lines of the same moment stay as they were given.
+pub fn in_order(lines: &mut [Line]) {
+    lines.sort_by_key(|l| l.at);
+}
+
+/// The entries of `lines` (oldest first) that begin inside `window`, as groups in no order.
+/// `loose` as in `entries`; `since` tells the lines counted apart too.
+pub fn groups(
+    lines: &[Line],
+    window: Window,
+    loose: bool,
+    since: impl Fn(&Line) -> bool,
+) -> (Vec<Entry>, Vec<Group>) {
+    let entries = entries(lines, loose);
+    let mut found: HashMap<(&str, &str, Level, &str), usize> = HashMap::new();
+    let mut groups: Vec<(Group, Vec<Seen>)> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let line = &lines[entry.line];
+        if !window.holds(line.at) {
+            continue;
+        }
+        let template = entry.sentence.template.as_str();
+        let key = (
+            line.source.as_str(),
+            line.worker.as_deref().unwrap_or(""),
+            entry.level,
+            template,
+        );
+        let at = *found.entry(key).or_insert_with(|| {
+            groups.push((
+                Group {
+                    id: id_of(line, entry),
+                    template: template.to_string(),
+                    source: line.source.clone(),
+                    worker: line.worker.clone(),
+                    level: entry.level,
+                    count: 0,
+                    since: 0,
+                    first: line.at,
+                    last: line.at,
+                    buckets: [0; BUCKETS],
+                    places: Vec::new(),
+                    sample: index,
+                },
+                entry
+                    .sentence
+                    .holes
+                    .iter()
+                    .map(|_| Seen::default())
+                    .collect(),
+            ));
+            groups.len() - 1
+        });
+        let (group, places) = &mut groups[at];
+        group.count += 1;
+        group.since += u64::from(since(line));
+        group.first = group.first.min(line.at);
+        if line.at >= group.last {
+            group.last = line.at;
+            group.sample = index;
+        }
+        group.buckets[window.bucket(line.at)] += 1;
+        for (place, hole) in places.iter_mut().zip(&entry.sentence.holes) {
+            if !place.kinds.contains(&hole.kind) {
+                place.kinds.push(hole.kind);
+            }
+            match place.values.get_mut(hole.value.as_str()) {
+                Some(n) => *n += 1,
+                None => {
+                    place.values.insert(hole.value.clone(), 1);
+                }
+            }
+            match hole.n {
+                Some(n) => {
+                    place.min = Some(place.min.map_or(n, |m| m.min(n)));
+                    place.max = Some(place.max.map_or(n, |m| m.max(n)));
+                }
+                None => place.unnumbered = true,
+            }
+        }
+    }
+    let groups = groups
+        .into_iter()
+        .map(|(mut group, places)| {
+            group.places = places.into_iter().map(Seen::told).collect();
+            group
+        })
+        .collect();
+    (entries, groups)
+}
+
+impl Seen {
+    fn told(self) -> Place {
+        let kind = match self.kinds.as_slice() {
+            [one] => *one,
+            // `57` here and `8f14e45fceea` there: ids.
+            many if many.iter().all(|k| matches!(k, Kind::Id | Kind::Number)) => Kind::Id,
+            _ => Kind::Text,
+        };
+        let measured =
+            matches!(kind, Kind::Number | Kind::Duration | Kind::Size) && !self.unnumbered;
+        let distinct = self.values.len() as u64;
+        let mut values: Vec<(String, u64)> = self.values.into_iter().collect();
+        values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        values.truncate(TOP);
+        debug_assert!(values.iter().all(|v| v.0.len() <= VALUE * 3));
+        Place {
+            kind,
+            values,
+            distinct,
+            min: self.min.filter(|_| measured),
+            max: self.max.filter(|_| measured),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use rand::rngs::StdRng;
+    use rand::seq::SliceRandom;
+    use rand::{Rng, SeedableRng};
+
+    use super::super::sentence::{MARK, sentence};
+    use super::*;
+
+    const WHOLE: Window = Window {
+        from: 0,
+        to: 24_000_000_000_000,
+    };
+
+    fn line(at: i64, text: impl Into<String>) -> Line {
+        Line {
+            at,
+            source: "worker".into(),
+            worker: Some("courier".into()),
+            group: None,
+            deployment: None,
+            level: Level::Info,
+            text: text.into(),
+            trace: None,
+        }
+    }
+
+    fn corpus() -> Vec<String> {
+        include_str!("../../tests/fixtures/logs/corpus.txt")
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with(['#', '=']))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Everything a group says, to compare two readings.
+    fn told(groups: Vec<Group>) -> Vec<String> {
+        let mut told: Vec<String> = groups
+            .into_iter()
+            .map(|g| {
+                let places: Vec<_> = g
+                    .places
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{:?}{:?}{}{:?}{:?}",
+                            p.kind, p.values, p.distinct, p.min, p.max
+                        )
+                    })
+                    .collect();
+                format!(
+                    "{} {} {} {:?} {places:?}",
+                    g.id, g.template, g.count, g.buckets
+                )
+            })
+            .collect();
+        told.sort();
+        told
+    }
+
+    #[test]
+    fn the_same_lines_in_any_order_give_the_same_groups_and_ids() {
+        let mut lines: Vec<Line> = corpus()
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| line(i as i64 * 60_000_000_000, text))
+            .collect();
+        let once = told(groups(&lines, WHOLE, false, |_| true).1);
+        let mut rng = StdRng::seed_from_u64(57);
+        for _ in 0..5 {
+            lines.shuffle(&mut rng);
+            in_order(&mut lines);
+            assert_eq!(told(groups(&lines, WHOLE, false, |_| true).1), once);
+        }
+        // An id is what it was the day the contract was written.
+        assert_eq!(
+            id("worker", Some("courier"), Level::Error, "Ready"),
+            "fd2ac304cd44d240"
+        );
+    }
+
+    #[test]
+    fn a_group_counts_dates_and_measures_what_changes() {
+        let hour = 3_600_000_000_000;
+        let lines = [
+            line(0, "Order 57 packed in 1.2s"),
+            line(hour, "Order 58 packed in 900 ms"),
+            line(hour + 1, "Order 57 packed in 3s"),
+            line(24 * hour - 1, "Order 60 packed in 1200 ms"),
+            line(24 * hour, "Order 61 packed in 1 ms"),
+        ];
+        let window = Window {
+            from: 0,
+            to: 24 * hour,
+        };
+        let (_, found) = groups(&lines, window, false, |_| true);
+        assert_eq!(found.len(), 1);
+        let g = &found[0];
+        assert_eq!((g.count, g.first, g.last), (4, 0, 24 * hour - 1));
+        assert_eq!((g.buckets[0], g.buckets[1], g.buckets[23]), (1, 2, 1));
+        assert_eq!(g.buckets.iter().sum::<u64>(), g.count);
+        let order = &g.places[0];
+        assert_eq!((order.kind, order.distinct), (Kind::Number, 3));
+        assert_eq!(order.values[0], ("57".into(), 2));
+        assert_eq!((order.min, order.max), (Some(57.0), Some(60.0)));
+        let took = &g.places[1];
+        assert_eq!(
+            (took.kind, took.min, took.max),
+            (Kind::Duration, Some(900.0), Some(3000.0))
+        );
+    }
+
+    #[test]
+    fn five_values_at_most_the_commonest_first() {
+        let lines: Vec<Line> = (0..60)
+            .map(|i| line(i, format!("Order {} packed", i % 9 % 7)))
+            .collect();
+        let (_, found) = groups(&lines, WHOLE, false, |_| true);
+        let place = &found[0].places[0];
+        assert_eq!((place.values.len(), place.distinct), (5, 7));
+        assert!(
+            place
+                .values
+                .windows(2)
+                .all(|w| w[0].1 > w[1].1 || w[0].1 == w[1].1 && w[0].0 < w[1].0)
+        );
+    }
+
+    #[test]
+    fn a_word_a_level_or_a_worker_apart_is_a_group_apart() {
+        let mut lines = vec![
+            line(0, "Ready"),
+            line(1, "Ready"),
+            line(2, "Ready"),
+            line(3, "Steady"),
+        ];
+        lines[1].level = Level::Warn;
+        lines[2].worker = Some("support".into());
+        let ids: std::collections::HashSet<String> = groups(&lines, WHOLE, false, |_| true)
+            .1
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(ids.len(), 4);
+    }
+
+    /// Values put in the same sentence never change it, whatever they are.
+    #[test]
+    fn values_made_at_random_leave_the_sentence_alone() {
+        let mut rng = StdRng::seed_from_u64(57);
+        let pick = |rng: &mut StdRng, from: &[u8], n: usize| -> String {
+            (0..n)
+                .map(|_| char::from(from[rng.gen_range(0..from.len())]))
+                .collect()
+        };
+        let hex = b"0123456789abcdef";
+        let crockford = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        let base62 = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let mut missed: HashMap<&str, usize> = HashMap::new();
+        for _ in 0..2_000 {
+            let uuid = format!(
+                "{}-{}-4{}-a{}-{}",
+                pick(&mut rng, hex, 8),
+                pick(&mut rng, hex, 4),
+                pick(&mut rng, hex, 3),
+                pick(&mut rng, hex, 3),
+                pick(&mut rng, hex, 12)
+            );
+            let values = [
+                ("uuid", uuid),
+                ("ulid", format!("01{}", pick(&mut rng, crockford, 24))),
+                ("hex", pick(&mut rng, hex, 32)),
+                ("sha", pick(&mut rng, hex, 40)),
+                ("base62", pick(&mut rng, base62, 22)),
+                ("integer", rng.gen_range(0..u64::MAX).to_string()),
+                ("decimal", format!("{:.3}", rng.gen_range(-9e6..9e6))),
+                ("duration", format!("{}ms", rng.gen_range(0..90_000))),
+                (
+                    "ip",
+                    format!(
+                        "10.{}.{}.{}:{}",
+                        rng.gen_range(0..=255u8),
+                        rng.gen_range(0..=255u8),
+                        rng.gen_range(0..=255u8),
+                        rng.gen_range(1..=65_535u16)
+                    ),
+                ),
+                (
+                    "email",
+                    format!(
+                        "{}@acme.test",
+                        pick(&mut rng, b"abcdefgh.xyz0123456789", 8).trim_matches('.')
+                    ),
+                ),
+            ];
+            for (name, value) in values {
+                let read = sentence(&format!("Order {value} left the depot"));
+                if read.template != format!("Order {MARK} left the depot") {
+                    *missed.entry(name).or_default() += 1;
+                    if missed[name] < 3 {
+                        println!("{name} {value}: {}", read.template.replace(MARK, "{}"));
+                    }
+                }
+            }
+        }
+        // Twenty-two letters with no digit among them look like a name once in a long while.
+        let letters = missed.remove("base62").unwrap_or(0);
+        assert!(letters <= 25 && missed.is_empty(), "{letters} {missed:?}");
+    }
+
+    /// A number that could be a status is one only where a line speaks of a status.
+    #[test]
+    fn no_number_of_an_order_is_a_status() {
+        for say in [
+            "Order {} accepted",
+            "Order {} Accepted",
+            "Order {} created",
+            "Order {} not found",
+            "Order {} failed: timeout",
+            "Failed to pack order {}",
+            "error: order {} has no weight",
+            "Packed {} orders",
+            "Got {} orders",
+            "Returned {} rows",
+            "Order {} (error)",
+            "Could not reach shelf {} in time",
+            "Response has {} items",
+            "Retrying order {} after error",
+            "GET /orders took {} tries",
+            "Order {}, 3 items",
+            "order={} done",
+            "[{}] ready",
+            "({}) ready",
+            "Parcel {}: failed",
+            "Slow query: {}",
+        ] {
+            let read: std::collections::HashSet<String> = (0..1_200)
+                .map(|n| sentence(&say.replace("{}", &n.to_string())).template)
+                .collect();
+            assert_eq!(read.len(), 1, "{say}: {read:?}");
+        }
+    }
+
+    #[test]
+    fn strangers_text_never_breaks_it() {
+        let mut rng = StdRng::seed_from_u64(57);
+        let parts = [
+            "'",
+            "\"",
+            "“",
+            "「",
+            "」",
+            "«",
+            "[",
+            "]",
+            "(",
+            ")=(",
+            "=",
+            ":",
+            "::",
+            "/",
+            "?",
+            "&",
+            "%",
+            "@",
+            "-",
+            "_",
+            ".",
+            ",",
+            " ",
+            "\t",
+            "\n",
+            "\u{0}",
+            "\u{1}",
+            "\u{202e}",
+            "\u{1b}[31m",
+            "\u{1b}",
+            "é",
+            "日",
+            "年",
+            "秒",
+            "５",
+            "²",
+            "0",
+            "57",
+            "1.2",
+            "2026-12-23",
+            "10:05",
+            "Dec",
+            "GET",
+            "HTTP/1.1",
+            "http://",
+            "0x",
+            "e9",
+            "{",
+            "}",
+            "{0}",
+            "\\",
+            "Traceback (most recent call last):",
+            "    at ",
+            "goroutine 1 [running]:",
+            "🦀",
+            "v1",
+            "code",
+            "status",
+        ];
+        for _ in 0..20_000 {
+            let text: String = (0..rng.gen_range(1..24))
+                .map(|_| parts[rng.gen_range(0..parts.len())])
+                .collect();
+            let read = sentence(&text);
+            assert_eq!(
+                read.template.matches(MARK).count(),
+                read.holes.len(),
+                "{text:?}"
+            );
+            let lines: Vec<Line> = text
+                .lines()
+                .enumerate()
+                .map(|(i, l)| line(i as i64, l))
+                .collect();
+            groups(&lines, WHOLE, false, |_| true);
+        }
+    }
+
+    /// A line of 64 KB made to be slow costs what any line of its size does.
+    #[test]
+    fn a_line_made_to_be_slow_is_not() {
+        for unit in [
+            "a@", "1.", "1,", "a-", "'a", "\"a ", "a'", "::", "a:", "[", "(", "=(", ")=(",
+            "http://", "/", "%", "&a=", "-1", "“", "0x", "{\"a\":", "1-", "A1", "a.b@", "10:",
+            "2026-", "e", "\\'", "error '", "«", "x=", "id=", "GET /", "9", "\u{1b}[",
+        ] {
+            let text = unit.repeat(64 * 1024 / unit.len());
+            let lines: Vec<Line> = (0..20).map(|i| line(i, text.clone())).collect();
+            let started = Instant::now();
+            groups(&lines, WHOLE, false, |_| true);
+            let each = started.elapsed() / 20;
+            assert!(each.as_millis() < 15, "{unit:?} took {each:?} a line");
+        }
+    }
+
+    /// 20,000 lines in under 300 ms, in a release build (worker.md §4).
+    #[test]
+    fn twenty_thousand_lines_are_folded_at_once() {
+        let corpus = corpus();
+        let lines: Vec<Line> = (0..20_000)
+            .map(|i| {
+                line(
+                    i as i64 * 1_000_000,
+                    corpus[i % corpus.len()].replace("57", &i.to_string()),
+                )
+            })
+            .collect();
+        let started = Instant::now();
+        let (_, found) = groups(&lines, WHOLE, false, |_| true);
+        let took = started.elapsed();
+        println!("20,000 lines, {} groups: {took:?}", found.len());
+        let limit = if cfg!(debug_assertions) { 6_000 } else { 300 };
+        assert!(took.as_millis() < limit, "{took:?}");
+    }
+}
