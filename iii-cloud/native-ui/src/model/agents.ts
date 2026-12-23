@@ -1,13 +1,13 @@
 /**
  * An agent's work on an environment, as the worker keeps it: what was handed
- * over, how far the agent may go, what it did there and whether it held.
+ * over, how far the agent may go, what it did there and what was seen since.
  * What the agent wrote is a stranger's text (model/text.ts). What the worker
  * doesn't say isn't guessed: `unknown` stays unknown.
  */
 
 import { among, type Deployment, each, type Json, list, num, obj, str, time } from './api'
 import { clean, oneLine } from './text'
-import { and, HOUR, lasting, many } from './words'
+import { and, grouped, HOUR, lasting, MINUTE, many } from './words'
 
 /** How far an agent may go: it reads, it prepares a fix, or it fixes production too. */
 export const REACHES = ['look', 'prepare', 'production'] as const
@@ -34,9 +34,20 @@ export interface Acted {
   was: string | null
   note: string | null
 }
-/** Whether the problem is gone, looked for as long as it took to show. */
+/** What was seen since the change, each only where it was read. */
+export interface Seen {
+  /** All of the time that was looked at: what is said of the problem is said of it, and of no more. */
+  from: number
+  to: number
+  /** `before`: the hour before the version that had the problem. */
+  requests: { counted: number; failed: number; before: { counted: number; failed: number } | null } | null
+  queue: { name: string; out: number; failed: number; waiting: number } | null
+  /** Whether every line of the log was read, or only the problem's words were looked for; null: neither is said. */
+  whole: boolean | null
+}
+/** Looking for the problem again. Nobody can see that it is gone: only how long it wasn't seen. */
 export interface Verify {
-  state: 'verifying' | 'held' | 'came_back' | 'not_known'
+  state: 'verifying' | 'not_seen' | 'came_back' | 'not_known'
   since: number
   until: number
   deployment: string | null
@@ -45,6 +56,10 @@ export interface Verify {
   note: string | null
   /** When it was there again. */
   backAt: number | null
+  seen: Seen | null
+  /** What a person should weigh beside it, in the worker's words. */
+  doubts: readonly { kind: string | null; text: string }[]
+  nextLook: number | null
 }
 /** A measurement as numbers; each choice is a line of its own. */
 export interface Measure {
@@ -109,7 +124,7 @@ export interface Hand {
   changed: Changed | null
   measure: Measure | null
   verify: Verify | null
-  result: 'held' | 'came_back' | 'changed' | 'changed_nothing' | 'stopped' | null
+  result: 'not_seen' | 'came_back' | 'changed' | 'changed_nothing' | 'stopped' | null
 }
 
 const line = (v: unknown, most = 400): string | null => oneLine(str(v) ?? '', most) || null
@@ -134,18 +149,43 @@ const readAct = (a: Json): Acted | null => {
       }
     : null
 }
+const readSeen = (s: Json | null): Seen | null => {
+  const [from, to] = [time(s?.from), time(s?.to)]
+  if (!s || from === null || to === null) return null
+  const counts = (o: Json | null) => {
+    const [counted, failed] = [num(o?.counted), num(o?.failed)]
+    return counted !== null && failed !== null ? { counted, failed } : null
+  }
+  const [r, q] = [obj(s.requests), obj(s.queue)]
+  const [requests, name] = [counts(r), line(q?.name, 80)]
+  const [out, failed, waiting] = [num(q?.out), num(q?.failed), num(q?.waiting)]
+  const whole = obj(s.log)?.whole
+  return {
+    from,
+    to,
+    requests: requests && { ...requests, before: counts(obj(r?.before)) },
+    queue: name && out !== null && failed !== null && waiting !== null ? { name, out, failed, waiting } : null,
+    whole: typeof whole === 'boolean' ? whole : null,
+  }
+}
 const readVerify = (v: Json | null): Verify | null => {
   const [since, until] = [time(v?.since), time(v?.until)]
   if (!v || since === null || until === null) return null
   const restart = obj(v.restart)
   return {
-    state: among(v.state, ['verifying', 'held', 'came_back', 'not_known']) ?? 'not_known',
+    state: among(v.state, ['verifying', 'not_seen', 'came_back', 'not_known']) ?? 'not_known',
     since,
     until,
     deployment: str(v.deployment_id),
     restarting: !!restart && restart.ready !== true,
     note: line(v.note),
     backAt: time(v.came_back_at),
+    seen: readSeen(obj(v.seen)),
+    doubts: each(v.doubts, (d) => {
+      const text = line(d.text)
+      return text ? { kind: str(d.kind), text } : null
+    }),
+    nextLook: time(v.next_look_at),
   }
 }
 const readMeasure = (m: Json | null): Measure | null => {
@@ -269,7 +309,7 @@ export function readHand(h: Json): Hand | null {
     changed: readChanged(obj(h.changed)),
     measure: readMeasure(obj(h.measure)),
     verify: readVerify(obj(h.verify)),
-    result: among(h.result, ['held', 'came_back', 'changed', 'changed_nothing', 'stopped']),
+    result: among(h.result, ['not_seen', 'came_back', 'changed', 'changed_nothing', 'stopped']),
   }
 }
 
@@ -410,7 +450,7 @@ export type Stage =
   | 'back'
   | 'waiting'
   | 'quiet'
-  | 'held'
+  | 'not_seen'
   | 'came_back'
   | 'not_known'
   | 'yours'
@@ -418,15 +458,25 @@ export type Stage =
   | 'nothing'
   | 'stopped'
 
+/** Whether it came back once the first watch was over: that is told to the person, and to no agent. */
+const isLater = (v: Verify | null): boolean => !!v && (v.backAt ?? v.seen?.to ?? v.since) > v.until
+/** Whether the problem is there again and no agent was told: a person has to. */
+export const isBack = (h: Hand): boolean =>
+  h.verify?.state === 'came_back' ? !isOpen(h) || isLater(h.verify) : h.state === 'done' && h.result === 'came_back'
+/** Since when it is there again, as far as it is said. */
+export const backSince = (h: Hand): number | null => h.verify?.backAt ?? h.verify?.seen?.to ?? h.since
+
 /** What it is at, in the order a person cares: its question first, then what it sends, then what it waits for. */
 export function stageOf(h: Hand): Stage {
+  // It is looked for after the agent is done, or stopped: that it is there again comes before how the agent ended.
+  if (!isOpen(h) && isBack(h)) return 'came_back'
   if (h.state === 'stopped') return 'stopped'
   const v = h.verify?.state
   const last = h.acts[0]?.outcome
   if (h.state === 'done') {
-    if (h.result === 'held' || h.result === 'came_back') return h.result
     if (v === 'verifying') return 'watching'
-    if (v === 'not_known') return 'not_known'
+    if (v) return v
+    if (h.result === 'not_seen') return h.result
     if (last === 'unknown') return 'maybe'
     if (h.result === 'changed_nothing') return 'nothing'
     // Its change is there and production is the person's: nothing went out by itself.
@@ -438,7 +488,7 @@ export function stageOf(h: Hand): Stage {
   if (last === 'unknown') return 'maybe'
   if (h.state === 'stalled') return 'quiet'
   if (v === 'verifying') return 'watching'
-  if (v === 'came_back') return 'back'
+  if (v) return v === 'came_back' && !isLater(h.verify) ? 'back' : v
   if (h.state === 'starting') return 'starting'
   if (h.changed) return 'preparing'
   return h.state === 'waiting' ? 'waiting' : 'looking'
@@ -490,9 +540,43 @@ export const actNote = (a: Acted): string | null =>
     ? `${MAYBE}. ${LOOK}`
     : (a.note ?? (a.action === 'set' && a.was !== null ? `It was ${a.was}.` : null))
 
+/** For how long it was looked for, of what was seen: only what is over a minute. */
+const lookedAt = (v: Verify | null): string[] =>
+  v?.seen && v.seen.to - v.seen.from >= MINUTE ? [lasting(v.seen.to - v.seen.from)] : []
+
+const oneIn = ({ counted, failed }: { counted: number; failed: number }): string =>
+  failed && counted >= 2 * failed
+    ? `1 in ${grouped(Math.round(counted / failed))}`
+    : `${grouped(failed)} of ${grouped(counted)}`
+/** What was read since the change, in a line: only facts, with their numbers. */
+export function factsOf(v: Verify | null): string {
+  const { requests: r, queue: q, whole } = v?.seen ?? { requests: null, queue: null, whole: null }
+  if (!v?.seen) return ''
+  const yet = v.state === 'verifying' || v.nextLook !== null
+  return [
+    !r
+      ? `The requests ${yet ? 'aren’t counted yet' : 'weren’t counted'}.`
+      : r.counted
+        ? `${many(r.counted, 'request')} since, ${grouped(r.failed)} failed.`
+        : q?.out
+          ? 'No request since.'
+          : 'Nobody used it since.',
+    // What still fails is told beside it with the same two numbers.
+    r?.counted &&
+      r.before &&
+      !v.doubts.some((d) => d.kind === 'still_failing') &&
+      `Before the problem, ${oneIn(r.before)} failed.`,
+    q &&
+      `${q.name}: ${many(q.out, 'message')} went through, ${many(q.failed, 'try', 'tries')} failed, ${grouped(q.waiting)} ${q.waiting === 1 ? 'waits' : 'wait'}.`,
+    whole !== null && (whole ? 'Every line of the log was read.' : 'The log was searched for its words.'),
+  ]
+    .filter((x) => x)
+    .join(' ')
+}
+
 /** The biggest line of its page: what it is at, from across the room. */
 export function sentenceOf(h: Hand, numbered: Numbered): string {
-  const v = numbered(h.verify?.deployment ?? null)
+  const v = h.verify
   switch (stageOf(h)) {
     case 'starting':
       return 'It is starting'
@@ -507,19 +591,19 @@ export function sentenceOf(h: Hand, numbered: Numbered): string {
     case 'asks':
       return 'It waits for your answer'
     case 'watching':
-      return h.verify?.restarting ? 'It waits for the restart' : `${v ?? 'It'} holds so far`
+      return v?.restarting ? 'It waits for the restart' : ['Not seen so far', ...lookedAt(v)].join(', ')
     case 'back':
       return 'It came back. The agent looks again'
     case 'waiting':
       return 'It waits for something to finish'
     case 'quiet':
       return 'Nothing is heard from it'
-    case 'held':
-      return `${v ?? 'It'} held`
+    case 'not_seen':
+      return ['Not seen again', ...lookedAt(v)].join(' in ')
     case 'came_back':
       return 'It came back'
     case 'not_known':
-      return 'Nobody knows if it held'
+      return !v?.seen ? 'Couldn’t look for it' : v.nextLook ? 'It can’t be told yet' : 'It can’t be told'
     case 'yours':
       return 'Its fix is ready. You deploy it'
     case 'changed':
@@ -534,18 +618,15 @@ export function sentenceOf(h: Hand, numbered: Numbered): string {
 /** What shows it, under the sentence. */
 export function proofOf(h: Hand, now: number): string {
   const v = h.verify
-  const window = v ? lasting(v.until - v.since) : ''
   const sent = sentSoFar(h)
   switch (stageOf(h)) {
     case 'watching':
       return v?.restarting
         ? 'Once it is ready, it is watched for the same problem.'
-        : `Watched for ${window}, as long as the problem took to show.`
-    case 'held':
-      return ['The problem didn’t come back', ` in ${window}.`, v?.note ? ` ${v.note}` : ''].join('')
+        : `Watched for ${v ? lasting(v.until - v.since) : 'a while'}.`
     case 'back':
     case 'came_back':
-      return v?.note ?? `It was seen again within ${window}.`
+      return v?.note ?? 'What came back wasn’t said.'
     case 'not_known':
       return v?.note ?? 'What would show it couldn’t be read.'
     case 'maybe':
@@ -638,8 +719,9 @@ export function headlineOf(all: readonly Hand[]): { title: string; detail: strin
     return k ? [`${k} ${says}`] : []
   }
   const parts = [
-    ...count('held', 'held'),
+    ...count('not_seen', 'not seen again'),
     ...count('came_back', 'came back'),
+    ...count('not_known', 'not known'),
     ...count('yours', over.length === 1 ? 'is yours to deploy' : 'yours to deploy'),
     ...count('nothing', 'changed nothing'),
     ...count('stopped', 'stopped'),
@@ -651,7 +733,7 @@ export function headlineOf(all: readonly Hand[]): { title: string; detail: strin
           ...(asks ? [`${n(asks, true)} ${asks === 1 ? 'asks' : 'ask'} you`] : []),
           ...(work ? [`${n(work, !asks)} at work`] : []),
         ].join(', '),
-    detail: !over.length ? '' : `Of ${over.length} done${parts.length ? `, ${and(parts, 5)}` : ''}.`,
+    detail: !over.length ? '' : `Of ${over.length} done${parts.length ? `, ${and(parts, 6)}` : ''}.`,
   }
 }
 
@@ -690,10 +772,10 @@ export function placeIn(
   const before = Math.min(at(from), 1 - LEAST)
   return { before, wide: Math.max(LEAST, at(to) - before) }
 }
-/** Where its watching ends: what is over ended by now, whatever was planned. */
+/** Where its watching ends: what is over ended with its last look, whatever was planned. */
 export const watchedTo = (v: Verify, now: number): number =>
   v.state === 'came_back' && v.backAt
     ? v.backAt
-    : Math.max(v.since, v.state === 'verifying' ? v.until : Math.min(v.until, now))
+    : Math.max(v.since, v.state === 'verifying' ? v.until : (v.seen?.to ?? Math.min(v.until, now)))
 /** Whether it was so long ago that "now" would make its trouble too small to see. */
 const isLate = (given: Given, now: number): boolean => now - given.to > 6 * HOUR

@@ -59,6 +59,11 @@ describe('where a need is answered', () => {
       page: 'agent',
       params: { id: 'hand-1' },
     })
+    expect(doorOf(need('back', 'a', { agent: { handoff: 'hand-1' } }), null)).toEqual({
+      text: 'See what came back',
+      page: 'agent',
+      params: { id: 'hand-1' },
+    })
     expect(doorOf(need('failed', 'a', { deployment: { id: 'd' } }), null).page).toBe('deploy')
     expect(doorOf(need('ready', 'a'), null).page).toBe('versions')
   })

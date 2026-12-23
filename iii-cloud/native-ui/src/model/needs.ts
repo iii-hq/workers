@@ -1,12 +1,12 @@
 /** What needs the person, in the order it matters. One sentence each. */
 
-import { type Hand, stageOf } from './agents'
+import { backSince, type Hand, isBack, onlyReads, stageOf } from './agents'
 import type { Bars, Deployment, Env, Project, Vitals } from './api'
 import { beganAt, failingNow, isBad, isCounted, isUp, type Serves, type State, servesOf, stateOf, sum } from './day'
 import { changeBefore, type Ready, readyOf } from './versions'
 import { and, called, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
 
-export type NeedKind = 'failing' | 'off' | 'part' | 'held' | 'question' | 'failed' | 'ready'
+export type NeedKind = 'failing' | 'back' | 'off' | 'part' | 'held' | 'question' | 'failed' | 'ready'
 
 export interface Need {
   key: string
@@ -21,6 +21,9 @@ export interface Need {
   ready: Ready | null
 }
 
+/** Something that is broken now, and not only waits. */
+export const isBroken = (n: Need): boolean => n.kind === 'failing' || n.kind === 'back'
+
 /** What is known of an environment beyond the summary: null where it can't be read, undefined until that is answered. */
 export interface Known {
   bars?: Bars | null
@@ -33,10 +36,11 @@ export const missingOf = (d: Deployment): string[] => [
   ...new Set(d.asks.flatMap((a) => (a.code === 'SECRET_MISSING' && a.name ? [a.name] : []))),
 ]
 
-/** Production broken, off or partly up, production waiting, a question, another one broken, a version that didn't go up, one ready to. */
+/** Production broken, broken again, off or partly up, production waiting, a question, another one broken, a version that didn't go up, one ready to. */
 const RANK = (n: Need): number => {
   const prod = n.env.production
   if (n.kind === 'failing') return prod ? 0 : 3
+  if (n.kind === 'back') return prod ? 0.2 : 3.2
   if (n.kind === 'off') return 0.4
   if (n.kind === 'part') return 0.6
   if (n.kind === 'held') return prod ? 1 : 4
@@ -81,6 +85,19 @@ export function troubleDetail(e: Env, known: Known, since: number | null): strin
   }
   return out.join(' ')
 }
+
+export const CAME_BACK = 'A problem came back'
+/** The one whose problem is there again, until it is taken up: an agent has it once more, or another version serves. */
+export const backOf = (env: Env, all: readonly Hand[]): Hand | null =>
+  all.find((h) => {
+    const at = backSince(h) ?? Infinity
+    return (
+      h.environmentId === env.id &&
+      isBack(h) &&
+      (env.current?.finishedAt ?? 0) <= at &&
+      !all.some((x) => x.environmentId === env.id && (x.startedAt ?? 0) > at && !onlyReads(x))
+    )
+  }) ?? null
 
 export function needsOfAll(
   projects: readonly Project[],
@@ -176,7 +193,26 @@ export function needsOfAll(
   }
   for (const agent of agents) {
     const env = agent.environmentId ? byId.get(agent.environmentId) : undefined
-    if (stageOf(agent) !== 'asks' || !env) continue
+    if (!env) continue
+    if (agent === backOf(env, agents)) {
+      const failing = out.find((n) => n.kind === 'failing' && n.env.id === env.id)
+      // One trouble is one card: the one that shows how much of it fails.
+      if (failing) {
+        failing.agent = agent
+        failing.detail = [failing.detail, 'It came back after what an agent did.'].filter((x) => x).join(' ')
+      } else
+        out.push({
+          ...blank,
+          key: `again:${agent.handoff}`,
+          kind: 'back',
+          env,
+          since: backSince(agent),
+          title: CAME_BACK,
+          detail: [agent.verify?.note, `About: ${agent.title}`].filter((x) => x).join(' '),
+          agent,
+        })
+    }
+    if (stageOf(agent) !== 'asks') continue
     out.push({
       ...blank,
       key: `question:${agent.handoff}`,
@@ -276,6 +312,7 @@ export function headline(of: Heard): Head {
   const n = (kind: NeedKind) => urgent.filter((x) => x.kind === kind).length
   const parts = [
     n('failing') && `${number(n('failing'))} ${n('failing') === 1 ? 'is' : 'are'} failing`,
+    n('back') && `${number(n('back'))} came back`,
     n('off') && `${number(n('off'))} ${n('off') === 1 ? 'is' : 'are'} stopped`,
     n('part') && `${number(n('part'))} ${n('part') === 1 ? 'is' : 'are'} partly up`,
     n('held') && `${number(n('held'))} ${n('held') === 1 ? 'waits' : 'wait'}`,
@@ -299,7 +336,7 @@ export function headline(of: Heard): Head {
   }
 }
 
-/** What a day without a story is called: quiet only where all of it was read, and nothing failed. */
+/** What a day without a story is called: quiet only where all of it was read, and no request failed. */
 export function quietText(of: Heard & { bars: (e: Env) => Bars }): string {
   const { projects, state = stateOf, unread = [], bars } = of
   const envs = projects.flatMap((p) => p.envs)
@@ -307,8 +344,8 @@ export function quietText(of: Heard & { bars: (e: Env) => Bars }): string {
   if (failing.length) return `${and(failing)} ${failing.length > 1 ? 'are' : 'is'} failing.`
   const live = envs.filter((e) => e.current && e.status === 'active')
   if (unread.length || live.some((e) => state(e) === 'unread')) return 'Nothing stands out in what was read.'
-  if (live.some((e) => state(e) === 'part' || sum(bars(e).errors) > 0)) return 'Nothing stands out.'
-  return envs.some((e) => isCounted(bars(e))) ? 'A quiet day: nothing failed.' : 'No visits were counted.'
+  if (live.some((e) => ['part', 'back'].includes(state(e)) || sum(bars(e).errors) > 0)) return 'Nothing stands out.'
+  return envs.some((e) => isCounted(bars(e))) ? 'A quiet day: no request failed.' : 'No visits were counted.'
 }
 
 /** How many of a day's requests failed, when it is worth a word: `79 of 836 failed`. */

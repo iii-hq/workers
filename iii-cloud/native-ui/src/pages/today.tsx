@@ -20,7 +20,7 @@ import {
 import { isBusy, start, startKey } from '../actions'
 import type { Act, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
-import { failedText, type Need, needsOfAll } from '../model/needs'
+import { failedText, isBroken, type Need, needsOfAll } from '../model/needs'
 import { reuse } from '../model/same'
 import { lineOf } from '../model/thread'
 import type { Crossing } from '../model/up'
@@ -293,7 +293,7 @@ function EnvLine(props: {
         >
           {(n) => (
             <Card
-              tone={n().kind === 'failing' ? 'danger' : n().kind === 'ready' ? 'default' : 'attention'}
+              tone={isBroken(n()) ? 'danger' : n().kind === 'ready' ? 'default' : 'attention'}
               gap={8}
               testTag={n().key}
             >

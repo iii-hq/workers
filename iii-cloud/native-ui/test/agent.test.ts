@@ -23,11 +23,15 @@ import {
   asking,
   BEGAN,
   CHANGED,
+  cameBack,
+  DOUBTS,
+  doubts,
   feed,
   hand,
   inProduction,
   line,
   mended,
+  seen,
   twenty,
   verify,
   watching,
@@ -82,9 +86,9 @@ describe('what it is at', () => {
     ['a desk', DESK],
   ])('is the biggest line on %s, with what shows it and what is left', async (_, env) => {
     await agent(watching(), { env })
-    expect(read(host, 'sentence')).toEqual(['#59 holds so far'])
+    expect(read(host, 'sentence')).toEqual(['Not seen so far'])
     expect(host.prop('sentence', 'role')).toBe('title')
-    expect(read(host, 'proof')).toEqual(['Watched for 16 minutes, as long as the problem took to show.'])
+    expect(read(host, 'proof')).toEqual(['Watched for 16 minutes.'])
     expect(host.prop('left', 'until')).toBe(at(0, 15, 20))
     // The same graph as the trouble, before and after, and the stretch it is watched.
     expect([there('trial-requests'), read(host, 'watched')]).toEqual([true, ['Watched until']])
@@ -109,7 +113,7 @@ describe('what it is at', () => {
       throw new HostError('NOT_FOUND', 'gone')
     }
     await open('agent', { id: ID }, w)
-    expect([there('trial-requests'), read(host, 'hand')]).toEqual([true, ['Hand it over again']])
+    expect([there('trial-requests'), read(host, 'hand')]).toEqual([true, ['Give it to an agent again']])
   })
   it('shows the lines of its own copy before it is a version, and only its files where that copy is elsewhere', async () => {
     const w = withHands(worker(mended(false)), () => [hand({ changed: CHANGED })])
@@ -146,27 +150,108 @@ describe('what it is at', () => {
     await open('agent', { id: ID }, w, { env: DESK })
     expect([there('no-lines'), read(host, 'its-change').length > 3]).toEqual([true, true])
   })
-  it('says held, came back and not known in three ways, and none of them counts down', async () => {
-    const over = async (state: string, result: string, note: string | null = null) => {
-      await agent(watching({ state: 'done', result, open: false, verify: verify(state, { note }) }))
-      const said = [...read(host, 'sentence'), ...read(host, 'proof'), there('left'), there('stop')]
-      host.dispose()
-      return said
-    }
-    expect(await over('held', 'held')).toEqual([
-      '#59 held',
-      'The problem didn’t come back in 16 minutes.',
-      false,
-      false,
+  /** From 13:00 on, so that a look of two hours after is over by now. */
+  const two = (more: Json = {}) => seen(120, more, at(0, 13))
+  const over = (state: string, more: Json = {}, row: Json = {}) =>
+    watching({ state: 'done', result: 'changed', open: false, verify: verify(state, more), ...row })
+  it.each([
+    ['a phone', undefined],
+    ['a foldable', FOLD],
+    ['a phone on its side', TURNED],
+    ['a desk', DESK],
+  ])('says on %s how long it wasn’t seen, what was read, what to weigh, and when it is looked at again', async (_, env) => {
+    const kinds = ['took_longer', 'rare', 'around', 'restarted', 'late_log']
+    const v = { seen: two(), doubts: doubts(...kinds), next_look_at: iso(at(0, 18, 40)) }
+    await agent(over('not_seen', v, { result: 'not_seen' }), { env })
+    expect(read(host, 'sentence')).toEqual(['Not seen again in 2 hours'])
+    expect(read(host, 'seen-from')).toEqual(['From', 'to'])
+    expect(read(host, 'facts')).toEqual([
+      '812 requests since, 3 failed. Before the problem, 1 in 900 failed. Every line of the log was read.',
     ])
-    expect(await over('came_back', 'came_back', 'It restarted 2 times.')).toEqual([
-      'It came back',
-      'It restarted 2 times.',
-      false,
-      false,
+    const weighed = () => host.findAll({ testTag: 'doubt' }).map((n) => n.props?.text)
+    expect(weighed()).toEqual(kinds.slice(0, 3).map((k) => DOUBTS[k]))
+    expect(read(host, 'next-look')).toEqual(['Looked at again at'])
+    // It is over: nothing counts down, nothing is ticked, and nothing of it is a warning.
+    expect([there('left'), there('stop')]).toEqual([false, false])
+    expect(JSON.stringify(host.find('head'))).not.toMatch(/circle-check|attention|danger|success/)
+    await host.press('doubts-more')
+    expect(weighed()).toEqual(kinds.map((k) => DOUBTS[k]))
+    expect(there('doubts-more')).toBe(false)
+  })
+  it.each(Object.entries(DOUBTS))('has a place for what there is to weigh: %s', async (kind, text) => {
+    await agent(over('not_seen', { seen: two(), doubts: doubts(kind) }))
+    expect(read(host, 'doubt')).toEqual([text])
+    expect([read(host, 'next-look'), there('doubts-more')]).toEqual([['It isn’t looked at any more.'], false])
+  })
+  it('grows with each look, and says once it is back', async () => {
+    let v: Json = { seen: seen(12, {}, at(0, 14, 58)) }
+    let state = 'verifying'
+    const w = withHands(worker(mended()), () => [
+      watching({ verify: verify(state, v), ...(state === 'verifying' ? {} : { state: 'done' }) }),
     ])
-    await agent(watching({ state: 'done', result: 'changed', open: false, verify: verify('not_known') }))
-    expect(read(host, 'sentence')).toEqual(['Nobody knows if it held'])
+    await open('agent', { id: ID }, w)
+    expect(read(host, 'sentence')).toEqual(['Not seen so far, 12 minutes'])
+    expect([read(host, 'facts').length, there('next-look'), there('seen-from')]).toEqual([1, false, false])
+    ;[state, v] = ['not_seen', { seen: two(), next_look_at: iso(at(0, 16)) }]
+    await host.tick(31_000)
+    expect(read(host, 'sentence')).toEqual(['Not seen again in 2 hours'])
+    v = { seen: seen(125, {}, at(0, 13)) }
+    await host.tick(31_000)
+    expect(read(host, 'sentence')).toEqual(['Not seen again in 2 h 5 min'])
+    ;[state, v] = ['came_back', { seen: two(), came_back_at: iso(at(0, 15, 6)), note: 'It restarted 2 times.' }]
+    await host.tick(31_000)
+    expect([read(host, 'sentence'), read(host, 'proof'), read(host, 'hand')]).toEqual([
+      ['It came back'],
+      ['It restarted 2 times.'],
+      ['Give it to an agent again'],
+    ])
+  })
+  it('tells what couldn’t be looked for from what can’t be told by what was read', async () => {
+    const note = '3 of 812 requests failed, and iii cloud doesn’t say which.'
+    await agent(over('not_known', { note: 'It is stopped now.' }))
+    expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([['Couldn’t look for it'], ['It is stopped now.']])
+    // Nothing was looked at: no stretch of the clock says that it was.
+    expect([there('facts'), there('watched'), there('trial-requests')]).toEqual([false, false, true])
+    host.dispose()
+    await agent(over('not_known', { note, seen: two(), next_look_at: iso(at(0, 17)) }))
+    expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([['It can’t be told yet'], [note]])
+    expect(read(host, 'facts')[0]).toMatch(/^812 requests since, 3 failed/)
+    host.dispose()
+    await agent(over('not_known', { note, seen: two() }))
+    expect(read(host, 'sentence')).toEqual(['It can’t be told'])
+  })
+  it('never says that a problem is gone, whatever came of it', async () => {
+    for (const state of ['verifying', 'not_seen', 'came_back', 'not_known'])
+      for (const [name, env] of [
+        ['agent', undefined],
+        ['agents', DESK],
+      ] as const) {
+        const row = over(
+          state,
+          { seen: two(), doubts: doubts('rare') },
+          state === 'verifying' ? { state: 'working', open: true } : {},
+        )
+        await open(
+          name,
+          { id: ID },
+          withHands(worker(mended()), () => [row]),
+          { env },
+        )
+        expect(JSON.stringify(host.find(name === 'agent' ? 'head' : `line:${ID}`))).not.toMatch(
+          /\b(held|holds|fixed|solved|gone)\b|othing failed/i,
+        )
+        host.dispose()
+      }
+    await agent(watching())
+  })
+  it.each([
+    'not_seen',
+    'came_back',
+    'not_known',
+    null,
+  ])('can be given to an agent again once it is over: %s', async (state) => {
+    await agent(state ? over(state, { seen: two() }) : watching({ state: 'stopped', result: 'stopped', verify: null }))
+    expect(read(host, 'hand')).toEqual(['Give it to an agent again'])
   })
   it('says what may have gone out as that, never as done nor as failed', async () => {
     await agent(hand({ acts: [act({}), wentLive({ outcome: 'unknown', deployment_id: null })] }), {}, mended(false))
@@ -188,7 +273,7 @@ describe('what it is at', () => {
       ['It was stopped'],
       ['Already sent: Put #56 back. 1 thing may have gone out. That stays as it is.'],
     ])
-    expect([there('reach'), there('stop'), read(host, 'hand')]).toEqual([false, false, ['Hand it over again']])
+    expect([there('reach'), there('stop'), read(host, 'hand')]).toEqual([false, false, ['Give it to an agent again']])
   })
   it('says what the worker can’t give, and is not there when it is gone', async () => {
     await open(
@@ -687,7 +772,7 @@ describe('how far it goes', () => {
       false,
       false,
     ])
-    expect(read(host, 'sentence')).toEqual(['#59 holds so far'])
+    expect(read(host, 'sentence')).toEqual(['Not seen so far'])
   })
   it('is somebody else’s to say when it is theirs', async () => {
     await agent(asking({ own: false }), {}, mended(false))
@@ -916,10 +1001,20 @@ describe('every hand-off', () => {
     await list((w) => twenty(w).map((r, i) => (i ? r : { ...r, title: long })), { env })
     expect(read(host, 'headline')).toEqual([
       'Four at work',
-      'Of 16 done, 4 held, 4 came back, 4 changed nothing and 4 stopped.',
+      'Of 16 done, 4 not seen again, 4 came back, 4 changed nothing and 4 stopped.',
     ])
     expect(tagged(host, 'line:').length).toBeGreaterThan(4)
     expect(read(host, 'agents-list')).toContain(long)
+  })
+  it('says in its row for how long it wasn’t seen', async () => {
+    const verified = verify('not_seen', { seen: seen(120, {}, at(0, 13)) })
+    for (const env of [PHONE, FOLD, DESK]) {
+      await list(() => [watching({ state: 'done', verify: verified })], { env })
+      expect(read(host, `line:${ID}`)).toEqual(expect.arrayContaining(['Not seen again', 'in 2 hours']))
+      host.dispose()
+    }
+    await list(() => [watching()], { env: DESK })
+    expect(read(host, `line:${ID}`)).toContain('Not seen so far')
   })
   it('shows another person’s with nothing to act on it', async () => {
     await list(() => [asking({ own: false })])
@@ -998,5 +1093,104 @@ describe('a question among what needs me', () => {
     await open('root', {}, w)
     await host.press(tagged(host, 'answer:').map((t) => `answer:${t}`)[0])
     expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
+  })
+})
+
+describe('what came back once its agent was done', () => {
+  const root = (rows: Json[], options: Options = {}, cloud = mended()) =>
+    open(
+      'root',
+      {},
+      withHands(worker(cloud), () => rows),
+      options,
+    )
+  const card = `again:${ID}`
+  it.each([
+    ['a phone', PHONE],
+    ['a foldable', FOLD],
+  ])('needs the person on %s, who may give it to an agent again', async (_, env) => {
+    await root([cameBack()], { env })
+    expect(read(host, 'headline')[1]).toMatch(/one came back/i)
+    expect(read(host, card)).toEqual(
+      expect.arrayContaining(['Came back', 'A problem came back', 'Give it to an agent again']),
+    )
+    expect(read(host, card).join(' ')).toMatch(/It restarted 2 times\. About: /)
+    await host.press(`agent:${card}`)
+    expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
+    await host.back()
+    await host.press(`hand:${card}`)
+    await host.tick(100)
+    // The same sheet as anywhere: what reaches production is held.
+    expect(host.findAll({ type: 'Sheet', open: true })).toHaveLength(1)
+    // A foldable has the environment beside it, with a sheet of its own.
+    const holds = host
+      .findAll({ type: 'Sheet', open: true })
+      .flatMap((n) => JSON.stringify(n).match(/"hand:production"/g) ?? [])
+    expect(holds).toHaveLength(1)
+    if (env === FOLD) return
+    await hold('hand:production')
+    await host.tick(200)
+    expect(called(host, 'iii-cloud::handoff')).toMatchObject([{ reach: 'production' }])
+  })
+  it('needs the person on a desk, and is well nowhere, whatever iii cloud finds there', async () => {
+    await root([cameBack()], { env: DESK })
+    expect(there(card)).toBe(true)
+    host.dispose()
+    await root([cameBack()], { env: FOLD })
+    expect(read(host, 'env:cour-prod')).toEqual(['courier production', 'A problem came back', '#59'])
+    expect(JSON.stringify(host.find('env:cour-prod'))).not.toContain('circle-check')
+    host.dispose()
+    for (const env of [PHONE, DESK]) {
+      await open(
+        'env',
+        { id: 'cour-prod' },
+        withHands(worker(mended()), () => [cameBack()]),
+        { env },
+      )
+      expect(read(host, 'trouble')).toEqual(['A problem came back'])
+      expect(read(host, 'at-it')[0]).toBe('It restarted 2 times. See what the agent did')
+      await host.press('at-it')
+      expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
+      host.dispose()
+    }
+    await open(
+      'env',
+      { id: 'cour-prod' },
+      withHands(worker(mended()), () => []),
+    )
+    expect(read(host, 'trouble')).toEqual(['It is well'])
+  })
+  it('is told to the person too while the chat is open, when no agent hears it any more', async () => {
+    await root([cameBack({ state: 'working', open: true })])
+    expect(there(card)).toBe(true)
+    host.dispose()
+    // In the first watch the agent hears it, and looks again.
+    await root([cameBack({ state: 'working', open: true }, { until: iso(at(0, 15, 20)) })])
+    expect(there(card)).toBe(false)
+  })
+  it('has no way to give away what is another person’s, nor where the worker can’t', async () => {
+    await root([cameBack({ own: false, started_by: 'Leo' })])
+    expect([there(card), there(`hand:${card}`)]).toEqual([true, false])
+  })
+  it('is over once another version serves, or an agent has it again; not when one only explains it', async () => {
+    const after = (more: Json) => watching({ id: 'hand-2', started_at: iso(at(0, 15, 10)), ...more })
+    await root([cameBack(), after({ kind: 'ask', reach: 'look', verify: null, acts: [] })])
+    expect(there(card)).toBe(true)
+    host.dispose()
+    await root([cameBack(), after({})])
+    expect(there(card)).toBe(false)
+    host.dispose()
+    await root([cameBack()], {}, mended(true, at(0, 15, 9)))
+    expect(there(card)).toBe(false)
+  })
+  it('is one card with what fails there now, that says so', async () => {
+    const cloud = mended()
+    cloud.projects[0].envs[0].looping = ['tracker']
+    cloud.projects[0].envs[0].health = 'degraded'
+    await root([cameBack()], {}, cloud)
+    expect(there(card)).toBe(false)
+    const said = read(host, 'failing:cour-prod')
+    expect(said.join(' ')).toMatch(/It came back after what an agent did\./)
+    expect(said).toContain('Give it to an agent again')
   })
 })

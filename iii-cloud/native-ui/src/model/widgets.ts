@@ -52,6 +52,8 @@ export function doorOf(n: Need, back: Deployment | null): Door {
       const text = secrets === 1 ? 'Give the value…' : secrets ? 'Give the values…' : 'See what it asks'
       return { text, page: 'deploy', params: version }
     }
+    case 'back':
+      return { text: 'See what came back', page: 'agent', params: { id: n.agent?.handoff ?? '' } }
     case 'question':
       return { text: 'Answer…', page: 'agent', params: { id: n.agent?.handoff ?? '' } }
     case 'failed':

@@ -1,7 +1,7 @@
 /**
  * An agent's work, in the pieces its page and the lists share: what it is at,
  * how far it may go with Stop beside it, its question, what it did, and
- * whether it held. What the agent wrote is plain text: never bold, never
+ * what was seen since. What the agent wrote is plain text: never bold, never
  * followed, never what a button of this app says.
  */
 
@@ -42,6 +42,7 @@ import {
   goBack,
   isBusy,
   openChat,
+  type Problem,
   reachKey,
   sendAnswer,
   setReach,
@@ -55,9 +56,11 @@ import {
   answerText,
   type Feed,
   type Free,
+  factsOf,
   type Hand,
   isOpen,
   type Measure,
+  type Moment,
   type Numbered,
   onlyReads,
   placeIn,
@@ -77,7 +80,7 @@ import { called, grouped, HOUR, why } from '../model/words'
 import { FN, feedAsk, now, toast, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
-import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
+import { FIX_THERE, HandButton, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
 import { Dated, Each, Heading, HoldButton, low, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
@@ -94,11 +97,12 @@ const LOOKS: Record<Stage, Look> = {
   waiting: AT_WORK,
   maybe: UNKNOWN,
   asks: ['message-circle-question-mark', 'attention', 'Asks you'],
-  watching: ['eye', 'accent', 'Holds so far'],
+  watching: ['eye', 'accent', 'Not seen so far'],
   quiet: ['circle-question-mark', 'attention', 'Quiet'],
   back: BACK,
   came_back: BACK,
-  held: ['circle-check', 'success', 'Held'],
+  // What is over, and never a check: nobody can see that it is gone.
+  not_seen: ['eye', 'muted', 'Not seen again'],
   not_known: ['circle-question-mark', 'muted', 'Not known'],
   yours: ['circle-dashed', 'attention', 'Yours to deploy'],
   changed: DONE,
@@ -802,7 +806,92 @@ export function Acts(props: {
   )
 }
 
-// ── Whether it held ─────────────────────────────────────────────────────────
+// ── What was seen since ─────────────────────────────────────────────────────
+
+/** The numbers under the sentence, what to weigh beside them, and when it is looked at again. */
+export function Saw(props: { of: Verify }) {
+  const v = () => props.of
+  const over = () => v().state === 'not_seen' || v().state === 'not_known'
+  const [all, setAll] = createSignal(false)
+  const more = () => v().doubts.length - FEW
+  return (
+    <Column gap={4} testTag="saw">
+      <Show when={over() && v().seen}>
+        {(s) => (
+          <Row gap={4} align="center" wrap testTag="seen-from">
+            <Small>From</Small>
+            <Timestamp at={s().from} style={hourOf(s().from)} role="small" tone="muted" />
+            <Small>to</Small>
+            <Timestamp at={s().to} style={hourOf(s().to)} role="small" tone="muted" />
+          </Row>
+        )}
+      </Show>
+      <Text tone="secondary" visible={!!factsOf(v())} testTag="facts">
+        {factsOf(v())}
+      </Text>
+      <For each={all() ? v().doubts : v().doubts.slice(0, FEW)}>
+        {(d) => (
+          <Text role="small" tone="secondary" testTag="doubt">
+            {d.text}
+          </Text>
+        )}
+      </For>
+      <Text role="smallStrong" visible={more() > 0 && !all()} onPress={() => setAll(true)} testTag="doubts-more">
+        {`and ${more()} more`}
+      </Text>
+      <Show when={over()}>
+        <Show when={v().nextLook} fallback={<Small testTag="next-look">It isn’t looked at any more.</Small>}>
+          {(at) => (
+            <Row gap={4} align="center" testTag="next-look">
+              <Small>{at() > now() ? 'Looked at again at' : 'It was to be looked at again at'}</Small>
+              <Timestamp at={at()} style={hourOf(at())} role="small" tone="muted" />
+            </Row>
+          )}
+        </Show>
+      </Show>
+    </Column>
+  )
+}
+const FEW = 3
+
+/** To an agent once more, with all that went on since: where the person may. */
+export function Again(props: {
+  of: Hand
+  given: Moment | null
+  env: Env
+  world: World
+  kind?: 'primary' | 'outline'
+  small?: boolean
+  weight?: number
+  testTag?: string
+}) {
+  const h = () => props.of
+  const problem = (g: Moment): Problem => ({
+    from: g.from,
+    // It went on since: what is handed over again is all of it.
+    to: Math.max(g.to, Math.min(now(), g.from + 24 * HOUR)),
+    says: h().title,
+    deployment: props.env.current?.id ?? null,
+    worker: g.worker,
+  })
+  return (
+    <Show when={h().mine && props.world.canHand() && props.given}>
+      {(g) => (
+        <HandButton
+          env={props.env}
+          world={props.world}
+          problem={() => problem(g())}
+          gets={() => []}
+          testTag={props.testTag}
+          kind={props.kind ?? (onlyReads(h()) ? 'primary' : 'outline')}
+          small={props.small}
+          weight={props.weight}
+          label={onlyReads(h()) ? 'Have it fixed' : 'Give it to an agent again'}
+        />
+      )}
+    </Show>
+  )
+}
 
 /** A stretch of the clock as a bar at its own place: how much of it is gone, and what is left. */
 export function Stretch(props: { span: Span; from: number; to: number; done: number; tone: Tone; label: string }) {
@@ -826,4 +915,4 @@ export function Stretch(props: { span: Span; from: number; to: number; done: num
   )
 }
 export const toneOfVerify = (v: Verify): Tone =>
-  v.state === 'held' ? 'success' : v.state === 'came_back' ? 'danger' : v.state === 'not_known' ? 'muted' : 'secondary'
+  v.state === 'came_back' ? 'danger' : v.state === 'verifying' ? 'secondary' : 'muted'

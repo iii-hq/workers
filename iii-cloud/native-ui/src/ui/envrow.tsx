@@ -3,7 +3,7 @@
 import { Column, type Hue, ListRow, Row, Scroll, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
 import { isUp, type State, WORD } from '../model/day'
-import { partOf, troubleOf } from '../model/needs'
+import { CAME_BACK, partOf, troubleOf } from '../model/needs'
 import { inOrder, isGoing } from '../model/versions'
 import { needsOf } from '../model/words'
 import type { World } from '../store'
@@ -16,6 +16,8 @@ export function briefly(env: Env, state: State, world: World): string {
   switch (state) {
     case 'failing':
       return troubleOf(env, world.known(env.id))
+    case 'back':
+      return CAME_BACK
     case 'waits':
       return latest ? `#${latest.number} ${needsOf(latest)}` : WORD.waits
     case 'going':
