@@ -85,7 +85,6 @@ export const T3_LOGOS = {
     paths: [{ d: 'M7 3h3.5v18H7zM13.5 3H17v18h-3.5z' }],
   },
   cursor: {
-    // Cube mark used in the official Grok Build product artwork.
     viewBox: '0 0 466.73 532.09',
     fill: { light: '#0F0F0F', dark: '#F5F5F5' },
     paths: [

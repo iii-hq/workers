@@ -11,6 +11,7 @@ import {
 } from '@/lib/harnesses'
 import { EVERY_LOGO } from '@/lib/logos'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
 import { HarnessesSection } from '@/pages/Configuration/tabs/HarnessesSection'
 import type { ModelOption } from '@/types/chat'
 import { HarnessMark } from './HarnessMark'
@@ -120,16 +121,6 @@ export const PROVIDERS: readonly ProviderListEntry[] = [
   provider('own-logo', 'Unknown, brings its logo', own),
   provider('no-logo', 'No logo, unknown'),
 ]
-
-/** The judges setup offers (`judge-<id>`). */
-export const JUDGES = [
-  ['typesafe', 'Jev'],
-  ['openai', 'Decisions'],
-  ['clef', 'Clef'],
-  ['laya', 'laya'],
-  ['decider', 'Decider'],
-  ['semif', 'SemIf'],
-] as const
 
 const catalog: HarnessCatalog = { default: 'iii', harnesses: [...HARNESSES] }
 const optionOf = (id: string): ModelOption => ({
@@ -264,14 +255,14 @@ export function LogoSheet() {
         ))}
       </Spots>
       <Spots title="Judges" columns={['Setup']}>
-        {JUDGES.map(([id, name]) => (
+        {JUDGE_OPTIONS.map(({ id, title }) => (
           <div
             key={id}
             data-logo-row={`judge:${id}`}
             className="flex items-center gap-2 p-1 text-sm"
           >
-            <ProviderIcon providerId={`judge-${id}`} label={name} />
-            {name}
+            <ProviderIcon providerId={`judge-${id}`} label={title} />
+            {title}
           </div>
         ))}
       </Spots>

@@ -39,7 +39,7 @@
 
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the model's mark, the agent's name and the model id
+/* A reply opens with the agent's name, then the model's logo and its name
    as a quiet chip, so one line says who answered and with what. */
 .chat-agent-header {
   display: flex;
@@ -61,7 +61,8 @@
   align-items: center;
   gap: calc(var(--spacing) * 1.5);
   min-width: 0;
-  max-width: 50%;
+  /* Half the line for the names, and the logo with its gap. */
+  max-width: calc(50% + var(--spacing) * 5.5);
 }
 
 /* The person's message is the bubble; its copy sits on the bubble's top

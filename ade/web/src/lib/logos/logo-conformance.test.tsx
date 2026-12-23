@@ -9,6 +9,7 @@ import {
   PROVIDERS,
 } from '@/components/chat/Logos.stories'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
 import { EVERY_LOGO, harnessLogo, LOGO_IDS, providerLogo } from '.'
 
 /*
@@ -39,7 +40,7 @@ describe('one set of logos', () => {
   it('no place imports a picture: a logo goes in lib/logos', () => {
     expect(
       offenders(
-        /(?:from|import|new URL)[\s(]*['"][^'"\n]*(?:\.(?:svg|png|webp|jpe?g|gif)(?:\?\w+)?|cursor\/src\/provider-icon)['"]/,
+        /(?:from|import|new URL)[\s(]*['"][^'"\n]*(?:\.(?:svg|png|webp|jpe?g|gif)(?:\?[\w&]+)?|cursor\/src\/provider-icon)['"]/,
         // iii's own wordmark and favicon.
         ['components/ui/Wordmark.tsx', 'main.tsx'],
       ),
@@ -117,17 +118,19 @@ describe('every logo in every spot', () => {
         mark.getAttribute('data-logo'),
       ),
     ).toEqual(EVERY_LOGO.map(({ name }) => name))
-    for (const id of LOGO_IDS.filter((id) => id.startsWith('judge-')))
+    for (const { id } of JUDGE_OPTIONS)
       expect(
-        page.querySelector(
-          `[data-logo-row="judge:${id.slice(6)}"] [data-logo]`,
-        ),
+        page
+          .querySelector(`[data-logo-row="judge:${id}"] [data-logo]`)
+          ?.getAttribute('data-logo'),
         id,
-      ).not.toBeNull()
+      ).toMatch(/^(?!initial$)./)
   })
 
   it('shows the same ones in Settings and in the picker’s list', () => {
-    const inRows = new Set(looks(page))
+    const inRows = new Set(
+      [...page.querySelectorAll('[data-logo-row]')].flatMap(looks),
+    )
     for (const list of ['settings', 'picker']) {
       const seen = looks(
         page.querySelector(`[data-logo-list="${list}"]`) as Element,
