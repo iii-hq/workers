@@ -12,7 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::errors::upstream_status;
+use crate::answers::{MOST_LIST_BYTES, json, refusal_text};
+use crate::errors::{Refusal, refusal, upstream_status};
 use crate::speech::{Resolved, resolve};
 
 /// The most the API gives a page.
@@ -21,6 +22,10 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 /// The router waits 10 seconds: past this, what came so far is the answer.
 const DEADLINE: Duration = Duration::from_secs(8);
+/// What a row of a picker has room for, in characters.
+const MOST_NAME: usize = 80;
+const MOST_DESCRIPTION: usize = 300;
+const MOST_LABEL: usize = 40;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct VoicesRequest {
@@ -73,7 +78,8 @@ pub struct VoicesResponse {
 
 #[derive(Debug, Deserialize)]
 struct WireVerified {
-    language: String,
+    #[serde(default)]
+    language: Option<String>,
     #[serde(default)]
     locale: Option<String>,
 }
@@ -88,7 +94,7 @@ struct WireVoice {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
-    labels: Option<BTreeMap<String, Option<String>>>,
+    labels: Option<BTreeMap<String, serde_json::Value>>,
     #[serde(default)]
     preview_url: Option<String>,
     #[serde(default)]
@@ -112,16 +118,45 @@ fn filled(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// One line of text a person can read, `most` characters of it: names and
+/// descriptions are whatever somebody typed.
+fn line(value: &str, most: usize) -> Option<String> {
+    // They turn the direction of what follows, or cannot be seen.
+    let hidden = |c: &char| {
+        matches!(
+            c,
+            '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{feff}'
+        ) || ('\u{202a}'..='\u{202e}').contains(c)
+            || ('\u{2060}'..='\u{206f}').contains(c)
+    };
+    let mut text = String::new();
+    let shown = value.chars().filter(|c| !hidden(c));
+    for c in shown.map(|c| if c.is_control() { ' ' } else { c }) {
+        if !c.is_whitespace() {
+            text.push(c);
+        } else if !text.is_empty() && !text.ends_with(' ') {
+            text.push(' ');
+        }
+    }
+    let text = text.trim_end();
+    if text.chars().count() <= most {
+        return (!text.is_empty()).then(|| text.to_string());
+    }
+    let cut: String = text.chars().take(most - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
 impl From<WireVoice> for ListedVoice {
     fn from(wire: WireVoice) -> Self {
         let mut labels = wire.labels.unwrap_or_default();
-        let mut label = |key: &str| filled(labels.remove(key).flatten());
+        let mut label = |key: &str| line(labels.remove(key)?.as_str()?, MOST_LABEL);
+        let text = |value: Option<String>, most| line(&value?, most);
         let mut languages: Vec<String> = Vec::new();
         let spoken = wire
             .verified_languages
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|v| filled(v.locale).or_else(|| filled(Some(v.language))))
+            .filter_map(|v| text(v.locale, MOST_LABEL).or_else(|| text(v.language, MOST_LABEL)))
             .chain(label("language"));
         for language in spoken {
             if !languages.iter().any(|l| l.eq_ignore_ascii_case(&language)) {
@@ -135,19 +170,21 @@ impl From<WireVoice> for ListedVoice {
             .map(|value| value.replace('_', " "))
             .collect::<Vec<_>>()
             .join(", ");
-        let category = filled(wire.category);
+        let category = text(wire.category, MOST_LABEL);
         Self {
-            name: filled(wire.name).unwrap_or_else(|| wire.voice_id.clone()),
+            name: text(wire.name, MOST_NAME).unwrap_or_else(|| wire.voice_id.clone()),
             id: wire.voice_id,
             languages,
             gender,
-            description: filled(wire.description).or_else(|| filled(Some(described))),
+            description: text(wire.description, MOST_DESCRIPTION)
+                .or_else(|| line(&described, MOST_DESCRIPTION)),
             // A key never travels with it, and a page never loads it in clear.
             preview_url: filled(wire.preview_url).filter(|url| url.starts_with("https://")),
-            own: wire.is_owner.or_else(|| {
-                category
-                    .as_deref()
-                    .map(|c| matches!(c, "cloned" | "generated"))
+            own: wire.is_owner.or_else(|| match category.as_deref()? {
+                "cloned" | "generated" => Some(true),
+                "premade" => Some(false),
+                // A professional clone may be somebody else's, shared.
+                _ => None,
             }),
             category,
         }
@@ -161,13 +198,14 @@ fn paged_url(api_url: &str) -> Option<String> {
         .map(|base| format!("{base}/v2/voices"))
 }
 
+/// `Ok(Err(_))`: this address does not have that list.
 async fn page(
     http: &reqwest::Client,
     url: &str,
     credential: &str,
     query: &[(&str, String)],
     deadline: Instant,
-) -> Result<Result<WirePage, u16>, Error> {
+) -> Result<Result<WirePage, Error>, Error> {
     let left = deadline.saturating_duration_since(Instant::now());
     let response = http
         .get(url)
@@ -183,19 +221,15 @@ async fn page(
             ))
         })?;
     let status = response.status().as_u16();
-    if status == 404 {
-        return Ok(Err(status));
+    if matches!(status, 400 | 404 | 405 | 422) {
+        let said = refusal_text(response).await;
+        let error = upstream_status(status, &said, credential);
+        return match refusal(status, &said) {
+            Refusal::Other => Ok(Err(error)),
+            _ => Err(error),
+        };
     }
-    if !(200..300).contains(&status) {
-        let body = response.text().await.unwrap_or_default();
-        return Err(upstream_status(status, &body));
-    }
-    response.json().await.map(Ok).map_err(|e| {
-        Error::Handler(format!(
-            "provider/bad_response: voices list: {}",
-            e.without_url()
-        ))
-    })
+    json(response, MOST_LIST_BYTES, credential).await.map(Ok)
 }
 
 /// Every voice of the account, or those `search` finds.
@@ -235,8 +269,7 @@ async fn list(
                 found.more = true;
                 return Ok(found);
             }
-            Ok(Err(status)) => return Err(upstream_status(status, "")),
-            Err(error) => return Err(error),
+            Ok(Err(error)) | Err(error) => return Err(error),
         };
         found.searched = search.is_some();
         keep(&mut found, reply.voices);
@@ -259,7 +292,7 @@ async fn list(
     .await?
     {
         Ok(reply) => keep(&mut found, reply.voices),
-        Err(status) => return Err(upstream_status(status, "")),
+        Err(error) => return Err(error),
     }
     Ok(found)
 }
@@ -270,6 +303,9 @@ pub async fn voices(
     cache: &ScaffoldCache,
     req: VoicesRequest,
 ) -> Result<VoicesResponse, Error> {
+    // Somebody is choosing: the voices of the key and the address as they are
+    // now, not as they were half a minute ago.
+    cache.invalidate();
     let Resolved {
         credential,
         api_url,
@@ -288,8 +324,10 @@ pub async fn voices(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{Asked, server};
+    use crate::test_server::{Asked, IN_BUFFERS, Reply, server};
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
@@ -431,25 +469,28 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_without_the_paged_list_answers_with_the_old_one() {
-        let answer = |asked: &Asked| {
-            let path = asked.path.as_str();
-            if path.ends_with("/v1/voices") || path == "/speech/voices" {
-                (200, json!({ "voices": [voice("a")] }).to_string())
-            } else {
-                (404, "{}".to_string())
+        // The check takes any of these for "not at this address" too.
+        for status in [404, 405, 400, 422] {
+            let answer = move |asked: &Asked| {
+                let path = asked.path.as_str();
+                if path.ends_with("/v1/voices") || path == "/speech/voices" {
+                    (200, json!({ "voices": [voice("a")] }).to_string())
+                } else {
+                    (status, "{}".to_string())
+                }
+            };
+            let (host, asked) = server(answer).await;
+            let http = crate::register::http_client();
+            for base in [format!("{host}/v1"), format!("{host}/speech")] {
+                let found = list(&http, &base, "test-key", Some("a"), soon())
+                    .await
+                    .unwrap();
+                assert_eq!(found.voices.len(), 1);
+                // The router has to look for it: this list takes no search.
+                assert!(!found.searched);
             }
-        };
-        let (host, asked) = server(answer).await;
-        let http = crate::register::http_client();
-        for base in [format!("{host}/v1"), format!("{host}/speech")] {
-            let found = list(&http, &base, "test-key", Some("a"), soon())
-                .await
-                .unwrap();
-            assert_eq!(found.voices.len(), 1);
-            // The router has to look for it: this list takes no search.
-            assert!(!found.searched);
+            assert_eq!(asked.lock().unwrap().len(), 3);
         }
-        assert_eq!(asked.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -468,6 +509,79 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("provider/auth_expired"), "{error}");
+        assert!(!error.contains("test-key"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_name_is_one_line_that_fits_a_row() {
+        let long = "x".repeat(100_000);
+        let rows = json!([
+            { "voice_id": "a", "name": " Mi\nra\u{0} \u{202e}(calm)\u{feff} ", "description": "Two\r\n\tlines" },
+            { "voice_id": "b", "name": long, "description": long, "category": long,
+              "labels": { "gender": long, "accent": 7, "language": ["pt"] },
+              "verified_languages": [{ "language": null, "locale": null }, { "language": "pt" }] },
+            { "voice_id": "c", "name": "\u{200b}\n", "category": "professional" },
+        ]);
+        let (host, _) = server(move |_| {
+            (
+                200,
+                json!({ "voices": rows, "has_more": false }).to_string(),
+            )
+        })
+        .await;
+        let http = crate::register::http_client();
+        let found = list(&http, &format!("{host}/v1"), "test-key", None, soon())
+            .await
+            .unwrap()
+            .voices;
+        assert_eq!(found[0].name, "Mi ra (calm)");
+        assert_eq!(found[0].description.as_deref(), Some("Two lines"));
+        let long = &found[1];
+        assert_eq!(long.name.chars().count(), MOST_NAME);
+        assert!(long.name.ends_with("x…"));
+        let length = |text: &Option<String>| text.as_deref().unwrap().chars().count();
+        assert_eq!(length(&long.description), MOST_DESCRIPTION);
+        assert_eq!(length(&long.gender), MOST_LABEL);
+        // A label that is not a text costs the label, not the voice.
+        assert_eq!(long.languages, ["pt"]);
+        // Nothing that can be seen: the id stands for the name.
+        assert_eq!(found[2].name, "c");
+        // Whose it is was not said.
+        assert_eq!(found[2].own, None);
+    }
+
+    #[tokio::test]
+    async fn a_list_without_an_end_is_left() {
+        let taken = Arc::new(AtomicUsize::new(0));
+        let counter = taken.clone();
+        let (host, _) = server(move |_| Reply {
+            endless: Some(counter.clone()),
+            ..(200, "{\"voices\":[]}".to_string()).into()
+        })
+        .await;
+        let http = crate::register::http_client();
+        let error = list(&http, &format!("{host}/v1"), "test-key", None, soon())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("provider/bad_response"), "{error}");
+        assert!(taken.load(Ordering::Relaxed) < MOST_LIST_BYTES + IN_BUFFERS);
+    }
+
+    #[tokio::test]
+    async fn the_plan_and_a_repeated_key_in_a_refusal() {
+        let (host, _) = server(|asked| {
+            let said = format!("{} may not", asked.key);
+            let body = json!({ "detail": { "code": "voice_access_denied", "message": said } });
+            (403, body.to_string())
+        })
+        .await;
+        let http = crate::register::http_client();
+        let error = list(&http, &format!("{host}/v1"), "test-key", None, soon())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("provider/plan_denied"), "{error}");
         assert!(!error.contains("test-key"), "{error}");
     }
 }

@@ -16,7 +16,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{classify_bus_error, upstream_status};
+use crate::answers::{
+    MOST_LIST_BYTES, MOST_SOUND_BYTES, MOST_TRANSCRIPT_BYTES, body, is_text, json, refused,
+};
+use crate::errors::classify_bus_error;
 use crate::state;
 
 pub const DEFAULT_API_URL: &str = "https://api.elevenlabs.io/v1";
@@ -185,15 +188,7 @@ impl Voices {
             .send()
             .await
             .map_err(|e| Error::Handler(format!("provider/upstream: voices fetch failed: {e}")))?;
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.text().await.unwrap_or_default();
-            return Err(upstream_status(status, &body));
-        }
-        let wire: WireVoices = response
-            .json()
-            .await
-            .map_err(|e| Error::Handler(format!("provider/bad_response: voices list: {e}")))?;
+        let wire: WireVoices = json(response, MOST_LIST_BYTES, credential).await?;
         let mut known = self.known.lock().await;
         *known = wire
             .voices
@@ -396,6 +391,22 @@ pub(crate) async fn resolve(iii: &IIIClient, cache: &ScaffoldCache) -> Result<Re
     })
 }
 
+async fn write_down(
+    http: &reqwest::Client,
+    resolved: &Resolved,
+    form: reqwest::multipart::Form,
+) -> Result<WireTranscript, Error> {
+    let response = http
+        .post(format!("{}/speech-to-text", resolved.api_url))
+        .header("xi-api-key", &resolved.credential)
+        .timeout(std::time::Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS))
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| Error::Handler(format!("provider/upstream: {e}")))?;
+    json(response, MOST_TRANSCRIPT_BYTES, &resolved.credential).await
+}
+
 pub async fn transcribe(
     iii: &IIIClient,
     http: &reqwest::Client,
@@ -431,10 +442,7 @@ pub async fn transcribe(
         .model
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_TRANSCRIBE_MODEL.to_string());
-    let Resolved {
-        credential,
-        api_url,
-    } = resolve(iii, cache).await?;
+    let resolved = resolve(iii, cache).await?;
     let mime = req.mime.unwrap_or_else(|| "audio/wav".to_string());
     let file = reqwest::multipart::Part::bytes(audio)
         .file_name(format!("audio.{}", extension_for(&mime)))
@@ -449,23 +457,7 @@ pub async fn transcribe(
     if let Some(language) = req.language.filter(|l| !l.trim().is_empty()) {
         form = form.text("language_code", language);
     }
-    let response = http
-        .post(format!("{api_url}/speech-to-text"))
-        .header("xi-api-key", &credential)
-        .timeout(std::time::Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS))
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/upstream: {e}")))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let body = response.text().await.unwrap_or_default();
-        return Err(upstream_status(status, &body));
-    }
-    let wire: WireTranscript = response
-        .json()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/bad_response: {e}")))?;
+    let wire = write_down(http, &resolved, form).await?;
     let duration_secs = wire
         .words
         .iter()
@@ -480,6 +472,37 @@ pub async fn transcribe(
         language: wire.language_code,
         duration_secs,
     })
+}
+
+async fn read_aloud(
+    http: &reqwest::Client,
+    resolved: &Resolved,
+    path: &str,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, Error> {
+    let response = http
+        .post(format!("{}/{path}", resolved.api_url))
+        .header("xi-api-key", &resolved.credential)
+        .timeout(std::time::Duration::from_secs(SPEAK_TIMEOUT_SECS))
+        .json(request)
+        .send()
+        .await
+        .map_err(|e| Error::Handler(format!("provider/upstream: {e}")))?;
+    if !response.status().is_success() {
+        return Err(refused(response, &resolved.credential).await);
+    }
+    if is_text(&response) {
+        return Err(Error::Handler(
+            "provider/bad_response: the answer is text, not sound".into(),
+        ));
+    }
+    let sound = body(response, MOST_SOUND_BYTES, &resolved.credential).await?;
+    if sound.is_empty() {
+        return Err(Error::Handler(
+            "provider/bad_response: empty audio body".into(),
+        ));
+    }
+    Ok(sound)
 }
 
 pub async fn speak(
@@ -500,17 +523,20 @@ pub async fn speak(
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_SPEAK_MODEL.to_string());
     let (output_format, mime, wrap_wav) = speak_format(req.format.as_deref())?;
-    let Resolved {
-        credential,
-        api_url,
-    } = resolve(iii, cache).await?;
+    let resolved = resolve(iii, cache).await?;
     let voice_id = match req
         .voice
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        Some(voice) => voices.resolve(http, &api_url, &credential, voice).await?,
+        Some(voice) => {
+            let Resolved {
+                credential,
+                api_url,
+            } = &resolved;
+            voices.resolve(http, api_url, credential, voice).await?
+        }
         None => DEFAULT_VOICE_ID.to_string(),
     };
     let mut body = serde_json::json!({ "text": text, "model_id": model });
@@ -522,34 +548,12 @@ pub async fn speak(
     if let Some(speed) = req.speed {
         body["voice_settings"] = serde_json::json!({ "speed": speed });
     }
-    let response = http
-        .post(format!(
-            "{api_url}/text-to-speech/{voice_id}?output_format={output_format}"
-        ))
-        .header("xi-api-key", &credential)
-        .timeout(std::time::Duration::from_secs(SPEAK_TIMEOUT_SECS))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/upstream: {e}")))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let body = response.text().await.unwrap_or_default();
-        return Err(upstream_status(status, &body));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/bad_response: {e}")))?;
-    if bytes.is_empty() {
-        return Err(Error::Handler(
-            "provider/bad_response: empty audio body".into(),
-        ));
-    }
+    let path = format!("text-to-speech/{voice_id}?output_format={output_format}");
+    let bytes = read_aloud(http, &resolved, &path, &body).await?;
     let audio = if wrap_wav {
         wav_from_pcm16(&bytes, 16_000)
     } else {
-        bytes.to_vec()
+        bytes
     };
     Ok(SpeakResponse {
         model,
@@ -562,6 +566,8 @@ pub async fn speak(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_server::{Asked, IN_BUFFERS, Reply, server};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_redirect_is_not_followed_so_the_key_stays_home() {
@@ -592,6 +598,71 @@ mod tests {
         assert!(followed.is_err(), "the redirect target was contacted");
         let err = outcome.expect("answered").expect_err("a redirect fails");
         assert!(err.to_string().contains("HTTP 307"), "{err}");
+    }
+
+    async fn at(answer: impl Fn(&Asked) -> Reply + Send + 'static) -> Resolved {
+        let (host, _) = server(answer).await;
+        Resolved {
+            credential: "test-key".into(),
+            api_url: format!("{host}/v1"),
+        }
+    }
+
+    /// What speaking and writing answer there.
+    async fn both(resolved: &Resolved) -> [Result<usize, String>; 2] {
+        let http = crate::register::http_client();
+        let request = serde_json::json!({ "text": "Hi" });
+        let sound = read_aloud(&http, resolved, "text-to-speech/v", &request).await;
+        let words = write_down(&http, resolved, reqwest::multipart::Form::new()).await;
+        [
+            sound.map(|s| s.len()).map_err(|e| e.to_string()),
+            words.map(|w| w.text.len()).map_err(|e| e.to_string()),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_page_is_neither_sound_nor_words() {
+        for mime in ["text/html; charset=utf-8", "application/json"] {
+            let page = at(move |_| (200, mime, &b"<p>Sign in</p>"[..]).into()).await;
+            for answer in both(&page).await {
+                let error = answer.unwrap_err();
+                assert!(error.contains("provider/bad_response"), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_the_plan_is_told_as_one_and_without_the_key() {
+        let resolved = at(|asked| {
+            let message = format!("{} needs a plan", asked.key);
+            let detail = serde_json::json!({ "code": "subscription_required", "message": message });
+            (403, serde_json::json!({ "detail": detail }).to_string()).into()
+        })
+        .await;
+        for answer in both(&resolved).await {
+            let error = answer.unwrap_err();
+            assert!(error.contains("provider/plan_denied"), "{error}");
+            assert!(!error.contains("test-key"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_an_end_is_left() {
+        for status in [200, 500] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let counter = taken.clone();
+            let resolved = at(move |_| Reply {
+                endless: Some(counter.clone()),
+                ..(status, "audio/mpeg", &b"{\"text\":\"Hi\"}"[..]).into()
+            })
+            .await;
+            assert!(both(&resolved).await.iter().all(Result::is_err));
+            let most = match status {
+                200 => MOST_SOUND_BYTES + MOST_TRANSCRIPT_BYTES,
+                _ => 0,
+            };
+            assert!(taken.load(Ordering::Relaxed) < most + IN_BUFFERS);
+        }
     }
 
     fn word(text: &str, start: f64, end: f64) -> WireWord {

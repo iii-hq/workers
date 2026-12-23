@@ -3,6 +3,7 @@
 //! models are not on that list, so they are declared here. The configured
 //! credential gates the slice: no key, empty catalog, so pickers never show
 //! unusable rows.
+use crate::answers::{MOST_LIST_BYTES, said, up_to};
 use crate::errors::{Refusal, refusal, upstream_status};
 use crate::speech::{api_url_or_default, secret_of};
 use crate::{PROVIDER_ID, router_client, state};
@@ -136,18 +137,43 @@ pub fn parse_live_models(json: &serde_json::Value) -> Result<Vec<Model>, Error> 
 /// The slice from the answer to `GET /v1/models`. A key without the Models
 /// permission, as new keys are, can still speak and write: it gets the models
 /// known here.
-fn models_from(status: u16, body: &str) -> Result<Vec<Model>, Error> {
+fn models_from(status: u16, body: &str, credential: &str) -> Result<Vec<Model>, Error> {
     if refusal(status, body) == Refusal::Permission {
         return Ok(static_models());
     }
     if !(200..300).contains(&status) {
-        return Err(upstream_status(status, body));
+        return Err(upstream_status(status, body, credential));
     }
     let json = serde_json::from_str(body)
         .map_err(|e| Error::Handler(format!("provider/bad_response: models list: {e}")))?;
+    let live =
+        parse_live_models(&json).map_err(|e| Error::Handler(said(&e.to_string(), credential)))?;
     let mut models = stt_models();
-    models.extend(parse_live_models(&json)?);
+    models.extend(live);
     Ok(models)
+}
+
+async fn fetch_models(
+    http: &reqwest::Client,
+    api_url: &str,
+    credential: &str,
+) -> Result<Vec<Model>, Error> {
+    let response = http
+        .get(format!("{api_url}/models"))
+        .header("xi-api-key", credential)
+        .send()
+        .await
+        .map_err(|e| Error::Handler(format!("provider/upstream: models fetch failed: {e}")))?;
+    let status = response.status().as_u16();
+    let (body, whole) = up_to(response, MOST_LIST_BYTES)
+        .await
+        .map_err(|e| Error::Handler(format!("provider/bad_response: models list: {e}")))?;
+    if !whole {
+        return Err(Error::Handler(
+            "provider/bad_response: models list: the answer is too large".into(),
+        ));
+    }
+    models_from(status, &String::from_utf8_lossy(&body), credential)
 }
 
 /// The refresh flow; returns the reconciled slice size.
@@ -168,18 +194,7 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
         return Ok(0);
     };
     let api_url = api_url_or_default(resolved.api_url.as_deref());
-    let response = http
-        .get(format!("{api_url}/models"))
-        .header("xi-api-key", credential)
-        .send()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/upstream: models fetch failed: {e}")))?;
-    let status = response.status().as_u16();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/bad_response: models list: {e}")))?;
-    let models = models_from(status, &body)?;
+    let models = fetch_models(http, &api_url, &credential).await?;
     let count = models.len();
     router_client::reconcile(iii, models, token.as_deref()).await?;
     Ok(count)
@@ -204,6 +219,9 @@ pub fn make_refresh_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_server::{IN_BUFFERS, Reply, server};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_malformed_row_is_an_error_not_an_empty_catalog() {
@@ -239,19 +257,40 @@ mod tests {
         let missing = r#"{"detail":{"code":"missing_permissions","message":"models_read"}}"#;
         let ids = |models: Vec<Model>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(models_from(401, missing).unwrap()),
+            ids(models_from(401, missing, "test-key").unwrap()),
             ids(static_models())
         );
         let refused = r#"{"detail":{"code":"invalid_api_key","message":"m"}}"#;
-        assert!(models_from(401, refused).is_err());
-        assert!(models_from(503, "").is_err());
+        assert!(models_from(401, refused, "test-key").is_err());
+        assert!(models_from(503, "", "test-key").is_err());
         let live = r#"[{"model_id":"eleven_v9","can_do_text_to_speech":true}]"#;
-        assert!(ids(models_from(200, live).unwrap()).contains(&"eleven_v9".to_string()));
+        let ids = ids(models_from(200, live, "test-key").unwrap());
+        assert!(ids.contains(&"eleven_v9".to_string()));
+        // What came in the place of the list is quoted without the key.
+        let error = models_from(200, r#""test-key""#, "test-key").unwrap_err();
+        assert!(!error.to_string().contains("test-key"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_list_without_an_end_is_left() {
+        let taken = Arc::new(AtomicUsize::new(0));
+        let counter = taken.clone();
+        let (host, _) = server(move |_| Reply {
+            endless: Some(counter.clone()),
+            ..(200, "[]".to_string()).into()
+        })
+        .await;
+        let http = crate::register::http_client();
+        let error = fetch_models(&http, &host, "test-key").await.unwrap_err();
+        assert!(error.to_string().contains("provider/bad_response"));
+        assert!(taken.load(Ordering::Relaxed) < MOST_LIST_BYTES + IN_BUFFERS);
     }
 
     #[test]
     fn the_static_slice_covers_both_families() {
         let models = static_models();
+        assert_eq!(STT_MODELS[0].0, crate::speech::DEFAULT_TRANSCRIBE_MODEL);
+        assert!(!STT_MODELS[0].1.contains("answered by"));
         for id in ["scribe_v3", "scribe_v2", "scribe_v1"] {
             assert!(
                 models

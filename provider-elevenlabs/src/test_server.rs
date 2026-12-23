@@ -1,5 +1,6 @@
 //! A local server that answers as ElevenLabs' public API documentation says.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,9 +20,44 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
+pub struct Reply {
+    pub status: u16,
+    pub mime: &'static str,
+    pub body: Vec<u8>,
+    /// The body goes on, over and over; this counts what was taken of it.
+    pub endless: Option<Arc<AtomicUsize>>,
+}
+
+impl From<(u16, String)> for Reply {
+    fn from((status, body): (u16, String)) -> Self {
+        Self {
+            status,
+            mime: "application/json",
+            body: body.into_bytes(),
+            endless: None,
+        }
+    }
+}
+
+impl From<(u16, &'static str, &[u8])> for Reply {
+    fn from((status, mime, body): (u16, &'static str, &[u8])) -> Self {
+        Self {
+            status,
+            mime,
+            body: body.to_vec(),
+            endless: None,
+        }
+    }
+}
+
+/// An endless answer stops here all the same, for a reader without a limit.
+const ENDLESS_BYTES: usize = 400 * 1024 * 1024;
+/// What the system's own buffers may hold of answers nobody reads any more.
+pub const IN_BUFFERS: usize = 150 * 1024 * 1024;
+
 /// Its address, without a version, and what it was asked.
-pub async fn server(
-    answer: impl Fn(&Asked) -> (u16, String) + Send + 'static,
+pub async fn server<R: Into<Reply>>(
+    answer: impl Fn(&Asked) -> R + Send + 'static,
 ) -> (String, Arc<Mutex<Vec<Asked>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
@@ -58,13 +94,26 @@ pub async fn server(
                 key: header(&head, "xi-api-key").unwrap_or_default().to_string(),
                 body: String::from_utf8_lossy(body).into_owned(),
             };
-            let (status, body) = answer(&asked);
+            let reply: Reply = answer(&asked).into();
             log.lock().unwrap().push(asked);
-            let reply = format!(
-                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
+            let length = match reply.endless {
+                None => format!("content-length: {}\r\n", reply.body.len()),
+                Some(_) => String::new(),
+            };
+            let head = format!(
+                "HTTP/1.1 {} X\r\ncontent-type: {}\r\n{length}connection: close\r\n\r\n",
+                reply.status, reply.mime
             );
-            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&reply.body).await;
+            if let Some(taken) = reply.endless {
+                let more = vec![b' '; 256 * 1024];
+                while taken.load(Ordering::Relaxed) < ENDLESS_BYTES
+                    && socket.write_all(&more).await.is_ok()
+                {
+                    taken.fetch_add(more.len(), Ordering::Relaxed);
+                }
+            }
         }
     });
     (host, asked)

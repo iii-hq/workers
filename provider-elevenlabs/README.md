@@ -54,26 +54,34 @@ worker serves batch requests only).
 - `voices` lists the account's voices, the person's own and cloned ones
   (`own`, `category`) among them, from `GET /v2/voices`: up to 1,000, then
   `more: true`, and `search` looks through all of them. `preview_url` is a
-  recorded sample and spends no credits. A gateway without the `v2` list
+  recorded sample and spends no credits. Names and descriptions come as one
+  line, 80 and 300 characters at most. A gateway without the `v2` list
   answers through `GET /v1/voices`. The key needs ElevenLabs' permission to
   read voices.
 - `check` asks ElevenLabs what the key may do, one line each: `signs_in`,
   `reads_aloud`, `writes_speech`, `lists_voices`, `shows_credits`. No request
   reads a key's permissions back, so it lists what can be listed and sends two
   requests that cannot be carried out: speech without a text, a transcript
-  without a recording. A missing permission is a `no`. Any other refusal is
+  without a recording. A missing permission, or a plan without it, is a `no`.
+  Any other refusal is
   `unknown`, because ElevenLabs does not document that the permission is looked
   at first; `spend: true` then says the word "Hi" and transcribes one second of
   silence, and the line becomes `yes` or `no`; the word it read is in `sample`.
+  An answer that is not one of ElevenLabs' (a web page at a mistyped address)
+  is `unknown`, never a `yes`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
   WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,
   `provider/auth_expired`, `provider/permission_denied` (the key lacks the
-  permission for this), `provider/quota_exceeded` (no credits left),
+  permission for this), `provider/plan_denied` (the key is fine; the account's
+  plan does not include this, or it has no access to that voice or model),
+  `provider/quota_exceeded` (no credits left),
   `provider/voice_not_found`, `provider/rate_limited`,
-  `provider/invalid_input`, `provider/upstream_transient`.
+  `provider/invalid_input`, `provider/upstream_transient`,
+  `provider/bad_response` (not what was asked for, or larger than an answer may
+  be). They never repeat the key, even when the service does.
 
 ## Configuration
 
