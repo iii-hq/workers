@@ -81,6 +81,12 @@ export function turnTimes(
       continue
     }
     const id = harnessTurnOf(m.id)
+    if (id === null && turn?.id) {
+      // A row this tab made (a sub-agent's approval) among a turn's own: it
+      // starts none, and a call still leaves the open turn unclosed.
+      if (asked === null && m.role === 'function-call') turn.end = null
+      continue
+    }
     if (!turn || turn.id !== id) {
       const known = !(partial && turns.length === 0)
       turn = {

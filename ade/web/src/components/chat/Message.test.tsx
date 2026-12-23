@@ -511,6 +511,7 @@ describe('the header of a reply whose agent or model changed', () => {
     ['gemma-3-27b-it', 'Gemma 3 27b It'],
     ['claude-3-5-sonnet-20241022', '3.5 Sonnet'],
     ['gpt-5.6-luna', 'GPT-5.6 Luna'],
+    ['claude-opus-5-6[1m]', 'Opus 5.6[1m]'],
   ])('spells %s out as %s', (model, name) => {
     expect(names(header({ provider: 'x', model }, false))[1]).toBe(name)
   })

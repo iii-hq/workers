@@ -57,7 +57,7 @@ export function replyModelLabel(
         // The release date is no part of the name; the tooltip has the id.
         .replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, '')
         // `claude-opus-5-6` is version 5.6; `llama-3-8b` is no 3.8.
-        .replace(/(?<!\d)(\d{1,2})-(\d{1,2})(?=-|$)/, '$1.$2'),
+        .replace(/(?<!\d)(\d{1,2})-(\d{1,2})(?![\da-z])/i, '$1.$2'),
   )
 }
 

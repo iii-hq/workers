@@ -254,6 +254,32 @@ describe('turnTimes', () => {
     ).toEqual({ [first('t_1')]: 94_000, [first('t_2')]: 5_000 })
   })
 
+  it('is not split by a row this tab made, such as a sub-agent’s approval', () => {
+    const local = (createdAt: number): Message => ({
+      ...call('shell::exec', {}, `local-${createdAt}`),
+      createdAt,
+    })
+    const open = [
+      user(1_000),
+      calls('t_1', 0, 2_000),
+      reply('t_1', 1, 9_000),
+      local(10_000),
+    ]
+    expect(worked(open, false)).toEqual({ [first('t_1')]: null })
+    expect(worked(open)).toEqual({ [first('t_1')]: null })
+    expect(worked([...open, reply('t_1', 2, 20_000)])).toEqual({
+      [first('t_1')]: 19_000,
+    })
+    expect(
+      worked([
+        ...open.slice(0, 3),
+        user(9_500),
+        local(10_000),
+        reply('t_1', 2, 20_000),
+      ]),
+    ).toEqual({ [first('t_1')]: 19_000 })
+  })
+
   it('has no time for copies that name no turn', () => {
     const fork = turn.map((m, n) => ({ ...m, id: `e_${n}f3a:0` }))
     expect(worked(fork)).toEqual({})
