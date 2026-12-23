@@ -33,7 +33,7 @@ import { Body, follow, openPicture, type Place } from '../body'
 import { type Artifact, num, type Ref, text, type Version } from '../model/api'
 import { count, failureText, nameOf } from '../model/say'
 import { framesOf } from '../model/text'
-import { artifactSlot, FN, type Reading, switches, useSlot } from '../store'
+import { artifactSlot, FN, type Reading, useSlot, whoOn } from '../store'
 import { isWide, LateLine, Waiting } from '../ui'
 import { Gallery } from './gallery'
 import { refOf } from './item'
@@ -43,10 +43,10 @@ import { Write } from './shared'
 export function useArtifact(at: Ref, artifact: Accessor<number>, first: number | null = null) {
   const [picked, setPicked] = createSignal<number | null>(first)
   const reading = useSlot(() => artifactSlot(at, artifact(), picked()))
-  let whose = switches()
+  let whose = whoOn(at.repo)
   const shown = createMemo<Artifact | null>((before) => {
-    const same = whose === switches()
-    whose = switches()
+    const same = !whose || whose === whoOn(at.repo)
+    whose = whoOn(at.repo)
     return reading.value() ?? (same && before?.number === artifact() ? before : null)
   }, null)
   const last = (): number => Math.max(1, ...(shown()?.versions ?? []).map((v) => v.version))

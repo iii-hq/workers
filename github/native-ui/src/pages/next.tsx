@@ -37,7 +37,7 @@ import { ROW } from '../model/much'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
 import { Gone, InFront, Moved, stillIn, useFront, useShown } from '../seen'
-import { filesSlot, onSwitch, type Reading, rerunOf, usePending, useSlot, useWords } from '../store'
+import { filesSlot, hostOf, onSwitch, type Reading, rerunOf, usePending, useSlot, useWords } from '../store'
 import { Act, isWide, LateLine, nothingWaits, Section, Some, Waiting, Who } from '../ui'
 import { AskFor, Failed, MergeIt, mergeTitle, Stands } from './pull'
 import { againState } from './repos'
@@ -57,10 +57,11 @@ const reasonOf = (c: Card): string => `${c.waits?.reason} ${c.waits?.at ?? ''} $
 const [log, setLog] = createSignal<readonly Did[]>([])
 const [last, setLast] = createSignal<readonly string[]>([])
 const [first, setFirst] = createSignal<string | null>(null)
-onSwitch(() => {
-  setLog([])
-  setLast([])
-  setFirst(null)
+onSwitch((host) => {
+  const stays = (key: string) => hostOf(key) !== host
+  setLog((all) => all.filter((d) => stays(d.key)))
+  setLast((all) => all.filter(stays))
+  setFirst((key) => (key && stays(key) ? key : null))
 })
 
 /** What waits in the order to go through it, without what was answered here and with what was left for later at the end. */

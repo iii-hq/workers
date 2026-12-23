@@ -706,6 +706,25 @@ describe('somebody else is signed in', () => {
     expect(shown(host, 'standing')).toBe(false)
   })
 
+  it('and the version of an artifact that was there goes, but not once it is only known who one is', async () => {
+    const w = world()
+    const one = slowly('github::pr::artifact')
+    await open('artifact', { repo: SHOP, number: 482, artifact: 1 }, w, {
+      calls: one.calls(reads(w, 'github::pr::artifact')),
+    })
+    one.hold()
+    await host.slide('versions', 1)
+    await host.settle()
+    // An artifact doesn't say who reads it; the list does.
+    await host.mount('root', {})
+    await host.settle()
+    expect(called(host, 'github::pending')).toHaveLength(1)
+    expect(shown(host, 'version')).toBe(true)
+    as(w, LEO)
+    await later()
+    expect(shown(host, 'version')).toBe(false)
+  })
+
   it('or nobody is, and nothing of what was read stays', async () => {
     const w = world()
     const title = itemOf(w, 477).card.title
@@ -768,6 +787,80 @@ describe('a repository on another host', () => {
     expect(called(host, ITEM).filter((p) => p.repo === far).length).toBe(2)
     expect(called(host, 'github::pending').length).toBe(asked)
     expect(shown(host, 'standing')).toBe(true)
+  })
+
+  /** `acme/shop#478` of another host, as somebody there reads it. */
+  const FAR = 'ghe.example.com/acme/shop'
+  const farAs = (w: World, login: string) => {
+    const item = JSON.parse(JSON.stringify(itemOf(world(), 478)).replaceAll(`"repo":"${SHOP}"`, `"repo":"${FAR}"`))
+    const viewer = { login, name: null, bot: false }
+    w.day[`${ITEM} {"number":478,"repo":"${FAR}"}`] = { ...item, host: 'ghe.example.com', viewer }
+  }
+  /** Its page is opened, and somebody else signs in there. */
+  const farSwitch = async (w: World) => {
+    farAs(w, 'ana-corp')
+    await host.mount('item', { repo: FAR, number: 478 })
+    await host.settle()
+    farAs(w, 'leo-corp')
+    const asked = called(host, ITEM).filter((p) => p.repo === FAR).length
+    await later(61 * SECOND)
+    expect(called(host, ITEM).filter((p) => p.repo === FAR).length).toBeGreaterThan(asked)
+  }
+
+  it('where somebody else signs in takes nothing of the visit on github.com, nor its order', async () => {
+    const w = only(212, 482, 95)
+    await open('next', {}, w)
+    await press('now-approve')
+    await press('later')
+    expect(shown(host, 'now-95')).toBe(true)
+    await farSwitch(w)
+    expect(shown(host, 'just-now')).toBe(true)
+    // What was left for later is still behind the others when the page comes back.
+    await host.mount('next', {})
+    await host.settle()
+    expect(host.findAll('now-95')).toHaveLength(2)
+    expect(host.findAll('now-482')).toHaveLength(0)
+  })
+
+  it('keeps its own of the visit when somebody else signs in to github.com', async () => {
+    const w = only(212, 95)
+    const bill = 'ghe.example.com/acme/billing'
+    const there = (v: Json): Json => JSON.parse(JSON.stringify(v).replaceAll(`"repo":"${BILL}"`, `"repo":"${bill}"`))
+    const p = w.day['github::pending {}']
+    p.repos.push({ ...there(p.repos.find((r: Json) => r.repo === BILL)) })
+    p.order.splice(1, 0, { repo: bill, number: 212 })
+    const viewer = { login: 'ana-corp', name: null, bot: false }
+    w.day[`${ITEM} {"number":212,"repo":"${bill}"}`] = {
+      ...there(itemOf(w, 212, BILL)),
+      host: 'ghe.example.com',
+      viewer,
+    }
+    w.day[`${FILES} {"number":212,"patches":true,"repo":"${bill}"}`] = there(filesOf(w, 212, BILL))
+    await open('next', {}, w)
+    await press('now-approve')
+    await press('now-approve')
+    expect(called(host, REVIEW).map((r) => r.repo)).toEqual([BILL, bill])
+    const visit = () => read(host, 'just-now').join(' ')
+    expect(visit()).toContain(`${BILL}#212`)
+    p.viewer = { login: 'leo', name: 'Leo', bot: false }
+    await later()
+    expect(visit()).toContain(`${bill}#212`)
+    expect(host.findAll('just-now')).toHaveLength(1)
+    expect(read(host, 'just-now').filter((t) => t.startsWith(BILL))).toEqual([])
+  })
+
+  it('where somebody else signs in leaves the version of an artifact that is on screen', async () => {
+    const w = world()
+    const one = slowly('github::pr::artifact')
+    await open('artifact', { repo: SHOP, number: 482, artifact: 1 }, w, {
+      calls: one.calls(reads(w, 'github::pr::artifact')),
+    })
+    one.hold()
+    await host.slide('versions', 1)
+    await host.settle()
+    expect(shown(host, 'version')).toBe(true)
+    await farSwitch(w)
+    expect(shown(host, 'version')).toBe(true)
   })
 
   it('that is all this device shows is no change of who is on github.com', async () => {

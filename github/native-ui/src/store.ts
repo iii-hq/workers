@@ -261,19 +261,15 @@ function slot<T>(ask: Ask<T>): Slot<T> {
 const SIGNED_OUT: ReadonlySet<string> = new Set(['not_signed_in', 'bad_token'])
 const PASSING: ReadonlySet<string> = new Set(['offline', 'rate_limited', 'github_error', 'account_changed'])
 const HIDDEN: ReadonlySet<string> = new Set(['not_found', 'forbidden', 'saml', 'missing_scope'])
-const hostOf = (repo: string): string => (repo.split('/').length > 2 ? repo.split('/')[0].toLowerCase() : '')
+/** The host that `repo` names, or a thing in it as `keyOf` writes it; '' for gh's own. */
+export const hostOf = (repo: string): string => (repo.split('/').length > 2 ? repo.split('/')[0].toLowerCase() : '')
 /** By the host that repositories name ('' for gh's own), who is signed in there: on each the person has another name. */
 const [logins, setLogins] = createSignal<Record<string, string>>({})
 /** Who the person is where `repo` lives, as `host/login`; '' while nobody is known. */
 export const whoOn = (repo: string): string => logins()[hostOf(repo)] ?? ''
-/** Goes up when somebody else is signed in: what was kept from before then is not theirs. */
-const [switches, setSwitches] = createSignal(0)
-
-export { switches }
-
-const leavers: (() => void)[] = []
-/** Runs `go` when somebody else is signed in: what it empties was the one before's. */
-export const onSwitch = (go: () => void): void => void leavers.push(go)
+const leavers: ((host: string) => void)[] = []
+/** Runs `go` when somebody else is signed in on a host: what it empties of that one was the one before's. */
+export const onSwitch = (go: (host: string) => void): void => void leavers.push(go)
 /** `teller` was answered as `who` ('' for nobody): what its host answered others before was for somebody else. */
 function isOf(who: string, teller: Kept): void {
   const { host } = teller
@@ -283,8 +279,7 @@ function isOf(who: string, teller: Kept): void {
   if (!was) return
   for (const s of slots.values()) if (s !== teller && s.host === host) s.empty()
   setReruns((all) => all.filter((a) => hostOf(a.repo) !== host))
-  setSwitches((n) => n + 1)
-  for (const go of leavers) go()
+  for (const go of leavers) go(host)
 }
 
 /** A reading while the calling view is on screen; `null` asks for nothing. */
