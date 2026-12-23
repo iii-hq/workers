@@ -17,7 +17,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
-import { talksOf } from '../model/machines'
+import { isFalling, talksOf } from '../model/machines'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { Bare, Cellar, type House, HouseTitle, Over, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
@@ -166,7 +166,7 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
                   weight={share()}
                   onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
                 >
-                  {house.used(m())?.falls.length ? 'More memory' : 'Look at the sizes'}
+                  {isFalling(house.used(m())) ? 'More memory' : 'Look at the sizes'}
                 </Button>
               </Deed>
             )}

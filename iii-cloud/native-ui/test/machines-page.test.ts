@@ -58,6 +58,7 @@ describe('a machine that filled up until another version went live', () => {
     expect(read(host, 'house-why')).toEqual(['Group live. Since #57 went live, until #58, all out of memory'])
     expect(read(host, 'full:live')).toEqual(['38% of 1 GiB'])
     expect([host.prop('left:live', 'visible'), host.prop('room:live', 'tone')]).toEqual([false, undefined])
+    expect(read(host)).not.toContain('More memory')
     host.dispose()
     await open({ env, w: after(), page: 'machine', group: 'live' })
     expect(read(host, 'room-title')).toEqual(['4 restarts in 34 minutes'])

@@ -170,6 +170,8 @@ export function isPast(u: Used): boolean {
   )
 }
 /** It falls again and again: how often says how it grows. */
+/** It fell, and may again. */
+export const isFalling = (u: Used | null | undefined): boolean => !!u?.falls.length && !isPast(u)
 const isSaw = (u: Used): boolean => u.falls.length > 1 && !isPast(u)
 /**
  * How much more it holds every minute now; null: it doesn't grow, or too little was read to say. What falls again and

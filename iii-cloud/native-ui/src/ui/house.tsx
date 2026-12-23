@@ -25,7 +25,7 @@ import {
   firstOf,
   fullIn,
   fullness,
-  isPast,
+  isFalling,
   type Machine,
   type Machines,
   readMachines,
@@ -225,7 +225,7 @@ export function Rooms(props: {
             const ms = at() === null && u() && !p().usage().error && !isEmpty(h()) ? fullIn(u() as Used) : null
             return ms === null ? null : ms < MINUTE ? 'full any moment' : `full in ${short(ms)}`
           }
-          const bad = () => (!isEmpty(h()) && !!u()?.falls.length && !isPast(u() as Used)) || (full() ?? 0) >= 0.9
+          const bad = () => (!isEmpty(h()) && isFalling(u())) || (full() ?? 0) >= 0.9
           return (
             <Card
               testTag={`room:${m.name}`}
