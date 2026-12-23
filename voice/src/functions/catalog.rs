@@ -191,7 +191,7 @@ pub async fn download(state: &AppState, req: DownloadRequest) -> Result<Download
     let id = req.id.as_deref().unwrap_or(&cfg.stt.model);
     let spec = models::find(id).ok_or(UNKNOWN_MODEL)?;
     let dir = cfg.models_path();
-    if !screens::is_calling() {
+    if !screens::is_calling(&state.iii).await {
         let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
         let bytes = to_bring(spec, spec.is_installed(&dir), faster_bytes);
         if bytes > 0 {
