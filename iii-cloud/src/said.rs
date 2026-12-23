@@ -3285,6 +3285,23 @@ fn tell_lines(
     (found, more, last)
 }
 
+/// Where to go on reading from after `stop`, when the last line told was at `last`: from where it stopped, or from the
+/// same place when it got no further. Not where it would stop there again: nothing is older, for all that can be read.
+fn onward(
+    stop: &Stop,
+    last: Option<(i64, usize)>,
+    (at, told): (i64, usize),
+    from: i64,
+) -> Option<(i64, usize)> {
+    match last {
+        Some((l, n)) if l <= stop.at => Some((l, n)),
+        _ if stop.at < at => Some((stop.at, 0)),
+        // All of that moment was read.
+        _ if stop.at == at && at > from => Some((at - 1, 0)),
+        _ => (!stop.full()).then_some((at, told)),
+    }
+}
+
 /// `lines`, in at most `limit`.
 pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration) -> Res<SaidLines> {
     let limits = Limits::new(limit);
@@ -3360,18 +3377,9 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     let (found, more, last) = tokio::task::spawn_blocking(telling)
         .await
         .map_err(|_| CloudError::new("INTERNAL", "The lines could not be told."))?;
-    // Read again from where it stopped, or from the same place when it got no further. Not where it would stop there
-    // again: nothing is older, for all that can be read.
-    let next = if more {
-        last
-    } else {
-        stop.as_ref().and_then(|s| match last {
-            Some((l, n)) if l <= s.at => Some((l, n)),
-            _ if s.at < at => Some((s.at, 0)),
-            // All of that moment was read.
-            _ if s.at == at && at > window.from => Some((at - 1, 0)),
-            _ => (!s.full()).then_some((at, told)),
-        })
+    let next = match more {
+        true => last,
+        false => (stop.as_ref()).and_then(|s| onward(s, last, (at, told), window.from)),
     };
     let capped = stop.filter(|_| !more);
     let own = own || level >= Some(LogLevel::Warn) && !found.is_empty();
@@ -3452,6 +3460,24 @@ async fn seek(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_lines_are_read_from_further_back_or_there_are_none() {
+        let stop = |at, reason| Stop::new(at, reason);
+        let next = |stop: Stop, last| onward(&stop, last, (50, 3), 10);
+        use CapReason::{Lines, Time};
+        assert_eq!(next(stop(40, Lines), None), Some((40, 0)));
+        // The last line told is older than what was read of the others, or of the same moment.
+        assert_eq!(next(stop(40, Lines), Some((30, 2))), Some((30, 2)));
+        assert_eq!(next(stop(40, Lines), Some((45, 2))), Some((40, 0)));
+        assert_eq!(next(stop(50, Lines), None), Some((49, 0)));
+        assert_eq!(next(stop(50, Time), None), Some((49, 0)));
+        // It got no further: once more when it was only late, and no more when it would end there again.
+        assert_eq!(next(stop(60, Time), None), Some((50, 3)));
+        assert_eq!(next(stop(60, Lines), None), None);
+        let first = |reason| onward(&stop(10, reason), None, (10, 3), 10);
+        assert_eq!((first(Time), first(Lines)), (Some((10, 3)), None));
+    }
 
     fn gap(from: i64, to: i64, page: i64) -> Gap {
         Gap {

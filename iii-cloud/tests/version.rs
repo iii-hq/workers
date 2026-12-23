@@ -666,6 +666,10 @@ async fn the_newest_commits_of_a_long_comparison_are_told() {
     ] {
         let route = format!("repos/acme/courier/compare/{a}...{b}?per_page=100");
         for (n, page) in (1..=total).collect::<Vec<usize>>().chunks(100).enumerate() {
+            // A page that has none of the newest isn't asked for.
+            if n > 0 && page.last().unwrap() + 200 <= total {
+                continue;
+            }
             let commits: Vec<_> = page.iter().map(|n| one(*n)).collect();
             let files = match n {
                 0 => {
@@ -716,6 +720,7 @@ async fn a_file_both_versions_changed_is_compared_as_each_has_it() {
             file("gone-here.ts", "removed", "1", None),
             file("gone-there.ts", "modified", "1", None),
             file("moved-here.ts", "renamed", "1", Some("changed-there.ts")),
+            file("moved-over.ts", "renamed", "1", Some("only-moved-here.ts")),
             file("only-here.ts", "added", "1", None),
         ],
     );
@@ -731,6 +736,7 @@ async fn a_file_both_versions_changed_is_compared_as_each_has_it() {
             file("gone-here.ts", "modified", "2", None),
             file("gone-there.ts", "removed", "2", None),
             file("changed-there.ts", "modified", "2", None),
+            file("moved-over.ts", "added", "2", None),
             file("only-there.ts", "added", "2", None),
         ],
     );
@@ -750,7 +756,9 @@ async fn a_file_both_versions_changed_is_compared_as_each_has_it() {
             ("gone-here.ts", FileStatus::Removed, None, None),
             ("gone-there.ts", FileStatus::Added, None, None),
             ("moved-here.ts", FileStatus::Added, None, None),
+            ("moved-over.ts", FileStatus::Changed, None, None),
             ("only-here.ts", FileStatus::Added, Some(3), Some(1)),
+            ("only-moved-here.ts", FileStatus::Removed, None, None),
             ("only-there.ts", FileStatus::Removed, Some(1), Some(3)),
         ]
     );
@@ -1400,7 +1408,7 @@ async fn a_name_with_separators_in_it_moves_nothing() {
         .unwrap()
         .push("n4t4l-57".into());
     let author = format!(
-        "--author=Ana n4t4l-57 {} <ana@acme.test>",
+        "--author=Ana n4t4l-57 ghp_0123456789abcdefghij {} <ana@acme.test>",
         "a".repeat(90_000)
     );
     git(
@@ -1412,6 +1420,9 @@ async fn a_name_with_separators_in_it_moves_nothing() {
         .await;
     let told = w.changes(A, C).await.unwrap();
     let author = told.commits[0].author.clone().unwrap();
-    assert!(author.starts_with("Ana [redacted] a"), "{author}");
+    assert!(
+        author.starts_with("Ana [redacted] [redacted] a"),
+        "{author}"
+    );
     assert!(author.chars().count() <= 103, "{}", author.len());
 }
