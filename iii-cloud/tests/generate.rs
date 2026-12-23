@@ -286,6 +286,8 @@ async fn a_name_that_is_not_the_persons_to_set_is_refused_and_nothing_is_sent() 
         "INVALID_REQUEST"
     );
     assert!(w.values().is_empty());
+    // The compose file is here and has no queue: the name is the person's, and it's known.
+    assert_eq!(w.generate("QUEUE_URL").await.unwrap().unchecked, None);
 }
 
 #[tokio::test]

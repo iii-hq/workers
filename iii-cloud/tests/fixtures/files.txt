@@ -367,3 +367,6 @@
 +password=X
 +; password=X
 +passwd : X
+@ config/shop.yaml
+ token: /var/run/courier/token
+ secret: http://auth:3000/login

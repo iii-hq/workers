@@ -599,6 +599,7 @@ mod tests {
             ("FEATURES", "a,b"),
             ("CORS", "*"),
             ("DB_PASSWORD", "postgres"),
+            ("AUTH", "http://auth:3000"),
             ("DB_PASSWORD_FILE", "/run/secrets/db"),
         ] {
             assert!(ordinary(name, value), "{name}");
@@ -612,6 +613,7 @@ mod tests {
             ("SMTP_PW", "Natal-2026"),
             ("GH_PAT", "natal57"),
             ("STRIPE", "aB3xK9mQ2vL7"),
+            ("SHOP_DB", "Server=db;User=ana;Password=natal"),
             ("SENTRY_DSN", "https://8f14e45fceea167a@o1.test/2"),
             ("SHOP_URL", "https://8f14e45fceea167a@o1.test/2"),
             ("ALERTS_URL", "https://hooks.acme.test/T0A1/aB3xK9mQ2vL7"),
