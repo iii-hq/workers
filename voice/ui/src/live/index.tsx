@@ -36,7 +36,7 @@ export function createVoiceLiveSummary(_host: Host, controller: DictationControl
               {state.partial ? (
                 <span
                   className="voice-live-partial"
-                  title="Live words from the streaming model; the final text arrives when the sentence ends"
+                  title="Live words; the final text arrives when the sentence ends"
                 >
                   {state.partial}
                 </span>
@@ -45,6 +45,7 @@ export function createVoiceLiveSummary(_host: Host, controller: DictationControl
           ) : (
             idle
           )}
+          {state.notice ? <span className="voice-live-notice">{state.notice}</span> : null}
         </span>
       </output>
     )

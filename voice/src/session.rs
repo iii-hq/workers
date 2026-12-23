@@ -412,9 +412,8 @@ pub struct Session {
     live: Option<Live>,
     /// The sentence being said, on its way to it.
     sentence: Option<live::Sentence>,
-    /// Where the speech of the sentence before ended, in samples since the
-    /// first one.
-    spoken_to: usize,
+    /// Up to where it was sent before, in samples since the first one.
+    sent_to: usize,
     refiner: Option<Arc<Refiner>>,
     seq: u64,
     last_push_seq: Option<u64>,
@@ -489,7 +488,7 @@ impl Session {
             }
             let from = since
                 .saturating_sub(ONSET_LEAD_SAMPLES)
-                .max(self.spoken_to)
+                .max(self.sent_to)
                 .max(detector.fed() - self.utterance.len());
             self.sentence = Some(follow(live, from));
         }
@@ -577,11 +576,10 @@ impl Session {
         self.send_live();
         let mut live = self.sentence.take();
         if let Some(sentence) = &mut live {
-            sentence.ends();
+            self.sent_to = sentence.ends();
         }
         let mut seg = seg;
-        if let Ears::Volume(detector) = &self.stream {
-            self.spoken_to = detector.voiced_to();
+        if matches!(self.stream, Ears::Volume(_)) {
             // What was on the screen stands, should nobody write the rest.
             let shown = std::mem::take(&mut self.partial);
             if seg.text.is_empty() {
@@ -877,7 +875,7 @@ impl Sessions {
             stood_in: None,
             live: by_service,
             sentence: None,
-            spoken_to: 0,
+            sent_to: 0,
             refiner,
             seq: 0,
             last_push_seq: None,
@@ -1749,6 +1747,30 @@ pub(crate) mod tests {
             assert!((1.3..1.6).contains(&second), "{second}");
             assert_eq!(session.lock().await.stood_in, None);
         }
+    }
+
+    /// One that never pauses is cut in parts, and nothing goes twice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_sentence_goes_in_parts_that_do_not_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Counts::default();
+        let sent = writer.heard.clone();
+        let (sessions, session, mut heard) = live_with(dir.path(), "model.bin", writer).await;
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.max_utterance_secs = 2.0;
+        session.lock().await.stream = Ears::Volume(Box::new(Detector::new(&cfg)));
+        let sound = spoken(7.0, 1.5);
+        say(&sessions, &session, &sound, 1600).await;
+        sessions.close(&session, false, "stopped").await;
+        assert_eq!(finals(&mut heard).await.len(), 4);
+        let whole: usize = sent.lock().unwrap().iter().map(|(n, _)| n).sum();
+        // The whole of it, with one tail.
+        let most = 7 * SECOND + live::TAIL_SAMPLES;
+        assert!(
+            (7 * SECOND - SECOND / 10..=most).contains(&whole),
+            "{whole}"
+        );
     }
 
     #[cfg(unix)]

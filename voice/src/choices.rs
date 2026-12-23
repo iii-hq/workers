@@ -1239,6 +1239,8 @@ fn live_service(facts: &Facts, option: &Choice) -> Option<LiveSource> {
         return None;
     }
     let name = &option.name;
+    // One with an account charges behind an address of this computer too.
+    let charges = !provider.local || provider.service().url.is_some();
     Some(LiveSource {
         id: option.id.clone(),
         kind: Kind::Service,
@@ -1248,7 +1250,7 @@ fn live_service(facts: &Facts, option: &Choice) -> Option<LiveSource> {
         languages: option.languages.clone(),
         download_bytes: None,
         memory_bytes: None,
-        charges: (!provider.local).then(|| {
+        charges: charges.then(|| {
             format!(
                 "{name} charges for all the sound sent, silence too. \
                  Voice sends it only while you speak."
@@ -2043,6 +2045,9 @@ mod tests {
         );
         assert!(its.charges.as_ref().unwrap().contains("silence too"));
         assert_eq!(live.sources[0].charges, None);
+        facts.providers[0].local = true;
+        assert!(sources(&facts, &cfg).1.sources[1].charges.is_some());
+        facts.providers[0].local = false;
 
         let on = choose(&cfg, &facts, Side::Listening, id, asked(true));
         assert_eq!(on.live_service(), Some("elevenlabs"));

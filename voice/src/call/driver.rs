@@ -1418,8 +1418,7 @@ mod tests {
 
         /// A sentence of the person, or what became of it.
         fn writes(&self, kind: TranscriptKind, text: &str, began: Option<std::time::Instant>) {
-            let ear = self.ear.lock().unwrap();
-            let _ = ear.as_ref().expect("nobody hears").send(TranscriptEvent {
+            self.tells(TranscriptEvent {
                 session_id: "d_1".into(),
                 seq: 1,
                 kind,
@@ -1430,6 +1429,11 @@ mod tests {
                 problem: None,
                 began,
             });
+        }
+
+        fn tells(&self, event: TranscriptEvent) {
+            let ear = self.ear.lock().unwrap();
+            let _ = ear.as_ref().expect("nobody hears").send(event);
         }
 
         fn may_break(&self, at: &str) {
@@ -2179,6 +2183,29 @@ mod tests {
         assert_eq!(said[0].text, "Yes, go ahead.");
         assert_eq!(said[0].not_sent, Some(NotSent::WaitedForTap));
         assert_eq!((said[1].entry_id.is_some(), said[1].not_sent), (true, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_words_that_stop_are_told_in_a_call_too() {
+        let call = Running::new(Fake::default());
+        let service = crate::problem::Service::of("elevenlabs");
+        let problem = crate::problem::Problem::live_words_stopped(service);
+        call.world.tells(TranscriptEvent {
+            session_id: "d_1".into(),
+            seq: 1,
+            kind: TranscriptKind::Partial,
+            text: String::new(),
+            segment: 0,
+            timestamp_ms: 0,
+            reason: None,
+            problem: Some(problem.clone()),
+            began: None,
+        });
+        call.settle().await;
+        let (world, _) = call.end(EndReason::Stopped).await;
+        let events = world.events.lock().unwrap();
+        let told: Vec<_> = events.iter().filter_map(|e| e.problem.clone()).collect();
+        assert_eq!(told, [problem]);
     }
 
     #[tokio::test(start_paused = true)]

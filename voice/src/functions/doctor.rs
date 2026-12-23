@@ -7,6 +7,7 @@ use super::AppState;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::engine::FinalState;
 use crate::models;
+use crate::problem::Service;
 use crate::tts;
 
 pub const ID: &str = "voice::doctor";
@@ -34,6 +35,9 @@ pub struct SttReport {
     pub live_model: String,
     pub live_installed: bool,
     pub live_loaded: bool,
+    /// The service that shows them instead, by its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_ms: Option<u64>,
     pub models_dir: String,
@@ -150,6 +154,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: loaded.as_ref().map(|l| l.load_ms as u64),
             models_dir: dir.to_string_lossy().into_owned(),
             problem: spec
@@ -171,6 +176,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
+                live_service: None,
                 load_ms: readiness.load_ms,
                 models_dir: dir.to_string_lossy().into_owned(),
                 problem: readiness.problem,
@@ -193,6 +199,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: cfg.live_service().map(|id| Service::of(id).name),
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: crate::router::problem(&state.iii, "stt").await,
@@ -210,6 +217,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: None,
@@ -227,6 +235,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: cfg

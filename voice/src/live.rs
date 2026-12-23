@@ -194,9 +194,10 @@ impl Sentence {
         }
     }
 
-    /// Nothing more is said in it.
-    pub fn ends(&mut self) {
+    /// Nothing more is said in it. Answers up to where it was sent.
+    pub fn ends(&mut self) -> usize {
         self.sound = None;
+        self.sent
     }
 
     /// Its final text; `None` when the sentence must go whole.

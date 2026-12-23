@@ -904,6 +904,12 @@
   font-style: italic;
 }
 
+[data-iii-ui='voice'] .voice-live-notice {
+  display: block;
+  color: var(--color-ink-faint);
+  white-space: normal;
+}
+
 /* ── turn summary row (src/turn-summary) ─────────────────────────────── */
 
 [data-iii-ui='voice'] .voice-turn-summary {

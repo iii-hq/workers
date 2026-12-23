@@ -200,16 +200,15 @@ export function withProgress(choices: Choices, event: ChoiceEvent): Choices {
 export const optionOf = (side: SideChoices | undefined, id: string | null | undefined): Choice | undefined =>
   side?.options.find((option) => option.id === id)
 
-/** The source a switch turns on: a service that charges is never the silent first. */
-export function liveSourceOf(side: SideChoices, option: Choice): LiveSource | undefined {
-  const sources = (option.live_from ?? []).flatMap((id) => side.live_words?.sources.find((source) => source.id === id) ?? [])
-  return sources.find((source) => source.id === side.live_words?.from) ?? sources.find((source) => !source.charges) ?? sources[0]
-}
+/** Who may show words while they are said with this option. */
+export const liveSourcesOf = (side: SideChoices, option: Choice): LiveSource[] =>
+  (option.live_from ?? []).flatMap((id) => side.live_words?.sources.find((source) => source.id === id) ?? [])
 
 export interface Draft {
   model?: string
   voice?: string
-  live: boolean
+  /** The source of the live words; empty when they are off. */
+  live: string
   address?: string
   keyRef?: string
 }
@@ -220,7 +219,9 @@ export function draftOf(side: SideChoices, option: Choice): Draft {
     model: option.model,
     voice: option.voice?.id,
     // A service writes when the sentence ends unless the person asks for more.
-    live: option.id === side.chosen ? Boolean(side.live_words?.on) : option.kind === 'engine',
+    live: option.id === side.chosen
+      ? (side.live_words?.on && side.live_words.from) || ''
+      : option.kind === 'engine' ? (liveSourcesOf(side, option).find((source) => !source.charges)?.id ?? '') : '',
     address: option.address,
     keyRef: option.key_ref,
   }

@@ -33,6 +33,8 @@ export interface DictationState {
   /** Segment index of each committed line, a stable key for rendering. */
   committedIds: number[]
   error?: string
+  /** What the person should know while the dictation goes on. */
+  notice?: string
 }
 
 /** Internal reducer state: `lastSeq` guards ordering and is not exposed. */
@@ -54,12 +56,14 @@ export const initialDictationReduceState: DictationReduceState = {
 export function reduceTranscriptEvent(state: DictationReduceState, event: TranscriptEvent): DictationReduceState {
   if (event.seq <= state.lastSeq) return state
   const lastSeq = event.seq
+  const notice = event.problem?.message ?? state.notice
   switch (event.kind) {
     case 'partial':
-      return { ...state, status: state.status === 'stopping' ? 'stopping' : 'listening', partial: event.text, lastSeq }
+      return { ...state, notice, status: state.status === 'stopping' ? 'stopping' : 'listening', partial: event.text, lastSeq }
     case 'final':
       return {
         ...state,
+        notice,
         status: state.status === 'stopping' ? 'stopping' : 'listening',
         committed: [...state.committed, event.text],
         committedIds: [...state.committedIds, event.segment],
@@ -445,6 +449,7 @@ export function useDictation(controller: DictationController): UseDictationResul
       committed: state.committed,
       committedIds: state.committedIds,
       error: state.error,
+      notice: state.notice,
     },
     start: controller.start,
     stop: controller.stop,

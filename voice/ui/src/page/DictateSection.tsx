@@ -164,6 +164,7 @@ export function DictateSection({
           </Fact>
         </Facts>
         {state.status === 'error' && state.error ? <p className="voice-panel-note voice-alert">{state.error}</p> : null}
+        {listening && state.notice ? <p className="voice-panel-note" role="status">{state.notice}</p> : null}
       </SectionCard>
 
       <SectionCard
