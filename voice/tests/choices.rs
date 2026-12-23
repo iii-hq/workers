@@ -1512,16 +1512,22 @@ async fn what_goes_on_never_passes_to_somebody_there_was_no_yes_to() {
     assert_eq!(Problem::of(&off).unwrap().code, "listening_off");
 }
 
-/// Dictates one sentence as `who`, with a Whisper of the engine, and stops.
+/// Dictates one sentence with a Whisper of the engine: who opens it, and who
+/// ends it.
 #[cfg(unix)]
-async fn dictates(world: &World, who: Option<&str>, start: Value, stop: Value) -> Value {
+async fn dictates(
+    world: &World,
+    [opens, ends]: [Option<&str>; 2],
+    start: Value,
+    stop: Value,
+) -> Value {
     let mut request = json!({ "output_function_id": "app::words" });
     request
         .as_object_mut()
         .unwrap()
         .extend(start.as_object().unwrap().clone());
     let request = serde_json::from_value(request).unwrap();
-    let started = called_by(who, dictation::start(&world.state, request))
+    let started = called_by(opens, dictation::start(&world.state, request))
         .await
         .unwrap();
     let tone = (0..16_000).map(|i| 0.1 * (i as f32 * 0.09).sin());
@@ -1538,7 +1544,7 @@ async fn dictates(world: &World, who: Option<&str>, start: Value, stop: Value) -
         .unwrap()
         .extend(stop.as_object().unwrap().clone());
     let request = serde_json::from_value(request).unwrap();
-    let stopped = called_by(who, dictation::stop(&world.state, request)).await;
+    let stopped = called_by(ends, dictation::stop(&world.state, request)).await;
     serde_json::to_value(stopped.unwrap()).unwrap()
 }
 
@@ -1571,7 +1577,8 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         "engine::workers::info",
         json!({ "worker": { "id": "c-ide-1", "function_count": 0 }, "functions": [] }),
     );
-    let (phone, step) = (Some("ide-1"), Some("fp"));
+    let (phone, step) = ([Some("ide-1"); 2], [Some("fp"); 2]);
+    let (opened, ended) = ([step[0], phone[0]], [phone[0], step[0]]);
     let sent = || world.bus.asked("router::complete").len();
 
     provider("remote");
@@ -1624,8 +1631,14 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     assert_eq!(named(), ["router::complete"]);
 
     // A step has a yes to the pipe alone, whatever it says.
-    for stop in [json!({}), json!({ "cleanup": true, "agreed": ["demoai"] })] {
-        let wrote = dictates(&world, step, json!({}), stop).await;
+    let yes = json!({ "cleanup": true, "agreed": ["demoai"] });
+    for (who, stop) in [
+        (step, json!({})),
+        (step, yes.clone()),
+        (opened, yes.clone()),
+        (ended, yes),
+    ] {
+        let wrote = dictates(&world, who, json!({}), stop).await;
         assert_eq!(wrote["text"], SAID);
         let error = wrote["cleanup_error"].as_str().unwrap();
         assert!(error.contains("a step opened"), "{error}");
