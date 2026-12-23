@@ -40,14 +40,22 @@ fn approve_always_payload(
     payload
 }
 
-/// Whether the decision counted: `false` when the call was already answered,
-/// or is held for something else than what the card (`cb`) shows.
+/// What the gate said of a decision.
+pub struct Answer {
+    /// `false` when the call was already answered, or is held for something
+    /// else than what the card shows.
+    pub counted: bool,
+    /// The decision that came first, when the gate says it.
+    pub standing: Option<String>,
+}
+
+/// Decide the held call that the card (`cb`) shows.
 pub async fn resolve(
     iii: &IIIClient,
     cb: &ApprovalCallback,
     allow: bool,
     timeout_ms: u64,
-) -> Result<bool, Error> {
+) -> Result<Answer, Error> {
     let payload = resolve_payload(
         &cb.session_id,
         &cb.function_call_id,
@@ -63,7 +71,10 @@ pub async fn resolve(
             timeout_ms: Some(timeout_ms),
         })
         .await?;
-    Ok(answer["resolved"] != false)
+    Ok(Answer {
+        counted: answer["resolved"] != false,
+        standing: answer["standing"].as_str().map(str::to_owned),
+    })
 }
 
 pub async fn approve_always(

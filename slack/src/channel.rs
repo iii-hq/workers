@@ -963,7 +963,10 @@ async fn given_in(deps: &Deps, item_ref: &str, channel: &str) -> String {
 fn answered(answer: Result<ReplyResponse, Error>) -> Answered {
     match answer {
         Ok(answer) if answer.result == "applied" => Answered::Applied,
-        Ok(answer) => refusal_of(answer.reason.as_deref()),
+        Ok(answer) => match channel::decided_before(answer.standing.as_deref()) {
+            Some(said) => Answered::Say(said.to_owned()),
+            None => refusal_of(answer.reason.as_deref()),
+        },
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
             refusal_of(channel::may_have_counted(&error).then_some(channel::NO_ANSWER))

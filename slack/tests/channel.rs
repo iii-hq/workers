@@ -206,11 +206,17 @@ async fn rig(pair_ok: bool) -> Rig {
                 json!({ "result": "refused", "reason": "item_closed" })
             } else if data["given_in"] != DEST && data["given_in"] != "#alerts" {
                 json!({ "result": "refused", "reason": "not_destination" })
+            } else if data["item_ref"] == "r_denied" {
+                json!({ "result": "refused", "reason": "item_closed", "standing": "denied" })
             } else {
                 json!({ "result": "applied" })
             }),
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
+            }
+            // The call held since 1600 was approved already, and it ran.
+            "approval::resolve" if data["pending_at"] == 1_600 => {
+                Ok(json!({ "resolved": data["decision"] == "allow", "standing": "ran" }))
             }
             "approval::resolve" => Ok(json!({ "resolved": data["pending_at"] != 1_900 })),
             "approval::approve-always" => Ok(json!({})),
@@ -639,6 +645,15 @@ async fn a_closed_item_is_told_so_to_the_person_only_without_naming_it() {
     assert_eq!(told["text"], "That one is already closed.");
 }
 
+/// Answered somewhere else first, and this machine knows how.
+#[tokio::test]
+async fn an_item_decided_before_is_told_by_that_decision() {
+    let rig = rig(true).await;
+    slack::dispatch::process_interaction(&rig.deps, click("UBOB", "iii_approve", "r_denied")).await;
+    let told = &rig.slack_calls("chat.postEphemeral")[0];
+    assert_eq!(told["text"], "It was already denied.");
+}
+
 #[tokio::test]
 async fn an_option_button_answers_with_that_option() {
     let rig = rig(true).await;
@@ -945,6 +960,27 @@ async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
         .await;
         assert_eq!(rig.calls_of("approval::resolve").len(), resolved);
         assert_eq!(rig.calls_of("approval::approve-always").len(), rules);
+    }
+}
+
+/// The approval counted and its reply was lost: whoever denies it next reads
+/// that it was approved and ran, never "Nothing was decided", nor "deny".
+#[tokio::test]
+async fn a_click_that_came_second_is_told_the_decision_that_stands() {
+    let rig = rig(true).await;
+    for (action, said) in [
+        ("slack_reject", "It was already approved, and it ran."),
+        // The same decision again: it counted.
+        ("slack_approve", "Approved"),
+    ] {
+        rig.store(
+            "cb:c_1",
+            json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                    "channel": "C9", "message_ts": "5.5", "pending_at": 1_600 }),
+        );
+        slack::dispatch::process_interaction(&rig.deps, click("UANA", action, "c_1@1600")).await;
+        let told = rig.slack_calls("chat.update").pop().unwrap();
+        assert_eq!(told["text"], said);
     }
 }
 

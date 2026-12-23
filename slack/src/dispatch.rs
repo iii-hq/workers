@@ -325,8 +325,8 @@ async fn answer_card(
         return;
     }
     let timeout_ms = deps.cfg().await.timeout_ms;
-    let counted = match approval::resolve(&deps.iii, &cb, allow, timeout_ms).await {
-        Ok(counted) => counted,
+    let answer = match approval::resolve(&deps.iii, &cb, allow, timeout_ms).await {
+        Ok(answer) => answer,
         // The card stays as it is: to try again, and for the end of its hold
         // to close it if the answer counted.
         Err(e) => {
@@ -336,15 +336,16 @@ async fn answer_card(
     };
     kv::delete_approval_cb(deps, call).await;
     // What was approved may still run.
-    let mut said = match (counted, allow, always) {
-        (false, ..) => "Nothing was decided: this request was already answered, or changed.",
+    let mut said = match (answer.counted, allow, always) {
+        (false, ..) => channel::decided_before(answer.standing.as_deref())
+            .unwrap_or("Nothing was decided: this request was already answered, or changed."),
         (_, true, true) => "Approved always",
         (_, true, false) => "Approved",
         _ => "Rejected",
     }
     .to_owned();
     // Only an answer that counted makes the rule.
-    if counted
+    if answer.counted
         && always
         && let Err(e) = approval::approve_always(
             &deps.iii,
