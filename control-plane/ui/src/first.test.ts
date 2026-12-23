@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { afterName, asks, asOf, attentionLine, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, opens, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, startedAsks, type StateCounts } from './first'
+import { answersOf } from './approval'
 import { type QueueEntry, sortQueue } from './model'
 import type { MessageRowModel } from './model-messages'
 import type { ActivitySummary, AttentionItem, SummaryCounts, SummaryResponse } from './types'
@@ -207,7 +208,12 @@ describe('a row of Needs you', () => {
     expect(labels(failed(['inspect', 'dismiss']))).toEqual(['Open', 'Dismiss'])
   })
 
-  it('opens the pane of an agent that waits in a terminal', () => {
+  it('only opens the pane of an agent that waits in a terminal: nothing says what a yes would approve (D-107)', () => {
+    const pane = { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux', context: { pane: '%5' } } }
+    const actions = [{ id: 'approve', label: 'Approve' }, { id: 'deny', label: 'Deny' }, { id: 'answer', label: 'Answer', input: { type: 'text' } }, pane]
+    const wait = ask({ kind: 'action_required', activity_kind: 'terminal.agent', actions } as never)
+    expect(answersOf(wait)).toEqual([pane])
+    for (const buttons of [rowButtons(wait), phoneButtons(wait)]) expect(buttons.map((b) => [b.label, b.action, opens(b)])).toEqual([['Open pane', pane, true]])
     expect(labels(ask({ kind: 'action_required', activity_kind: 'terminal.agent' }))).toEqual(['Open pane'])
   })
 

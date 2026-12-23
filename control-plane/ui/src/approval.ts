@@ -1,5 +1,6 @@
 /** What an approval would do, said before anyone approves it: in the machine's words, or the function with what it is called with. */
 
+import { isTerminalWait } from './company'
 import { deletesItem, type Group } from './confirm'
 import { rowKindOf } from './model-work'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewItem } from './types'
@@ -48,8 +49,12 @@ export function askOf(item: Pick<AttentionItem, 'kind' | 'call' | 'subject'>): A
 /** What to call who asks. A session without a name yet gives way to the work's own. */
 export const askedBy = (item: Pick<AttentionItem, 'call' | 'source' | 'subject'>, name: string): string => item.call?.asked_by || (isCommand(item) ? 'An agent' : name)
 
+/** The machine never says what an agent asks in its terminal: only its pane shows it, so there is nothing to say yes to from here. */
+const PANE: AttentionAction = { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux' } }
+
 /** The chat has the whole call: the way there is beside Approve when the call does more than the words say, and in its place when only a name is known. */
 export function answersOf(item: AttentionItem): AttentionAction[] {
+  if (isTerminalWait(item)) return [item.actions.find((a) => a.open) ?? PANE]
   const ask = askOf(item)
   if (ask?.blind) return [{ id: 'open_chat', label: 'Open chat' }, ...item.actions.filter((a) => a.id !== 'approve')]
   const more = !item.call?.cut ? null : ask ? SEE_ALL : isCommand(item) ? SEE_LIST : null

@@ -7,7 +7,7 @@
  */
 
 import { answersOf } from './approval'
-import { askingOf, commitsOf, isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
+import { askingOf, commitsOf, isTerminalAgent, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
 import { activityWord, type QueueEntry, queueEntries } from './model'
 import { type MessageRowModel, type PersonRow, perPerson } from './model-messages'
 import { rowKindOf, rowKindWord, rowTitle } from './model-work'
@@ -296,10 +296,6 @@ export function opens(b: RowButton): boolean {
 /** The buttons of a row, the first one leads: a question's first two choices, then the way to write one. */
 export function rowButtons(item: AttentionItem): RowButton[] {
   const of = (action: AttentionAction, label = action.label): RowButton => ({ key: action.id, label, action })
-  if (isTerminalWait(item)) {
-    const open: AttentionAction = item.actions.find((a) => a.open) ?? { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux' } }
-    return [of(open, 'Open pane'), ...item.actions.filter((a) => !a.open && a.id !== 'inspect').map((a) => of(a))].slice(0, 3)
-  }
   const answer = item.actions.find((a) => a.input)
   if (item.kind === 'question' && answer) {
     const choices = (answer.input?.options ?? []).slice(0, 2)
