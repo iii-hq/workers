@@ -106,6 +106,7 @@ import {
   roleOf,
   runTail,
   runWords,
+  sendingTo,
   sendLabel,
   servingNamed,
   settingWords,
@@ -228,7 +229,8 @@ export function deployLockReason(
 ): string | null {
   if (o.stale) return 'The page is out of date or signed out. Sign in or refresh first.'
   if (o.sending && o.confirming) return 'Confirming: iii cloud is letting the deployment go on. It can take a minute.'
-  if (o.sending) return 'Sending the deploy: the commit goes to GitHub, then iii cloud starts it. It can take a minute.'
+  if (o.sending || sendingTo(s, envId))
+    return 'Sending the deploy: the commit goes to GitHub, then iii cloud starts it. It can take a minute.'
   // A deploy-fix agent locks only a check of the failed deployment's own commit; its fix's check deploys as any other.
   const fixed = fixedDeploy(s, envId)
   if (fixed && s.check?.commit === fixed.commit.sha) {

@@ -45,6 +45,13 @@
               "pull"
             ],
             "type": "string"
+          },
+          {
+            "description": "A deploy began to be sent, or its sending ended: the id is the environment's, the record is `SendingDeploy`.",
+            "enum": [
+              "sending"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -129,6 +136,13 @@
             "description": "The pull request of the environment in use was opened or changed, as far as this worker read: the record is `Status.pr`.",
             "enum": [
               "pull"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A deploy began to be sent, or its sending ended: the id is the environment's, the record is `SendingDeploy`.",
+            "enum": [
+              "sending"
             ],
             "type": "string"
           }

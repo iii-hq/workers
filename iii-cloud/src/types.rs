@@ -3014,6 +3014,10 @@ pub struct Status {
     /// The names the person skipped for now (`values::skip`) in the selected environment, sorted.
     #[serde(default)]
     pub skipped_values: Vec<String>,
+    /// The commit of the deploy being sent to the selected environment now: from the press until its
+    /// deployment is among `deploys`, or it was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending: Option<String>,
     /// Every deploy still moving, of every project and environment, newest
     /// first (`deploys` has the selected environment's only).
     #[serde(default)]
@@ -3055,6 +3059,18 @@ pub enum EventKind {
     /// The pull request of the environment in use was opened or changed, as far as this worker read:
     /// the record is `Status.pr`.
     Pull,
+    /// A deploy began to be sent, or its sending ended: the id is the environment's, the record is
+    /// `SendingDeploy`.
+    Sending,
+}
+
+/// The deploy that is on its way to iii cloud, from the press until its deployment is there or it
+/// was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendingDeploy {
+    pub environment_id: String,
+    /// Null: none is being sent.
+    pub commit: Option<String>,
 }
 
 /// The fixes that wait for the agent of an environment.

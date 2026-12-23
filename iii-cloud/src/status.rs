@@ -231,6 +231,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     d
                 })
                 .collect(),
+            sending: env.as_deref().and_then(|e| crate::deploy::sending(ctx, e)),
             running_deploys: s
                 .deploys
                 .iter()

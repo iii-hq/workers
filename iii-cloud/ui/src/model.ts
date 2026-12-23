@@ -568,6 +568,10 @@ export function inAgentScope(s: Status, id: string): boolean {
   return scope !== null && (scope.length === 0 || scope.includes(id))
 }
 
+/** The commit of the deploy on its way to `envId`: pressed here or elsewhere, with no deployment yet. */
+export const sendingTo = (s: Status, envId: string) =>
+  s.project?.environment?.id === envId ? (s.sending ?? null) : null
+
 /** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
 export const fixingThis = (s: Status, d: Deploy) =>
   activeSameKind(s, 'deploy_fix') && (s.handoff_brief?.deploy?.id ?? d.id) === d.id

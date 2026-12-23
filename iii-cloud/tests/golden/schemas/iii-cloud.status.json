@@ -3519,6 +3519,13 @@
         },
         "type": "array"
       },
+      "sending": {
+        "description": "The commit of the deploy being sent to the selected environment now: from the press until its deployment is among `deploys`, or it was refused.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "skipped_problems": {
         "default": [],
         "description": "The warning codes the person skipped for now (`problem::skip`) in the selected environment, sorted.",

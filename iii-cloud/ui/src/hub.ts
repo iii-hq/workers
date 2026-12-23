@@ -14,6 +14,7 @@ import type {
   PullRequest,
   Run,
   SecretRequest,
+  SendingDeploy,
   Status,
   WorkerError,
 } from './types'
@@ -185,6 +186,10 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
     }
     case 'pull':
       return { ...s, pr: ev.record as PullRequest, pr_error: null }
+    case 'sending': {
+      const { environment_id, commit } = ev.record as SendingDeploy
+      return s.project?.environment?.id === environment_id ? { ...s, sending: commit } : s
+    }
     default:
       return s
   }

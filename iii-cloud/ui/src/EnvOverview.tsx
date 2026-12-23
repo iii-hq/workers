@@ -43,6 +43,7 @@ import {
   plural,
   projectName,
   roleOf,
+  sendingTo,
   sendLabel,
   servingDeploy,
   sha7,
@@ -232,6 +233,7 @@ export function failedNext(
  * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
  *  1. held: a deployment iii cloud holds for the person's approval
  *  2. running: a deployment is going (`elsewhere` when a push from another machine started it)
+ *  2a. a deploy was pressed and its deployment is not there yet: also `running`
  *  2b. fix: a fix, or commits of the person's, is checked and waits to go live: the item of Needs you, in its words
  *  3. you: the latest check has problems only the person can solve
  *  4. agent: the agent is working, or the check is running, and nothing needs the person
@@ -323,6 +325,17 @@ export function nextAction(
       },
     }
   }
+
+  // Sent, from here or from Needs you, and its deployment isn't in the list yet: nothing offers it again (D-169).
+  const sending = sendingTo(s, envId) ?? (opts.fix?.going ? opts.fix.commit : null)
+  if (sending)
+    return {
+      state: 'running',
+      wait: false,
+      primary: false,
+      title: 'Deploying…',
+      detail: `Sending ${sha7(sending)} to ${name}.${serves ? ` ${serves} until it's live.` : ''} Nothing to do: you can leave this screen.`,
+    }
 
   if (opts.fix) return { state: 'fix', wait: true, primary: true, title: opts.fix.title, detail: opts.fix.detail }
 
@@ -657,10 +670,11 @@ export function NextCard({
   // blocks.
   const leaves = useNext()
   const idle = next.state === 'current' && !leaves
+  const onItsWay = next.state === 'running' && !act
   // While a message waits to be sent, the check's own button is the way to it.
   const sameWay = fixes && draftFirst(status, 'ready')
   const auto =
-    label === 'Next' && !idle && !sameWay && !['failed', 'fix'].includes(next.state) ? (
+    label === 'Next' && !idle && !onItsWay && !sameWay && !['failed', 'fix'].includes(next.state) ? (
       <AutoButton host={host} status={status} />
     ) : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined

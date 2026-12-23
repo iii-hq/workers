@@ -18,6 +18,8 @@ type Item = {
   subject?: { type: string; value: string } | null
   actions: { id: string; label: string }[]
   created_at: number | null
+  /** Closed since this page read it: it is only said while its deploy goes. */
+  closed?: boolean
 }
 
 export type FixWaits = {
@@ -33,6 +35,8 @@ export type FixWaits = {
   next: Next | null
   /** `next` puts it live. */
   deploys: boolean
+  /** It was pressed, here or elsewhere, and its deployment isn't there yet: nothing offers it again meanwhile. */
+  going: boolean
 }
 
 const LIST = 'control-plane::attention::list'
@@ -52,12 +56,18 @@ function about(item: Item): { environment: string; commit: string; about?: strin
 /** The newest one that waits for environment `envId`; null when none does. */
 export function useFixWaits(host: Host, status: Status, envId: string | null | undefined): FixWaits | null {
   const [items, setItems] = useState<Item[]>([])
-  const [said, setSaid] = useState<{ id: string; busy: boolean; problem?: string } | null>(null)
+  const [said, setSaid] = useState<{ id: string; action: string; busy: boolean; problem?: string } | null>(null)
   const read = useCallback(
     () =>
       host.iii
         .call<{ items?: Item[] }>(LIST, { state: 'open', limit: 200 })
-        .then((answer) => setItems(answer?.items?.filter(about) ?? []))
+        .then((answer) => {
+          const open = answer?.items?.filter(about) ?? []
+          setItems((had) => [
+            ...open,
+            ...had.filter((i) => !open.some((o) => o.id === i.id)).map((i) => ({ ...i, closed: true })),
+          ])
+        })
         // No control plane on this machine, or it doesn't answer: nothing is said of what is not known.
         .catch(() => setItems([])),
     [host],
@@ -77,12 +87,17 @@ export function useFixWaits(host: Host, status: Status, envId: string | null | u
   const at = `${status.agent?.state}:${newest?.id}:${newest?.outcome}`
   useEffect(() => void read(), [at, read])
 
+  // The press closes the item, and the deployment comes a moment later: until then it is on its way (D-169).
+  const goes = (i: Item) =>
+    (said?.busy && said.action === 'deploy' && said.id === i.id) ||
+    (!!status.sending && sameCommit(about(i)?.commit ?? '', status.sending))
   const item = items
-    .filter((i) => about(i)?.environment === envId)
+    .filter((i) => about(i)?.environment === envId && (!i.closed || goes(i)))
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))[0]
+  const going = !!item && goes(item)
   const answer = useCallback(
     async (id: string, action: string) => {
-      setSaid({ id, busy: true })
+      setSaid({ id, action, busy: true })
       let problem: string | undefined
       try {
         const out = await host.iii.call<{ status: string; message?: string }>(RESPOND, {
@@ -95,7 +110,7 @@ export function useFixWaits(host: Host, status: Status, envId: string | null | u
       }
       // The deployment, or the agent at work again, is on the page before the button is.
       await Promise.all([read(), hubOf(host).refresh(false)])
-      setSaid({ id, busy: false, problem })
+      setSaid({ id, action, busy: false, problem })
     },
     [host, read],
   )
@@ -110,10 +125,17 @@ export function useFixWaits(host: Host, status: Status, envId: string | null | u
       detail: mine?.problem && mine.problem !== item.description ? mine.problem : (item.description ?? ''),
       commit: about(item)?.commit ?? '',
       about: about(item)?.about,
-      next: first ? { label: first.label, run: () => void answer(item.id, first.id), busy: mine?.busy } : null,
+      next: first
+        ? {
+            label: going ? 'Deploying…' : first.label,
+            run: () => void answer(item.id, first.id),
+            busy: going || mine?.busy,
+          }
+        : null,
       deploys: first?.id === 'deploy',
+      going,
     }
-  }, [item, said, answer])
+  }, [item, said, going, answer])
 }
 
 /** The check on screen is of the very commit that waits. */

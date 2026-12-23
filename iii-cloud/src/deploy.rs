@@ -728,15 +728,49 @@ async fn create_deployment(
     }
 }
 
-/// The environments with a deploy being sent.
-static SENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The environments with a deploy being sent, each with the commit that goes.
+static SENDING: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Keyed with the store's folder: one worker has one, a test process has many.
+fn sending_key(ctx: &Ctx, env: &str) -> String {
+    format!("{}:{env}", ctx.store.dir().display())
+}
+
+/// The commit of the deploy that is being sent to `env`: it has no deployment yet, or its answer
+/// is still to come.
+pub(crate) fn sending(ctx: &Ctx, env: &str) -> Option<String> {
+    let key = sending_key(ctx, env);
+    let busy = SENDING.lock().unwrap();
+    busy.iter().find(|(e, _)| *e == key).map(|(_, c)| c.clone())
+}
 
 /// Frees the environment when the deploy ends, however it ends.
-struct Sending(String);
+struct Sending {
+    ctx: Arc<Ctx>,
+    env: String,
+}
+
+impl Sending {
+    fn tell(&self) {
+        let going = SendingDeploy {
+            environment_id: self.env.clone(),
+            commit: sending(&self.ctx, &self.env),
+        };
+        let summary = match &going.commit {
+            Some(c) => format!("the deploy of {} is being sent", crate::ctx::short(c)),
+            None => "no deploy is being sent".to_owned(),
+        };
+        let ended = going.commit.is_none();
+        self.ctx
+            .emit(EventKind::Sending, &self.env, ended, summary, &going);
+    }
+}
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        SENDING.lock().unwrap().retain(|e| *e != self.0);
+        let key = sending_key(&self.ctx, &self.env);
+        SENDING.lock().unwrap().retain(|(e, _)| *e != key);
+        self.tell();
     }
 }
 
@@ -744,19 +778,25 @@ impl Drop for Sending {
 /// could read the same manifest and one's switch back would undo the other's.
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
     let sel = crate::kept::to_deploy(ctx, &request).await?;
-    let _sending = {
-        // Keyed with the store's folder: one worker has one, a test process has many.
-        let key = format!("{}:{}", ctx.store.dir().display(), sel.env.id);
+    let commit = ctx
+        .store
+        .read(|s| s.find_check(&request.check_id).map(|c| c.commit.clone()));
+    let going = {
+        let key = sending_key(ctx, &sel.env.id);
         let mut busy = SENDING.lock().unwrap();
-        if busy.contains(&key) {
+        if busy.iter().any(|(e, _)| *e == key) {
             return Err(CloudError::new(
                 "DEPLOY_BUSY",
                 format!("A deploy of {} is already being sent.", sel.env.name),
             ));
         }
-        busy.push(key.clone());
-        Sending(key)
+        busy.push((key, commit.unwrap_or_default()));
+        Sending {
+            ctx: ctx.clone(),
+            env: sel.env.id.clone(),
+        }
     };
+    going.tell();
     let (env, check) = (sel.env.id.clone(), request.check_id.clone());
     let sent = send(ctx, request, sel).await;
     // A merge stays when what comes after it fails.

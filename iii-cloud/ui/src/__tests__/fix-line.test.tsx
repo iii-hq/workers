@@ -114,14 +114,14 @@ describe('the line of fixes', () => {
     const both = with_([gone(41, 'h42'), h1({ ...fix(42), state: 'ready', files: 3, carries: ['h41'] })], 'aaa1111')
     expect(both.ready).toMatchObject({ number: 42, also: 'Fix #41' })
     expect(both.carried.map((f) => f.number)).toEqual([41])
-    const said = namedFix({ ...waits, next: null, deploys: true }, both)
+    const said = namedFix({ ...waits, next: null, deploys: true, going: false }, both)
     expect(said?.title).toBe('Fix #42 ready · 2 files')
     expect(said?.detail).toMatch(/^With Fix #41\. /)
     const three = with_(
       [gone(41, 'h43'), gone(42, 'h43'), h1({ ...fix(43), state: 'ready', carries: ['h41', 'h42'] })],
       'aaa1111',
     )
-    expect(namedFix({ ...waits, next: null, deploys: true }, three)?.detail).toMatch(/^With 2 more\. /)
+    expect(namedFix({ ...waits, next: null, deploys: true, going: false }, three)?.detail).toMatch(/^With 2 more\. /)
   })
 
   /** Production's failed deployment `n`, with what Needs you has. */
