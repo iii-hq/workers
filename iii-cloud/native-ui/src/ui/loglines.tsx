@@ -575,7 +575,8 @@ export function useRows(
   /** A line opens beside the others; what is routine opens where it stands. */
   const pick = (key: string) => {
     const line = lineAt(key)
-    if (line) p.setLine(line)
+    // Where the answer stands beside the lines, the same tap takes it away.
+    if (line) p.setLine(room() !== 'phone' && p.line()?.key === line.key ? null : line)
     else if (byKey.get(key)?.kind === 'murmur') unfold(byKey.get(key)?.key ?? '')
   }
   const Many = (at: { row: Bound<Shown> }) => (
@@ -664,7 +665,7 @@ export function useRows(
           role="small"
           tone="muted"
           weight={1}
-          maxLines={1}
+          maxLines={desk ? 1 : 2}
           text={row.text}
           onPress={(item: Shown) => pick(item.key)}
         />

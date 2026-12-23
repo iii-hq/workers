@@ -104,19 +104,22 @@ export function LogsPage(props: { params: JsonObject }) {
                 />
                 <Divider vertical />
               </Show>
-              <Log
-                world={world}
-                env={e}
-                hue={() => hue()(e().projectId)}
-                window={window}
-                // The log of a version is read from its first word; any other opens on what it says.
-                view={props.params.view === 'lines' || version ? 'lines' : 'said'}
-                version={version}
-                onPlace={(p, s) => {
-                  stream = s
-                  setPlace(p)
-                }}
-              />
+              {/* A desktop loses the height of a list and its answer that stand right in a row. */}
+              <Column weight={1}>
+                <Log
+                  world={world}
+                  env={e}
+                  hue={() => hue()(e().projectId)}
+                  window={window}
+                  // The log of a version is read from its first word; any other opens on what it says.
+                  view={props.params.view === 'lines' || version ? 'lines' : 'said'}
+                  version={version}
+                  onPlace={(p, s) => {
+                    stream = s
+                    setPlace(p)
+                  }}
+                />
+              </Column>
             </Row>
           )}
         </Show>
@@ -224,7 +227,8 @@ function Log(props: {
           }}
         />
       </Show>
-      <Show when={p.view() === 'lines' || p.view() === 'lanes'}>
+      {/* Beside an answer a foldable has no room for both. */}
+      <Show when={(p.view() === 'lines' && !(room() === 'fold' && p.line())) || p.view() === 'lanes'}>
         <WindowPick place={p} />
       </Show>
     </Row>

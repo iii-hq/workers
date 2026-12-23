@@ -475,6 +475,22 @@ describe('a log that never repeats itself', () => {
   })
 })
 
+describe('a line beside the others', () => {
+  it('opens with a tap and closes with the next, and leaves the views their room', async () => {
+    await open(speaking(), { env: FOLD })
+    const row = rows().find((r) => r.kind === 1) as Json
+    expect(host.findAll('hours')).toHaveLength(1)
+    await host.itemPress('lines', String(row.key), 'line-row')
+    await host.tick(500)
+    expect(host.findAll('line')).toHaveLength(1)
+    expect(host.findAll('hours')).toEqual([])
+    await host.itemPress('lines', String(row.key), 'line-row')
+    await host.tick(500)
+    expect(host.findAll('line')).toEqual([])
+    expect(host.findAll('hours')).toHaveLength(1)
+  })
+})
+
 describe('the log of one version', () => {
   const ONE = 'dep-cour-prod-57'
   const params = { id: 'cour-prod', deployment: ONE, from: NOW - 90 * MINUTE, to: NOW - 80 * MINUTE }
