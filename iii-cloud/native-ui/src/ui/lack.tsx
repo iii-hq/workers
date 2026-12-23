@@ -30,7 +30,9 @@ export function Lack(props: {
   readers: readonly string[]
   to: Env
   /** Where the code that needs it comes from: most of the time it has one. */
-  from: Env | null
+  from?: Env
+  /** Without `from`: any of these may have one. */
+  envs?: readonly Env[]
   world: World
   onGiven?: () => void
   /** What stands before its name. */
@@ -44,12 +46,10 @@ export function Lack(props: {
   const source = useRead<Values>(() => (readable() && props.from ? valuesAsk(props.from) : null))
   const known = () => there().value?.values.find((v) => v.name === props.name)
   /** `to` may not know the name yet: then what is set where the code comes from is what can be copied. */
-  const from = createMemo(() => {
+  const from = createMemo((): Env | null => {
     const [k, f] = [known(), props.from]
-    if (!f) return null
-    return (k ? k.copies.includes(f.id) : source().value?.values.some((v) => v.name === props.name && v.had === 'set'))
-      ? f
-      : null
+    if (k) return (f ? [f] : (props.envs ?? [])).find((e) => k.copies.includes(e.id)) ?? null
+    return f && source().value?.values.some((v) => v.name === props.name && v.had === 'set') ? f : null
   })
   const busy = () => isBusy(setKey(props.to, props.name))
   const ready = () => !busy() && iii.env.online
@@ -65,9 +65,10 @@ export function Lack(props: {
   const type = () => {
     if (typed() && !busy()) void send({ how: 'typed', value: typed(), secret: true })
   }
+  const readers = () => (props.readers.length ? props.readers : (known()?.readers ?? []))
   const says = () =>
     [
-      props.readers.length ? `${and(props.readers, 3)} ${props.readers.length > 1 ? 'read' : 'reads'} it.` : '',
+      readers().length ? `${and(readers(), 3)} ${readers().length > 1 ? 'read' : 'reads'} it.` : '',
       from() ? `${props.to.name} has none, ${from()?.name} has one.` : `${props.to.name} has none.`,
     ]
       .filter((x) => x)
@@ -134,7 +135,7 @@ export function Lack(props: {
                     />
                   )}
                 </Show>
-                <Button testTag={`type:${props.name}`} kind="ghost" enabled={ready()} onPress={() => setTyping(true)}>
+                <Button testTag={`type:${props.name}`} kind="outline" enabled={ready()} onPress={() => setTyping(true)}>
                   Type it
                 </Button>
               </>

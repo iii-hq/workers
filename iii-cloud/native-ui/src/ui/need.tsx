@@ -105,8 +105,18 @@ export function NeedActions(props: { need: Need; world: World; small?: boolean }
 function Actions(props: { need: Need; world: World; small?: boolean }) {
   const n = () => props.need
   const env = () => n().env
+  /** What waits is a version: its own page says all it asks. */
   const closer = (kind: 'outline' | 'primary' = 'outline') => (
-    <Button testTag={`open:${n().key}`} kind={kind} small={props.small} onPress={() => openEnv(env(), null)}>
+    <Button
+      testTag={`open:${n().key}`}
+      kind={kind}
+      small={props.small}
+      onPress={() => {
+        const held = n().kind === 'held' ? n().deployment : null
+        if (held) openDeploy(env(), held.id)
+        else openEnv(env(), null)
+      }}
+    >
       Look closer
     </Button>
   )

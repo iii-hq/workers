@@ -323,7 +323,7 @@ describe('one on its way', () => {
   })
   it('that waits for a value takes it here', async () => {
     await version('supp-prod', 88)
-    expect(read(host, 'version-title')).toEqual(['#88 needs a value for CHAT_WEBHOOK_SECRET'])
+    expect(read(host, 'version-title')).toEqual(['#88 needs one secret'])
     expect(there('value:CHAT_WEBHOOK_SECRET')).toBe(true)
   })
   it('that isn’t there is said, and nothing is made up', async () => {

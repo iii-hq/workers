@@ -294,7 +294,8 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
           }
         >
           <Row weight={1} align="stretch">
-            <Column weight={room() === 'desk' ? 8 : 1}>
+            {/* Told in numbers: a weight beside a longer text isn't kept by every host. */}
+            <Column width={Math.round((iii.env.width - (room() === 'desk' ? 250 : 0)) * 0.52)}>
               <Scroll weight={1}>
                 <Column gap={20} padding={24}>
                   <Head />
@@ -304,7 +305,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
               </Scroll>
             </Column>
             <Divider vertical />
-            <Column weight={room() === 'desk' ? 5 : 1}>
+            <Column weight={1}>
               <Scroll weight={1}>
                 <Column padding={24}>
                   <Side />
@@ -353,7 +354,7 @@ function Stems(props: {
   onAll: () => void
 }) {
   const h = () => (room() === 'desk' ? ROW.low : ROW.tall)
-  const cell = () => (room() === 'desk' ? 112 : 50)
+  const cell = () => (room() === 'desk' ? 92 : 50)
   const { from, to } = props.way
   const envs = (): Env[] => [...(props.before ? [props.before] : []), props.way.from, props.way.to]
   /** The last row stands for all that is older: every stem goes on in it. */

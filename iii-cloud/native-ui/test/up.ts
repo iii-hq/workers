@@ -106,7 +106,7 @@ export function giveUp<W extends Worker>(
   const before = w.more['iii-cloud::api']
   w.more['iii-cloud::api'] = (p, host) => {
     const plan = /\/environments\/([^/]+)\/plan$/.exec(String(p.path))
-    if (!plan || Object.keys(w.cloud.refused).some((end) => String(p.path).endsWith(end)))
+    if (!plan?.[1].startsWith('shop') || Object.keys(w.cloud.refused).some((end) => String(p.path).endsWith(end)))
       return before ? before(p, host) : answer(w.cloud, 'GET', String(p.path), (p.query ?? {}) as Json)
     const sha = String((p.query as Json).commit)
     return { status: 200, body: planOf(of, plan[1], sha, more(plan[1], sha)) }
