@@ -2888,6 +2888,11 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             size <= ANSWER
         })
         .count();
+    let parts = told
+        .parts
+        .iter()
+        .chain(old.iter().flat_map(|old| &old.parts));
+    let keys: HashSet<&str> = parts.flat_map(|part| logged_keys(&part.lines)).collect();
     let mut left = groups.split_off(keep);
     let sorted = std::mem::take(&mut groups);
     let mut groups = Vec::with_capacity(sorted.len());
@@ -2896,7 +2901,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             left.push((g, raw));
             continue;
         }
-        raw.veil(&mut g);
+        raw.veil(&mut g, &keys);
         groups.push(g);
     }
     let rest = (!left.is_empty()).then(|| Rest {
@@ -2994,12 +2999,17 @@ impl<'a> Raw<'a> {
     }
 
     /// Hides the secrets of what is answered. Its id was made before: it stays.
-    fn veil(&self, g: &mut SaidGroup) {
-        (g.sample.text, g.sample.body) = clear(self.entry, self.line, (1_000, 4_000));
+    fn veil(&self, g: &mut SaidGroup, keys: &HashSet<&str>) {
+        (g.sample.text, g.sample.body) = clear(self.entry, self.line, (1_000, 4_000), keys);
         let parts: Vec<&str> = self.template.split(sentence::MARK).collect();
         let mut words: Vec<Vec<Span>> = vec![Vec::new(); parts.len()];
         let mut found: Vec<(usize, usize, String)> = Vec::new();
         let count = |h: &Hole| h.values.len() + h.new.len();
+        // The largest may be one when none of those told is.
+        for hole in g.holes.iter_mut().filter(|h| h.kind == HoleKind::Number) {
+            let largest = hole.max.map(|max| (max.to_string(), 0));
+            hole.new.extend(values(largest.into_iter().collect()));
+        }
         let rounds = g.holes.iter().map(count).max().unwrap_or(0).max(1);
         // Each value where it stood: what comes before it tells what it is.
         for n in 0..rounds {
@@ -3026,7 +3036,7 @@ impl<'a> Raw<'a> {
                 }
                 places.push(((from, to), told));
             }
-            let spans = veil::logged(&all);
+            let spans = secrets(&all, keys);
             for (i, (word, value)) in places.into_iter().enumerate() {
                 let meets = |of: Span| move |s: &&Span| s.0 < of.1 && s.1 > of.0;
                 let inner = spans.iter().filter(meets(word));
@@ -3044,6 +3054,9 @@ impl<'a> Raw<'a> {
             if let Some(told) = hole.values.iter_mut().chain(&mut hole.new).nth(n) {
                 told.value = value;
             }
+        }
+        for hole in g.holes.iter_mut() {
+            hole.new.retain(|value| value.count > 0);
         }
         if words.iter().any(|w| !w.is_empty()) {
             g.say.clear();
@@ -3064,8 +3077,29 @@ impl<'a> Raw<'a> {
     }
 }
 
+/// The lines of private keys among `lines`, each of which was logged by itself.
+fn logged_keys(lines: &[Line]) -> Vec<&str> {
+    veil::logged_keys(lines, |l| (l.worker.as_deref(), &l.text))
+}
+
+/// Where the secrets of a text are; `keys` are lines of private keys.
+fn secrets(text: &str, keys: &HashSet<&str>) -> Vec<Span> {
+    let mut found = veil::logged(text);
+    if !keys.is_empty() {
+        let own = veil::key_lines(text).filter(|run| keys.contains(run));
+        found.extend(own.map(|run| veil::span(text, run)));
+        found = veil::apart(found);
+    }
+    found
+}
+
 /// The text of a line and what is under it, as they are answered: with their secrets hidden, and cut.
-fn clear(entry: &Entry, line: &Line, (text, under): (usize, usize)) -> (String, Option<String>) {
+fn clear(
+    entry: &Entry,
+    line: &Line,
+    (text, under): (usize, usize),
+    keys: &HashSet<&str>,
+) -> (String, Option<String>) {
     let mut all = written(entry, line, text + OVER);
     let long = all.len();
     let more = body(entry, under + OVER);
@@ -3073,7 +3107,7 @@ fn clear(entry: &Entry, line: &Line, (text, under): (usize, usize)) -> (String, 
         all.push('\n');
         all.push_str(more);
     }
-    let spans = veil::logged(&all);
+    let spans = secrets(&all, keys);
     let told = |part: Span, max: usize| cut(&veil::masked(&all, part, &spans), max);
     let body = more.map(|_| told((long + 1, all.len()), under));
     (told((0, long), text), body)
@@ -3217,6 +3251,7 @@ fn tell_lines(
     let mut found = Vec::new();
     let mut more = false;
     let mut last: Option<(i64, usize)> = None;
+    let keys: HashSet<&str> = logged_keys(&sought.lines).into_iter().collect();
     for entry in sought.say(wanted) {
         let line = &sought.lines[entry.line];
         if line.at > at || !window.holds(line.at) {
@@ -3235,7 +3270,7 @@ fn tell_lines(
             Some((l, n)) if l == line.at => (l, n + 1),
             _ => (line.at, if line.at == at { told + 1 } else { 1 }),
         });
-        let (text, body) = clear(entry, line, (4_000, 4_000));
+        let (text, body) = clear(entry, line, (4_000, 4_000), &keys);
         found.push(SaidLine {
             at: stamp(line.at),
             text,

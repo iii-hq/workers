@@ -217,16 +217,21 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   look (`COLOR=blue`) is shown, or it would hide that word everywhere.
 - **In the log, each secret it can tell by its name, its place or its look is hidden where it is answered**: in a
   sentence, its values, its sample and its lines. A value that is a secret and new is told as a new one, hidden. The
-  ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers and `token expired` stay
-  readable. What an ordinary log loses is the id after `token=`, `session=` or `cookie=`, a quoted value under a name
-  such as `password`, `secret` or `token`, the random part of an address with `hook` in it, a line of nothing but 60 to
-  76 signs of Base64, and the smallest and the largest number of a place where one was hidden. Shown are: a password of
-  letters only after a colon with no quotes (`password: natal`), one of several words, one with no name beside it, one
-  under a name in another language, and a token whose beginning it doesn't know.
-- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line, in
-  strings that are joined, in a comment. So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and
-  `-----END PRIVATE KEY-----`) loses what is between them, up to 200 lines. Of a key with no last line, what looks like
-  Base64 after its first one is hidden, but not one whose pieces are shorter than 24 signs and have no line breaks.
+  ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers, `token expired`, the name
+  of a setting that is missing (`Missing required secret: S3_SECRET_KEY`) and that one is empty (`DB_PASSWORD= PORT=80`)
+  stay readable. What an ordinary log loses is the id after `token`, `session` or `auth`, with a `=`, with a colon or in
+  JSON (`session: 57ab99c2`), each value of a cookie, a quoted value under a name such as `password`, `secret` or
+  `token`, the random part of an address with `hook` in it, a line of nothing but 60 to 76 signs of Base64, and the
+  smallest and the largest number of a place where one of them is hidden. Shown are: a password of letters only or in
+  capitals with a `_` after a colon with no quotes (`password: natal`), one of several words, one with no name beside
+  it, one under a name in another language, and a token whose beginning it doesn't know.
+- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line,
+  in strings that are joined, in a comment, or in the log line by line, each a record of its own with something before
+  it. So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----`) loses
+  what is between them, up to 200 lines. Of a key with no last line, what looks like Base64 after its first one is
+  hidden, but not one whose pieces are shorter than 24 signs and have no line breaks. Shown are: one with neither line
+  around it (a JWK, its text alone in a string), a last line of less than 24 signs, and one that was logged line by
+  line when neither its first nor its last line was read, as in the sample of a busy log or in the answer to a search.
 - **In a file, each secret it can tell in the same way is hidden, and no other**. Shown are: a password in the values
   of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters only and a short one;
   the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token whose beginning it

@@ -55,6 +55,7 @@ pub fn about_one(name: &str) -> bool {
         "alg",
         "algorithm",
         "arn",
+        "at",
         "audience",
         "backend",
         "branch",
@@ -610,14 +611,12 @@ pub fn logged(text: &str) -> Vec<Span> {
     }
     found.extend(keys(text));
     // One whose lines come one by one: nothing but Base64, as long as a line of it.
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let bare = line.trim();
-        if (60..=76).contains(&bare.len()) && mixed(bare) {
-            let start = at + line.find(bare).unwrap_or(0);
-            found.push((start, start + bare.len()));
-        }
-        at += line.len();
+    for line in text.lines().map(str::trim).filter(|l| l.len() >= 60) {
+        found.extend(
+            key_lines(line)
+                .filter(|run| run == &line)
+                .map(|run| span(text, run)),
+        );
     }
     apart(found)
 }
@@ -663,6 +662,12 @@ fn spans(how: How, text: &str) -> Vec<Span> {
     }
     found.extend(veil.found);
     apart(found)
+}
+
+/// Where `part` is in the text it is a part of.
+pub fn span(text: &str, part: &str) -> Span {
+    let start = part.as_ptr() as usize - text.as_ptr() as usize;
+    (start, start + part.len())
 }
 
 /// The spans in order, those that meet as one.
@@ -750,12 +755,13 @@ fn dashed<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a 
     text.match_indices(word).map(|(at, _)| at).filter(after)
 }
 
-/// Where `PRIVATE KEY` ends in the beginning of `text`, whatever is between its letters: `%20`, `+`, `" + "`.
+/// Where `PRIVATE KEY` ends in the beginning of `text`, whatever is between its letters: `%20`, `+`, `" + "`, a line
+/// break. Dashes end the name.
 fn private(text: &str) -> Option<usize> {
     const NAME: &[u8] = b"PRIVATEKEY";
     let mut known = 0;
     for (at, c) in text.bytes().enumerate().take(100) {
-        if c == b'\n' {
+        if text.as_bytes()[at..].starts_with(b"---") {
             return None;
         }
         if c.is_ascii_uppercase() {
@@ -856,6 +862,45 @@ fn keys(text: &str) -> Vec<Span> {
             // In lines of 64 or 76.
             let more = key(&rest[end..]).filter(|_| matches!(end, 64 | 76));
             found.push((start, read + more.map_or(0, |m| m.1)));
+        }
+    }
+    found
+}
+
+/// What in `text` is Base64 as a line of a key is; its last one is short.
+pub fn key_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii() || !base64(c as u8))
+        .filter(|run| run.len() <= 76 && mixed(run))
+}
+
+/// The lines of the private keys that were logged one by one, each in a record of its own with something before it.
+/// `of` tells who wrote a record, and what. Only between the first and the last line of a key are they told from what
+/// else looks like that, such as the long ids of some clouds.
+pub fn logged_keys<'a, T>(
+    records: &'a [T],
+    of: impl Fn(&'a T) -> (Option<&'a str>, &'a str),
+) -> Vec<&'a str> {
+    const NEAR: usize = 5_000;
+    let edge = |text: &str, word: &str| {
+        let own = |at: &usize| private(&text[at + word.len()..]).is_some();
+        dashed(text, word).filter(own).last()
+    };
+    let edges = |record| match of(record).1 {
+        text if text.contains("PRIVATE") => (edge(text, "BEGIN"), edge(text, "END")),
+        _ => (None, None),
+    };
+    let mut found = Vec::new();
+    let mut walk = |who: Option<&str>, records: &mut dyn Iterator<Item = &'a T>| {
+        let own = records.take(NEAR).filter(|r| of(r).0 == who);
+        let lines = own.take(KEY_LINES).take_while(|r| edges(r) == (None, None));
+        lines.for_each(|r| found.extend(key_lines(of(r).1)));
+    };
+    for (n, record) in records.iter().enumerate() {
+        let who = of(record).0;
+        match edges(record) {
+            (begin @ Some(_), end) if begin > end => walk(who, &mut records[n + 1..].iter()),
+            (None, Some(_)) => walk(who, &mut records[..n].iter().rev()),
+            _ => {}
         }
     }
     found
@@ -1072,6 +1117,11 @@ impl Veil {
             // YAML's own, deeper than its name.
             None => (bare, false),
         };
+        if self.kind == Kind::Log && quoted && cookie(name) {
+            // Node writes one on each line.
+            self.next = Some((says, name.to_owned(), above));
+            return self.cookies(at + deep + 1, value, true).is_some();
+        }
         let one = quoted && !matches!(bare[value.len() + 1..].get(1..2), Some(":"))
             || self.kind == Kind::Settings
                 && deep > above
@@ -1084,6 +1134,42 @@ impl Veil {
             self.hide(start, start + value.len());
         }
         found
+    }
+
+    /// Hides the value of each cookie at the beginning of `text`, and not what is said of them: how far they go.
+    fn cookies(&mut self, at: usize, text: &str, quoted: bool) -> Option<usize> {
+        const ABOUT: &[&str] = &[
+            "domain",
+            "expires",
+            "max-age",
+            "partitioned",
+            "path",
+            "priority",
+            "samesite",
+        ];
+        let named = |c: u8| c.is_ascii_graphic() && !b"\"'{}()[]<>:".contains(&c);
+        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '}' | ')' | '\\');
+        let mut read = None;
+        for part in text.split(|c| c == ';' || quoted && c == ',') {
+            let pair = part.split_once('=');
+            let Some((name, value)) = pair.filter(|(n, _)| n.trim().bytes().all(named)) else {
+                match quoted {
+                    // `; HttpOnly`, the day of `Expires`.
+                    true => continue,
+                    false => break,
+                }
+            };
+            let last = value.find(ends).filter(|_| !quoted);
+            let (start, end) = span(text, value[..last.unwrap_or(value.len())].trim());
+            if !ABOUT.contains(&name.trim().to_ascii_lowercase().as_str()) {
+                self.hide(at + start, at + end);
+            }
+            read = Some(end);
+            if last.is_some() {
+                break;
+            }
+        }
+        read
     }
 
     /// An item of a list is one: `secrets: [db_password]` only names them.
@@ -1412,6 +1498,17 @@ impl Veil {
         };
         let b = line.as_bytes();
         let mut start = from + (line[from..].len() - line[from..].trim_start().len());
+        // `DB_PASSWORD= DB_USER=shop`: an empty one. The next is read by itself.
+        if self.kind == Kind::Log
+            && start > from
+            && b[from - 1] == b'='
+            && from
+                .checked_sub(2)
+                .is_some_and(|i| !b[i].is_ascii_whitespace())
+            && a_setting(&line[start..])
+        {
+            return None;
+        }
         // `password: &shop natal`, `!!str natal`.
         if self.kind == Kind::Settings
             && let Some((mark, _)) = line[start..].split_once(' ').filter(|(mark, _)| {
@@ -1480,7 +1577,8 @@ impl Veil {
         // The items of a list, here or on the lines after.
         if !quoted && inside.is_none() {
             let rest = &line[start..line.floor_char_boundary(start + VALUE)];
-            if matches!(rest.trim_end(), "" | "(") && b[from - 1] != b',' {
+            let list = self.kind == Kind::Log && cookie(name) && rest.trim_end() == "[";
+            if (list || matches!(rest.trim_end(), "" | "(")) && b[from - 1] != b',' {
                 self.next = Some((says, name.to_owned(), deep));
             }
             if rest.trim_end().is_empty() && self.kind == Kind::Settings {
@@ -1491,7 +1589,9 @@ impl Veil {
             if let Some(items) = rest.strip_prefix('[') {
                 let mut from = start + 1;
                 for (n, item) in items.split(['"', '\'']).enumerate() {
-                    if n % 2 == 1 && self.listed(says, item) {
+                    if n % 2 == 1 && self.kind == Kind::Log && cookie(name) {
+                        self.cookies(at + from, item, true);
+                    } else if n % 2 == 1 && self.listed(says, item) {
                         self.hide(at + from, at + from + item.len());
                     }
                     from += item.len() + 1;
@@ -1500,6 +1600,13 @@ impl Veil {
                     }
                 }
                 return None;
+            }
+        }
+        if self.kind == Kind::Log && cookie(name) {
+            // Without quotes it goes on past its first `;`.
+            let all = if quoted { text } else { &line[start..] };
+            if let Some(read) = self.cookies(at + start, all, quoted) {
+                return Some(start + read);
             }
         }
         if quoted || !self.quotes || inside.is_some() {
@@ -1527,7 +1634,12 @@ impl Veil {
                 && !quoted
                 && b[from - 1] == b':'
                 && judged.bytes().all(|c| c.is_ascii_alphabetic());
-            if !word && !said && self.is_one(says, judged, quoted) && !same(name, judged) {
+            // `secret=S3_SECRET_KEY status=missing`.
+            let near = line.floor_char_boundary(from.saturating_sub(100))
+                ..line.floor_char_boundary(end + 100);
+            let named = self.kind == Kind::Log && a_name(judged) && absent(&line[near]);
+            if !word && !said && !named && self.is_one(says, judged, quoted) && !same(name, judged)
+            {
                 self.hide(at + start, at + start + text.len());
                 // Past the quote that closes it.
                 return Some(end + usize::from(quoted));
@@ -1588,6 +1700,13 @@ impl Veil {
             || plain_address(value)
             // A program's own words: `getToken()`, `opts["token"]`.
             || !quoted && value.contains(['(', '[', '{'])
+        {
+            return false;
+        }
+        // `Missing required secret: S3_SECRET_KEY`: which one it is.
+        if self.kind == Kind::Log
+            && a_name(value)
+            && (self.said || quoted && self::says(value) != Says::Nothing)
         {
             return false;
         }
@@ -1712,6 +1831,53 @@ fn a_word(value: &str) -> bool {
             .bytes()
             .any(|c| c.is_ascii_digit() || b"!@#$%^&*+=~".contains(&c))
         || digits < value.len() && (number || unit.len() <= 3 && !unit.contains(['-', '_']))
+}
+
+/// `S3_SECRET_KEY`: the name of a setting.
+fn a_name(value: &str) -> bool {
+    let value = value.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    value.starts_with(|c: char| c.is_ascii_uppercase())
+        && value.contains('_')
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        && !random(value)
+}
+
+/// What is said near by of a name: that it isn't there.
+fn absent(near: &str) -> bool {
+    const ABSENT: &[&str] = &[
+        "missing",
+        "not found",
+        "not set",
+        "required",
+        "undefined",
+        "unset",
+    ];
+    let near = near.to_ascii_lowercase();
+    ABSENT.iter().any(|word| near.contains(word))
+}
+
+/// `DB_USER=shop`, right after `DB_PASSWORD= `: that one is empty. `print("token=", token)` writes a space there too.
+fn a_setting(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or("");
+    word.split_once('=').is_some_and(|(name, value)| {
+        let own = |c: u8| c.is_ascii_alphanumeric() || b"_-.".contains(&c);
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.bytes().all(own)
+            && !random(name)
+            // Base64 ends so.
+            && !value.starts_with('=')
+            && (!value.is_empty() || name == name.to_ascii_uppercase())
+    })
+}
+
+/// A header with cookies: `Cookie`, `set-cookie`.
+fn cookie(name: &str) -> bool {
+    matches!(
+        words(name).last().map(String::as_str),
+        Some("cookie" | "cookies")
+    )
 }
 
 /// A quote that is closed again, with a value in it.
