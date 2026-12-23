@@ -6,6 +6,7 @@
 //!
 //! Engine-backed coverage: tests/integration.rs (reconcile, restart restore).
 use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::catalog::model_manifest::ModelManifest;
 use crate::state::{state_get, state_set};
@@ -19,6 +20,8 @@ const CATALOG_KEY: &str = "catalog";
 pub struct CatalogStore {
     iii: IIIClient,
     slices: Mutex<HashMap<String, Vec<Model>>>,
+    /// The model file in use: the bundled copy until a newer one is adopted.
+    manifest: RwLock<Arc<ModelManifest>>,
     #[cfg(test)]
     persist_result: Option<Result<(), Error>>,
 }
@@ -57,6 +60,7 @@ impl CatalogStore {
         Self {
             iii,
             slices: Mutex::new(HashMap::new()),
+            manifest: RwLock::new(ModelManifest::bundled()),
             #[cfg(test)]
             persist_result: None,
         }
@@ -82,16 +86,14 @@ impl CatalogStore {
     /// open filled in from the model file ([`ModelManifest`]).
     pub async fn slice(&self, provider: &str) -> Vec<Model> {
         let slices = self.slices.lock().await;
-        slices
-            .get(provider)
-            .into_iter()
-            .flatten()
-            .map(filled)
-            .collect()
+        let rows = slices.get(provider).map(Vec::as_slice).unwrap_or_default();
+        filled(rows, &self.manifest())
     }
     pub async fn all(&self) -> Vec<Model> {
         let slices = self.slices.lock().await;
-        slices.values().flatten().map(filled).collect()
+        let manifest = self.manifest();
+        let rows = slices.values();
+        rows.flat_map(|rows| filled(rows, &manifest)).collect()
     }
     pub async fn model_ids(&self) -> Vec<(String, Vec<String>)> {
         self.slices
@@ -103,10 +105,31 @@ impl CatalogStore {
     }
     pub async fn get(&self, provider: &str, id: &str) -> Option<Model> {
         let slices = self.slices.lock().await;
-        slices
-            .get(provider)
-            .and_then(|s| s.iter().find(|m| m.id == id))
-            .map(filled)
+        let mut model = slices.get(provider)?.iter().find(|m| m.id == id)?.clone();
+        self.manifest().fill(&mut model);
+        Some(model)
+    }
+
+    fn manifest(&self) -> Arc<ModelManifest> {
+        let manifest = self.manifest.read();
+        manifest.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Read the catalog with `next` from now on. Answers each provider whose
+    /// models read differently with it, and its model count.
+    pub async fn adopt_manifest(&self, next: ModelManifest) -> Vec<(String, usize)> {
+        let slices = self.slices.lock().await;
+        let current = self.manifest();
+        let changed = slices
+            .iter()
+            .filter(|(_, rows)| filled(rows, &current) != filled(rows, &next))
+            .map(|(provider, rows)| (provider.clone(), rows.len()))
+            .collect();
+        *self
+            .manifest
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
+        changed
     }
 
     async fn persist(&self, slices: &HashMap<String, Vec<Model>>) -> Result<(), Error> {
@@ -144,10 +167,10 @@ impl CatalogStore {
     }
 }
 
-fn filled(model: &Model) -> Model {
-    let mut model = model.clone();
-    ModelManifest::bundled().fill(&mut model);
-    model
+fn filled(rows: &[Model], manifest: &ModelManifest) -> Vec<Model> {
+    let mut models = rows.to_vec();
+    models.iter_mut().for_each(|model| manifest.fill(model));
+    models
 }
 
 #[cfg(test)]
@@ -182,6 +205,7 @@ mod tests {
         CatalogStore {
             iii: IIIClient::new("ws://unused.invalid"),
             slices: Mutex::new(HashMap::new()),
+            manifest: RwLock::new(ModelManifest::bundled()),
             persist_result: Some(result),
         }
     }
@@ -221,6 +245,40 @@ mod tests {
         assert_eq!(store.slice("anthropic").await, vec![read.clone()]);
         assert_eq!(store.all().await, vec![read]);
         assert_eq!(store.slices.lock().await["anthropic"], vec![row]);
+    }
+
+    #[tokio::test]
+    async fn an_adopted_file_is_read_at_once_and_names_who_changed() {
+        let file = |effort: &str| {
+            let json = serde_json::json!({
+                "version": 1, "updated_at": "2999-01-01T00:00:00Z",
+                "providers": { "anthropic": { "models": [
+                    { "id": "claude-new-1", "efforts": [effort], "thinking": true }
+                ] } }
+            });
+            ModelManifest::parse(&json.to_string()).unwrap()
+        };
+        let store = store_with_persistence(Ok(()));
+        for (provider, id) in [("anthropic", "claude-new-1"), ("openai", "gpt-new-1")] {
+            let mut row = model(id);
+            row.provider = provider.into();
+            store.set_slice(provider, vec![row]).await.unwrap();
+        }
+        let efforts = async || {
+            let row = store.get("anthropic", "claude-new-1").await.unwrap();
+            let efforts = row.reasoning_efforts.into_iter().flatten();
+            efforts.map(|e| e.effort).collect::<Vec<_>>()
+        };
+        assert!(
+            efforts().await.is_empty(),
+            "the bundled file does not know it"
+        );
+        for effort in ["max", "high"] {
+            let changed = store.adopt_manifest(file(effort)).await;
+            assert_eq!(changed, [("anthropic".to_string(), 1)]);
+            assert_eq!(efforts().await, [effort]);
+        }
+        assert!(store.adopt_manifest(file("high")).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

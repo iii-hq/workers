@@ -276,6 +276,7 @@ request handlers never poll `configuration::get`.
 | `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
+| `model_manifest_url` | the file in this repository | Where the model file is downloaded from every hour (see [Thinking levels](#thinking-levels)). Set another address for a mirror, or `""` to download nothing. |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
 
 A provider slice's `max_tokens` caps every request's output for that
@@ -410,7 +411,7 @@ the event; none takes args, so observers select events with filters on
 
 | Function | Called when | Event | Filter on |
 |---|---|---|---|
-| `router::models::on-changed` | a provider reconciles its catalog slice | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
+| `router::models::on-changed` | a provider reconciles its catalog slice, or a new model file changes how its models read | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
 | `router::provider::on-changed` | the registry changes: a declaration, a discovery result or an availability flip | `{ "provider": "<id>", "op": "register" \| "discovery" \| "available" \| "unavailable" }` | `input.provider`, `input.op` |
 | `router::on-ready` | the router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start and once more when its worker reconnects within the observer grace period | `{}` | — |
 
@@ -558,6 +559,18 @@ the stored rows are the provider's own. One level may carry `default: true`:
 the model runs at it when a request names none. Vendors rarely say so in their
 lists, so the file marks it also on a list the provider reported, unless the
 provider marked one itself. No mark means nobody says.
+
+A new model needs an edit of that file and no release: the router downloads it
+from this repository every hour and keeps the last good copy in its state for
+the next start. The copy built into the router covers a machine that has never
+been online. What main says counts, so reverting an edit there undoes it; for
+routers built with that edit, the revert must also move `updated_at` forward. A
+file that is unreachable, broken or older than the built-in copy changes
+nothing, and no request waits for a download. When a new file changes how a
+provider's models read, `router::models::on-changed` is sent for it. The
+download is a plain request for that file, with no key and no model names in
+it; `settings.model_manifest_url` points it elsewhere or, empty, turns it off
+(the last copy stays in use).
 
 ### Pricing tiers
 

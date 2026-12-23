@@ -24,7 +24,13 @@ pub struct RouterSettings {
     /// imposes no cap: a request without an explicit budget is forwarded
     /// with the model's own output ceiling, so providers run unlimited.
     pub output_token_max: Option<u64>,
+    /// Where the model file is downloaded from; `None` downloads nothing.
+    pub model_manifest_url: Option<String>,
 }
+
+/// The file in this repository, so a new model needs an edit there and no release.
+pub const MODEL_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/iii-hq/workers/main/llm-router/model-manifest.json";
 
 impl Default for RouterSettings {
     fn default() -> Self {
@@ -35,6 +41,7 @@ impl Default for RouterSettings {
             idle_timeout_ms: 120_000,
             retry_max: 2,
             output_token_max: None,
+            model_manifest_url: Some(MODEL_MANIFEST_URL.to_string()),
         }
     }
 }
@@ -88,6 +95,10 @@ pub fn parse_settings(entry_value: &Value) -> RouterSettings {
             .get("output_token_max")
             .and_then(Value::as_u64)
             .filter(|v| *v > 0);
+        // Absent or null is the default; an empty string turns downloads off.
+        if let Some(url) = s.get("model_manifest_url").and_then(Value::as_str) {
+            out.model_manifest_url = Some(url.trim().to_string()).filter(|url| !url.is_empty());
+        }
     }
     out
 }
@@ -157,6 +168,20 @@ mod tests {
         );
         assert!(parsed.routing_heuristics[0].pattern_error().is_some());
         assert!(parsed.routing_heuristics[1].pattern_error().is_none());
+    }
+
+    #[test]
+    fn the_model_file_address_can_be_changed_or_emptied() {
+        let url = |value: Value| {
+            parse_settings(&json!({ "settings": { "model_manifest_url": value } }))
+                .model_manifest_url
+        };
+        assert_eq!(url(Value::Null).as_deref(), Some(MODEL_MANIFEST_URL));
+        assert_eq!(
+            url(json!(" https://mirror/models.json ")).as_deref(),
+            Some("https://mirror/models.json")
+        );
+        assert_eq!(url(json!("")), None);
     }
 
     #[test]
