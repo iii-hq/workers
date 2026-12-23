@@ -1,8 +1,9 @@
 // Worker builds bundle their own copy of /format and /hooks. Share the
 // snapshot through the page, without requiring a new import-map export.
-const key = Symbol.for('iii.console.dateTime')
+// Let bundles that only use unrelated helpers drop both initializers.
+const key = /* @__PURE__ */ Symbol.for('iii.console.dateTime')
 const event = 'iii:date-time-changed'
-const system = Object.freeze({ date: 'system', clock: 'system' })
+const system = /* @__PURE__ */ Object.freeze({ date: 'system', clock: 'system' })
 
 export function parseDateTime(value) {
   return Object.freeze({
