@@ -291,6 +291,25 @@ provider that fails says so with `{ "error": { "code" } }`; the browser
 passes on only `not_configured`, `unsupported_platform`, `unavailable` and
 `refused` (anything else is `unrecognized`) and never the provider's message.
 
+The reply itself carries those values, so a provider that returns a
+credential must keep it from everyone but the browser worker:
+
+- Register `<worker>::browser::launch` with `observable: false`: an observer
+  would get a copy of the reply.
+- Set `III_DISABLE_TRACE_PAYLOADS=1` on the provider's process. The SDK
+  otherwise copies the reply into the engine's traces, and redacts only names
+  it knows (`Authorization`, but not `VENDOR_LICENSE_KEY`). The browser worker
+  does not need the setting for this: the SDK records a call's payloads only
+  in the worker that serves the function.
+- Keep the credential out of thrown errors: their message reaches the traces
+  whatever those two settings say. Fail with the `error` reply above.
+- Answer only the worker named `browser` in the provider's own namespace. The
+  caller is the connection the engine stamps on the invocation
+  (`caller.worker_id`), mapped to its worker name and namespace through
+  `engine::workers::list`; never go by a name or id the caller sends. Refuse
+  an invocation that carries an `activation` (an observer that names this
+  function as its target): its caller is not who placed the observer.
+
 Whenever the provider cannot be used (no such worker, another worker
 serving that id, no answer in time, an error, an answer that breaks the
 rules above, a download that does not match or is still running, or a build
