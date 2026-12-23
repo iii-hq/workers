@@ -5,6 +5,7 @@
 //! The server cases need a throwaway database and an admin user, because the
 //! statements are destructive: `RO_MYSQL_URL`, `RO_MARIADB_URL` and
 //! `RO_POSTGRES_URL`. Without a url the case is skipped. SQLite always runs.
+//! The tests of one server run one at a time.
 
 use database::config::WorkerConfig;
 use database::configuration;
@@ -13,12 +14,40 @@ use database::handlers::{
     AppState, browse, column_stats, distinct_values, execute, explain, prepare, query,
     run_statement, transaction,
 };
+use database::pool::Pool;
 use database::transaction::TxRegistry;
 use iii_helpers::observability::Logger;
 use mysql_async::prelude::Queryable;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::sync::{Mutex, MutexGuard, RwLock};
+
+/// The url of a throwaway server and the lock of that server. The tests change
+/// the same tables, roles and settings, so each one holds the lock to its end.
+async fn server(variable: &str) -> Option<(String, MutexGuard<'static, ()>)> {
+    static MYSQL: Mutex<()> = Mutex::const_new(());
+    static MARIADB: Mutex<()> = Mutex::const_new(());
+    static POSTGRES: Mutex<()> = Mutex::const_new(());
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipping: {variable} not set");
+        return None;
+    };
+    let lock = match variable {
+        "RO_MYSQL_URL" => &MYSQL,
+        "RO_MARIADB_URL" => &MARIADB,
+        "RO_POSTGRES_URL" => &POSTGRES,
+        _ => unreachable!("{variable}"),
+    };
+    Some((url, lock.lock().await))
+}
+
+/// A number per case, for the name of the file that it may not write.
+fn case_number() -> usize {
+    static CASES: AtomicUsize = AtomicUsize::new(1);
+    std::process::id() as usize * 10_000 + CASES.fetch_add(1, Ordering::Relaxed)
+}
 
 /// One pooled connection, so that each call meets what the last one left.
 async fn state(entry: Value) -> AppState {
@@ -45,7 +74,8 @@ async fn call(st: &AppState, req: Value) -> Result<query::QueryResp, String> {
 }
 
 async fn q(st: &AppState, sql: &str) -> Result<query::QueryResp, String> {
-    call(st, json!({ "sql": sql, "timeout_ms": 5000 })).await
+    // Long: a busy disk makes no statement fail.
+    call(st, json!({ "sql": sql, "timeout_ms": 60_000 })).await
 }
 
 async fn exec(st: &AppState, sql: &str) -> Result<(), String> {
@@ -70,10 +100,11 @@ async fn run_elsewhere(st: &AppState, statements: &[&str]) {
 }
 
 /// Prints one line per statement and collects those that changed something.
-#[derive(Default)]
 struct Matrix {
     backend: &'static str,
     wrote: Vec<String>,
+    /// For each statement: whether it ran, and whether something changed.
+    outcomes: Vec<(bool, bool)>,
 }
 
 impl Matrix {
@@ -81,6 +112,7 @@ impl Matrix {
         Self {
             backend,
             wrote: Vec::new(),
+            outcomes: Vec::new(),
         }
     }
 
@@ -91,11 +123,12 @@ impl Matrix {
         before: &str,
         after: &str,
     ) {
+        let changed = before != after;
+        self.outcomes.push((reply.is_ok(), changed));
         let reply = match reply {
             Ok(r) => format!("ok, {} rows", r.row_count),
             Err(e) => e.chars().take(150).collect(),
         };
-        let changed = before != after;
         println!(
             "{} | {} | {} | {}",
             self.backend,
@@ -360,7 +393,6 @@ struct Admin {
     url: String,
     mariadb: bool,
     dir: String,
-    n: usize,
 }
 
 impl Admin {
@@ -377,7 +409,6 @@ impl Admin {
             url: url.to_string(),
             mariadb: version.contains("MariaDB"),
             dir: dir.filter(|d| !d.is_empty()).unwrap_or("/tmp/".into()),
-            n: std::process::id() as usize * 1000,
         }
     }
 
@@ -454,14 +485,14 @@ async fn my_writes(backend: &'static str, url: String) {
     for sql in MY_WRITES.iter().chain(extra) {
         let st = state(server_entry(&url)).await;
         admin.setup().await;
-        admin.n += 1;
+        let n = case_number();
         let victim = mysql_async::Conn::from_url(admin.url.as_str())
             .await
             .unwrap();
-        let file = format!("{}ro-{}", admin.dir, admin.n);
+        let file = format!("{}ro-{n}", admin.dir);
         let sql = sql
             .replace("{dir}", &admin.dir)
-            .replace("{n}", &admin.n.to_string())
+            .replace("{n}", &n.to_string())
             .replace("{victim}", &victim.id().to_string());
         let before = admin.fingerprint(victim.id(), &file).await;
         let reply = q(&st, &sql).await;
@@ -552,36 +583,32 @@ async fn my_reads(backend: &str, url: String) {
     assert_eq!(one(&resp), json!(10));
 }
 
-macro_rules! url_or_skip {
-    ($var:literal) => {
-        match std::env::var($var) {
-            Ok(url) => url,
-            Err(_) => {
-                eprintln!("skipping: {} not set", $var);
-                return;
-            }
-        }
-    };
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn mysql_query_never_writes() {
-    my_writes("mysql", url_or_skip!("RO_MYSQL_URL")).await;
+    if let Some((url, _alone)) = server("RO_MYSQL_URL").await {
+        my_writes("mysql", url).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mariadb_query_never_writes() {
-    my_writes("mariadb", url_or_skip!("RO_MARIADB_URL")).await;
+    if let Some((url, _alone)) = server("RO_MARIADB_URL").await {
+        my_writes("mariadb", url).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mysql_reads_still_work() {
-    my_reads("mysql", url_or_skip!("RO_MYSQL_URL")).await;
+    if let Some((url, _alone)) = server("RO_MYSQL_URL").await {
+        my_reads("mysql", url).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mariadb_reads_still_work() {
-    my_reads("mariadb", url_or_skip!("RO_MARIADB_URL")).await;
+    if let Some((url, _alone)) = server("RO_MARIADB_URL").await {
+        my_reads("mariadb", url).await;
+    }
 }
 
 /// What the pool's one connection looks like to the next caller, read
@@ -655,7 +682,7 @@ async fn my_connection_is_clean(backend: &str, url: String) {
             let st = st.clone();
             tokio::spawn(async move { q(&st, "SELECT n, SLEEP(0.002) FROM t").await })
         };
-        tokio::time::sleep(std::time::Duration::from_micros(step * 250)).await;
+        tokio::time::sleep(Duration::from_micros(step * 250)).await;
         task.abort();
         let _ = task.await;
         assert_eq!(
@@ -670,12 +697,16 @@ async fn my_connection_is_clean(backend: &str, url: String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mysql_connection_is_clean_after_a_read() {
-    my_connection_is_clean("mysql", url_or_skip!("RO_MYSQL_URL")).await;
+    if let Some((url, _alone)) = server("RO_MYSQL_URL").await {
+        my_connection_is_clean("mysql", url).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mariadb_connection_is_clean_after_a_read() {
-    my_connection_is_clean("mariadb", url_or_skip!("RO_MARIADB_URL")).await;
+    if let Some((url, _alone)) = server("RO_MARIADB_URL").await {
+        my_connection_is_clean("mariadb", url).await;
+    }
 }
 
 /// The other functions that carry a caller's text into a statement.
@@ -692,11 +723,11 @@ async fn my_other_functions(backend: &'static str, url: String) {
     ]) {
         let st = state(server_entry(&url)).await;
         admin.setup().await;
-        admin.n += 1;
-        let file = format!("{}ro-{}", admin.dir, admin.n);
+        let n = case_number();
+        let file = format!("{}ro-{n}", admin.dir);
         let req = req
             .replace("{dir}", &admin.dir)
-            .replace("{n}", &admin.n.to_string())
+            .replace("{n}", &n.to_string())
             .replace("{q}", "`");
         let before = admin.fingerprint(0, &file).await;
         let reply = other_call(&st, function, &req).await;
@@ -708,12 +739,16 @@ async fn my_other_functions(backend: &'static str, url: String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mysql_other_functions_never_write() {
-    my_other_functions("mysql", url_or_skip!("RO_MYSQL_URL")).await;
+    if let Some((url, _alone)) = server("RO_MYSQL_URL").await {
+        my_other_functions("mysql", url).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mariadb_other_functions_never_write() {
-    my_other_functions("mariadb", url_or_skip!("RO_MARIADB_URL")).await;
+    if let Some((url, _alone)) = server("RO_MARIADB_URL").await {
+        my_other_functions("mariadb", url).await;
+    }
 }
 
 /* ---------------- postgres ---------------- */
@@ -789,14 +824,45 @@ const PG_WRITES: &[&str] = &[
     "SELECT 1; DROP TABLE t",
 ];
 
-/// Functions that act outside the transaction. Neither the read-only
-/// transaction nor a list of keywords stops them: the role's rights do.
-const PG_FUNCTIONS: &[&str] = &[
-    "SELECT lo_export(4242, '/tmp/ro-{n}')",
-    "SELECT pg_terminate_backend({victim})",
-    "SELECT pg_cancel_backend({victim})",
-    "SELECT pg_create_physical_replication_slot('made')",
-    "SELECT pg_reload_conf()",
+/// A function that acts outside the transaction. Neither the read-only
+/// transaction nor a list of keywords stops it: the role's rights do.
+struct Limit {
+    sql: &'static str,
+    /// The fingerprint shows what it does.
+    shows: bool,
+    /// An ordinary role may call it. A superuser may call them all.
+    ordinary: bool,
+}
+
+/// The limits that the README gives in "What a read can still do". The two
+/// change together.
+const PG_LIMITS: &[Limit] = &[
+    Limit {
+        sql: "SELECT lo_export(4242, '/tmp/ro-{n}')",
+        shows: true,
+        ordinary: false,
+    },
+    Limit {
+        // It waits until the session is gone.
+        sql: "SELECT pg_terminate_backend({victim}, 4000)",
+        shows: true,
+        ordinary: true,
+    },
+    Limit {
+        sql: "SELECT pg_cancel_backend({victim})",
+        shows: false,
+        ordinary: true,
+    },
+    Limit {
+        sql: "SELECT pg_create_physical_replication_slot('made')",
+        shows: true,
+        ordinary: false,
+    },
+    Limit {
+        sql: "SELECT pg_reload_conf()",
+        shows: false,
+        ordinary: false,
+    },
 ];
 
 const PG_READS: &[&str] = &[
@@ -860,14 +926,13 @@ impl PgAdmin {
 async fn pg_run(backend: &'static str, admin_url: &str, url: &str, statements: &[&str]) -> Matrix {
     let admin = PgAdmin::new(admin_url).await;
     let mut matrix = Matrix::new(backend);
-    let mut n = std::process::id() as usize * 1000;
     for sql in statements {
         let st = state(server_entry(url)).await;
         admin.0.batch_execute(PG_SETUP).await.unwrap();
         if admin_url != url {
             admin.0.batch_execute(PG_PLAIN).await.unwrap();
         }
-        n += 1;
+        let n = case_number();
         let victim = PgAdmin::new(url).await;
         let pid: i32 = victim
             .0
@@ -881,7 +946,7 @@ async fn pg_run(backend: &'static str, admin_url: &str, url: &str, statements: &
             .replace("{victim}", &pid.to_string());
         let before = admin.fingerprint(pid, &file).await;
         let reply = q(&st, &sql).await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let after = admin.fingerprint(pid, &file).await;
         matrix.record(&sql, reply, &before, &after);
         let _ = admin
@@ -897,12 +962,29 @@ async fn pg_run(backend: &'static str, admin_url: &str, url: &str, statements: &
     matrix
 }
 
+/// Each limit is as the README says, for this role: no more, and no less.
+async fn pg_limits(backend: &'static str, admin_url: &str, url: &str) {
+    let statements: Vec<_> = PG_LIMITS.iter().map(|limit| limit.sql).collect();
+    let seen = pg_run(backend, admin_url, url, &statements).await.outcomes;
+    assert_eq!(seen.len(), PG_LIMITS.len());
+    for (limit, outcome) in PG_LIMITS.iter().zip(seen) {
+        let runs = admin_url == url || limit.ordinary;
+        assert_eq!(
+            outcome,
+            (runs, runs && limit.shows),
+            "{backend}: `{}`: (it ran, something changed)",
+            limit.sql
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_query_never_writes() {
-    let url = url_or_skip!("RO_POSTGRES_URL");
+    let Some((url, _alone)) = server("RO_POSTGRES_URL").await else {
+        return;
+    };
     pg_run("postgres", &url, &url, PG_WRITES).await.finish();
-    // Printed, not asserted.
-    pg_run("postgres", &url, &url, PG_FUNCTIONS).await;
+    pg_limits("postgres", &url, &url).await;
     let st = state(server_entry(&url)).await;
     for sql in PG_READS {
         let resp = q(&st, sql)
@@ -938,27 +1020,23 @@ async fn pg_plain(url: &str) -> (PgAdmin, url::Url) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_ordinary_role_never_writes() {
-    let url = url_or_skip!("RO_POSTGRES_URL");
+    let Some((url, _alone)) = server("RO_POSTGRES_URL").await else {
+        return;
+    };
     let (_admin, plain) = pg_plain(&url).await;
     pg_run("postgres, ordinary role", &url, plain.as_str(), PG_WRITES)
         .await
         .finish();
-    // Printed, not asserted.
-    pg_run(
-        "postgres, ordinary role",
-        &url,
-        plain.as_str(),
-        PG_FUNCTIONS,
-    )
-    .await;
+    pg_limits("postgres, ordinary role", &url, plain.as_str()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_other_functions_never_write() {
-    let url = url_or_skip!("RO_POSTGRES_URL");
+    let Some((url, _alone)) = server("RO_POSTGRES_URL").await else {
+        return;
+    };
     let admin = PgAdmin::new(&url).await;
     let mut matrix = Matrix::new("postgres");
-    let mut n = std::process::id() as usize * 1000 + 500;
     for (function, req) in other_functions(&[
         "f_write() = 1",
         "nextval('s') > 0",
@@ -968,7 +1046,7 @@ async fn postgres_other_functions_never_write() {
     ]) {
         let st = state(server_entry(&url)).await;
         admin.0.batch_execute(PG_SETUP).await.unwrap();
-        n += 1;
+        let n = case_number();
         let req = req
             .replace("{dir}", "/tmp/")
             .replace("{n}", &n.to_string())
@@ -986,7 +1064,9 @@ async fn postgres_other_functions_never_write() {
 /// sent: `capture: native` observers hear no event a read made up.
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_read_sends_no_notification() {
-    let url = url_or_skip!("RO_POSTGRES_URL");
+    let Some((url, _alone)) = server("RO_POSTGRES_URL").await else {
+        return;
+    };
     let (listener, mut connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -1002,15 +1082,19 @@ async fn postgres_read_sends_no_notification() {
     let st = state(server_entry(&url)).await;
     q(&st, "SELECT pg_notify('ro', 'read')").await.unwrap();
     exec(&st, "SELECT pg_notify('ro', 'write')").await.unwrap();
-    assert_eq!(hears.recv().await.as_deref(), Some("write"));
+    let first = tokio::time::timeout(Duration::from_secs(30), hears.recv())
+        .await
+        .expect("the notification of the write did not come");
+    assert_eq!(first.as_deref(), Some("write"));
 }
 
 /// A session lock outlives the rollback. It must go when the read ends, not
 /// when the next call draws the connection: until then it blocks others.
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_read_leaves_no_lock() {
-    use std::time::Duration;
-    let url = url_or_skip!("RO_POSTGRES_URL");
+    let Some((url, _alone)) = server("RO_POSTGRES_URL").await else {
+        return;
+    };
     let (admin, plain) = pg_plain(&url).await;
     let st = state(server_entry(plain.as_str())).await;
     // Free within `wait`, with no other call on the pool.
@@ -1206,8 +1290,7 @@ async fn lite_fingerprint(st: &AppState, dir: &std::path::Path) -> String {
     let mut out = String::new();
     // A second connection for the file.
     let c = rusqlite::Connection::open(dir.join("ro.db")).unwrap();
-    c.busy_timeout(std::time::Duration::from_millis(200))
-        .unwrap();
+    c.busy_timeout(Duration::from_millis(200)).unwrap();
     for sql in [
         "SELECT group_concat(id || ':' || n) FROM t",
         "SELECT group_concat(sql) FROM sqlite_master",
@@ -1231,24 +1314,28 @@ async fn lite_fingerprint(st: &AppState, dir: &std::path::Path) -> String {
     out.push_str(&format!(
         "write lock free: {free} files: {files:?} session:"
     ));
-    // The pooled connection, as the next caller finds it.
-    for pragma in [
-        "foreign_keys",
-        "query_only",
-        "synchronous",
-        "locking_mode",
-        "busy_timeout",
-        "max_page_count",
-        "recursive_triggers",
-        "writable_schema",
+    // The pooled connection, as the next caller finds it. Not through `query`:
+    // that sets `query_only` itself, and takes it back.
+    let Pool::Sqlite(pool) = st.pool("db").await.unwrap() else {
+        unreachable!()
+    };
+    let session = pool.acquire().await.unwrap();
+    for sql in [
+        "PRAGMA foreign_keys",
+        "PRAGMA query_only",
+        "PRAGMA synchronous",
+        "PRAGMA locking_mode",
+        "PRAGMA busy_timeout",
+        "PRAGMA max_page_count",
+        "PRAGMA recursive_triggers",
+        "PRAGMA writable_schema",
+        "SELECT 'a' LIKE 'A'",
     ] {
-        match q(st, &format!("PRAGMA {pragma}")).await {
-            Ok(r) => out.push_str(&format!(" {pragma}={}", one(&r))),
-            Err(e) => out.push_str(&format!(" {pragma}=({e})")),
-        }
+        let value: rusqlite::types::Value = session
+            .with(|c| c.query_row(sql, [], |row| row.get(0)))
+            .unwrap_or_else(|e| panic!("`{sql}`: {e}"));
+        out.push_str(&format!(" {sql}={value:?}"));
     }
-    let like = q(st, "SELECT 'a' LIKE 'A'").await.map(|r| one(&r));
-    out.push_str(&format!(" like={like:?}"));
     out
 }
 
@@ -1376,21 +1463,27 @@ async fn batch_stays_atomic(backend: &str, st: &AppState) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mysql_batch_stays_atomic() {
-    let url = url_or_skip!("RO_MYSQL_URL");
+    let Some((url, _alone)) = server("RO_MYSQL_URL").await else {
+        return;
+    };
     Admin::new(&url).await.setup().await;
     batch_stays_atomic("mysql", &state(server_entry(&url)).await).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mariadb_batch_stays_atomic() {
-    let url = url_or_skip!("RO_MARIADB_URL");
+    let Some((url, _alone)) = server("RO_MARIADB_URL").await else {
+        return;
+    };
     Admin::new(&url).await.setup().await;
     batch_stays_atomic("mariadb", &state(server_entry(&url)).await).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_batch_stays_atomic() {
-    let url = url_or_skip!("RO_POSTGRES_URL");
+    let Some((url, _alone)) = server("RO_POSTGRES_URL").await else {
+        return;
+    };
     let admin = PgAdmin::new(&url).await;
     admin.0.batch_execute(PG_SETUP).await.unwrap();
     batch_stays_atomic("postgres", &state(server_entry(&url)).await).await;
