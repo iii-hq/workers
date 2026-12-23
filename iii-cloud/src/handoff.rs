@@ -1429,7 +1429,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 35] = [
+const DENY: [&str; 36] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1465,6 +1465,7 @@ const DENY: [&str; 35] = [
     "iii-cloud::state::reset::dismiss",
     "iii-cloud::on-log",
     "iii-cloud::on-stream",
+    "iii-cloud::secret::generate",
 ];
 /// What a question may call: the worker's records, the agent's brief, and asking the person.
 const ASK_READS: [&str; 6] = [

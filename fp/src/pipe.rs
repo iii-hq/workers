@@ -414,6 +414,8 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::ui-content"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
+            | "iii-cloud::secret::generate"
+            | "iii-cloud::clone"
     ) {
         return Some(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \

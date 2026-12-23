@@ -55,3 +55,18 @@ fn an_agent_reads_and_the_rest_is_the_persons() {
         }
     }
 }
+
+/// Approvals can be off, and then nobody reads the policy: the turn's own list is what stops it.
+#[test]
+fn a_fix_turn_is_denied_all_that_the_policy_denies() {
+    let policy = iii_cloud::handoff::function_policy(iii_cloud::types::Intent::Fix);
+    let deny = policy["deny"].as_array().unwrap();
+    for file in ["iii-permissions.yaml", "../iii-permissions.yaml"] {
+        let rules = rules(file);
+        let denied: Vec<&str> = rules.iter().filter_map(|r| r.strip_prefix('!')).collect();
+        assert!(denied.len() >= 30, "{file}: {denied:?}");
+        for id in denied {
+            assert!(deny.contains(&Value::from(id)), "{file}: {id}");
+        }
+    }
+}
