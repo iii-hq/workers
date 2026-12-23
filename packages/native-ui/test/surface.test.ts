@@ -369,7 +369,7 @@ describe('what a press meets first', () => {
     const arrow = at('the arrow')
     const [left, top, right] = edges(arrow.camera, sets.plays.boards[0])
     const row = (y: number) => {
-      const said = []
+      const said: string[] = []
       for (let x = left - 1; x <= right + 1; x += 0.5) said.push(tap(arrow, [x, y])[0])
       return ['play', 'select', 'press'].map((event) => said.filter((e) => e === event).length / 2)
     }
