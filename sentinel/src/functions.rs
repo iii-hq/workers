@@ -13,24 +13,29 @@ use schemars::{JsonSchema, schema::RootSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::asker::{self, Agent, Gate};
 use crate::configuration::ConfigCell;
 use crate::events::Emitter;
-use crate::iii_runtime::{IiiDb, IngestQueue};
+use crate::handover::Handover;
+use crate::iii_runtime::IiiDb;
 use crate::ingest::{Ingest, IngestJob};
 use crate::investigation::proxies::Proxies;
 use crate::investigation::record::Caller;
 use crate::investigation::{Announcement, Investigations};
 use crate::registry::EngineRegistry;
 use crate::service::Service;
-use crate::store::Store;
+use crate::store::{Actor, Db, Store};
 use crate::{
-    Counters, DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisRecordRequestV1,
-    DiagnosisRecordResponseV1, DoorbellResponseV1, EvidenceGetRequestV1, EvidenceGetResponseV1,
-    GroupActionRequestV1, GroupChangedEventV1, GroupChangedOpV1, GroupGetRequestV1,
-    GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1,
-    GroupsListRequestV1, GroupsListResponseV1, IgnoreRequestV1, InvestigateRequestV1,
-    InvestigateResponseV1, InvestigationCancelRequestV1, InvestigationChangedEventV1,
-    InvestigationGetRequestV1, InvestigationGetResponseV1, InvestigationSummaryV1,
+    ActivityRequestV1, ActivityResponseV1, Counters, DiagnosesListRequestV1,
+    DiagnosesListResponseV1, DiagnosisNoteRequestV1, DiagnosisNoteResponseV1,
+    DiagnosisRecordRequestV1, DiagnosisRecordResponseV1, DoorbellResponseV1, EvidenceGetRequestV1,
+    EvidenceGetResponseV1, GroupActionRequestV1, GroupChangedEventV1, GroupChangedOpV1,
+    GroupGetRequestV1, GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1,
+    GroupLinkRequestV1, GroupLinkResponseV1, GroupOptionsRequestV1, GroupOptionsResponseV1,
+    GroupStateResponseV1, GroupsListRequestV1, GroupsListResponseV1, IgnoreRequestV1,
+    InvestigateRequestV1, InvestigateResponseV1, InvestigationCancelRequestV1,
+    InvestigationChangedEventV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
+    InvestigationModelsRequestV1, InvestigationModelsResponseV1, InvestigationSummaryV1,
     InvestigationsListRequestV1, InvestigationsListResponseV1, LogsListRequestV1,
     LogsListResponseV1, OccurrencesListRequestV1, OccurrencesListResponseV1, ResolveRequestV1,
     StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1, TurnCompletedEventV1,
@@ -41,7 +46,7 @@ pub const STATUS_ID: &str = "sentinel::status";
 pub const STATUS_DESC: &str = "Health and counters: whether ingest is enabled, the state of the engine's telemetry stores, per-source ingest counters (including values redacted on capture and traces lost before capture), group and investigation counts, and which mapped repositories are present on this machine.";
 
 pub const GROUPS_LIST_ID: &str = "sentinel::groups::list";
-pub const GROUPS_LIST_DESC: &str = "List error groups, regressions first. Filters by state, worker, time window and a search over title, message and function id; defaults to the open states.";
+pub const GROUPS_LIST_DESC: &str = "List error groups, regressions first. Filters by state, worker, time window and a search over title, message, function id and worker; defaults to the open states.";
 pub const GROUPS_GET_ID: &str = "sentinel::groups::get";
 pub const GROUPS_GET_DESC: &str = "Read one error group with its latest occurrence, and whether that occurrence's trace is still readable in the engine or only as the frozen snapshot.";
 pub const GROUPS_RESOLVE_ID: &str = "sentinel::groups::resolve";
@@ -85,6 +90,8 @@ pub const SOURCE_READ_DESC: &str = "Read up to 200 lines of a regular source fil
 
 pub const INVESTIGATE_ID: &str = "sentinel::investigate";
 pub const INVESTIGATE_DESC: &str = "Open an investigation on a group: a harness session beside the page that starts from the frozen evidence. Mode assisted runs a first pass immediately; mode chat only seats the evidence and waits for a person. A first pass already running is returned rather than duplicated.";
+pub const INVESTIGATE_MODELS_ID: &str = "sentinel::investigate::models";
+pub const INVESTIGATE_MODELS_DESC: &str = "The models an investigation can run on, as the `model` and `provider` that sentinel::investigate takes, with a name to show: for a person to pick one when the configuration names none. The one the latest investigation ran on comes first. Reads only.";
 pub const INVESTIGATIONS_GET_ID: &str = "sentinel::investigations::get";
 pub const INVESTIGATIONS_GET_DESC: &str =
     "Read one investigation and every diagnosis it recorded, newest first.";
@@ -105,6 +112,19 @@ pub const DIAGNOSIS_RECORD_ID: &str = "sentinel::diagnosis::record";
 pub const DIAGNOSIS_RECORD_DESC: &str = "Record what an investigation concluded about a group. Called by the agent from inside its own investigation session; the session's identity comes from the invocation, never from the payload. Each call is a new version and the most recent one stands.";
 
 pub use crate::configuration::{CONFIG_CHANGE_DESC, CONFIG_CHANGE_ID};
+
+pub const GROUPS_OPTIONS_ID: &str = "sentinel::groups::options";
+pub const GROUPS_OPTIONS_DESC: &str = "The open and ignored groups as choices (`value`, `label`, `detail`), for the settings of a widget that shows one of them. Reads only.";
+
+pub const GROUPS_ACTIVITY_ID: &str = "sentinel::groups::activity";
+pub const GROUPS_ACTIVITY_DESC: &str = "When the errors came: the count of every hour that had any, per group, for up to the 30 days the counts are kept, and with `times` the moment of each error still on record. Says where the range begins when it had to be cut, and carries the clock of `viewer_timezone` so the reader can write local times. Reads only.";
+
+pub const GROUPS_UNDO_ID: &str = "sentinel::groups::undo";
+pub const GROUPS_UNDO_DESC: &str = "Take back the last decision a person made on a group (resolve, ignore, unignore, reopen): everything it changed returns to what it was. Refused once anything else moved the group since.";
+pub const GROUPS_LINK_ID: &str = "sentinel::groups::link";
+pub const GROUPS_LINK_DESC: &str = "Write on a group where its fix is: the http or https address of a pull request, an issue or a page, and what to call it. It replaces the link the group had; without `url` it takes it off. It resolves nothing.";
+pub const DIAGNOSIS_NOTE_ID: &str = "sentinel::diagnosis::note";
+pub const DIAGNOSIS_NOTE_DESC: &str = "Leave one short sentence for the person waiting on an investigation: what was just ruled out, or found. Called by the agent from inside its own investigation while its first pass runs; the session's identity comes from the invocation, never from the payload. At most 20 per investigation.";
 
 /// The `observability::on-span` event, delivered as output: trace ids only,
 /// coalesced.
@@ -194,7 +214,8 @@ pub struct Deps<E: EngineRegistry + 'static> {
     pub ingest: Arc<Ingest<IiiDb, E>>,
     pub investigations: Arc<Investigations<IiiDb>>,
     pub proxies: Arc<Proxies>,
-    pub queue: Arc<IngestQueue>,
+    pub handover: Arc<Handover>,
+    pub gate: Arc<dyn Gate>,
     pub emitter: Arc<Emitter>,
 }
 
@@ -206,7 +227,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { Ok::<_, iii_sdk::errors::Error>(status(&deps).await) }
         })
-        .description(STATUS_DESC),
+        .description(STATUS_DESC)
+        .metadata(json!({ "title": "Check that it is watching for errors" })),
     );
 
     let current = deps.clone();
@@ -216,7 +238,36 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.list(request).await.map_err(Into::into) }
         })
-        .description(GROUPS_LIST_DESC),
+        .description(GROUPS_LIST_DESC)
+        .metadata(json!({ "title": "List the problems, returned ones first" })),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        GROUPS_ACTIVITY_ID,
+        RegisterFunction::new_async(move |request: ActivityRequestV1| {
+            let deps = current.clone();
+            async move {
+                let kept_days = deps.config.read().await.retention.buckets_days;
+                deps.service
+                    .activity(request, kept_days)
+                    .await
+                    .map_err(iii_sdk::errors::Error::from)
+            }
+        })
+        .description(GROUPS_ACTIVITY_DESC)
+        .metadata(json!({ "title": "See how many errors came each hour" })),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        GROUPS_OPTIONS_ID,
+        RegisterFunction::new_async(move |_request: GroupOptionsRequestV1| {
+            let deps = current.clone();
+            async move { deps.service.options().await.map_err(Into::into) }
+        })
+        .description(GROUPS_OPTIONS_DESC)
+        .metadata(json!({ "title": "List the problems a widget can show" })),
     );
 
     let current = deps.clone();
@@ -226,7 +277,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.get(request).await.map_err(Into::into) }
         })
-        .description(GROUPS_GET_DESC),
+        .description(GROUPS_GET_DESC)
+        .metadata(json!({ "title": "See one problem and its last error" })),
     );
 
     let current = deps.clone();
@@ -235,12 +287,18 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: ResolveRequestV1| {
             let deps = current.clone();
             async move {
-                let response = deps.service.resolve(request).await?;
+                let arguments = json!({
+                    "group_id": request.group_id,
+                    "until_version_change": request.until_version_change,
+                });
+                let by = decides(&deps, GROUPS_RESOLVE_ID, arguments).await?;
+                let response = deps.service.deciding_as(by).resolve(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_RESOLVE_DESC),
+        .description(GROUPS_RESOLVE_DESC)
+        .metadata(json!({ "title": "Close a problem that is solved" })),
     );
 
     let current = deps.clone();
@@ -249,12 +307,15 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: IgnoreRequestV1| {
             let deps = current.clone();
             async move {
-                let response = deps.service.ignore(request).await?;
+                let arguments = json!({ "group_id": request.group_id, "rule": request.rule });
+                let by = decides(&deps, GROUPS_IGNORE_ID, arguments).await?;
+                let response = deps.service.deciding_as(by).ignore(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_IGNORE_DESC),
+        .description(GROUPS_IGNORE_DESC)
+        .metadata(json!({ "title": "Silence a problem, and still count it" })),
     );
 
     let current = deps.clone();
@@ -263,12 +324,13 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
-                let response = deps.service.unignore(request).await?;
+                let response = unignore(&deps.service, request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_UNIGNORE_DESC),
+        .description(GROUPS_UNIGNORE_DESC)
+        .metadata(json!({ "title": "Hear a silenced problem again" })),
     );
 
     let current = deps.clone();
@@ -277,12 +339,46 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
-                let response = deps.service.reopen(request).await?;
+                let response = reopen(&deps.service, request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_REOPEN_DESC),
+        .description(GROUPS_REOPEN_DESC)
+        .metadata(json!({ "title": "Open a closed problem again" })),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        GROUPS_UNDO_ID,
+        RegisterFunction::new_async(move |request: GroupActionRequestV1| {
+            let deps = current.clone();
+            async move {
+                // It may close again what a person reopened.
+                let arguments = json!({ "group_id": request.group_id });
+                let by = decides(&deps, GROUPS_UNDO_ID, arguments).await?;
+                let response = deps.service.deciding_as(by).undo(request).await?;
+                announce(&deps, &response).await;
+                Ok::<_, iii_sdk::errors::Error>(response)
+            }
+        })
+        .description(GROUPS_UNDO_DESC)
+        .metadata(json!({ "title": "Take back the last decision on a problem" })),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        GROUPS_LINK_ID,
+        RegisterFunction::new_async(move |request: GroupLinkRequestV1| {
+            let deps = current.clone();
+            async move {
+                let response = deps.service.link(request).await?;
+                announce_link(&deps, &response.group_id).await;
+                Ok::<_, iii_sdk::errors::Error>(response)
+            }
+        })
+        .description(GROUPS_LINK_DESC)
+        .metadata(json!({ "title": "Link a problem to its fix" })),
     );
 
     let current = deps.clone();
@@ -292,7 +388,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.occurrences(request).await.map_err(Into::into) }
         })
-        .description(OCCURRENCES_LIST_DESC),
+        .description(OCCURRENCES_LIST_DESC)
+        .metadata(json!({ "title": "List a problem's errors, newest first" })),
     );
 
     let current = deps.clone();
@@ -302,7 +399,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.evidence(request).await.map_err(Into::into) }
         })
-        .description(EVIDENCE_GET_DESC),
+        .description(EVIDENCE_GET_DESC)
+        .metadata(json!({ "title": "See what was kept about one error" })),
     );
 
     let current = deps.clone();
@@ -312,7 +410,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.history(request).await.map_err(Into::into) }
         })
-        .description(GROUPS_HISTORY_DESC),
+        .description(GROUPS_HISTORY_DESC)
+        .metadata(json!({ "title": "See a problem's history" })),
     );
 
     let current = deps.clone();
@@ -322,7 +421,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.diagnoses(request).await.map_err(Into::into) }
         })
-        .description(DIAGNOSES_LIST_DESC),
+        .description(DIAGNOSES_LIST_DESC)
+        .metadata(json!({ "title": "See what agents found about a problem" })),
     );
 
     let current = deps.clone();
@@ -343,7 +443,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 }
             },
         )
-        .description(SOURCE_READ_DESC),
+        .description(SOURCE_READ_DESC)
+        .metadata(json!({ "title": "Read the code of a failing worker" })),
     );
     let current = deps.clone();
     iii.register_function(
@@ -351,12 +452,16 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: crate::InvestigateManyRequestV1| {
             let deps = current.clone();
             async move {
-                let outcome = deps.investigations.investigate_many(request).await?;
+                let outcome = deps
+                    .investigations
+                    .investigate_many_for(request, Agent::calling())
+                    .await?;
                 broadcast(&deps, outcome.events).await;
                 Ok::<crate::InvestigateManyResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(INVESTIGATE_MANY_DESC),
+        .description(INVESTIGATE_MANY_DESC)
+        .metadata(json!({ "title": "Ask an agent about 2 to 5 problems" })),
     );
 
     // ── investigation ───────────────────────────────────────────────────
@@ -366,12 +471,32 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: InvestigateRequestV1| {
             let deps = current.clone();
             async move {
-                let outcome = deps.investigations.investigate(request).await?;
+                let outcome = deps
+                    .investigations
+                    .investigate_for(request, Agent::calling())
+                    .await?;
                 broadcast(&deps, outcome.events).await;
                 Ok::<InvestigateResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(INVESTIGATE_DESC),
+        .description(INVESTIGATE_DESC)
+        .metadata(json!({ "title": "Ask an agent why a problem happens" })),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        INVESTIGATE_MODELS_ID,
+        RegisterFunction::new_async(move |_request: InvestigationModelsRequestV1| {
+            let deps = current.clone();
+            async move {
+                deps.investigations
+                    .models()
+                    .await
+                    .map_err(iii_sdk::errors::Error::from)
+            }
+        })
+        .description(INVESTIGATE_MODELS_DESC)
+        .metadata(json!({ "title": "List models that can look for a cause" })),
     );
 
     let current = deps.clone();
@@ -386,7 +511,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(INVESTIGATIONS_GET_DESC),
+        .description(INVESTIGATIONS_GET_DESC)
+        .metadata(json!({ "title": "See one investigation and what it found" })),
     );
 
     let current = deps.clone();
@@ -401,7 +527,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(INVESTIGATIONS_LIST_DESC),
+        .description(INVESTIGATIONS_LIST_DESC)
+        .metadata(json!({ "title": "List investigations, newest first" })),
     );
 
     let current = deps.clone();
@@ -415,10 +542,11 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<InvestigationSummaryV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(INVESTIGATIONS_CANCEL_DESC),
+        .description(INVESTIGATIONS_CANCEL_DESC)
+        .metadata(json!({ "title": "Stop the agent looking into a problem" })),
     );
 
-    // The agent's one write. Its identity comes from the invocation's
+    // The agent's record. Its identity comes from the invocation's
     // baggage — and *where* that is read is load-bearing. The SDK evaluates
     // `handler(request)` and only then wraps the future it returned with the
     // invocation's OTel context (`iii-sdk-0.23.0/src/iii.rs:2327`), so the
@@ -440,7 +568,28 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<DiagnosisRecordResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(DIAGNOSIS_RECORD_DESC),
+        .description(DIAGNOSIS_RECORD_DESC)
+        .metadata(json!({ "title": "Write down the cause an agent found" })),
+    );
+
+    // The baggage is read inside the async block, for the reason above.
+    let current = deps.clone();
+    iii.register_function(
+        DIAGNOSIS_NOTE_ID,
+        RegisterFunction::new_async(move |request: DiagnosisNoteRequestV1| {
+            let deps = current.clone();
+            async move {
+                let caller = Caller {
+                    session_id: iii_helpers::observability::get_baggage_entry("iii.session.id"),
+                    turn_id: iii_helpers::observability::get_baggage_entry("iii.message.id"),
+                };
+                let outcome = deps.investigations.note(caller, request).await?;
+                broadcast(&deps, outcome.events).await;
+                Ok::<DiagnosisNoteResponseV1, iii_sdk::errors::Error>(outcome.value)
+            }
+        })
+        .description(DIAGNOSIS_NOTE_DESC)
+        .metadata(json!({ "title": "Leave a note while looking for the cause" })),
     );
 
     let current = deps.clone();
@@ -455,7 +604,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(TRACE_GET_DESC),
+        .description(TRACE_GET_DESC)
+        .metadata(json!({ "title": "Read one trace, with secrets hidden" })),
     );
 
     let current = deps.clone();
@@ -470,7 +620,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(LOGS_LIST_DESC),
+        .description(LOGS_LIST_DESC)
+        .metadata(json!({ "title": "Read the logs, with secrets hidden" })),
     );
 
     // ── internal: the pipeline's own plumbing ───────────────────────────
@@ -539,6 +690,35 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
     );
 }
 
+/// Stops a decision that is a person's, asked for by an agent alone.
+async fn decides<E: EngineRegistry>(
+    deps: &Deps<E>,
+    function_id: &str,
+    arguments: Value,
+) -> Result<Actor, crate::SentinelError> {
+    let agent = Agent::calling();
+    asker::may_decide(deps.gate.as_ref(), agent.as_ref(), function_id, &arguments).await
+}
+
+/// Whoever is calling. For what silences nothing: no person is asked first.
+fn caller() -> Actor {
+    Agent::calling().map_or(Actor::Console, |agent| agent.decides(false))
+}
+
+pub async fn unignore<D: Db>(
+    service: &Service<D>,
+    request: GroupActionRequestV1,
+) -> Result<GroupStateResponseV1, crate::SentinelError> {
+    service.deciding_as(caller()).unignore(request).await
+}
+
+pub async fn reopen<D: Db>(
+    service: &Service<D>,
+    request: GroupActionRequestV1,
+) -> Result<GroupStateResponseV1, crate::SentinelError> {
+    service.deciding_as(caller()).reopen(request).await
+}
+
 async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
     let config = deps.config.read().await.clone();
     let config_error = deps.config_error.read().await.clone();
@@ -551,6 +731,8 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
         deps.counters
             .set_pass(|pass| pass.groups_same_as_another = groups);
     }
+    deps.counters
+        .set_tick_backlog(deps.ingest.tick_backlog_len());
     deps.counters
         .snapshot(&config, ids::now_ms(), groups, investigations, config_error)
 }
@@ -582,13 +764,7 @@ async fn on_trace_activity<E: EngineRegistry + 'static>(
 async fn queue_traces<E: EngineRegistry>(deps: &Deps<E>, trace_ids: Vec<String>) -> u64 {
     let mut queued = 0;
     for trace_id in trace_ids {
-        let job = IngestJob::Trace { trace_id };
-        if let Err(error) = deps.queue.enqueue(&job).await {
-            tracing::warn!(%error, "could not queue a trace for ingest");
-            continue;
-        }
-        deps.counters.add_queued(1);
-        queued += 1;
+        queued += u64::from(deps.handover.hand(IngestJob::Trace { trace_id }).await);
     }
     queued
 }
@@ -622,13 +798,12 @@ fn drain_tick_backlog_later<E: EngineRegistry + 'static>(deps: &Arc<Deps<E>>) {
 }
 
 async fn on_log<E: EngineRegistry>(deps: &Deps<E>, log: StoredLogEventV1) -> QueuedResponseV1 {
-    let idle = QueuedResponseV1 {
-        queued: 0,
-        phantom_dropped: 0,
-    };
     if !deps.counters.is_ready() {
         deps.counters.add_dropped_not_ready(1);
-        return idle;
+        return QueuedResponseV1 {
+            queued: 0,
+            phantom_dropped: 0,
+        };
     }
     let trace_id = log
         .trace_id
@@ -636,19 +811,10 @@ async fn on_log<E: EngineRegistry>(deps: &Deps<E>, log: StoredLogEventV1) -> Que
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "-".into());
     let log = serde_json::to_value(log).unwrap_or(Value::Null);
-    let job = IngestJob::Log { trace_id, log };
-    match deps.queue.enqueue(&job).await {
-        Ok(()) => {
-            deps.counters.add_queued(1);
-            QueuedResponseV1 {
-                queued: 1,
-                phantom_dropped: 0,
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "could not queue a log for ingest");
-            idle
-        }
+    let taken = deps.handover.hand(IngestJob::Log { trace_id, log }).await;
+    QueuedResponseV1 {
+        queued: u64::from(taken),
+        phantom_dropped: 0,
     }
 }
 
@@ -656,18 +822,7 @@ async fn ingest<E: EngineRegistry>(
     deps: &Deps<E>,
     job: IngestJob,
 ) -> Result<IngestResponseV1, crate::SentinelError> {
-    if !deps.counters.is_ready() {
-        deps.counters.add_dropped_not_ready(1);
-        // The queue redelivers rather than dropping it.
-        return Err(crate::SentinelError::NotReady(
-            "the store and queue are not claimed yet".into(),
-        ));
-    }
-    // Waited for here and not refused: the queue tries a refused job three more
-    // times within seconds, and gives one that waits half an hour.
-    deps.counters.jobs_may_go().await;
-    let config = deps.config.read().await.clone();
-    let report = deps.ingest.handle(job, &config).await?;
+    let report = deps.ingest.take(job, &deps.config).await?;
     deps.counters.sub_queued(1);
 
     for event in &report.events {
@@ -689,11 +844,7 @@ async fn ingest<E: EngineRegistry>(
             .await;
     }
     for follow_up in report.follow_up {
-        if let Err(error) = deps.queue.enqueue(&follow_up).await {
-            tracing::warn!(%error, "could not queue follow-up ingest work");
-        } else {
-            deps.counters.add_queued(1);
-        }
+        deps.handover.hand(follow_up).await;
     }
     Ok(IngestResponseV1 {
         recorded: report.recorded,
@@ -741,6 +892,22 @@ async fn announce<E: EngineRegistry>(deps: &Arc<Deps<E>>, response: &GroupStateR
         .await;
 }
 
+/// A link changes what a group shows and not where it is: the event says the
+/// status it has, without a reason.
+async fn announce_link<E: EngineRegistry>(deps: &Arc<Deps<E>>, group_id: &str) {
+    if let Ok(Some(group)) = deps.store.group_by_id(group_id).await {
+        deps.emitter
+            .group_changed(crate::events::group_event(
+                GroupChangedOpV1::Status,
+                group_id,
+                group.state.status,
+                group.state.occurrence_count,
+                None,
+            ))
+            .await;
+    }
+}
+
 async fn occurrence_count<E: EngineRegistry>(deps: &Deps<E>, group_id: &str) -> u64 {
     deps.store
         .group_by_id(group_id)
@@ -782,6 +949,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<StatusRequestV1, StatusResponseV1>(STATUS_ID, STATUS_DESC),
         spec::<GroupsListRequestV1, GroupsListResponseV1>(GROUPS_LIST_ID, GROUPS_LIST_DESC),
+        spec::<ActivityRequestV1, ActivityResponseV1>(GROUPS_ACTIVITY_ID, GROUPS_ACTIVITY_DESC),
+        spec::<GroupOptionsRequestV1, GroupOptionsResponseV1>(
+            GROUPS_OPTIONS_ID,
+            GROUPS_OPTIONS_DESC,
+        ),
         spec::<GroupGetRequestV1, GroupGetResponseV1>(GROUPS_GET_ID, GROUPS_GET_DESC),
         spec::<ResolveRequestV1, GroupStateResponseV1>(GROUPS_RESOLVE_ID, GROUPS_RESOLVE_DESC),
         spec::<IgnoreRequestV1, GroupStateResponseV1>(GROUPS_IGNORE_ID, GROUPS_IGNORE_DESC),
@@ -790,6 +962,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             GROUPS_UNIGNORE_DESC,
         ),
         spec::<GroupActionRequestV1, GroupStateResponseV1>(GROUPS_REOPEN_ID, GROUPS_REOPEN_DESC),
+        spec::<GroupActionRequestV1, GroupStateResponseV1>(GROUPS_UNDO_ID, GROUPS_UNDO_DESC),
+        spec::<GroupLinkRequestV1, GroupLinkResponseV1>(GROUPS_LINK_ID, GROUPS_LINK_DESC),
         spec::<OccurrencesListRequestV1, OccurrencesListResponseV1>(
             OCCURRENCES_LIST_ID,
             OCCURRENCES_LIST_DESC,
@@ -812,6 +986,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::investigation::source::SourceReadRequest,
             crate::investigation::source::SourceReadResponse,
         >(SOURCE_READ_ID, SOURCE_READ_DESC),
+        spec::<InvestigationModelsRequestV1, InvestigationModelsResponseV1>(
+            INVESTIGATE_MODELS_ID,
+            INVESTIGATE_MODELS_DESC,
+        ),
         spec::<InvestigationGetRequestV1, InvestigationGetResponseV1>(
             INVESTIGATIONS_GET_ID,
             INVESTIGATIONS_GET_DESC,
@@ -827,6 +1005,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<DiagnosisRecordRequestV1, DiagnosisRecordResponseV1>(
             DIAGNOSIS_RECORD_ID,
             DIAGNOSIS_RECORD_DESC,
+        ),
+        spec::<DiagnosisNoteRequestV1, DiagnosisNoteResponseV1>(
+            DIAGNOSIS_NOTE_ID,
+            DIAGNOSIS_NOTE_DESC,
         ),
         spec::<TraceGetRequestV1, TraceGetResponseV1>(TRACE_GET_ID, TRACE_GET_DESC),
         spec::<LogsListRequestV1, LogsListResponseV1>(LOGS_LIST_ID, LOGS_LIST_DESC),
@@ -856,6 +1038,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
+/// Function ids a joint investigation may call.
 pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 
 /// Function ids an investigation session may call. There is no approval gate
@@ -869,11 +1052,17 @@ pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 ///
 /// Nothing here may take an address, or a name that can hold one. There is no
 /// `web::*`, where a plain GET carries a file, and no GitHub read that takes a
-/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host. They
-/// come back when the github worker says that it checks the name. Never
-/// `github::*`, which also holds `github::exec`, `github::api`, the comments
-/// and the merge.
-pub const INVESTIGATION_ALLOW: [&str; 15] = [
+/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host.
+///
+/// A github worker that refuses a host (`github::info`, `repo_boundary`) is not
+/// enough to list them here. This list names functions and not what they are
+/// called with, so the agent would read every repository the login of `gh` can
+/// see, and another worker can register `github::info` first and say so. They
+/// come back as a function of this worker's, that names the repository of the
+/// project by itself and asks `engine::functions::info` whose the reads are.
+/// Never `github::*`, which also holds `github::exec`, `github::api`, the
+/// comments and the merge.
+pub const INVESTIGATION_ALLOW: [&str; 16] = [
     "coder::info",
     "coder::read-file",
     "coder::search",
@@ -885,6 +1074,7 @@ pub const INVESTIGATION_ALLOW: [&str; 15] = [
     TRACE_GET_ID,
     LOGS_LIST_ID,
     DIAGNOSIS_RECORD_ID,
+    DIAGNOSIS_NOTE_ID,
     "github::search::code",
     "github::search::issues",
     "github::search::prs",
@@ -904,7 +1094,7 @@ pub fn investigation_allow(reads_code: bool) -> Vec<&'static str> {
 
 /// Denied outright. Deny wins over allow in the harness policy, so a function
 /// added to this worker later is refused until somebody decides otherwise.
-pub const INVESTIGATION_DENY: [&str; 23] = [
+pub const INVESTIGATION_DENY: [&str; 24] = [
     SOURCE_READ_ID,
     "shell::*",
     "state::*",
@@ -921,6 +1111,7 @@ pub const INVESTIGATION_DENY: [&str; 23] = [
     "router::*",
     "sentinel::groups::*",
     "sentinel::investigate",
+    INVESTIGATE_MODELS_ID,
     INVESTIGATE_MANY_ID,
     "sentinel::investigations::*",
     "sentinel::on-*",
@@ -1001,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn the_only_write_an_investigation_can_make_is_its_own_diagnosis() {
+    fn the_only_writes_an_investigation_can_make_are_its_diagnosis_and_its_notes() {
         let own: Vec<&str> = INVESTIGATION_ALLOW
             .iter()
             .copied()
@@ -1013,9 +1204,11 @@ mod tests {
                 EVIDENCE_GET_ID,
                 TRACE_GET_ID,
                 LOGS_LIST_ID,
-                DIAGNOSIS_RECORD_ID
+                DIAGNOSIS_RECORD_ID,
+                DIAGNOSIS_NOTE_ID
             ],
-            "three reads and one write — nothing else of this worker's surface"
+            "three reads and what it writes about its own work, nothing else of this worker's \
+             surface"
         );
         assert!(
             !INVESTIGATION_ALLOW

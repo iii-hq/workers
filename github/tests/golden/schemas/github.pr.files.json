@@ -1,0 +1,322 @@
+{
+  "description": "Read-only. The files a pull request changes, with their lines added and removed, whether the signed-in person marked each as viewed, and how many open review threads it has. `path` adds that file's patch and threads, `patches` every one's.",
+  "function_id": "github::pr::files",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "fresh": {
+        "description": "Read GitHub again instead of answering what was read in the last 20 seconds.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "patches": {
+        "description": "Every file with its patch and its threads, for a small pull request: 600,000 bytes of patches at most, the rest without.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "path": {
+        "description": "Only this file, with its patch and its threads.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "FilesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileRow": {
+        "description": "A file of a pull request.",
+        "properties": {
+          "additions": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "changed_since": {
+            "description": "They did, and it changed since.",
+            "type": "boolean"
+          },
+          "deletions": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "no_patch": {
+            "description": "Why a patch that was asked for is not here: `none` (GitHub gives none: a picture, a file only moved, or a diff too large for it) or `too_big`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open_threads": {
+            "description": "Review threads on it nobody resolved.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "patch": {
+            "description": "Its unified diff, only when asked for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "description": "added, removed, modified, renamed, copied or changed.",
+            "type": "string"
+          },
+          "viewed": {
+            "description": "The person marked it as viewed, and it did not change since.",
+            "type": "boolean"
+          },
+          "was": {
+            "description": "Its name before, when it moved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "additions",
+          "changed_since",
+          "deletions",
+          "open_threads",
+          "path",
+          "status",
+          "viewed"
+        ],
+        "type": "object"
+      },
+      "Person": {
+        "description": "Somebody on GitHub.",
+        "properties": {
+          "bot": {
+            "description": "True for an app's account, such as an agent's.",
+            "type": "boolean"
+          },
+          "login": {
+            "description": "Login; `ghost` for a deleted account.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name on the profile, when it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bot",
+          "login"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "Something GitHub kept from an answer that still came.",
+        "properties": {
+          "code": {
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "type": "string"
+          },
+          "message": {
+            "description": "GitHub's own words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "Thread": {
+        "description": "A thread on the code.",
+        "properties": {
+          "comment_id": {
+            "description": "Its first comment, for github::pr::reply.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/definitions/ThreadComment"
+            },
+            "type": "array"
+          },
+          "hunk": {
+            "description": "The last lines of the diff it was written on.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "description": "The line it is on now; null when the code moved.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "more": {
+            "description": "Comments left out, after the last one here: past the first 30, or past what fits in the answer.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "original_line": {
+            "description": "The line it was written on.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outdated": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "side": {
+            "description": "`RIGHT` for the new code, `LEFT` for the old.",
+            "type": "string"
+          },
+          "start_line": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "comment_id",
+          "comments",
+          "more",
+          "outdated",
+          "path",
+          "resolved",
+          "side"
+        ],
+        "type": "object"
+      },
+      "ThreadComment": {
+        "description": "A comment in a thread.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "body": {
+            "description": "Markdown, as its author wrote it, 20,000 characters at most.",
+            "type": "string"
+          },
+          "cut": {
+            "description": "True when `body` is only the start of it.",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "who": {
+            "$ref": "#/definitions/Person"
+          }
+        },
+        "required": [
+          "at",
+          "body",
+          "cut",
+          "id",
+          "who"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::pr::files` response.",
+    "properties": {
+      "files": {
+        "items": {
+          "$ref": "#/definitions/FileRow"
+        },
+        "type": "array"
+      },
+      "head_sha": {
+        "description": "The newest commit, which the patches and a review's comments are for.",
+        "type": "string"
+      },
+      "late": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Problem"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why this is an older answer, when GitHub did not give a new one."
+      },
+      "read_at": {
+        "description": "When GitHub was read (RFC 3339).",
+        "type": "string"
+      },
+      "threads": {
+        "description": "The review threads of `path`, or of every file with `patches`.",
+        "items": {
+          "$ref": "#/definitions/Thread"
+        },
+        "type": "array"
+      },
+      "total": {
+        "description": "Files it changes in all; `files` has the first 300.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "files",
+      "head_sha",
+      "read_at",
+      "threads",
+      "total"
+    ],
+    "title": "FilesResponse",
+    "type": "object"
+  }
+}

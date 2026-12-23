@@ -1,0 +1,112 @@
+{
+  "description": "Read-only. Part of a file a pull request or an issue shows, as `{ data, size, mime }` with `data` in base64: a picture or a video attached on GitHub (`url`), or an artifact that is an HTML page (`artifact`). Only GitHub's own hosts are read. Ask for it part by part with `offset` and `length`.",
+  "function_id": "github::pr::artifact-media",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "artifact": {
+        "description": "Number of an artifact that is an HTML page.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "length": {
+        "description": "How many bytes at most (786,432, which is also the most).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "number": {
+        "description": "Pull request or issue it is shown in.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "offset": {
+        "description": "First byte wanted (0 by default).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      },
+      "url": {
+        "description": "Address of a picture or a video, as github::pr::artifact gives it in `media`, or as written in a text of github::item. Or give `artifact`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "Which of its versions; the last one when omitted.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "MediaRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`github::pr::artifact-media` response.",
+    "properties": {
+      "data": {
+        "description": "The bytes from `offset`, in base64. Empty past the end.",
+        "type": "string"
+      },
+      "height": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "mime": {
+        "description": "What its bytes are: image/png, image/jpeg, image/gif, image/webp, video/mp4, video/quicktime, video/webm or text/html.",
+        "type": "string"
+      },
+      "size": {
+        "description": "The whole file's size, in bytes.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "width": {
+        "description": "Of a picture, asked for from its first byte: how wide and how tall it is, in pixels. Asked for with `length: 1`, it is little else.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "data",
+      "mime",
+      "size"
+    ],
+    "title": "MediaResponse",
+    "type": "object"
+  }
+}

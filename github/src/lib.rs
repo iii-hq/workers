@@ -4,12 +4,16 @@
 //! escape hatches. The binary is a thin wiring shim; all logic lives here so
 //! `tests/` can exercise the contract.
 
+pub(crate) mod argv;
 pub mod config;
 pub mod configuration;
 pub mod events;
 pub mod functions;
 pub mod gh;
+pub mod native_ui;
+pub mod reads;
 pub mod repo;
+mod titles;
 pub mod token;
 pub mod ui;
 pub mod webhooks;
@@ -24,4 +28,17 @@ pub fn worker_name() -> String {
         .ok()
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| WORKER_NAME.to_string())
+}
+
+/// Turns off the payloads iii-sdk records on every handler's span
+/// (`iii.invocation.input` and `iii.invocation.output`): they would keep the
+/// code, the comments and the artifacts of private repositories in the
+/// engine's trace store, once more each time a page opens. Always, whatever
+/// the environment says.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+pub unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
 }

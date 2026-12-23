@@ -1,0 +1,117 @@
+query($owner: String!, $name: String!, $number: Int!, $before: String) {
+  viewer { ...Who url }
+  rateLimit { limit remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on PullRequest {
+        ...PullCard body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
+        viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
+        due: milestone { ...Progress }
+        viewerLatestReview { fullDatabaseId state commit { oid } }
+        ties: closingIssuesReferences(first: 10) { nodes { __typename number title issueState: state repository { nameWithOwner } } }
+        threads: reviewThreads(first: 100) { ...Threads }
+        talk: timelineItems(last: 80, before: $before, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, AUTO_MERGE_ENABLED_EVENT, REVIEW_DISMISSED_EVENT, CROSS_REFERENCED_EVENT]) { pageInfo { hasPreviousPage } edges { cursor node {
+      __typename
+      ... on IssueComment { fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason }
+      ... on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
+      ... on UnassignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
+      ... on MilestonedEvent { createdAt actor { ...Who } milestoneTitle }
+      ... on DemilestonedEvent { createdAt actor { ...Who } milestoneTitle }
+      ... on ClosedEvent { createdAt actor { ...Who } stateReason closer { __typename ... on PullRequest { ...Tied } } }
+      ... on ReopenedEvent { createdAt actor { ...Who } }
+      ... on CrossReferencedEvent { createdAt actor { ...Who } source { __typename ... on PullRequest { ...Tied } ... on Issue { number title issueState: state repository { nameWithOwner } } } }
+      ... on PullRequestReview { fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason }
+      ... on PullRequestCommit { commit { abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
+      ... on HeadRefForcePushedEvent { createdAt actor { ...Who } afterCommit { abbreviatedOid messageHeadline } }
+      ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { __typename login name } ... on Bot { __typename login } ... on Team { __typename team: name } } }
+      ... on MergedEvent { createdAt actor { ...Who } into: commit { abbreviatedOid } }
+      ... on ReadyForReviewEvent { createdAt actor { ...Who } }
+      ... on ConvertToDraftEvent { createdAt actor { ...Who } }
+      ... on AutoMergeEnabledEvent { createdAt actor { ...Who } }
+      ... on ReviewDismissedEvent { createdAt actor { ...Who } dismissalMessage review { author { ...Who } } }
+        } } }
+      }
+      ... on Issue {
+        ...IssueCard body closedAt viewerCanClose viewerCanReopen
+        due: milestone { ...Progress }
+        ties: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ...Tied } }
+        talk: timelineItems(last: 80, before: $before, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, CROSS_REFERENCED_EVENT]) { pageInfo { hasPreviousPage } edges { cursor node {
+      __typename
+      ... on IssueComment { fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason }
+      ... on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
+      ... on UnassignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
+      ... on MilestonedEvent { createdAt actor { ...Who } milestoneTitle }
+      ... on DemilestonedEvent { createdAt actor { ...Who } milestoneTitle }
+      ... on ClosedEvent { createdAt actor { ...Who } stateReason closer { __typename ... on PullRequest { ...Tied } } }
+      ... on ReopenedEvent { createdAt actor { ...Who } }
+      ... on CrossReferencedEvent { createdAt actor { ...Who } source { __typename ... on PullRequest { ...Tied } ... on Issue { number title issueState: state repository { nameWithOwner } } } }
+        } } }
+      }
+    }
+  }
+}
+fragment Tied on PullRequest { __typename number title state repository { nameWithOwner } }
+fragment Threads on PullRequestReviewThreadConnection { nodes {
+  isResolved isOutdated path line startLine originalLine diffSide
+  comments(first: 30) { totalCount nodes {
+    fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
+  } }
+} }
+fragment Progress on Milestone { number title dueOn openIssueCount closedIssueCount }
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Labels on LabelConnection { nodes { name color } }
+fragment Checks on StatusCheckRollup {
+  contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun {
+        databaseId name status conclusion startedAt completedAt detailsUrl
+        checkSuite { workflowRun { databaseId event workflow { name } } }
+      }
+      ... on StatusContext { context state targetUrl createdAt }
+    }
+  }
+}
+fragment PullCard on PullRequest {
+  __typename number title url state isDraft createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  additions deletions changedFiles
+  mergeable mergeStateStatus reviewDecision
+  autoMergeRequest { mergeMethod }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  reviewRequests(first: 10) { nodes { requestedReviewer {
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug team: name }
+  } } }
+  latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
+  reviewThreads(last: 15) { nodes {
+    isResolved isOutdated path line diffSide
+    last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
+  } }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+  asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
+    ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
+  } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
+}
+fragment IssueCard on Issue {
+  __typename number title url issueState: state stateReason createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  closers: closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes {
+    number title state isDraft repository { nameWithOwner }
+  } }
+}

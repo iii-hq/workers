@@ -167,7 +167,7 @@ func TestValidateShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"engine::functions::list", "mesh::status", "mesh-node::status", "secrets::resolve", "configuration::get",
-		"rbac-proxy::x", "approval::resolve", "harness::*", "*::send", " harness::send",
+		"rbac-proxy::x", "approval::resolve", "queue::replace", "harness::*", "*::send", " harness::send",
 		"harness::send ", "harness::", "::send", "rbac-proxy:laptop::mesh-bridge", "mesh", "mesh-mirror", "Bad", strings.Repeat("a", 251) + "::send"} {
 		if err := ValidateShare([]string{bad}); err == nil {
 			t.Fatalf("accepted %q", bad)
@@ -231,6 +231,18 @@ func TestSyncSharesFunctionsByID(t *testing.T) {
 	}
 	if got := registered(b); !slices.Equal(got, []string{"harness::send", "probe::echo"}) {
 		t.Fatalf("after a failed read registered %v", got)
+	}
+}
+
+// Sharing the queue worker shares its functions but this one.
+func TestSyncKeepsWhatRunsAStoredCallAgain(t *testing.T) {
+	rows := []map[string]any{row("queue::stats", "local", "queue"), row("queue::replace", "local", "queue")}
+	b := newBridge(t, engine(&rows))
+	if err := b.Sync(context.Background(), []string{"queue", "queue::replace"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := registered(b); !slices.Equal(got, []string{"queue::stats"}) {
+		t.Fatalf("registered %v", got)
 	}
 }
 
