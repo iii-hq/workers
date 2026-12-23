@@ -194,6 +194,18 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
   `onKeyboard(false)` when the person closes the keyboard, `onError(message)`
   when the stream fails. The wire of the browser and the placeholders:
   design §6.7 and §6.8, `catalog.json` › `remoteScreen`.
+  What the person does reaches the functions of `input` in the order it was
+  done: keys and text once everything before them was answered, a press, a
+  long press or a scroll once the keys and the text before it were. So answer
+  as soon as the act is done: a press that is answered when its page has
+  loaded holds back what is typed after it. **Answer with an error only when
+  the act didn't happen**: an error throws away what already waits behind it,
+  or what was typed after a press on a field would land in another one. An
+  act that never left does the same: nothing goes out more than 15 s after
+  the person did it (`onLongPress` isn't called then either). The app says it
+  once, and what the person does from then on goes as ever. A call that got
+  no answer in 15 s may have happened: it counts as answered, and drops
+  nothing.
 
 ### Catalogue 2: Markdown, Lanes, drag and drop, hues, listFill
 
@@ -653,10 +665,16 @@ and what the person writes goes in a `TextField`. Nothing should live only in
 the page either: six are alive at once in view, in the whole app (one more
 shows its `label` and Show), and up to two more out of view, the last two
 seen, which a device may let go of after a minute; one let go of opens again
-as new. `onLink(href)` is a link the person pressed; it goes nowhere by
-itself, and any other way the page tries to leave says nothing. `onError` may
-also say `stopped` (the page doesn't answer) or `crashed`. With neither
-`height` nor `weight` it is 400 dp high.
+as new. Out of sight a page is silent, whatever its script starts, and what
+sounded goes on when it is back. No page has `speechSynthesis`; on an iPhone
+or an iPad a frame inside it has no Web Audio either. A page with tabs may
+move along its own history (`pushState` and `replaceState` with a query or a
+place as the address, `?tab=2` or `#costs`, back and forward); on an iPhone
+or an iPad `location` stays `about:blank`, so it reads where it is from
+`history.state`. `onLink(href)` is a link the person pressed; it goes
+nowhere by itself, and any other way the page tries to leave says nothing.
+`onError` may also say `stopped` (the page doesn't answer) or `crashed`. With
+neither `height` nor `weight` it is 400 dp high.
 
 **`Markdown`** draws the pictures you give it in `images`, by the address
 written in the text; the others keep their alt text. `onOpen(address)` makes
@@ -1092,9 +1110,11 @@ for it:
 - **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
   `actionMenu`, `openUrl`, `share`, `saveFile` (which asks on a computer only)
   and the microphone's question listen once 500 ms have gone by with no press
-  and no key, and are dimmed until then. Nothing to do for it in the script;
-  but don't put one question right after another for the same finger, and give
-  no time limit to an answer.
+  and no key, and are dimmed until then. One asked with the app's own Sheet
+  open comes over the Sheet, which is as it was once it is answered: don't
+  close the Sheet to ask. Nothing to do for it in the script; but don't put
+  one question right after another for the same finger, and give no time
+  limit to an answer.
 - **A page keeps its place: don't move it yourself.** Left for another tab or
   under a page it pushed, it comes back with every `Scroll`, `List` and
   `DataGrid` where it was, with what the script changed meanwhile. A script

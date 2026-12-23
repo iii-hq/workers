@@ -169,6 +169,55 @@ async fn router_channel_creation_uses_default_namespace_from_a_namespaced_worker
     router.shutdown();
 }
 
+/// A provider's input declaration rides its stream function's registration
+/// metadata, and `engine::functions::info` hands it back for the function
+/// id, so a reader learns it from the build serving that id. A function
+/// registered without one reads back as no declaration.
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_functions_info_returns_a_stream_functions_input_declaration() {
+    use llm_router::provider_scaffold::inputs::{declared, with_mappings};
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    const MAPPINGS: &[InputMapping] = &[
+        InputMapping::new("chat_completions", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
+    ];
+    let engine = bare_engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    let handler =
+        || RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(json!({})) });
+    iii.register_function(
+        "provider::declares::stream",
+        handler().metadata(with_mappings(json!({ "internal": true }), MAPPINGS)),
+    );
+    iii.register_function("provider::silent::stream", handler());
+    let info = |id: &'static str| {
+        let iii = iii.clone();
+        async move {
+            call_until(
+                &iii,
+                "engine::functions::info",
+                json!({ "function_ids": [id] }),
+                // until the registration has landed: an earlier answer is `not_found`
+                |value| {
+                    value["functions"][0]["function_id"] == id
+                        && value["functions"][0].get("error").is_none()
+                },
+            )
+            .await["functions"][0]
+                .clone()
+        }
+    };
+    let declares = info("provider::declares::stream").await;
+    assert_eq!(declares["metadata"]["internal"], true);
+    assert_eq!(
+        declared(declares.get("metadata")).as_deref(),
+        Some(MAPPINGS)
+    );
+    let silent = info("provider::silent::stream").await;
+    assert_eq!(declared(silent.get("metadata")), None);
+    iii.shutdown();
+}
+
 /// Register the minimal state surface on a bare engine and fail exactly one
 /// numbered write. Used to prove router stores do not publish uncommitted
 /// in-memory state when persistence rejects a mutation.

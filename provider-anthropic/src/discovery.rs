@@ -102,6 +102,7 @@ fn model_from_live(row: &Value) -> Option<Model> {
         thinking_budgets: None,
         pricing: pricing_for(id),
         speeds: crate::curated::speed_tiers(id),
+        inputs: None,
         speech: None,
     })
 }

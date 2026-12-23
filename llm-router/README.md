@@ -545,6 +545,55 @@ downgrades priority to standard under load) warns on a downgrade and bills
 the standard rate (`llm_router::chat::speed`). Models without `speeds`
 run at standard speed only; consoles hide the choice for them.
 
+### Input kinds
+
+Which inputs iii can hand a chat model takes two answers, and both are
+needed.
+
+- **What the vendor documents.** A model's descriptor may carry `inputs`, per
+  route (the vendor endpoint: `chat_completions`, `responses`, `messages`,
+  …), per input kind (`text`, `image`, `audio`, `video`, `file`) and per
+  transport (`inline` bytes, a `provider_file` id, a `url` the vendor
+  fetches, or `tool_only` when only a vendor-side tool reads it). Each entry
+  has `supported` (`yes`, `no` or `unknown`), optional `limits` exactly as
+  the vendor's page states them (with `conditions` for limits that hold only
+  in some case), and the `evidence` it came from (a page, the vendor's model
+  listing, or source at a commit). A route can also carry `request_limits`
+  across a whole request. Anything not listed is unknown, never support:
+  a model's name says nothing here.
+- **What the serving build maps.** A provider lists the inputs it maps onto
+  its vendor's wire, as `(route, kind, transport)`, under `chat_inputs` in
+  its stream function's registration metadata
+  (`llm_router::provider_scaffold::inputs::with_mappings`). The engine returns
+  that metadata per function id in `engine::functions::info`, so a reader
+  learns it from the build that serves the call, not from a declaration
+  that may describe a different build. A build that lists nothing is
+  unknown. A
+  provider tests its list against its own mapping with
+  `provider_scaffold::inputs::probe`, which checks that the wire built from
+  a text, an image and a file block, and from an image inside a function
+  result, carries each declared kind as a part of its own and never the
+  file: a request schema cannot show this, since a schema can accept a
+  block its mapper drops. The probe shows what a build sends, not that the
+  vendor accepts that shape, so a route whose shape is unproven stays
+  undeclared.
+
+`provider_scaffold::inputs::effective` combines the two for a given route:
+`yes` only when the vendor documents it and the build declares it, `no` when
+the vendor says `no` or the build declares and leaves it out, `unknown`
+otherwise, which a caller treats as `no`. Which route a provider uses for a
+call is its own choice (a configured URL, or the tools a request asks for)
+and is not published, so a reader that cannot tell the route takes the
+answer for every route the provider might use. Today the router's content blocks carry text and inline
+images only, so no build can declare more. `provider-openai`,
+`provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
+replaces an image with a marker) declare their mappings; `provider-xai`
+declares images on Chat Completions only, since its Responses body reuses the
+Chat Completions image part, which nothing shows `/v1/responses` accepts.
+Other providers list nothing yet. A new kind or transport needs the router
+upgraded before a provider declares it: an older router reads a value it
+does not know as nothing known.
+
 ### Speech providers
 
 A speech provider is the same kind of worker with no chat stream: it
