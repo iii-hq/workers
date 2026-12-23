@@ -6,14 +6,18 @@ namespace state_blood
 priv const SUPERSEDED: str = "UI_ASSET_SUPERSEDED"
 
 /// Until there is a console, the engine keeps the observers.
-priv fn offer_page(mut w: Worker, mut link: session.Session) needs { std.sys.Host } {
+priv fn offer_page(mut w: Worker, mut link: session.Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     for at in 0..w.assets.len() {
         if offer(mut w, mut link, at) { note("observing console ui asset: ${w.assets[at].path()}") }
     }
 }
 
 /// Observes the function of the console for this file, so that it asks for the file. false when it cannot.
-priv fn offer(mut w: Worker, mut link: session.Session, at: u64) -> bool needs { std.sys.Host } {
+priv fn offer(mut w: Worker, mut link: session.Session, at: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let id = try { calls.new_id()? } catch {
         e => {
             note("cannot offer ${w.assets[at].path()} to the console: $e")
@@ -29,7 +33,9 @@ priv fn offer(mut w: Worker, mut link: session.Session, at: u64) -> bool needs {
     true
 }
 
-priv fn serve_file(w: Worker, mut link: session.Session, move invoke: wire.Invoke) needs { std.sys.Host } {
+priv fn serve_file(w: Worker, mut link: session.Session, move invoke: wire.Invoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let id = invoke.invocation_id ?? ""
     let text = try { wire.result_ok(id, invoke.function_id, handlers.ui_content(mut invoke, w.assets)?, link.v2()) } catch {
         e => wire.result_err(id, invoke.function_id, e.code, e.message),
@@ -38,7 +44,9 @@ priv fn serve_file(w: Worker, mut link: session.Session, move invoke: wire.Invok
 }
 
 /// Serves the files that are new in the folder, and tells the console.
-priv fn refresh_page(mut w: Worker, mut link: session.Session, found: std.sync.Channel<Vec<(str, str)>>) needs { std.sys.Host } {
+priv fn refresh_page(mut w: Worker, mut link: session.Session, found: std.sync.Channel<Vec<(str, str)>>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let .Ok(files) = found.try_recv() else { return }
     for (file, text) in move files {
         let at = w.assets.find_index({ a => a.file == file }) ?? continue

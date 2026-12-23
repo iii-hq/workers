@@ -34,7 +34,7 @@ priv fn read_seed(path: str) -> Option<config.Config> needs { std.sys.Fs, std.sy
 
 /// The start, in the order of the Rust worker. The functions come later, when there is something to serve.
 priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -> Worker
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let entry = trimmed("III_CONFIG_NAME") ?? "state"
@@ -74,7 +74,7 @@ priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -
 
 /// Creates the entry, or gives the one that is there the schema of this release. Its value stays.
 priv fn ensure_entry(mut link: session.Session, id: str, initial: config.Config)
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let entry: str = "{\"id\":${std.json.encode(id)},\"name\":\"State\",\"description\":\"State store settings — storage adapter (kv/redis), the state::on-changed event gate, max value size, and file-store flush cadence.\",\"schema\":${config.SCHEMA},\"metadata\":{\"ui_form\":\"state\"}"
@@ -101,7 +101,7 @@ priv fn ensure_entry(mut link: session.Session, id: str, initial: config.Config)
 
 /// Rewrites a value that an earlier release stored. The new schema would refuse to read it.
 priv fn migrate_entry(mut link: session.Session, id: str)
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let .Some(got) = get_entry(mut link, id, true)? else { return }
@@ -116,7 +116,7 @@ priv fn migrate_entry(mut link: session.Session, id: str)
 }
 
 priv fn read_entry(mut link: session.Session, id: str) -> config.Config
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let got = get_entry(mut link, id, false)?
@@ -132,7 +132,7 @@ priv fn settings_in(got: Option<std.json.Value>, id: str) -> config.Config needs
 
 /// .None when the engine has no such entry. raw leaves the $${VAR} parts as they are.
 priv fn get_entry(mut link: session.Session, id: str, raw: bool) -> Option<std.json.Value>
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let more = if raw { ",\"raw\":true" } else { "" }
@@ -144,7 +144,7 @@ priv fn get_entry(mut link: session.Session, id: str, raw: bool) -> Option<std.j
 
 /// The builtin state worker of the engine has the same functions.
 priv fn refuse_builtin(mut link: session.Session)
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let got = try { ask_once(mut link, "engine::workers::list", canon.Json { text: "{}" }, LIST_MS)? } catch {
@@ -162,7 +162,7 @@ priv fn refuse_builtin(mut link: session.Session)
 
 /// Up to three calls. When the function or the entry does not exist, one is enough.
 priv fn ask(mut link: session.Session, function_id: str, data: canon.Json) -> std.json.Value
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let last: str = ""
@@ -183,7 +183,7 @@ priv fn is_final(code: str) -> bool { code == "function_not_found" || code == "N
 
 /// One call. A failure reads as in the Rust SDK.
 priv fn ask_once(mut link: session.Session, function_id: str, data: canon.Json, timeout_ms: u64) -> std.json.Value
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { CannotStart }
 {
     let reply = link.call_and_wait(function_id, data, timeout_ms)

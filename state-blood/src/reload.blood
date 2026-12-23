@@ -9,7 +9,9 @@ priv struct Reloads { calls: std.VecDeque<wire.Invoke>, attempt: u64, again_at: 
 
 /// Asks the engine to call us after each change of the entry. The changes that come while there is no connection
 /// are lost, as with the Rust worker: the next one brings them.
-priv fn follow_settings(mut link: session.Session, entry: str) needs { std.sys.Host } {
+priv fn follow_settings(mut link: session.Session, entry: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let id = try { calls.new_id()? } catch {
         e => return note("cannot follow the configuration: $e"),
     }
@@ -29,7 +31,9 @@ priv fn equal_to(text: str) -> std.json.Value {
 }
 
 /// Reads the settings again, when the reloads that came before are done.
-priv fn begin_reload(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke) needs { std.sys.Host } {
+priv fn begin_reload(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     try { handlers.reload_request(mut invoke)? } catch {
         e => {
             if invoke.invocation_id is .Some(id) { link.enqueue(wire.result_err(id, invoke.function_id, e.code, e.message)) }
@@ -41,7 +45,9 @@ priv fn begin_reload(mut w: Worker, mut link: session.Session, move invoke: wire
 }
 
 /// Asks the engine for the settings, for the first call. Other calls are served until it answers.
-priv fn ask_settings(mut w: Worker, mut link: session.Session, attempt: u64) needs { std.sys.Host } {
+priv fn ask_settings(mut w: Worker, mut link: session.Session, attempt: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     w.reloads.attempt = attempt
     w.reloads.again_at = .None
     let .Some(invoke) = w.reloads.calls.front() else { return }
@@ -54,7 +60,9 @@ priv fn ask_settings(mut w: Worker, mut link: session.Session, attempt: u64) nee
 }
 
 /// Asks again, when the pause after an attempt that failed is over.
-priv fn reload_again(mut w: Worker, mut link: session.Session) needs { std.sys.Host } {
+priv fn reload_again(mut w: Worker, mut link: session.Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     if w.reloads.again_at is .Some(at) && std.sys.Clock.now() >= at {
         let attempt = w.reloads.attempt + 1
         ask_settings(mut w, mut link, attempt)
@@ -62,7 +70,9 @@ priv fn reload_again(mut w: Worker, mut link: session.Session) needs { std.sys.H
 }
 
 /// Uses what the engine answered. The caller hears that it is done, also when the old settings stay.
-priv fn end_reload(mut w: Worker, mut link: session.Session, got: wire.Reply) needs { std.sys.Host } {
+priv fn end_reload(mut w: Worker, mut link: session.Session, got: wire.Reply)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let passing = match got {
         .Ok(_) => false,
         .Failed { code, .. } => !is_final(code),

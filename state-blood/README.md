@@ -291,6 +291,29 @@ Not proved:
 - The main loop. The model calls the same functions of the saver, and repeats the rule for the replies. That a
   call with `durable: true` waits for a save is not in the model: other tests check it.
 
+## What each part can use
+
+A function names what it uses outside of memory: `needs { std.sys.Fs }` is the disk, `needs { std.sys.Net }` the
+network. The functions that call it must name it too, up to `main`, or `blood check` refuses them.
+
+```
+main ── work ─┬─ boot                       network, disk, environment, clock, random, log
+              ├─ serve                      network, clock, random, log, TLS roots, process, DNS
+              │    └─ talk (main loop)      network, clock, random, log
+              │         └─ handlers, claims, store, messages      nothing
+              ├─ hear_signal (own task)     signals, log
+              ├─ ui.watch (own task)        disk
+              └─ saver.run (own thread)     disk
+```
+
+- The handlers, the claims, the store, the settings and the messages have no `needs`: 12 of the 23 source files.
+- The main loop cannot open a file. To save, it sends a job to the thread of the saver.
+- No function asks for `std.sys.Host`, which is all of it. Keep it so: name the services one by one.
+- `package.blood` sets the limits of the packages: `yaml` can use nothing, and without `.Net` in
+  its line, `http` does not build.
+
+`needs` names a service, not a path: code with `std.sys.Fs` can open any file.
+
 ## Notes on Blood
 
 What helped:
@@ -298,7 +321,8 @@ What helped:
 - No compiler or standard library bug stopped the work.
 - Most compiler errors name the fix, and `blood map` and `blood guide` work offline.
 - Effects in the signature (`needs { std.sys.Fs }`) let a test swap the real disk for one in memory,
-  or for one that always fails, with no mocks in the code.
+  or for one that always fails, with no mocks in the code. They also show
+  [what each part can use](#what-each-part-can-use).
 - `requires` and `ensures` turn a silent bug into a stop that names the file and the line, also in a
   release build. They are here only for what our own code must guarantee: a broken one ends the
   process and loses the unsaved changes. They are checks at run time; for proofs, see

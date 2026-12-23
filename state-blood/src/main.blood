@@ -57,7 +57,9 @@ priv struct Writer { jobs: view std.sync.Channel<saver.Job>, dones: view std.syn
 /// Why serving ended: a signal, or the engine refused the worker.
 priv enum End { Stopped, Refused }
 
-pub fn main() -> u8 needs { std.sys.Host } {
+pub fn main() -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+{
     provide { http.DnsLookup, std.tasks.PoolTasks } {
         let args: Args = try { cli.try_parse_env_as<Args>("state", "")? } catch { u => return cli.report(u) }
         if args.manifest {
@@ -82,7 +84,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
-    needs { std.sys.Host, http.HostLookup, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, http.HostLookup, std.tasks.Tasks }
 {
     let url = cfg.url.clone()
     let mark = marker.announce(url, cfg.name)
@@ -153,7 +155,7 @@ priv fn serve_until_signal(
     writer: Writer,
     found: std.sync.Channel<Vec<(str, str)>>,
 ) -> End
-    needs { std.sys.Host, http.HostLookup, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, std.sys.Signals, http.HostLookup, std.tasks.Tasks }
 {
     let asked = std.sync.WaitFlag.new()
     let over = std.sync.WaitFlag.new()
@@ -205,7 +207,7 @@ priv fn serve(
     writer: Writer,
     found: std.sync.Channel<Vec<(str, str)>>,
 ) -> End
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
 {
     let end = loop {
         if talk(mut w, mut link, asked, writer, found) is .Some(end) { break end }
@@ -218,7 +220,7 @@ priv fn serve(
 
 /// Tries until it connects. false when it is asked to stop first.
 priv fn connect(mut w: Worker, mut link: session.Session, asked: std.sync.WaitFlag, writer: Writer) -> bool
-    needs { std.sys.Host, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
 {
     // Before each attempt: the signal may have ended the connection.
     while !asked.is_set() {
@@ -263,7 +265,7 @@ priv fn talk(
     writer: Writer,
     found: std.sync.Channel<Vec<(str, str)>>,
 ) -> Option<End>
-    needs { std.sys.Host }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     let due: u64 = 0
     loop {
@@ -324,7 +326,9 @@ priv fn talk(
 }
 
 /// Asks the engine who makes this claim. Other calls are served until it answers.
-priv fn begin_claim(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke) needs { std.sys.Host } {
+priv fn begin_claim(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let request = try { handlers.claim_request(mut invoke)? } catch {
         e => {
             if invoke.invocation_id is .Some(id) { link.enqueue(wire.result_err(id, invoke.function_id, e.code, e.message, link.v2())) }
@@ -342,7 +346,9 @@ priv fn begin_claim(mut w: Worker, mut link: session.Session, move invoke: wire.
 }
 
 /// Does what a call of ours was for, with what the engine answered.
-priv fn finish(mut w: Worker, mut link: session.Session, move why: calls.Why, got: wire.Reply) needs { std.sys.Host } {
+priv fn finish(mut w: Worker, mut link: session.Session, move why: calls.Why, got: wire.Reply)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     match move why {
         .Reload => end_reload(mut w, mut link, got),
         .Claim { invoke, request } => end_claim(mut w, mut link, invoke, request, got),
@@ -351,7 +357,7 @@ priv fn finish(mut w: Worker, mut link: session.Session, move why: calls.Why, go
 
 /// Gives the scopes, if the engine says that the worker which claims them has this name.
 priv fn end_claim(mut w: Worker, mut link: session.Session, invoke: wire.Invoke, request: claims.Request, got: wire.Reply)
-    needs { std.sys.Host }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     let id = invoke.invocation_id ?? ""
     let text = try {
@@ -369,7 +375,9 @@ priv fn end_claim(mut w: Worker, mut link: session.Session, invoke: wire.Invoke,
 }
 
 /// Ends the calls of ours that the engine did not answer in time.
-priv fn give_up(mut w: Worker, mut link: session.Session) needs { std.sys.Host } {
+priv fn give_up(mut w: Worker, mut link: session.Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let late = w.calls.expired(std.sys.Clock.now())
     for why in move late { finish(mut w, mut link, why, wire.Reply.TimedOut) }
 }
@@ -397,7 +405,9 @@ priv fn answer(mut w: Worker, mut invoke: wire.Invoke, v2: bool) -> (Option<str>
 }
 
 /// Moves the saving on, never waits for the disk, and sends the replies that waited for a save that ended.
-priv fn save(mut w: Worker, mut link: session.Session, writer: Writer) needs { std.sys.Host } {
+priv fn save(mut w: Worker, mut link: session.Session, writer: Writer)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     if w.kv.in_memory { return }
     // Not while one runs: between two saves there is a turn for connect, also when each save is slow.
     if !w.saver.busy() && std.sys.Clock.now() >= w.save_at {
@@ -412,7 +422,9 @@ priv fn save(mut w: Worker, mut link: session.Session, writer: Writer) needs { s
 }
 
 /// Sends the replies that waited for this save.
-priv fn release(mut w: Worker, mut link: session.Session, b: saver.Batch) needs { std.sys.Host } {
+priv fn release(mut w: Worker, mut link: session.Session, b: saver.Batch)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let all = std.mem.take(mut w.held)
     for h in move all {
         if !b.tickets.contains(h.ticket) {
