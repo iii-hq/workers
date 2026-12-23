@@ -122,6 +122,7 @@ async fn endpoint(
                 &headers,
                 proxy::query_to_multi_map(uri.query()),
                 peer.ip().to_string(),
+                crate::rbac::peer_address(&peer),
                 &path,
             )
             .await

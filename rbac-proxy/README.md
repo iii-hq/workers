@@ -202,11 +202,20 @@ namespace and never set together with `function_registration_prefix`: such a
 result fails the authentication. A call or an observe that names no namespace
 is in `default` for a pinned session too, never in its pin.
 
-The auth function receives `{ headers, query_params, ip_address, endpoint,
-registration_namespace: true }`, `endpoint` being the path being opened
-(`"/"` or `"/otel"`), so it can grant an endpoint per credential;
-`registration_namespace: true` says this proxy pins a session to the
-namespace its result names.
+The auth function receives `{ headers, query_params, ip_address,
+peer_address, endpoint, registration_namespace: true }`, `endpoint` being the
+path being opened (`"/"` or `"/otel"`), so it can grant an endpoint per
+credential; `registration_namespace: true` says this proxy pins a session to
+the namespace its result names.
+
+`ip_address` is the peer's IP without its port (`127.0.0.1`, `::1`), as
+before. `peer_address` is the same peer with its port, as `ip:port`, an IPv6
+address in brackets (`127.0.0.1:52314`, `[::1]:52314`). A local forwarder (a
+TCP forward, a tunnel, a sidecar) connects from a loopback address on behalf
+of every client, so `ip_address` alone cannot tell its clients apart; a
+forwarder that can look a client up takes the `ip:port` of the connection it
+opened, which is `peer_address`. Both are the TCP peer of the proxy's listener: no
+forwarding header is read into either.
 
 The auth function may also return `worker_names: ["mcp-server"]`, which rbac-proxy
 adds on top of the engine's auth result. A worker that declares one of these
