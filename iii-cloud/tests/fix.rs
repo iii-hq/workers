@@ -3038,7 +3038,8 @@ async fn a_fix_has_one_way_to_github() {
 // --- a fix that is ready, and the next one ------------------------------------------------------
 
 /// A GitHub with every pull request, numbered from 41, whose merge is a squash on `main`; and an iii
-/// cloud that deploys each commit of `main`, numbered from 43.
+/// cloud that deploys each commit of `main`, numbered from 43. `pulls/no-<command>` makes that one fail,
+/// and `pulls/deploys` says how the deployments are, when not ready.
 async fn hub(w: &World) {
     let dir = w.h.dir.path();
     std::fs::create_dir_all(dir.join("pulls")).unwrap();
@@ -3048,6 +3049,7 @@ echo "gh $*" >> @dir/gh.log
 flag() { f=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$f" ] && { echo "$2"; return; }; shift; done; }
 head_of() { cat "$D/$1.at" 2>/dev/null || git -C "$O" rev-parse "$(cat "$D/$1")"; }
 all() { ls "$D" | grep '^[0-9]*$'; }
+[ -e "$D/no-$2" ] && { echo "HTTP 403" >&2; exit 1; }
 case "$1 $2" in
 "pr create")
   n=$((41 + $(all | wc -l)))
@@ -3067,9 +3069,12 @@ case "$1 $2" in
   found=; for n in $(all); do [ "$n" = "$3" ] || [ "$(cat "$D/$n")" = "$3" ] && found=$n; done
   [ -n "$found" ] || { echo "no pull requests found" >&2; exit 1; }
   state=OPEN; merge=null
+  [ -e "$D/$found.closed" ] && state=CLOSED
   [ -e "$D/$found.at" ] && { state=MERGED; merge="{\"oid\": \"$(cat "$D/$found.merge")\"}"; }
-  printf '{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "title": "Fix", "state": "%s", "body": "", "headRefName": "%s", "headRefOid": "%s", "baseRefName": "main", "mergeCommit": %s, "createdAt": "2099-01-01T00:00:00Z", "statusCheckRollup": []}' \
-    "$found" "$found" "$state" "$(cat "$D/$found")" "$(head_of "$found")" "$merge" ;;
+  printf '{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "title": "Fix", "state": "%s", "body": "", "headRefName": "%s", "headRefOid": "%s", "baseRefName": "main", "mergeCommit": %s, "createdAt": "2099-01-01T00:00:00Z", "statusCheckRollup": [], "comments": [%s]}' \
+    "$found" "$found" "$state" "$(cat "$D/$found")" "$(head_of "$found")" "$merge" "$(cat "$D/$found.says" 2>/dev/null)" ;;
+"pr comment") printf '{"body": "%s"}' "$(flag --body "$@")" > "$D/$3.says" ;;
+"pr close") cp "@state" "$D/$3.state"; touch "$D/$3.closed" ;;
 "pr merge")
   h=$(head_of "$3")
   [ "$(flag --match-head-commit "$@")" = "$h" ] || { echo "the head changed" >&2; exit 1; }
@@ -3082,25 +3087,32 @@ esac
 "#;
     let script = script
         .replace("@dir", &dir.display().to_string())
+        .replace("@state", &state_file(w).display().to_string())
         .replace("@origin", &w.repo.origin.display().to_string());
     program(&dir.join("gh"), &script);
 
     deploys_each_commit(w, PROD, "main").await;
 }
 
+fn state_file(w: &World) -> PathBuf {
+    w.h.ctx.store.dir().join("state.json")
+}
+
 async fn deploys_each_commit(w: &World, environment: &str, branch: &str) {
     let (origin, branch) = (w.repo.origin.clone(), branch.to_owned());
+    let status = w.h.dir.path().join("pulls/deploys");
     let route = format!("/api/v1/teams/{ACME}/environments/{environment}/deployments");
     Mock::given(method("GET"))
         .and(path(route))
         .respond_with(move |_: &wiremock::Request| {
             let main = git(&origin, &["rev-list", "--reverse", &branch]);
             let shas: Vec<&str> = main.lines().collect();
+            let status = std::fs::read_to_string(&status).unwrap_or("ready".into());
             let mut all: Vec<Value> = (43..)
                 .zip(&shas[1..])
                 .map(|(n, sha)| {
                     let id = format!("d0000000-0000-4000-8000-0000000000{n}");
-                    deployment(&id, n, sha, "ready")
+                    deployment(&id, n, sha, &status)
                 })
                 .collect();
             all.reverse();
@@ -3527,8 +3539,11 @@ async fn a_project_that_is_taken_off_takes_its_ready_fixes() {
     let place = w.repo.checkout.to_string_lossy().into_owned();
     let row = json!({ "path": place, "repository": "ada/hello-iii", "cloud_project_id": "p",
         "cloud_project_name": "registry", "environment_id": PROD, "mode": "worktree", "used_at": "t" });
+    let pull = json!({ "handoff_id": first, "team_id": ACME, "environment_id": PROD, "path": place,
+        "repository": "ada/hello-iii", "number": 41, "commit": "c", "with": 42, "at_ms": now_ms() });
     w.h.ctx.store.update(|s| {
         s.recent_projects = vec![serde_json::from_value(row).unwrap()];
+        s.pulls_left = vec![serde_json::from_value(pull).unwrap()];
     });
     let request = ProjectForget {
         path: place,
@@ -3538,7 +3553,8 @@ async fn a_project_that_is_taken_off_takes_its_ready_fixes() {
     let gone = iii_cloud::project::forget(&w.h.ctx, request).await.unwrap();
     assert_eq!((gone.removed, gone.branches.len()), (true, 2));
     assert_eq!(w.fixes().await, []);
-    assert_eq!(w.h.ctx.store.read(|s| s.ready_fixes.len()), 0);
+    let left = |s: &iii_cloud::store::State| (s.ready_fixes.len(), s.pulls_left.len());
+    assert_eq!(w.h.ctx.store.read(left), (0, 0));
 }
 
 /// The queue goes on by itself, and what is ready keeps its press: its commit, its branch and its pull
@@ -3852,6 +3868,234 @@ async fn fixes_that_go_live_together_ask_nothing_more() {
     w.no_more_than(4).await;
     assert_eq!(w.fix(&second).await.state, FixState::Ready);
     assert_eq!(w.fix(&first).await.goes_with, Some(second));
+}
+
+impl World {
+    fn hub_file(&self, name: &str) -> PathBuf {
+        self.h.dir.path().join("pulls").join(name)
+    }
+
+    /// What was written on GitHub about pull requests since they were opened and merged.
+    fn told_gh(&self) -> Vec<String> {
+        let log = self.asked_gh();
+        let of = |l: &&str| l.starts_with("gh pr comment") || l.starts_with("gh pr close");
+        log.lines().filter(of).map(str::to_owned).collect()
+    }
+
+    /// Nothing is left to close: what is told on GitHub is all there is.
+    async fn nothing_left(&self) -> Vec<String> {
+        for _ in 0..400 {
+            if self.h.ctx.store.read(|s| s.pulls_left.is_empty()) {
+                // The close comes after it left the state.
+                tokio::time::sleep(self.h.ctx.secs(30)).await;
+                return self.told_gh();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "still left: {:?}",
+            self.h.ctx.store.read(|s| s.pulls_left.clone())
+        );
+    }
+}
+
+/// #41 is ready, and #42, built on top of it, takes it along.
+async fn two_ready() -> (World, String, String) {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.finishes("two", "Fix the second").await;
+    let carries = w.fix(&second).await.carries;
+    assert_eq!(carries, std::slice::from_ref(&first));
+    (w, first, second)
+}
+
+fn closes(number: u64, with: u64) -> [String; 2] {
+    let repo = "--repo ada/hello-iii";
+    [
+        format!(
+            "gh pr comment {number} {repo} --body This fix went live with #{with}, which was built on top of it, so there is nothing left to merge here. Reopen it if you still need it."
+        ),
+        format!("gh pr close {number} {repo}"),
+    ]
+}
+
+/// D-155: the pull request of a fix that went live with the next one had nothing left to merge, and stayed
+/// open. It is closed once, its branch stays, and nobody closes it again after the person reopens it.
+#[tokio::test]
+async fn the_pull_request_of_a_fix_that_went_live_with_another_is_closed() {
+    let (w, first, second) = two_ready().await;
+    let head = w.pull_head(41);
+    w.puts_up(&second).await.unwrap();
+    assert_eq!(w.nothing_left().await, closes(41, 42));
+    assert_eq!(w.pull_head(41), head, "its branch is there");
+    // A worker that stops while it closes it does not close it again.
+    let then = std::fs::read_to_string(w.hub_file("41.state")).unwrap();
+    let then: Value = serde_json::from_str(&then).unwrap();
+    assert_eq!(then["pulls_left"], json!([]));
+    assert_eq!(w.fix(&first).await.goes_with, Some(second.clone()));
+
+    std::fs::remove_file(w.hub_file("41.closed")).unwrap();
+    w.puts_up(&second).await.unwrap();
+    iii_cloud::handoff::resume(&w.h.ctx);
+    iii_cloud::handoff::resume(&w.h.again().await);
+    assert_eq!(w.nothing_left().await.len(), 2);
+}
+
+/// The newest of three takes both.
+#[tokio::test]
+async fn the_pull_requests_of_all_that_went_live_with_the_newest_are_closed() {
+    let (w, _, _) = two_ready().await;
+    w.ask(errors(&w, "api")).await;
+    let third = w.may_go_on(6).await;
+    w.finishes("three", "Fix the third").await;
+    w.puts_up(&third).await.unwrap();
+    let mut told = w.nothing_left().await;
+    told.sort();
+    let mut all = [closes(41, 43), closes(42, 43)].concat();
+    all.sort();
+    assert_eq!(told, all);
+}
+
+/// Merged on GitHub before its agent ended the turn, which the worker finds out by itself.
+#[tokio::test]
+async fn it_is_closed_too_when_the_other_was_merged_on_github() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.write("two", "x");
+    let done = w.sends_as("Fix the second").await;
+    let merge = "pr merge 42 --squash --match-head-commit";
+    let merge = merge.split(' ').chain([done.commit.as_str()]);
+    let merged = Command::new(w.h.dir.path().join("gh")).args(merge).status();
+    assert!(merged.unwrap().success());
+    w.rests().await;
+    w.until("up", |f| {
+        f.handoff_id == first && f.goes_with.as_ref() == Some(&second)
+    })
+    .await;
+    for _ in 0..400 {
+        if !w.told_gh().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(w.nothing_left().await, closes(41, 42));
+}
+
+/// One with a commit nobody put up, one merged or closed already, and one the worker did not open are
+/// nobody's to close.
+#[tokio::test]
+async fn a_pull_request_that_is_not_the_workers_to_close_is_left_as_it_is() {
+    for case in ["a new commit", "merged", "closed", "found", "alone"] {
+        let (w, first, second) = two_ready().await;
+        let origin = &w.repo.origin;
+        match case {
+            "a new commit" => {
+                let branch = std::fs::read_to_string(w.hub_file("41")).unwrap();
+                let tree = format!("{}^{{tree}}", w.pull_head(41));
+                let head = w.pull_head(41);
+                let more = ["commit-tree", &tree, "-p", &head, "-m", "One more"];
+                let who = ["-c", "user.name=t", "-c", "user.email=t@e.t"];
+                let more = git(origin, &[&who[..], &more].concat());
+                let name = format!("refs/heads/{}", branch.trim());
+                git(origin, &["update-ref", &name, &more]);
+            }
+            "merged" => {
+                std::fs::write(w.hub_file("41.at"), w.pull_head(41)).unwrap();
+                std::fs::write(w.hub_file("41.merge"), w.pull_head(41)).unwrap();
+            }
+            "closed" => std::fs::write(w.hub_file("41.closed"), "").unwrap(),
+            "found" => w.h.ctx.store.update(|s| {
+                let mut kept = s.ready_fixes.iter_mut();
+                kept.find(|h| h.id == first)
+                    .unwrap()
+                    .fix
+                    .as_mut()
+                    .unwrap()
+                    .opened = None;
+            }),
+            // Its own deploy: the next one is up to nothing yet.
+            _ => {
+                w.agent.lock().unwrap().status = "running".into();
+                w.until("at work", |f| f.state == FixState::Working).await;
+            }
+        }
+        let up = if case == "alone" { &first } else { &second };
+        w.puts_up(up).await.unwrap();
+        assert_eq!(w.nothing_left().await, Vec::<String>::new(), "{case}");
+    }
+}
+
+/// Nothing is said before it is true: neither while the deployment waits, nor when it fails. The retry
+/// that is ready closes it.
+#[tokio::test]
+async fn nothing_is_closed_until_the_deployment_is_ready() {
+    for status in ["needs_action", "failed"] {
+        let (w, _, second) = two_ready().await;
+        std::fs::write(w.hub_file("deploys"), status).unwrap();
+        let _ = w.puts_up(&second).await;
+        assert!(w.main_has().contains("one two"), "{status}: it was merged");
+        tokio::time::sleep(w.h.ctx.secs(100)).await;
+        assert_eq!(w.told_gh(), Vec::<String>::new(), "{status}");
+        std::fs::remove_file(w.hub_file("deploys")).unwrap();
+        assert_eq!(w.nothing_left().await, closes(41, 42), "{status}");
+    }
+}
+
+/// GitHub refuses: the deploy is as it was, nobody hears of it, and it is tried again, after a restart
+/// too, with the comment only once. It ends some day.
+#[tokio::test]
+async fn what_github_refuses_is_tried_again_and_said_once() {
+    let (w, first, second) = two_ready().await;
+    for no in ["no-comment", "no-close"] {
+        std::fs::write(w.hub_file(no), "").unwrap();
+    }
+    let up = w.puts_up(&second).await.unwrap();
+    assert_eq!((up.status.as_str(), up.error), ("ready", None));
+    let tries = async |command: &str, n: usize| {
+        for _ in 0..400 {
+            let told = w.told_gh();
+            if told.iter().filter(|l| l.contains(command)).count() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never {n} times {command}: {:?}", w.told_gh());
+    };
+    tries("pr comment", 2).await;
+    assert!(!w.told_gh().iter().any(|l| l.contains("pr close")));
+    assert_eq!(w.fix(&first).await.goes_with, Some(second.clone()));
+    assert_eq!(w.fix(&second).await.state, FixState::Ready);
+
+    std::fs::remove_file(w.hub_file("no-comment")).unwrap();
+    tries("pr close", 2).await;
+    let comments = |w: &World| {
+        let told = w.told_gh();
+        told.iter().filter(|l| l.contains("pr comment")).count()
+    };
+    let said = comments(&w);
+
+    // The worker starts again, and goes on with what is left.
+    let ctx = w.h.again().await;
+    w.h.ctx.store.update(|s| s.pulls_left.clear());
+    std::fs::remove_file(w.hub_file("no-close")).unwrap();
+    iii_cloud::handoff::resume(&ctx);
+    for _ in 0..400 {
+        if w.hub_file("41.closed").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(w.hub_file("41.closed").exists());
+    assert_eq!(comments(&w), said, "said once");
+}
+
+/// A deployment that never ends well is not waited for without end.
+#[tokio::test]
+async fn closing_a_pull_request_is_given_up_some_day() {
+    let (w, _, second) = two_ready().await;
+    std::fs::write(w.hub_file("deploys"), "needs_action").unwrap();
+    let _ = w.puts_up(&second).await;
+    let two_weeks = w.h.ctx.secs(14 * 24 * 3600).as_millis() as i64;
+    w.h.ctx.store.update(|s| s.pulls_left[0].at_ms -= two_weeks);
+    assert_eq!(w.nothing_left().await, Vec::<String>::new());
 }
 
 /// D-130: what went up is a next step of nothing on the page, and a deployment says which failed ones

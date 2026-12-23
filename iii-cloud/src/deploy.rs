@@ -761,6 +761,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
     let sent = send(ctx, request, sel).await;
     // A merge stays when what comes after it fails.
     crate::kept::went_live(ctx, &env, &check).await;
+    crate::taken_along::follow(ctx);
     sent
 }
 

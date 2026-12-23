@@ -42,6 +42,7 @@ pub mod snapshot;
 pub mod sse;
 pub mod status;
 pub mod store;
+pub mod taken_along;
 pub mod tool;
 pub mod types;
 pub mod ui;

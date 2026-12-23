@@ -8,6 +8,7 @@
 //! no call but `iii-cloud::deploy` finds it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::check::Selected;
 use crate::ctx::Ctx;
@@ -206,12 +207,7 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
                 c.went_up |= c.commit == checked.commit && c.environment_id == env;
             }
         }
-        for h in s.ready_fixes.iter_mut().filter(|h| up.contains(&h.id)) {
-            let with = with.clone().unwrap_or_else(|| h.id.clone());
-            if let Some(fix) = &mut h.fix {
-                fix.up.get_or_insert(with);
-            }
-        }
+        went_with(s, &up, with.as_deref());
         is_up(s, &checked, now_ms());
         let top = s.handoffs.iter_mut().find(|h| h.environment_id == env)?;
         if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
@@ -221,6 +217,20 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
     });
     if let Some(agent) = agent {
         crate::handoff::emit(ctx, &agent);
+    }
+}
+
+/// These kept fixes are up with the fix `with`, or by themselves.
+fn went_with(s: &mut State, up: &[String], with: Option<&str>) {
+    if let Some(with) = with {
+        let left = crate::taken_along::left(s, up, with);
+        s.pulls_left.extend(left);
+    }
+    for h in s.ready_fixes.iter_mut().filter(|h| up.contains(&h.id)) {
+        let with = with.unwrap_or(&h.id).to_owned();
+        if let Some(fix) = &mut h.fix {
+            fix.up.get_or_insert(with);
+        }
     }
 }
 
@@ -286,7 +296,7 @@ fn is_up(s: &mut State, check: &Check, at_ms: i64) {
 /// Whether the hand-off's work is live, so that nothing is asked for it any more: not of its agent, nor
 /// of the person. `look`: its turn ended, so what was merged outside of this worker is looked for, and
 /// what the person asked for since then is work again.
-pub(crate) async fn went_up(ctx: &Ctx, id: &str, session: &str, look: bool) -> bool {
+pub(crate) async fn went_up(ctx: &Arc<Ctx>, id: &str, session: &str, look: bool) -> bool {
     let read = || {
         ctx.store.read(|s| {
             let h = s.handoffs.iter().find(|h| h.id == id)?;
@@ -303,7 +313,17 @@ pub(crate) async fn went_up(ctx: &Ctx, id: &str, session: &str, look: bool) -> b
     {
         let at = chrono::DateTime::parse_from_rfc3339(&check.checked_at);
         let at = at.map_or_else(|_| now_ms(), |at| at.timestamp_millis());
-        ctx.store.update(|s| is_up(s, &check, at));
+        // Up with what is not a fix, nobody follows it here.
+        let along = |k: &&Handoff| h.fix.is_some() && k.environment_id == h.environment_id;
+        let kept = |s: &State| s.ready_fixes.iter().filter(along).cloned().collect();
+        let kept = ctx.store.read(kept);
+        let with_it = carried(ctx, kept, &check).await;
+        let with_it: Vec<String> = with_it.into_iter().map(|h| h.id).collect();
+        ctx.store.update(|s| {
+            went_with(s, &with_it, Some(id));
+            is_up(s, &check, at);
+        });
+        crate::taken_along::follow(ctx);
         h.went_up = read().and_then(|(h, _)| h.went_up);
     }
     let Some(up) = &h.went_up else { return false };

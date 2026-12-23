@@ -1922,6 +1922,7 @@ pub async fn progress(
 /// Follow every open hand-off again after a restart, and the fixes that wait.
 pub fn resume(ctx: &Arc<Ctx>) {
     crate::queue::resume(ctx);
+    crate::taken_along::follow(ctx);
     let open: Vec<String> = ctx.store.read(|s| {
         s.handoffs
             .iter()

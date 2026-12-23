@@ -1538,6 +1538,9 @@ pub struct Fix {
     pub cause_found: Option<bool>,
     /// The pull request of the fix branch, once the check passed.
     pub pull: Option<FixPull>,
+    /// The number of the pull request the worker opened itself. One it only found is not here.
+    #[serde(default)]
+    pub opened: Option<u64>,
     /// The turn that goes opened it: the fix is ready before the agent's last words.
     #[serde(default)]
     pub ready_in_turn: bool,

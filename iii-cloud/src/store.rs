@@ -84,6 +84,9 @@ pub struct State {
     /// Their `check_id` is the check that says it.
     #[serde(default)]
     pub ready_fixes: Vec<Handoff>,
+    /// The pull requests of the fixes that went up with another one, until they are closed.
+    #[serde(default)]
+    pub pulls_left: Vec<crate::taken_along::PullLeft>,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull

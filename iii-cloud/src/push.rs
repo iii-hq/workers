@@ -127,7 +127,10 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
             report = format!("Includes {}.\n\n{report}", with.join(" and "));
         }
         match pull_request(&gh_bin, ws, repository, branches, over, &report, &secrets).await {
-            Ok((number, url)) => {
+            Ok((number, url, new)) => {
+                if new {
+                    crate::taken_along::opened(ctx, &h.id, number);
+                }
                 let pull = FixPull {
                     number,
                     url,
@@ -579,7 +582,7 @@ async fn send(ws: &Path, branch: &str, commit: &str, lease: &str) -> Res<()> {
     }
 }
 
-/// The open pull request of the branch, which sending to it updated, or a new one.
+/// The open pull request of the branch, which sending to it updated, or a new one (true).
 async fn pull_request(
     gh_bin: &str,
     ws: &Path,
@@ -588,7 +591,7 @@ async fn pull_request(
     over: Option<&str>,
     report: &str,
     secrets: &Secrets,
-) -> Res<(u64, String)> {
+) -> Res<(u64, String, bool)> {
     let args = [
         "pr",
         "list",
@@ -608,7 +611,8 @@ async fn pull_request(
     // A fork's branch of the same name is not this one.
     if let Some(pull) = open.iter().find(|p| p["isCrossRepository"] != true) {
         let url = pull["url"].as_str().unwrap_or_default();
-        return Ok((pull["number"].as_u64().unwrap_or(0), url.to_owned()));
+        let number = pull["number"].as_u64().unwrap_or(0);
+        return Ok((number, url.to_owned(), false));
     }
     let (title, body) = says(ws, base, over, report).await?;
     // Of a commit that was sent some other way: its message is on GitHub already.
@@ -623,7 +627,8 @@ async fn pull_request(
             ),
         ));
     }
-    crate::promote::open_pull(gh_bin, ws, repo, head, base, &title, &body).await
+    let new = crate::promote::open_pull(gh_bin, ws, repo, head, base, &title, &body).await;
+    new.map(|(number, url)| (number, url, true))
 }
 
 /// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,

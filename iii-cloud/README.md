@@ -204,6 +204,12 @@ request of the next one shows the commits of both and says `Includes #41.`. In `
 
 The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
 
+The pull request of a fix that went up with another one has nothing left to merge. Once a deployment of that merge is
+`ready`, the worker says so in a comment there and closes it, with your `gh`. It closes only one that it opened itself, that
+is still open and whose head is the commit that went up. The branch stays, and one that you open again is not closed again.
+When GitHub refuses, the deploy is as it was and nobody is told: the worker tries again, less and less often, for 14 days.
+A merge that somebody makes on GitHub after the agent ended its turn is not noticed here, and closes nothing.
+
 A fix is over once its commit is on the environment's branch, whoever merged it and however: what that commit lacks from
 then on is asked of nobody, and another press on the same thing is another fix. What the person asks for in its chat after
 that is work again, from the moment its worktree has changes for it.
@@ -235,7 +241,8 @@ A new fix never works on the branch of one that is over (live, stopped, failed, 
 GitHub has something there that the environment's branch does not: it begins from what the environment deploys, on the next
 free number (`…-2`, `…-3`). What was sent stays where it is, whoever made it, so nothing is replaced by force, nobody is asked
 whose commits those are, and a repository that forbids rewriting a branch is no different. Its first push makes its own pull
-request. What the earlier agent left without a commit stays in the worktree. A pull request that is still open is not closed.
+request. What the earlier agent left without a commit stays in the worktree. A pull request that is still open is not closed,
+but for one whose fix went up with another (above).
 
 ## The agent reads its own request
 
