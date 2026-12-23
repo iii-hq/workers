@@ -43,7 +43,7 @@ import { Approve, LetGo, useWaitingFor, waitTitle } from '../ui/approve'
 import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
-import { Footed, Heading, HoldButton, How, room, Small, StateMark } from '../ui/parts'
+import { Deed, Deeds, Footed, Heading, HoldButton, How, room, Small, StateMark, share } from '../ui/parts'
 import { type History, logOf, OpenChanges, pairOf, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
 export function DeployPage(props: { params: JsonObject }) {
@@ -111,9 +111,9 @@ function Frame(props: { children: JSX.Element; foot?: JSX.Element; footed: boole
           foot={
             <Show when={props.footed}>
               <Divider />
-              <Row gap={8} align="center" padding={[12, 16]} testTag="foot">
+              <Deeds padding={[12, 16]} testTag="foot">
                 {props.foot}
-              </Row>
+              </Deeds>
             </Show>
           }
         >
@@ -138,9 +138,11 @@ function Frame(props: { children: JSX.Element; foot?: JSX.Element; footed: boole
 const LogButton = (props: { env: Env; d: Deployment }) => (
   <Show when={logOf(props.env, props.d)}>
     {(open) => (
-      <Button testTag="log" kind="outline" onPress={() => open()()}>
-        Log
-      </Button>
+      <Deed own>
+        <Button testTag="log" kind="outline" onPress={() => open()()}>
+          Log
+        </Button>
+      </Deed>
     )}
   </Show>
 )
@@ -316,33 +318,35 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
       foot={
         <>
           <Show when={canRetry()}>
-            <Show
-              when={env().production}
-              fallback={
-                <Button
+            <Deed>
+              <Show
+                when={env().production}
+                fallback={
+                  <Button
+                    testTag="retry"
+                    kind="outline"
+                    weight={share()}
+                    loading={isBusy(sendKey(env()))}
+                    onPress={() => void sendAgain(env(), d())}
+                  >
+                    Try it again
+                  </Button>
+                }
+              >
+                <HoldButton
                   testTag="retry"
+                  production
                   kind="outline"
-                  weight={1}
+                  weight={share()}
                   loading={isBusy(sendKey(env()))}
-                  onPress={() => void sendAgain(env(), d())}
+                  onHeld={() => void sendAgain(env(), d())}
                 >
                   Try it again
-                </Button>
-              }
-            >
-              <HoldButton
-                testTag="retry"
-                production
-                kind="outline"
-                weight={1}
-                loading={isBusy(sendKey(env()))}
-                onHeld={() => void sendAgain(env(), d())}
-              >
-                Try it again
-              </HoldButton>
-            </Show>
+                </HoldButton>
+              </Show>
+            </Deed>
           </Show>
-          <HandButton env={env()} world={h().world} problem={problem} gets={gets} kind="primary" weight={1} />
+          <HandButton env={env()} world={h().world} problem={problem} gets={gets} kind="primary" fill />
           <Show when={!canRetry() && !h().world.canHand()}>
             <Small weight={1} align="center" maxLines={2} testTag="after">
               {newest() ? 'Push a fix, and it goes up by itself' : `#${all()[0]?.number} came after it`}
@@ -413,7 +417,6 @@ function Excerpt(props: { env: Env; spot: Spot; before: Deployment; d: Deploymen
           <Segmented
             testTag="side"
             compact
-            width={148}
             options={[`#${props.before.number}`, `#${props.d.number}`]}
             selected={side()}
             onSelect={(i: number) => setSide(i)}

@@ -31,6 +31,7 @@ import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { Gate } from '../ui/gate'
+import { useKept } from '../ui/kept'
 import { Each, huesOf, room, Silence } from '../ui/parts'
 import { Agents, AgentsRow } from './agents'
 import { worstFirst } from './day'
@@ -139,7 +140,7 @@ export function RootPage() {
 function Fold(props: { world: World; hue: (id: string) => Hue }) {
   const w = () => props.world
   const envs = createMemo(() => worstFirst(w().envs(), w()))
-  const [chosen, setChosen] = createSignal<string | null>(null)
+  const [chosen, setChosen] = useKept<string | null>('fold', null)
   // The one that asks the most is open at first, and stays: a change elsewhere never takes the page away.
   createEffect(() => {
     if (chosen() === null && envs().length) setChosen(envs()[0].id)

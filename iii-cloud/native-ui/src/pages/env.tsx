@@ -20,6 +20,8 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
+import { quickHeard } from '../model/heard'
+import { sameList } from '../model/same'
 import { bytes, lasting } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { MomentLine } from '../ui/clock'
@@ -69,12 +71,20 @@ export function EnvPage(props: { params: JsonObject }) {
             </Show>
           }
         >
-          <Show when={room() === 'desk'} fallback={<MomentView world={world} env={e} hue={hue} at={first} />}>
-            <DeskView world={world} env={e} hue={hue} at={first} />
-          </Show>
+          <Now world={world} env={e} hue={hue} at={first} />
         </Show>
       )}
     </EnvFrame>
+  )
+}
+
+/** The moment and the hours a person chose stand over the rooms: a page that is turned is about the same time. */
+function Now(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; at: number | null }) {
+  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at }, () => room() !== 'phone')
+  return (
+    <Show when={room() === 'desk'} fallback={<MomentOf place={p} />}>
+      <DeskView place={p} />
+    </Show>
   )
 }
 
@@ -82,12 +92,16 @@ export function EnvPage(props: { params: JsonObject }) {
 const HOURS = { phone: [3, 24], fold: [3, 6, 24], desk: [3, 6, 12, 24] } as const
 
 function HoursPick(props: { place: Place }) {
-  const hours = (): readonly number[] => HOURS[room()]
+  // One chosen where there was more room is still chosen here, and offered.
+  const hours = createMemo<readonly number[]>(
+    () => [...new Set<number>([...HOURS[room()], props.place.hours()])].sort((a, b) => a - b),
+    [],
+    { equals: sameList },
+  )
   return (
     <Segmented
       testTag="hours"
       compact
-      width={66 * hours().length}
       options={hours().map((h) => `${h} h`)}
       selected={hours().indexOf(props.place.hours())}
       onSelect={(i: number) => props.place.setHours(hours()[i] ?? 3)}
@@ -144,16 +158,13 @@ function Begins(props: { place: Place }) {
 }
 
 /** One column: how it is, its day, what was true at the moment, then what a person can do, always in reach. */
-export function MomentView(props: {
-  world: World
-  env: Accessor<Env>
-  hue: Accessor<Hue>
-  at?: number | null
-  named?: boolean
-}) {
+export function MomentView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; named?: boolean }) {
+  return <MomentOf place={usePlaceOf(props.world, props.env, props.hue, {}, () => false)} named={props.named} />
+}
+function MomentOf(props: { place: Place; named?: boolean }) {
+  const p = props.place
   /** A page to itself on a fold: the moment is read beside the workers, under the whole day. */
   const wide = () => room() === 'fold' && !props.named
-  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at }, wide)
   const group = createMemo(() => groupToShow(p.groups().value, p.usage().value, p.vitals().value, p.span()))
   const empty = () => !p.env().current
   const Then = () => (
@@ -245,8 +256,8 @@ function DayRow(props: { title: string; value?: string | null; children: JSX.Ele
 }
 
 /** A desk has room for all of it: every row of the day on one clock, and the moment beside them. */
-function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; at?: number | null }) {
-  const p = usePlaceOf(props.world, props.env, props.hue, { at: props.at })
+function DeskView(props: { place: Place }) {
+  const p = props.place
   const groups = () => p.groups().value ?? []
   const quick = createMemo(() => quickShare(p.bars()))
   return (
@@ -291,7 +302,7 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
                   unit="%"
                   hues={[p.hue()]}
                   selected={null}
-                  a11yLabel="The share of requests answered within 0.3 seconds"
+                  a11yLabel={quickHeard(quick())}
                 />
               </DayRow>
             )}

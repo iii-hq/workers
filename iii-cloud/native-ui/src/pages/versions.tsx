@@ -15,7 +15,6 @@ import {
   Page,
   Row,
   Scroll,
-  Segmented,
   Show,
   Spinner,
   StatusDot,
@@ -30,8 +29,9 @@ import { aheadOf, inOrder, isGoing, type Place, placeOf, type Ready, skipped } f
 import { and, many, titleOf, why } from '../model/words'
 import { commitsAsk, FN, useCrossings, useRead, useReads, useWorld, valuesAsk, type World } from '../store'
 import { Gate } from '../ui/gate'
+import { useKept } from '../ui/kept'
 import { openEnv, readyTitle } from '../ui/need'
-import { Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
+import { Choice, Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 import { WayUp } from '../ui/up'
 
@@ -76,7 +76,7 @@ export function VersionsPage(props: { params: JsonObject }) {
 }
 
 export function Versions(props: { world: World; only?: string | null }) {
-  const [by, setBy] = createSignal(0)
+  const [by, setBy] = useKept('versions by', 0)
   const hue = createMemo(() => huesOf(props.world.projects()))
   const projects = createMemo(() => {
     const only = props.world.projects().filter((p) => p.id === props.only)
@@ -104,9 +104,10 @@ export function Versions(props: { world: World; only?: string | null }) {
       <Column gap={24} padding={room() === 'phone' ? [12, 16, 32, 16] : [24, 28, 32, 28]}>
         <Show when={!props.only}>
           <Row>
-            <Segmented
+            <Choice
               testTag="by"
               compact
+              light
               options={['By project', 'By environment']}
               selected={by()}
               onSelect={(i: number) => setBy(i)}
@@ -232,6 +233,9 @@ const SHOWN = 12
 /** On a desk: a commit in one line with who wrote it and when, and its columns right after it. */
 const COMMIT = 460
 const CELL = 148
+/** Elsewhere: as wide as `staging` with its edge, wider where there is room; past three on a phone only the first letters fit. */
+const cellOf = (n: number, width: number): number =>
+  Math.min(108, Math.max(n > 3 ? 48 : 74, Math.floor((width * 0.45) / Math.max(1, n))))
 /** The names of a project that are said before `And 3 more`. */
 const NAMES = 6
 
@@ -260,7 +264,7 @@ function Board(props: {
   const between = useCrossings(() => (ready() && p().repository ? [ready() as Ready] : []))
   /** One line for a commit, and room beside its mark for the version and its time. */
   const wide = () => room() === 'desk' && cells().length <= 5
-  const cell = () => (wide() ? CELL : cells().length > 3 ? 48 : 64)
+  const cell = () => (wide() ? CELL : cellOf(cells().length, iii.env.width))
   /** The commit has what the columns leave, and never so much that the eye loses its row. */
   const commit = () =>
     wide() ? { width: Math.min(COMMIT, Math.max(220, boardWidth() - cells().length * CELL)) } : { weight: 1 }

@@ -28,6 +28,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Bars, Deployment } from '../model/api'
 import { badStretches, indexAt, startOf } from '../model/day'
+import { failedHeard, requestsHeard } from '../model/heard'
 import { fraction } from '../model/versions'
 import { grouped, many } from '../model/words'
 import { along } from './along'
@@ -117,6 +118,7 @@ export function DayBars(props: {
   height: number
   at: number | null
   onMoment?: (at: number) => void
+  /** Whose they are and from when: how many is said with it (model/heard.ts). */
   label: string
   max?: number
   testTag?: string
@@ -135,7 +137,7 @@ export function DayBars(props: {
   const requests = (alone: boolean) => (
     <Chart
       testTag={props.testTag}
-      a11yLabel={alone ? props.label : `${props.label}, all of them`}
+      a11yLabel={requestsHeard(props.label, props.bars)}
       kind="bar"
       width={-1}
       height={alone ? props.height : props.height - LINE - 2}
@@ -155,7 +157,7 @@ export function DayBars(props: {
           {requests(false)}
           <Chart
             testTag={props.testTag && `${props.testTag}:failed`}
-            a11yLabel={`${props.label}, the ones that failed`}
+            a11yLabel={failedHeard(props.label, props.bars)}
             kind="bar"
             width={-1}
             height={props.height - LINE - 2}
@@ -201,7 +203,8 @@ export function Marks(props: {
   small?: boolean
 }) {
   return (
-    <Box width={-1} height={props.small ? 32 : 46} testTag="marks">
+    // As tall as what is in it: the number and the "i" are text, and grow with their person's.
+    <Box width={-1} testTag="marks">
       <For each={props.versions}>
         {(d) => (
           <AtMoment at={d.finishedAt ?? props.span.to} span={props.span}>

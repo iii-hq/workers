@@ -27,7 +27,7 @@ import { type Ask, now, useRead } from '../store'
 import type { LogPlace } from './logplace'
 import { Rails, requestAsk, type Traced } from './logrequest'
 import { HandSentence, LevelMark } from './logsaid'
-import { Heading, room, TONE } from './parts'
+import { Heading, low, room, TONE } from './parts'
 
 /** A line of a sentence, as one of the log. */
 export const lineOf = (l: SaidLine, s: Sentence): LogLine =>
@@ -82,6 +82,45 @@ export function LineView(props: {
     p()
       .deployments()
       .find((d) => d.id === l().deployment)
+  /** What a person does about it: always in sight, but on a page too low for both. */
+  const Steps = () => (
+    <Row gap={8} wrap align="center" testTag="line-steps">
+      <Show when={props.onLines}>
+        {(go) => (
+          <Button testTag="line-lines" kind="outline" small icon="scroll-text" onPress={() => go()(l().at)}>
+            In the log
+          </Button>
+        )}
+      </Show>
+      <Button
+        testTag="only"
+        kind="outline"
+        small
+        onPress={() => p().ask({ worker: p().filter().worker === l().who ? null : l().who })}
+      >
+        {p().filter().worker === l().who ? 'Every voice' : `Only ${l().who}`}
+      </Button>
+      <Show when={said()}>
+        {(s) => (
+          <>
+            <Button
+              testTag="quiet-line"
+              kind="outline"
+              small
+              icon="eye-off"
+              onPress={() => {
+                p().quiet.hush(s().id)
+                p().setLine(null)
+              }}
+            >
+              Quiet this
+            </Button>
+            <HandSentence place={p()} sentence={s} />
+          </>
+        )}
+      </Show>
+    </Row>
+  )
   return (
     <Column weight={1} testTag="line">
       <Scroll weight={1} padding={16} gap={14}>
@@ -110,6 +149,9 @@ export function LineView(props: {
         <Text role="codeSmall" tone="secondary" selectable visible={!!l().body} testTag="line-body">
           {l().body ?? ''}
         </Text>
+        <Show when={low()}>
+          <Steps />
+        </Show>
         <Show when={said()}>
           {(s) => (
             <ListRow
@@ -172,43 +214,12 @@ export function LineView(props: {
           </For>
         </Column>
       </Scroll>
-      <Divider />
-      <Row gap={8} wrap align="center" padding={[12, 16]} testTag="line-steps">
-        <Show when={props.onLines}>
-          {(go) => (
-            <Button testTag="line-lines" kind="outline" small icon="scroll-text" onPress={() => go()(l().at)}>
-              In the log
-            </Button>
-          )}
-        </Show>
-        <Button
-          testTag="only"
-          kind="outline"
-          small
-          onPress={() => p().ask({ worker: p().filter().worker === l().who ? null : l().who })}
-        >
-          {p().filter().worker === l().who ? 'Every voice' : `Only ${l().who}`}
-        </Button>
-        <Show when={said()}>
-          {(s) => (
-            <>
-              <Button
-                testTag="quiet-line"
-                kind="outline"
-                small
-                icon="eye-off"
-                onPress={() => {
-                  p().quiet.hush(s().id)
-                  p().setLine(null)
-                }}
-              >
-                Quiet this
-              </Button>
-              <HandSentence place={p()} sentence={s} />
-            </>
-          )}
-        </Show>
-      </Row>
+      <Show when={!low()}>
+        <Divider />
+        <Column padding={[12, 16]}>
+          <Steps />
+        </Column>
+      </Show>
     </Column>
   )
 }

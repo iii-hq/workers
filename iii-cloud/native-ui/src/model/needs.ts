@@ -21,7 +21,7 @@ export interface Need {
   ready: Ready | null
 }
 
-/** What is known of an environment beyond the summary; each may be missing. */
+/** What is known of an environment beyond the summary: null where it can't be read, undefined until that is answered. */
 export interface Known {
   bars?: Bars | null
   vitals?: Vitals | null
@@ -61,7 +61,8 @@ export function troubleOf(e: Env, known: Known = {}): string {
 export function troubleDetail(e: Env, known: Known, since: number | null): string {
   const out: string[] = []
   const all = known.deployments ?? (e.current ? [e.current] : [])
-  const change = since === null ? null : changeBefore(all, since, 6 * HOUR)
+  // Said with a part of the answer it would be another cause a second later.
+  const change = since === null || known.deployments === undefined ? null : changeBefore(all, since, 6 * HOUR)
   if (change && since !== null) {
     out.push(`It began ${lasting(since - (change.finishedAt as number))} after #${change.number} went live.`)
   }
@@ -86,7 +87,7 @@ export function needsOfAll(
       const k = known(env.id)
       const state = stateOf(env, k.bars ?? env.bars)
       if (state === 'failing') {
-        const since = beganAt(k.bars ?? env.bars, k.vitals ?? null)
+        const since = beganAt(k.bars ?? env.bars, k.vitals)
         out.push({
           ...blank,
           key: `failing:${env.id}`,

@@ -26,7 +26,6 @@ import {
   Page,
   Row,
   Scroll,
-  Segmented,
   Sentence,
   Show,
   Spinner,
@@ -75,7 +74,7 @@ import { MINUTE, Refusal, why } from '../model/words'
 import { type Ask, again, cloud, deploymentsAsk, envPath, FN, groupsAsk, useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { Away, AwayButton, HoldOr } from '../ui/give'
-import { Heading, How, low, room, Small } from '../ui/parts'
+import { Choice, Heading, How, low, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
 const PANEL = 340
@@ -168,7 +167,7 @@ function Editor(props: {
     if (!wrong() && (await saveSetting(env(), props.s, props.word, to(), props.workers))) props.onClose()
   }
   const Pick = (of: { all: readonly (readonly [id: string, text: string])[] }) => (
-    <Segmented
+    <Choice
       testTag="pick"
       options={of.all.map(([, text]) => text)}
       selected={of.all.findIndex(([id]) => id === typed())}

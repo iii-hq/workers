@@ -207,7 +207,7 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
                   hue={props.hue}
                   height={48}
                   at={null}
-                  label={`Requests while #${t().d.number} served`}
+                  label={`While #${t().d.number} served`}
                 />
               )}
             </Show>

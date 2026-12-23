@@ -16,10 +16,13 @@ import {
   iii,
   type JSX,
   type JsonObject,
+  ListRow,
   onCleanup,
   Row,
+  type RowProps,
   Scroll,
   type ScrollProps,
+  Segmented,
   Show,
   StatusDot,
   StatusPanel,
@@ -32,13 +35,16 @@ import { beganAt, type State, WORD } from '../model/day'
 import { sameList } from '../model/same'
 import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
+import { Keeps, useKeeps } from './kept'
 
 /** A page of the app: it hears the worker's news, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => (
   <OnScreen.Provider value={usePlace()}>
-    <Heard>
-      <View params={props.params} />
-    </Heard>
+    <Keeps.Provider value={useKeeps()}>
+      <Heard>
+        <View params={props.params} />
+      </Heard>
+    </Keeps.Provider>
   </OnScreen.Provider>
 )
 function Heard(props: { children: JSX.Element }) {
@@ -78,6 +84,105 @@ export function Footed(props: {
       </Scroll>
       <Show when={!low()}>{props.foot}</Show>
     </>
+  )
+}
+
+/** A phone held upright: its line is short, and with larger text a half of it is too little for what a button says. */
+const upright = () => room() === 'phone' && !low()
+/** A button's part of its `Deed`: all of it, but on an upright phone as wide as its words. */
+export const share = () => (upright() ? undefined : 1)
+/**
+ * What a person can do here, side by side. On an upright phone each is as
+ * wide as its words and goes on in the next line when larger text leaves it
+ * no room: a button that changes production always says to which version.
+ * One row in every room, so that a page that is turned builds none of them
+ * again, and what was open over it stays open.
+ */
+export const Deeds = (props: {
+  children: JSX.Element
+  padding?: RowProps['padding']
+  visible?: boolean
+  testTag?: string
+}) => (
+  <Row
+    gap={8}
+    align="center"
+    wrap={upright()}
+    justify={upright() ? 'center' : 'start'}
+    padding={props.padding}
+    visible={props.visible ?? true}
+    testTag={props.testTag}
+  >
+    {props.children}
+  </Row>
+)
+/** One of them. `own`: as wide as its words in every room; `line`: a field, with a line of an upright phone to itself. */
+export const Deed = (props: { children: JSX.Element; own?: boolean; line?: boolean }) => (
+  <Row weight={props.own ? undefined : share()} width={props.line && upright() ? iii.env.width - 32 : undefined}>
+    {props.children}
+  </Row>
+)
+
+/**
+ * One of a few that shut each other out. A segment has one line for its
+ * words and cuts what doesn't fit, so on a phone they are rows: words that
+ * larger text can't shorten to something else. `light`: only what a page
+ * shows changes with it, and chips that go on in the next line leave it the room.
+ */
+export function Choice(props: {
+  testTag: string
+  options: readonly string[]
+  selected: number
+  onSelect: (i: number) => void
+  compact?: boolean
+  light?: boolean
+}) {
+  return (
+    <Show
+      when={room() === 'phone'}
+      fallback={
+        <Segmented
+          testTag={props.testTag}
+          compact={props.compact}
+          options={[...props.options]}
+          selected={props.selected}
+          onSelect={(i: number) => props.onSelect(i)}
+        />
+      }
+    >
+      <Show
+        when={props.light}
+        fallback={
+          <Column testTag={props.testTag}>
+            <For each={props.options}>
+              {(text, i) => (
+                <ListRow
+                  testTag={`${props.testTag}:${i()}`}
+                  title={text}
+                  titleLines={2}
+                  selected={i() === props.selected}
+                  trailing={<Icon name="check" size={16} visible={i() === props.selected} />}
+                  onPress={() => props.onSelect(i())}
+                />
+              )}
+            </For>
+          </Column>
+        }
+      >
+        <Row gap={8} wrap testTag={props.testTag}>
+          <For each={props.options}>
+            {(text, i) => (
+              <Chip
+                testTag={`${props.testTag}:${i()}`}
+                text={text}
+                selected={i() === props.selected}
+                onPress={() => props.onSelect(i())}
+              />
+            )}
+          </For>
+        </Row>
+      </Show>
+    </Show>
   )
 }
 
@@ -149,6 +254,9 @@ export const toneOf = (state: State): Tone =>
   state === 'failing' ? 'danger' : state === 'waits' || state === 'part' ? 'attention' : 'muted'
 
 const TAG = 24
+/** A phone's text may be twice as large: this much holds it, and in less the foot of its letters is cut. */
+const TAG_PHONE = 28
+const tag = () => (room() === 'phone' ? TAG_PHONE : TAG)
 /**
  * The environment's name: production is filled with the ink wherever it is
  * written, so that nobody touches it by mistake, and the others have only an
@@ -159,16 +267,9 @@ export function EnvTag(props: { env: Pick<Env, 'name' | 'production'>; onPress?:
   return (
     <Show
       when={props.env.production}
-      fallback={<Chip testTag="tag:other" text={props.env.name} height={TAG} onPress={props.onPress} />}
+      fallback={<Chip testTag="tag:other" text={props.env.name} height={tag()} onPress={props.onPress} />}
     >
-      <Button
-        testTag="tag:production"
-        kind="primary"
-        small
-        height={TAG}
-        a11yLabel={props.env.name}
-        onPress={props.onPress}
-      >
+      <Button testTag="tag:production" kind="primary" small height={tag()} onPress={props.onPress}>
         {props.env.name}
       </Button>
     </Show>
@@ -195,7 +296,7 @@ export function How(props: {
   const since = () =>
     state() !== 'failing'
       ? null
-      : (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals ?? null))
+      : (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals))
   const apart = () => !!props.named && isLong(props.env)
   const Name = () => (
     <>

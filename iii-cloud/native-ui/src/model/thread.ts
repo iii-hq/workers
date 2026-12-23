@@ -226,7 +226,7 @@ function broken(env: Env, known: Known, state: State, changes: readonly Event[])
   const out: Event[] = []
   const now = failingNow(bars)
   if (state === 'failing') {
-    const at = beganAt(bars, known.vitals ?? null)
+    const at = beganAt(bars, known.vitals)
     const times =
       at === null ? [] : (known.vitals?.events ?? []).filter((e) => e.type !== 'scale' && e.at >= at).map((e) => e.at)
     const said = [

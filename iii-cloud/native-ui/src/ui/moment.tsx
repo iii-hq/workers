@@ -24,6 +24,7 @@ import { openLog } from '../doors'
 import { sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, lastHours, type State, startOf, sum } from '../model/day'
+import { memoryHeard, problemsHeard } from '../model/heard'
 import { usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
 import {
@@ -57,6 +58,7 @@ import {
 } from '../model/words'
 import {
   activityAsk,
+  answerOf,
   deploymentsAsk,
   FN,
   groupsAsk,
@@ -77,7 +79,7 @@ import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
-import { Figure, Heading, HoldButton, How, room, Small, StateMark, TONE } from './parts'
+import { Deed, Deeds, Figure, Heading, HoldButton, How, room, Small, StateMark, share, TONE } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -128,13 +130,13 @@ export function usePlaceOf(
   const bars = createMemo(() => lastHours(day(), hours()))
   const span = createMemo(() => ({ from: bars().from, to: startOf(bars(), bars().requests.length) }))
   const state = createMemo(() => world.state(env()))
-  const since = createMemo(() => beganAt(day(), vitals().value))
+  const since = createMemo(() => beganAt(day(), answerOf(vitals())))
   const at = createMemo((): number | null => {
     const c = chosen()
     if (c === 'now') return null
     if (c !== null) return c
-    // What a person asks first about something that fails is how it began.
-    const s = since()
+    // What a person asks first about something that fails is how it began: about when, until the restarts say it to the second.
+    const s = since() ?? beganAt(day(), null)
     return state() === 'failing' && s !== null && s >= span().from ? s : null
   })
   const moment = createMemo(() =>
@@ -186,7 +188,7 @@ export function StateLine(props: {
   beside?: boolean
 }) {
   const p = () => props.place
-  const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: p().deployments().value })
+  const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: answerOf(p().deployments()) })
   const title = (): string => {
     const env = p().env()
     const latest = env.latest
@@ -269,7 +271,7 @@ export function RequestsChart(props: { place: Place; height: number }) {
         height={props.height}
         at={p().at()}
         onMoment={p().setAt}
-        label={`Requests, the last ${p().hours()} hours`}
+        label={`The last ${p().hours()} hours`}
       />
     </Show>
   )
@@ -323,7 +325,7 @@ export function Memory(props: {
     <Clocked at={props.at} span={props.span} height={props.height}>
       <Chart
         testTag={`memory:${props.group.name}`}
-        a11yLabel={`Memory of ${props.group.name}${props.group.limit ? `, of ${bytes(props.group.limit)}` : ''}`}
+        a11yLabel={memoryHeard(memoryTitle(props.group), points(), props.group.limit, restarts().length)}
         kind="bar"
         width={-1}
         height={props.height}
@@ -360,7 +362,7 @@ export function ProblemsChart(props: { place: Place; height: number }) {
         height={props.height}
         series={(p().problems().value?.warn ?? []).map((n, i) => n + (p().problems().value?.error[i] ?? 0))}
         tones={(p().problems().value?.error ?? []).map((n) => (n > 0 ? 'danger' : 'warning'))}
-        a11yLabel="Warnings and errors in the log"
+        a11yLabel={problemsHeard(p().problems().value?.warn ?? [], p().problems().value?.error ?? [])}
       />
     </Clocked>
   )
@@ -500,7 +502,8 @@ export function ChangeCard(props: { place: Place }) {
   const p = () => props.place
   const change = createMemo(() => {
     const all = p().deployments().value
-    if (!all) return null
+    // How long before it began is said once it is known to the second.
+    if (!all || (p().state() === 'failing' && answerOf(p().vitals()) === undefined)) return null
     const since = p().since()
     const at = p().at()
     if (p().state() === 'failing' && since !== null && (at === null || at === since)) {
@@ -695,18 +698,20 @@ export function Steps(props: { place: Place; small?: boolean }) {
         : null
   return (
     <Column gap={6} testTag="steps">
-      <Row gap={8} align="center">
+      <Deeds>
         <Show when={news(env())}>
           {(d) => (
-            <Button
-              testTag="see-version"
-              kind="outline"
-              small={props.small}
-              weight={1}
-              onPress={() => openDeploy(env(), d().id)}
-            >
-              {d().status === 'failed' ? `See why #${d().number} failed` : `See #${d().number} go live`}
-            </Button>
+            <Deed>
+              <Button
+                testTag="see-version"
+                kind="outline"
+                small={props.small}
+                weight={share()}
+                onPress={() => openDeploy(env(), d().id)}
+              >
+                {d().status === 'failed' ? `See why #${d().number} failed` : `See #${d().number} go live`}
+              </Button>
+            </Deed>
           )}
         </Show>
         <Show when={env().current}>
@@ -716,41 +721,43 @@ export function Steps(props: { place: Place; small?: boolean }) {
             problem={() => problemOf(p())}
             gets={() => getsOf(p())}
             small={props.small}
-            weight={1}
+            fill
           />
         </Show>
         <Show when={env().status === 'active'}>
-          <BackButton env={env()} deployments={p().deployments().value} small={props.small} weight={1} />
+          <BackButton env={env()} deployments={p().deployments().value} small={props.small} fill />
         </Show>
         <Show when={canStart()}>
-          <Show
-            when={env().production}
-            fallback={
-              <Button
+          <Deed>
+            <Show
+              when={env().production}
+              fallback={
+                <Button
+                  testTag="start"
+                  kind="primary"
+                  weight={share()}
+                  small={props.small}
+                  loading={isBusy(startKey(env()))}
+                  onPress={() => void start(env())}
+                >
+                  Start it
+                </Button>
+              }
+            >
+              <HoldButton
+                production
                 testTag="start"
-                kind="primary"
-                weight={1}
+                weight={share()}
                 small={props.small}
                 loading={isBusy(startKey(env()))}
-                onPress={() => void start(env())}
+                onHeld={() => void start(env())}
               >
                 Start it
-              </Button>
-            }
-          >
-            <HoldButton
-              production
-              testTag="start"
-              weight={1}
-              small={props.small}
-              loading={isBusy(startKey(env()))}
-              onHeld={() => void start(env())}
-            >
-              Start it
-            </HoldButton>
-          </Show>
+              </HoldButton>
+            </Show>
+          </Deed>
         </Show>
-      </Row>
+      </Deeds>
       <Show when={line()}>
         {(l) => (
           <Small align="center" maxLines={2} testTag="back-line">

@@ -75,6 +75,8 @@ describe('when it began', () => {
     const { bars, vitals } = read(w, 'cour-prod')
     expect(beganAt(bars, vitals)).toBe(at(0, 14, 10))
     expect(beganAt(bars, null)).toBe(at(0, 14))
+    // Not answered yet: a first guess would be another hour, and maybe another version, a second later.
+    expect(beganAt(bars, undefined)).toBeNull()
   })
   it('is nothing when nothing fails, or when what failed is over', () => {
     expect(beganAt(day(FINE, FINE), null)).toBeNull()

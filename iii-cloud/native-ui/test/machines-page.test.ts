@@ -192,7 +192,7 @@ describe('a room', () => {
     await hold(host, 'restart')
     await host.tick(300)
     expect(sent().map((s) => s[1])).toEqual(['engine/restart'])
-    await host.select('groups', 3)
+    await host.press('groups:3')
     expect(there('restart')).toBe(false)
   })
   it('is only read by who may not change it', async () => {

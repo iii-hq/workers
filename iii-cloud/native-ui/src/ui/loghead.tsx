@@ -4,21 +4,21 @@ import {
   type Accessor,
   Chip,
   Column,
-  createSignal,
   For,
   IconButton,
-  onCleanup,
+  type JSX,
   Row,
   Segmented,
   Show,
   Text,
   TextField,
   Timestamp,
+  untrack,
 } from '@iii-dev/native-ui'
 import { WORD } from '../model/day'
 import { isLive } from '../model/logs-read'
 import { type LogPlace, numbered, type View } from './logplace'
-import { How, room, StateMark, toneOf } from './parts'
+import { How, low, room, StateMark, toneOf } from './parts'
 
 /** How much of it is told. */
 const HOURS = [3, 24] as const
@@ -47,7 +47,6 @@ function WindowPick(props: { place: LogPlace }) {
       <Segmented
         testTag="hours"
         compact
-        width={128}
         options={HOURS.map((h) => `${h} h`)}
         selected={HOURS.indexOf((w() as { hours: 3 | 24 }).hours)}
         onSelect={(i: number) => props.place.setWindow({ hours: HOURS[i] ?? 3 })}
@@ -56,25 +55,33 @@ function WindowPick(props: { place: LogPlace }) {
   )
 }
 
-/** `in`: the only layout with room for it. */
-export const VIEWS: readonly {
-  id: View
-  name: string
-  in?: 'fold' | 'desk'
-}[] = [
+export const VIEWS: readonly { id: View; name: string }[] = [
   { id: 'said', name: 'In short' },
   { id: 'lines', name: 'Every line' },
-  { id: 'lanes', name: 'Side by side', in: 'desk' },
-  { id: 'both', name: 'Two versions', in: 'fold' },
+  { id: 'lanes', name: 'Side by side' },
+  { id: 'both', name: 'Two versions' },
 ]
 
 /** The same first line as on the other tabs. A phone has the views at its foot: two rows of tabs would be one too many. */
-export function Head(props: { place: LogPlace; views: readonly (typeof VIEWS)[number][]; onView: (v: View) => void }) {
+export function Head(props: {
+  place: LogPlace
+  views: readonly (typeof VIEWS)[number][]
+  onView: (v: View) => void
+  /** Where it went wrong, on a page too low to draw the hours. */
+  moves?: JSX.Element
+  /** Something stands open beside it. */
+  tight?: boolean
+}) {
   const p = () => props.place
   const phone = () => room() === 'phone'
   const state = () => p().world.state(p().env())
   return (
-    <Row gap={12} align="center" padding={phone() ? [10, 16, 2, 16] : [14, 16, 6, 16]} testTag="log-head">
+    <Row
+      gap={12}
+      align="center"
+      padding={low() ? [4, 16] : phone() ? [10, 16, 2, 16] : [14, 16, 6, 16]}
+      testTag="log-head"
+    >
       <Column weight={1}>
         <Show when={room() !== 'desk'} fallback={<How env={p().env()} hue={p().hue()} world={p().world} />}>
           {/* Since when is told by the first tab: here the hours share the line. */}
@@ -90,68 +97,43 @@ export function Head(props: { place: LogPlace; views: readonly (typeof VIEWS)[nu
         <Segmented
           testTag="view"
           compact
-          width={104 * props.views.length}
           options={props.views.map((v) => v.name)}
           selected={props.views.findIndex((v) => v.id === p().view())}
           onSelect={(i: number) => props.onView(props.views[i]?.id ?? 'lines')}
         />
       </Show>
+      {props.moves}
       {/* Two versions are told from the time each went live. */}
-      <Show when={p().view() !== 'both'}>
+      <Show when={p().view() !== 'both' && !props.tight}>
         <WindowPick place={p()} />
       </Show>
     </Row>
   )
 }
 
-/** Words are asked for once the person stops typing. */
-export function SearchField(props: { place: LogPlace; width?: number; onDone?: () => void }) {
-  const [text, setText] = createSignal(props.place.filter().search)
-  let soon: ReturnType<typeof setTimeout> | undefined
-  onCleanup(() => clearTimeout(soon))
-  const ask = (words: string) => {
-    clearTimeout(soon)
-    props.place.ask({ search: words.trim() })
-  }
+/** The words are kept by the place: a page that is turned takes them along. */
+export function SearchField(props: { place: LogPlace; weight?: number }) {
+  const p = () => props.place
   return (
     <TextField
       testTag="search-field"
-      width={props.width}
-      weight={props.width === undefined ? 1 : undefined}
-      value={text()}
+      weight={props.weight ?? 1}
+      value={p().words()}
       placeholder="Words, or a request’s id"
       leadingIcon="search"
       clearable
-      autofocus={!!props.onDone}
+      // Only a phone's appears because somebody asked for it.
+      autofocus={untrack(room) === 'phone'}
       autocorrect={false}
       imeAction="search"
-      onChange={(words: string) => {
-        setText(words)
-        clearTimeout(soon)
-        soon = setTimeout(() => ask(words), 500)
-      }}
+      onChange={(words: string) => p().type(words)}
       onSubmit={(words: string) => {
-        ask(words)
-        props.onDone?.()
+        p().type(words)
+        p().send()
       }}
     />
   )
 }
-/** A phone's: over what it takes the place of, until the words are sent. */
-export const SearchRow = (props: { place: LogPlace; onDone: () => void }) => (
-  <Row gap={4} align="center" padding={[8, 8, 0, 16]}>
-    <SearchField place={props.place} onDone={props.onDone} />
-    <IconButton
-      testTag="search-close"
-      icon="x"
-      label="Don’t search"
-      onPress={() => {
-        props.place.ask({ search: '' })
-        props.onDone()
-      }}
-    />
-  </Row>
-)
 
 /** What the log was narrowed to; a tap lets go of it. */
 export function Narrowed(props: {

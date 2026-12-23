@@ -88,9 +88,13 @@ export interface Feed {
   waiting: Accessor<number>
   busy: Accessor<'first' | 'older' | 'newer' | null>
   error: Accessor<unknown>
+  /** Which of them couldn't be read last. */
+  failed: Accessor<'first' | 'older' | 'newer' | null>
   /** There is nothing older, or nothing newer yet. */
   first: Accessor<boolean>
   last: Accessor<boolean>
+  /** It is read towards the present, page by page: what comes stands below, and the list stays where it is. */
+  down: Accessor<boolean>
   older: () => void
   newer: () => void
   follow: () => void
@@ -118,8 +122,10 @@ export function useFeed(
   const [waiting, setWaiting] = createSignal(0)
   const [busy, setBusy] = createSignal<'first' | 'older' | 'newer' | null>('first')
   const [error, setError] = createSignal<unknown>(null)
+  const [failed, setFailed] = createSignal<'first' | 'older' | 'newer' | null>(null)
   const [first, setFirst] = createSignal(false)
   const [last, setLast] = createSignal(from === null)
+  const [down, setDown] = createSignal(false)
   /** Where the older ones go on, and what it was asked with. */
   let on: { cursor: string; query: JsonObject } | null = null
   /** The person went up to read: what comes waits for them at the end. */
@@ -164,10 +170,14 @@ export function useFeed(
     const mine = kind === 'first' ? ++turn : turn
     setBusy(kind)
     setError(null)
+    setFailed(null)
     try {
       await act()
     } catch (e) {
-      if (mine === turn) setError(e)
+      if (mine === turn) {
+        setError(e)
+        setFailed(kind)
+      }
     } finally {
       if (mine === turn) setBusy(null)
     }
@@ -177,6 +187,7 @@ export function useFeed(
       const mine = turn
       const start = untrack(at).at
       setWaiting(0)
+      setDown(false)
       setLines([])
       setHoles([])
       on = null
@@ -224,7 +235,9 @@ export function useFeed(
   const newer = () => {
     const had = untrack(lines)
     if (untrack(last)) away = false
-    if (untrack(last) || !had.length) return
+    if (untrack(last) || !had.length || untrack(busy)) return
+    // Before the lines are here: a list that keeps to its end would run to theirs.
+    setDown(true)
     void run('newer', async () => {
       const mine = turn
       const got = await ahead(had[had.length - 1].at)
@@ -233,6 +246,7 @@ export function useFeed(
       if (got.end) {
         away = false
         setWaiting(0)
+        setDown(false)
       }
       if (got.hole) setHoles((all) => [...all, got.hole as Hole])
       let next = join(untrack(lines), got.lines)
@@ -377,8 +391,10 @@ export function useFeed(
     waiting,
     busy,
     error,
+    failed,
     first,
     last,
+    down,
     older,
     newer,
     follow: () => {

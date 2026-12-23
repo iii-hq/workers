@@ -140,6 +140,8 @@ export interface Kept<T> {
   error: Error | null
 }
 const NOTHING: Kept<never> = { value: null, at: null, error: null }
+/** What was answered: null where it can't be read, undefined until then. */
+export const answerOf = <T>(k: Kept<T> | undefined): T | null | undefined => k?.value ?? (k?.error ? null : undefined)
 
 interface Entry {
   ask: Ask<unknown>
@@ -682,8 +684,8 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     canHand: () => can(FN.handoff) && can(FN.handoffs),
     known: (id) => ({
       bars: days().get(`traffic ${id}`)?.value,
-      vitals: vitals().get(`vitals ${id}`)?.value,
-      deployments: deployments().get(`deployments ${id}`)?.value,
+      vitals: answerOf(vitals().get(`vitals ${id}`)),
+      deployments: answerOf(deployments().get(`deployments ${id}`)),
     }),
     bars,
     state: (e) => states().get(e.id) ?? stateOf(e, bars(e)),

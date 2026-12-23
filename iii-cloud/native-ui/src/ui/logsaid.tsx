@@ -73,7 +73,7 @@ import { HandButton } from './hand'
 import { Narrowed } from './loghead'
 import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
-import { Heading, room, StateMark, TONE } from './parts'
+import { Heading, low, room, StateMark, TONE } from './parts'
 import { Release } from './release'
 
 // ── The rows ────────────────────────────────────────────────────────────────
@@ -391,7 +391,7 @@ function VersionOver(props: { place: LogPlace }) {
   )
 }
 
-export function SaidHeader(props: { place: LogPlace; over?: boolean }) {
+export function SaidHeader(props: { place: LogPlace; over?: boolean; children?: JSX.Element }) {
   const p = () => props.place
   const log = () => p().said().value
   const whole = () => !p().filter().problems && p().filter().worker === null
@@ -413,6 +413,7 @@ export function SaidHeader(props: { place: LogPlace; over?: boolean }) {
       </Row>
       <Caveats place={p()} />
       <Quieted place={p()} />
+      {props.children}
       <Row align="end" justify="spaceBetween" visible={!!props.over && liveAt(p()) !== null}>
         <Text role="micro" tone="muted">
           {isLive(p().window()) ? `THE LAST ${(p().window() as { hours: number }).hours} HOURS` : 'THAT TIME'}
@@ -530,7 +531,7 @@ export function NothingSaid(props: { place: LogPlace }) {
 }
 
 /** Everything that is new, or that went wrong, for an agent. */
-export function HandAll(props: { place: LogPlace; weight?: number; short?: boolean }) {
+export function HandAll(props: { place: LogPlace; fill?: boolean; short?: boolean }) {
   const p = () => props.place
   const all = createMemo(() => worst(p().shown()))
   return (
@@ -547,7 +548,7 @@ export function HandAll(props: { place: LogPlace; weight?: number; short?: boole
         problem={() => problemFrom(p(), all())}
         gets={() => getsFrom(p(), all())}
         kind="primary"
-        weight={props.weight}
+        fill={props.fill}
       />
     </Show>
   )
@@ -595,6 +596,8 @@ export function SentenceView(props: {
   place: LogPlace
   sentence: Accessor<Sentence>
   onLine: (line: SaidLine) => void
+  /** What a person does about it, over its lines. */
+  children?: JSX.Element
 }) {
   const p = () => props.place
   const s = () => props.sentence()
@@ -702,6 +705,7 @@ export function SentenceView(props: {
             {thenAndNow(s()) ?? ''}
           </Text>
           <Show when={state().capped}>{(x: Accessor<Capped>) => <CappedLine capped={x()} />}</Show>
+          {props.children}
           <Heading title="ITS LINES" />
           <Unhidden text={state().unhidden} />
         </Column>
@@ -853,7 +857,7 @@ export function SentenceSteps(props: { place: LogPlace; sentence: Accessor<Sente
   const p = () => props.place
   const guilty = () => props.sentence().state === 'new' && props.sentence().level === 'error'
   return (
-    <Row gap={8} align="center" wrap padding={[12, 16]} testTag="sentence-steps">
+    <Row gap={8} align="center" wrap padding={low() ? 0 : [12, 16]} testTag="sentence-steps">
       <Button testTag="in-stream" kind="outline" small icon="scroll-text" onPress={props.onLines}>
         Every line
       </Button>
@@ -868,7 +872,12 @@ export function SentenceSteps(props: { place: LogPlace; sentence: Accessor<Sente
 // ── Layouts ─────────────────────────────────────────────────────────────────
 
 /** One column of sentences: a phone, and the first page of a fold. */
-export function SaidColumn(props: { place: LogPlace }) {
+export function SaidColumn(props: {
+  place: LogPlace
+  /** Over and under its first words, and gone with them as it scrolls. */
+  before?: JSX.Element
+  after?: JSX.Element
+}) {
   const p = () => props.place
   const parts = createMemo(() => {
     const log = p().said().value
@@ -879,7 +888,14 @@ export function SaidColumn(props: { place: LogPlace }) {
       <SaidList
         place={p()}
         sections={parts}
-        header={<SaidHeader place={p()} over />}
+        header={
+          <>
+            {props.before}
+            <SaidHeader place={p()} over>
+              {props.after}
+            </SaidHeader>
+          </>
+        }
         footer={
           <Show when={!parts().length}>
             <NothingSaid place={p()} />

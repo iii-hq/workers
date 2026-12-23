@@ -80,9 +80,11 @@ export function failingNow(b: Bars): Bad | null {
 /**
  * When it began: the first restart around the first failing stretch says it
  * to the second, else the stretch's own start. Without requests, the first of
- * the restarts that led here. null: nothing says when.
+ * the restarts that led here. null: nothing says when, or the restarts
+ * aren't answered yet (`undefined`): a first guess would name another version.
  */
-export function beganAt(b: Bars | null, vitals: Vitals | null): number | null {
+export function beganAt(b: Bars | null, vitals: Vitals | null | undefined): number | null {
+  if (vitals === undefined) return null
   const bad = b && failingNow(b)
   const restarts = (vitals?.events ?? []).filter((e) => e.type !== 'scale').map((e) => e.at)
   if (b && bad) {

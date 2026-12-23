@@ -50,7 +50,7 @@ import { and, many, why } from '../model/words'
 import { commitsAsk, FN, planAsk, useCanWrite, useRead, useReads, useWorld, type World } from '../store'
 import { Brick, bricksIn, Hatch, ROW, Shell } from '../ui/bricks'
 import { EnvFrame } from '../ui/envframe'
-import { type Begun, Lack, useBegun } from '../ui/lack'
+import { Lack } from '../ui/lack'
 import { EnvTag, Footed, Heading, HoldButton, room, Small } from '../ui/parts'
 
 export function UpPage(props: { params: JsonObject }) {
@@ -146,7 +146,6 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
   const taken = () => (c()?.waiting.length ?? 0) - chosen()
   const sha = () => c()?.waiting[chosen()]?.sha ?? null
   const [all, setAll] = createSignal(false)
-  const begun = useBegun()
 
   // ── What it does there ──
   const [read, setRead] = createSignal<readonly string[]>([])
@@ -236,9 +235,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
       </Show>
     </Column>
   )
-  const Side = () => (
-    <Needs way={way()} review={review()} error={unread()} taken={taken()} world={props.world} begun={begun} />
-  )
+  const Side = () => <Needs way={way()} review={review()} error={unread()} taken={taken()} world={props.world} />
   const Foot = () => (
     <Send
       way={way()}
@@ -525,14 +522,7 @@ function Stems(props: {
 
 // ── What it needs there ─────────────────────────────────────────────────────
 
-function Needs(props: {
-  way: Ready
-  review: Review | null
-  error: Error | null
-  taken: number
-  world: World
-  begun: (name: string) => Begun
-}) {
+function Needs(props: { way: Ready; review: Review | null; error: Error | null; taken: number; world: World }) {
   const r = () => props.review
   return (
     <Column gap={20} testTag="needs">
@@ -553,16 +543,7 @@ function Needs(props: {
         )}
       </For>
       <For each={r()?.lacks ?? []}>
-        {(x) => (
-          <Lack
-            name={x.name}
-            readers={x.readers}
-            to={props.way.to}
-            from={props.way.from}
-            world={props.world}
-            begun={props.begun(`${props.way.to.id} ${x.name}`)}
-          />
-        )}
+        {(x) => <Lack name={x.name} readers={x.readers} to={props.way.to} from={props.way.from} world={props.world} />}
       </For>
       <For each={r()?.replaces ?? []}>
         {(x) => (

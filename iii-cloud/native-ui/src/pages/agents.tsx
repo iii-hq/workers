@@ -143,7 +143,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
   const hue = () => props.hue(env()?.projectId ?? '')
   const What = () => (
     <Row gap={10} align="start" weight={room() === 'desk' ? undefined : 1}>
-      <Column padding={[2, 0, 0, 0]}>
+      <Column align="start" padding={[2, 0, 0, 0]}>
         <StageMark of={h()} />
       </Column>
       <Column gap={6} weight={1}>

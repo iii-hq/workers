@@ -210,7 +210,7 @@ describe('at their largest', () => {
     }
     await open(speaking({ 'iii-cloud::api': api }), DESK, 'cour-prod', { stepBudgetMs: budget })
     for (let i = 0; i < 5; i++) {
-      await host.press('older')
+      await host.emit('lines', 'startReached')
       await host.tick(700)
     }
     expect(host.failed).toBeNull()
