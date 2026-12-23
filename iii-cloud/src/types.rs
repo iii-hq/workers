@@ -1113,7 +1113,7 @@ pub struct HandoffWorktreeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffWorktree {
     pub path: String,
-    /// The fix branch, `iii-cloud/ready-<env>` (or `-2`, ...).
+    /// The fix branch, `iii-cloud/ready-<env>-<this machine>` (or `-2`, ...).
     pub branch: String,
     /// What the worktree started from: the person's commit it took, else the
     /// environment's head.

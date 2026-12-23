@@ -912,7 +912,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     let w = brief.worktree.clone().unwrap();
     assert_eq!(
         (w.path.as_str(), w.branch.as_str()),
-        (ws.to_str().unwrap(), "iii-cloud/ready-production")
+        (ws.to_str().unwrap(), "iii-cloud/ready-production-0a1b2")
     );
     assert_eq!(
         std::path::PathBuf::from(brief.checkout_path.clone().unwrap()),
@@ -2166,16 +2166,19 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
         &["clone", "-q", repo.origin.to_str().unwrap(), "c"],
     );
     let c = t.path().join("c");
-    git(&c, &["checkout", "-b", "iii-cloud/ready-production"]);
+    git(&c, &["checkout", "-b", "iii-cloud/ready-production-0a1b2"]);
     std::fs::write(c.join("earlier.txt"), "e").unwrap();
     git(&c, &["add", "."]);
     git(&c, &["commit", "-m", "earlier try"]);
-    git(&c, &["push", "-q", "origin", "iii-cloud/ready-production"]);
+    git(
+        &c,
+        &["push", "-q", "origin", "iii-cloud/ready-production-0a1b2"],
+    );
     git(&ws, &["fetch", "origin"]);
     assert_eq!(
         brief(&h).remote_branch_note.as_deref(),
         Some(
-            "an earlier try left origin/iii-cloud/ready-production; your first push replaces it with --force-with-lease"
+            "an earlier try left origin/iii-cloud/ready-production-0a1b2; your first push replaces it with --force-with-lease"
         )
     );
     // When the remote branch is part of this worktree's own history, it is this try's: no note.
@@ -2185,7 +2188,7 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
             "merge",
             "-q",
             "--no-edit",
-            "origin/iii-cloud/ready-production",
+            "origin/iii-cloud/ready-production-0a1b2",
         ],
     );
     assert_eq!(brief(&h).remote_branch_note, None);
@@ -2753,7 +2756,7 @@ async fn here() -> (Harness, MockServer, Repo) {
     );
     git(
         &repo.checkout,
-        &["branch", "-q", "-D", "iii-cloud/ready-production"],
+        &["branch", "-q", "-D", "iii-cloud/ready-production-0a1b2"],
     );
     for (k, v) in [("user.name", "Ada"), ("user.email", "ada@example.test")] {
         git(&repo.checkout, &["config", k, v]);
@@ -2801,7 +2804,7 @@ async fn a_hand_off_from_the_persons_folder_works_in_a_worker_worktree_and_the_f
         )
     });
     assert_eq!(std::path::PathBuf::from(&path), wt);
-    assert_eq!(branch, "iii-cloud/ready-production");
+    assert_eq!(branch, "iii-cloud/ready-production-0a1b2");
     // What the check saw: the person's commit, and none of their uncommitted files.
     assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "mine");
     assert!(!wt.join("new.txt").exists());
@@ -2819,7 +2822,7 @@ async fn a_hand_off_from_the_persons_folder_works_in_a_worker_worktree_and_the_f
     assert_eq!(brief.worktree.as_ref().unwrap().path, path);
     assert!(
         brief.next_step.contains(&format!(
-            "Work only in {path} on iii-cloud/ready-production. If this hand-off points at the person's folder, call `iii-cloud::handoff::worktree` first."
+            "Work only in {path} on iii-cloud/ready-production-0a1b2. If this hand-off points at the person's folder, call `iii-cloud::handoff::worktree` first."
         )),
         "{}",
         brief.next_step
@@ -2848,7 +2851,7 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     );
     git(
         &repo.checkout,
-        &["branch", "-q", "-D", "iii-cloud/ready-production"],
+        &["branch", "-q", "-D", "iii-cloud/ready-production-0a1b2"],
     );
     let checkout = repo.checkout.canonicalize().unwrap();
     h.ctx.store.update(|s| {
@@ -2885,7 +2888,7 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     .unwrap();
     assert!(first.created);
     assert_eq!(std::path::PathBuf::from(&first.path), wt);
-    assert_eq!(first.branch, "iii-cloud/ready-production");
+    assert_eq!(first.branch, "iii-cloud/ready-production-0a1b2");
     assert_eq!(first.merged_from.as_deref(), Some("main"));
     assert_eq!(first.conflict, None);
     assert_eq!(
@@ -2936,14 +2939,20 @@ async fn a_hand_off_resumes_the_agents_earlier_fix_branch() {
         repo.root.path(),
         &["clone", "-q", repo.origin.to_str().unwrap(), "agent"],
     );
-    git(&t, &["checkout", "-q", "-b", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["checkout", "-q", "-b", "iii-cloud/ready-production-0a1b2"],
+    );
     std::fs::write(t.join("fix.txt"), "fix").unwrap();
     git(&t, &["add", "."]);
     git(
         &t,
         &["commit", "-q", "-m", "Add isolated iii cloud test manifest"],
     );
-    git(&t, &["push", "-q", "origin", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["push", "-q", "origin", "iii-cloud/ready-production-0a1b2"],
+    );
     create(&h.ctx, ready_req()).await.unwrap();
     let (path, branch) = h.ctx.store.read(|s| {
         (
@@ -2951,7 +2960,7 @@ async fn a_hand_off_resumes_the_agents_earlier_fix_branch() {
             s.handoffs[0].branch.clone(),
         )
     });
-    assert_eq!(branch, "iii-cloud/ready-production");
+    assert_eq!(branch, "iii-cloud/ready-production-0a1b2");
     let wt = std::path::Path::new(&path);
     for f in ["fix.txt", "mine.txt"] {
         assert!(wt.join(f).exists(), "{f}");

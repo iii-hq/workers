@@ -1461,6 +1461,9 @@ export function CheckStage(props: CheckStageProps) {
 
   if (!c && !running) {
     // Nothing checked yet: the same row as the checked screen's, "Do it for me" beside the (locked) Deploy.
+    // The branch's real name has this machine in it: read, never built.
+    const own = p?.workspace?.branch
+    const sentAs = own?.startsWith('iii-cloud/ready-') ? own : 'a branch of its own'
     const idle = (
       <span className="iii-cloud-row">
         <AutoButton host={host} status={s} onCheck />
@@ -1488,7 +1491,7 @@ export function CheckStage(props: CheckStageProps) {
         <Notice
           variant="info"
           headline="Not checked yet"
-          detail={`A check runs iii cloud's plan and the local run on this commit. The check sends this commit to GitHub as iii-cloud/ready-${env} so iii cloud can read it. Nothing is deployed.`}
+          detail={`A check runs iii cloud's plan and the local run on this commit. The check sends this commit to GitHub as ${sentAs} so iii cloud can read it. Nothing is deployed.`}
           action={
             <Button variant="secondary" onClick={checkAgain}>
               Check

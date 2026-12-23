@@ -181,7 +181,7 @@ async fn setup(plan_value: Value) -> Setup {
     iii_cloud::deploy::save_plan(&h.ctx, "chk", &plan_value);
     let fakegh = repo.root.path().join("fakegh");
     std::fs::create_dir_all(&fakegh).unwrap();
-    std::fs::write(fakegh.join("view.json"), json!({"number": 12, "url": "u", "title": "T", "state": "OPEN", "body": "", "headRefName": "iii-cloud/ready-production", "headRefOid": head, "baseRefName": "main", "mergeable": "MERGEABLE", "statusCheckRollup": []}).to_string()).unwrap();
+    std::fs::write(fakegh.join("view.json"), json!({"number": 12, "url": "u", "title": "T", "state": "OPEN", "body": "", "headRefName": "iii-cloud/ready-production-0a1b2", "headRefOid": head, "baseRefName": "main", "mergeable": "MERGEABLE", "statusCheckRollup": []}).to_string()).unwrap();
     // The merge: a squash commit on origin's main whose parent is the base.
     std::fs::write(
         fakegh.join("merge.sh"),
@@ -1675,7 +1675,7 @@ async fn the_persons_own_checkout_on_the_worktree_branch_gets_a_new_name_and_is_
     );
     git(
         &s.repo.checkout,
-        &["checkout", "iii-cloud/ready-production"],
+        &["checkout", "iii-cloud/ready-production-0a1b2"],
     );
     let head = git(&s.repo.checkout, &["rev-parse", "HEAD"]);
     std::fs::write(
@@ -1697,7 +1697,7 @@ async fn the_persons_own_checkout_on_the_worktree_branch_gets_a_new_name_and_is_
     .await
     .unwrap();
     let w = p.workspace.unwrap();
-    assert_eq!(w.branch, "iii-cloud/ready-production-2");
+    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2-2");
     assert!(!iii_cloud::project::same_path(
         std::path::Path::new(&w.path),
         &s.repo.checkout
@@ -1705,7 +1705,7 @@ async fn the_persons_own_checkout_on_the_worktree_branch_gets_a_new_name_and_is_
     assert_eq!(git(&s.repo.checkout, &["rev-parse", "HEAD"]), head);
     assert_eq!(
         git(&s.repo.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "iii-cloud/ready-production"
+        "iii-cloud/ready-production-0a1b2"
     );
 }
 
@@ -2447,7 +2447,7 @@ async fn only_the_pull_request_of_this_try_counts() {
     // Created before this worktree began: an earlier try's, even with a matching head.
     set_pr(
         &s,
-        json!({"headRefName": "iii-cloud/ready-production", "createdAt": "2000-01-01T00:00:00Z"}),
+        json!({"headRefName": "iii-cloud/ready-production-0a1b2", "createdAt": "2000-01-01T00:00:00Z"}),
     );
     assert!(current_pr(&s).await.is_none());
     set_pr(&s, json!({"createdAt": "2999-01-01T00:00:00Z"}));
@@ -2843,7 +2843,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
     );
     assert!(
         brief.next_step.contains(
-            "Your fix branch is iii-cloud/ready-production: push it with `git push --force-with-lease -u origin HEAD`"
+            "Your fix branch is iii-cloud/ready-production-0a1b2: push it with `git push --force-with-lease -u origin HEAD`"
         ),
         "{}",
         brief.next_step

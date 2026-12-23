@@ -807,7 +807,10 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
     let c = check(&h.ctx, pushing()).await.unwrap();
     assert_eq!(c.plan.status, PlanStatus::Clean);
     assert_eq!(
-        git(&repo.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &repo.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         c.commit
     );
     // The commit the check resolved is pushed, not whatever HEAD is meanwhile.
@@ -825,7 +828,10 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
     .await
     .unwrap();
     assert_eq!(
-        git(&repo.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &repo.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         at.commit,
         "not the later HEAD"
     );
@@ -839,7 +845,7 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
                 id: "e2".into(),
                 name: "preview".into(),
                 production: false,
-                branch: "iii-cloud/ready-production".into(),
+                branch: "iii-cloud/ready-production-0a1b2".into(),
             })
     });
     std::fs::write(ws.join("more.txt"), "m").unwrap();
@@ -848,7 +854,10 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
     let err = check(&h.ctx, pushing()).await.unwrap_err();
     assert_eq!(err.code, "PUSH_REFUSED");
     assert_eq!(
-        git(&repo.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &repo.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         c.commit,
         "origin is unchanged"
     );

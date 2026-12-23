@@ -166,6 +166,12 @@ and the machine's approvals are what hold the agent's terminal. `iii-cloud::proj
 (`fixes`), and in `cause` whether the agent saw the cause or only took a guess at it: the first turn answers that, and a
 later check corrects it (`cause_found`).
 
+The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
+keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
+or where. Only this machine's own branches are resumed. A `ready-<environment>` of an earlier version is resumed when
+its worktree or its local branch is here, and takes the new name unless GitHub has unfinished work of it, which its pull
+request follows. One that is only on GitHub may be a colleague's, and is left alone.
+
 ## The agent reads its own request
 
 Where the approval gate asks for an OK on every call, the agent of a hand-off reads what it was asked to do

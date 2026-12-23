@@ -411,9 +411,10 @@ describe('opening another environment (SC-13)', () => {
 })
 
 describe('the check start (DJ-07)', () => {
-  it('says the check sends the commit to GitHub as iii-cloud/ready-<env>', async () => {
-    await stage({ ...base, check: null, checks: [] })
-    expect(text()).toContain('iii-cloud/ready-production')
+  it('says the branch the check sends the commit to GitHub as, by the name the worktree has', async () => {
+    const workspace = { ...base.project!.workspace!, branch: 'iii-cloud/ready-production-0a1b2' }
+    await stage({ ...base, project: { ...base.project!, workspace }, check: null, checks: [] })
+    expect(text()).toContain('to GitHub as iii-cloud/ready-production-0a1b2 so')
   })
 })
 

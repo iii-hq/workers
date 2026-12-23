@@ -47,18 +47,24 @@ async fn setup(server: &MockServer, merged: &str) -> (Repo, support::Harness) {
     (r, h)
 }
 
-/// `iii-cloud/ready-production` with one commit, pushed to origin only. Returns its head.
+/// `iii-cloud/ready-production-0a1b2` with one commit, pushed to origin only. Returns its head.
 fn branch_on_origin(r: &Repo) -> String {
     let t = r.root.path().join("agent");
     git(
         r.root.path(),
         &["clone", "-q", r.origin.to_str().unwrap(), "agent"],
     );
-    git(&t, &["checkout", "-q", "-b", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["checkout", "-q", "-b", "iii-cloud/ready-production-0a1b2"],
+    );
     std::fs::write(t.join("one.txt"), "one").unwrap();
     git(&t, &["add", "."]);
     git(&t, &["commit", "-q", "-m", "Add one"]);
-    git(&t, &["push", "-q", "origin", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["push", "-q", "origin", "iii-cloud/ready-production-0a1b2"],
+    );
     git(&t, &["rev-parse", "HEAD"])
 }
 
@@ -108,7 +114,7 @@ async fn without_a_git_identity_a_merged_branch_starts_again_and_real_work_says_
         .workspace
         .unwrap();
     let wt = Path::new(&w.path);
-    assert_eq!(w.branch, "iii-cloud/ready-production");
+    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2");
     assert_eq!(
         git(wt, &["rev-parse", "HEAD"]),
         git(&r.origin, &["rev-parse", "main"]),
@@ -121,7 +127,10 @@ async fn without_a_git_identity_a_merged_branch_starts_again_and_real_work_says_
     );
     // The leftover origin branch stays: the agent's first push replaces it (`--force-with-lease`).
     assert_eq!(
-        git(&r.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &r.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         head
     );
 

@@ -75,7 +75,30 @@ pub fn repo() -> Repo {
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-m", "first"]);
     git(&seed, &["push", origin.to_str().unwrap(), "main"]);
-    let work = root.path().join("work");
+    let checkout = clone_into(root.path(), &origin);
+    Repo {
+        root,
+        origin,
+        checkout,
+    }
+}
+
+impl Repo {
+    /// The same repository on another machine: a clone of its own, on a disk of its own.
+    pub fn elsewhere(&self) -> Repo {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = clone_into(root.path(), &self.origin);
+        Repo {
+            root,
+            origin: self.origin.clone(),
+            checkout,
+        }
+    }
+}
+
+/// `work/hello-iii` in this folder, cloned from `origin`.
+fn clone_into(root: &Path, origin: &Path) -> PathBuf {
+    let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     git(&work, &["clone", origin.to_str().unwrap(), "hello-iii"]);
     let checkout = work.join("hello-iii");
@@ -105,11 +128,7 @@ pub fn repo() -> Repo {
     for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.test")] {
         git(&checkout, &["config", key, value]);
     }
-    Repo {
-        root,
-        origin,
-        checkout,
-    }
+    checkout
 }
 
 /// A key-connected context whose cloud answers the one environment.

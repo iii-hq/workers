@@ -1025,7 +1025,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         },
         WorkspaceMode::Worktree => {
             let (workspace, how) = prepare_worktree(
-                &cfg.gh_bin,
+                ctx,
                 &top,
                 &env,
                 &project
@@ -1035,7 +1035,6 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                     .collect::<Vec<_>>(),
                 project.default_branch.as_deref(),
                 &request,
-                &ctx.store.read(worktrees_made),
             )
             .await?;
             start = how;
@@ -1204,6 +1203,21 @@ fn worktrees_made(s: &crate::store::State) -> Vec<String> {
         .collect()
 }
 
+/// The branches this worker worked on, each with the folder of its worktree.
+fn branches_made(s: &crate::store::State) -> Vec<(String, String)> {
+    let started = s.worktree_started.keys().filter_map(|k| k.split_once('\n'));
+    let hand_offs = s
+        .handoffs
+        .iter()
+        .map(|h| (h.workspace_path.as_str(), h.branch.as_str()));
+    let selected = s.project.iter().filter_map(|p| p.workspace.as_ref());
+    started
+        .chain(hand_offs)
+        .chain(selected.map(|w| (w.path.as_str(), w.branch.as_str())))
+        .map(|(path, branch)| (path.to_owned(), branch.to_owned()))
+        .collect()
+}
+
 /// A reused worktree keeps what it took from the checkout, and from which branch.
 fn restore_taken(ctx: &Ctx, w: &mut Workspace) {
     if w.from_head.is_none() {
@@ -1327,8 +1341,6 @@ pub async fn worktree_for(
     from: Option<UseFrom>,
     source: Option<String>,
 ) -> Res<HandoffWorktree> {
-    let ours = ctx.store.read(worktrees_made);
-    let gh_bin = ctx.config().await.gh_bin.clone();
     let before = parse_worktrees(&git(top, &["worktree", "list", "--porcelain"]).await?);
     exclude_run_files(top).await?;
     let label = match &source {
@@ -1343,10 +1355,9 @@ pub async fn worktree_for(
         from,
         source,
     };
-    let (env_branches, default_branch, ours, gh_bin) =
-        (&env_branches, default_branch.as_deref(), &ours, &gh_bin);
+    let (env_branches, default_branch) = (&env_branches, default_branch.as_deref());
     let prepare = |r: UseRequest| async move {
-        prepare_worktree(gh_bin, top, env, env_branches, default_branch, &r, ours).await
+        prepare_worktree(ctx, top, env, env_branches, default_branch, &r).await
     };
     let (mut w, start, conflict) = match prepare(request.clone()).await {
         Ok((w, start)) => (w, start, None),
@@ -1457,14 +1468,16 @@ pub fn tracks_other_branch(default: Option<&str>, env_branch: &str) -> bool {
 /// The workspace, and whether this is a fresh start (a new worktree, or a reused
 /// one that began again from the base).
 async fn prepare_worktree(
-    gh_bin: &str,
+    ctx: &Ctx,
     top: &Path,
     env: &EnvironmentInfo,
     env_branches: &[String],
     default_branch: Option<&str>,
     request: &UseRequest,
-    ours: &[String],
 ) -> Res<(Workspace, Start)> {
+    let cfg = ctx.config().await;
+    let gh_bin = &cfg.gh_bin;
+    let (ours, branches) = ctx.store.read(|s| (worktrees_made(s), branches_made(s)));
     let from_checkout = request.from == Some(UseFrom::Checkout);
     let source = request.source.as_deref();
     // Forget remote branches that are gone, so an earlier try's branch is not mistaken for this one's.
@@ -1511,46 +1524,64 @@ async fn prepare_worktree(
         .any(|n| same_path(p, &parent.join(n)))
     };
     let made_here = |p: &Path| named(p) || ours.iter().any(|o| same_path(Path::new(o), p));
-    let base_name = format!("iii-cloud/ready-{}", env.name);
     let has = |r: String| async move {
         git(top, &["rev-parse", "--verify", "--quiet", &r])
             .await
             .is_ok()
     };
-    // The first of `ready-<env>`, `ready-<env>-2`, ... that is free here: a
-    // worktree of ours on it is reused, a branch left without a worktree (here
-    // or on origin) holds the agent's earlier work and is resumed. A name out
-    // in the person's checkout, or in a folder this worker did not make, is
-    // theirs: the next name.
-    let mut branch = base_name.clone();
-    let mut n = 1;
-    let found = loop {
-        // A name some environment tracks is that environment's, not this try's.
-        let taken = env_branches.contains(&branch)
-            || list.iter().any(|w| {
-                w.branch.as_deref() == Some(branch.as_str()) && {
-                    let p = Path::new(&w.path);
-                    same_path(top, p) || !made_here(p)
-                }
-            });
-        if taken {
-            n += 1;
-            branch = format!("{base_name}-{n}");
-            continue;
-        }
-        if let Some(w) = list
-            .iter()
-            .find(|w| w.branch.as_deref() == Some(branch.as_str()))
-        {
-            break Found::Worktree(PathBuf::from(&w.path));
-        }
-        let local = has(format!("refs/heads/{branch}")).await;
-        let remote = has(format!("refs/remotes/origin/{branch}")).await;
-        break match (local, remote) {
-            (false, false) => Found::New,
-            _ => Found::Branch { local, remote },
-        };
+    let on = |branch: &str| {
+        let mut on = list.iter().filter(|w| w.branch.as_deref() == Some(branch));
+        on.next().map(|w| PathBuf::from(&w.path))
     };
+    // The first of `<base>`, `<base>-2`, ... that is free here. A name some environment tracks is
+    // that environment's; one out in the person's checkout, or in a folder this worker did not
+    // make, is theirs.
+    let first_free = |base: &str| {
+        let taken = |branch: &String| {
+            env_branches.contains(branch)
+                || on(branch).is_some_and(|p| same_path(top, &p) || !made_here(&p))
+        };
+        let names = (2..).map(|n| format!("{base}-{n}"));
+        std::iter::once(base.to_string())
+            .chain(names)
+            .find(|branch| !taken(branch))
+            .expect("the names never end")
+    };
+    // A fix branch has this machine in its name: on GitHub, a colleague's is another one. A
+    // worktree of ours on it is reused; left without a worktree (here or on origin), it holds the
+    // agent's earlier work and is resumed.
+    let base_name = format!("iii-cloud/ready-{}", env.name);
+    let mine = first_free(&format!(
+        "{base_name}-{}",
+        ctx.store.update(crate::store::State::branch_part)
+    ));
+    let mut branch = mine.clone();
+    let mut found = match on(&mine) {
+        Some(path) => Found::Worktree(path),
+        None => {
+            let local = has(format!("refs/heads/{mine}")).await;
+            let remote = has(format!("refs/remotes/origin/{mine}")).await;
+            match local || remote {
+                true => Found::Branch { local, remote },
+                false => Found::New,
+            }
+        }
+    };
+    // The names of before had no machine in them. Only what this worker has here is known to be
+    // its own: the same name on origin may be a colleague's, and is never taken from there.
+    if matches!(found, Found::New) {
+        let before = first_free(&base_name);
+        let made = || {
+            let mut made = branches.iter().filter(|(_, b)| *b == before);
+            made.any(|(path, _)| named(Path::new(path)))
+        };
+        if let Some(path) = on(&before) {
+            (found, branch) = (Found::Worktree(path), before);
+        } else if made() && has(format!("refs/heads/{before}")).await {
+            let (local, remote) = (true, false);
+            (found, branch) = (Found::Branch { local, remote }, before);
+        }
+    }
     // An older worker put a direct environment's worktree on the environment's
     // own branch: it moves to the fix branch with its commits and changes (the
     // local environment branch keeps them too).
@@ -1592,6 +1623,7 @@ async fn prepare_worktree(
     let (path, start) = match (found, older) {
         (Found::Worktree(path), _) => {
             let reset = refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await;
+            branch = own_name(ctx, &path, branch, mine, &origin).await;
             (path, if reset { Start::Fresh } else { Start::Reused })
         }
         (Found::New, Some(path)) => {
@@ -1629,7 +1661,9 @@ async fn prepare_worktree(
                 .await?;
             }
             // Work a merged pull request already carried (a squash leaves its head off the base): start again, never merge it in.
-            if refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await {
+            let reset = refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await;
+            branch = own_name(ctx, &path, branch, mine, &origin).await;
+            if reset {
                 (path, Start::Fresh)
             } else {
                 catch_up(&path, &branch, &origin, &env.branch).await?;
@@ -1695,11 +1729,52 @@ enum Start {
     Resumed,
 }
 
-/// What `ready-<env>[-n]` is here.
+/// What the fix branch is here.
 enum Found {
     Worktree(PathBuf),
     Branch { local: bool, remote: bool },
     New,
+}
+
+/// Gives a worktree on a name of before (`ready-<env>`, the same on every machine) this machine's
+/// name, commits and all: a push to the old one would meet a colleague's. It keeps the old name only
+/// while origin has unfinished work under it that is all here, since its pull request follows the
+/// name. Answers the branch the worktree is on.
+async fn own_name(ctx: &Ctx, wt: &Path, branch: String, mine: String, base: &str) -> String {
+    if branch == mine {
+        return branch;
+    }
+    let pushed = format!("refs/remotes/origin/{branch}");
+    let all_here = is_ancestor(wt, &pushed, "HEAD").await.unwrap_or(false);
+    let finished = is_ancestor(wt, &pushed, base).await.unwrap_or(false);
+    if all_here && !finished {
+        return branch;
+    }
+    if git(wt, &["branch", "-m", &mine]).await.is_err() {
+        return branch;
+    }
+    // A plain `git push` would still go to the old name.
+    let _ = git(wt, &["branch", "--unset-upstream"]).await;
+    // Whoever works in this worktree is on the new name too.
+    let path = wt.to_string_lossy().into_owned();
+    ctx.store.update(|s| {
+        if let Some(at) = s.worktree_started.remove(&format!("{path}\n{branch}")) {
+            s.worktree_started.insert(format!("{path}\n{mine}"), at);
+        }
+        let mut projects: Vec<&mut Project> = s.project.iter_mut().collect();
+        for h in s.handoffs.iter_mut() {
+            if h.workspace_path == path && h.branch == branch {
+                h.branch = mine.clone();
+            }
+            projects.extend(h.fix.iter_mut().map(|f| &mut f.project));
+        }
+        for w in projects.into_iter().filter_map(|p| p.workspace.as_mut()) {
+            if w.path == path && w.branch == branch {
+                w.branch = mine.clone();
+            }
+        }
+    });
+    mine
 }
 
 /// A resumed fix branch takes the environment's base (`origin`): reset to it

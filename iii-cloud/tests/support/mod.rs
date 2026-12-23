@@ -204,6 +204,8 @@ pub fn harness(cloud_url: &str, fake: Arc<Fake>) -> Harness {
         ..Config::default()
     };
     let store = Arc::new(Store::open(&cfg.data_path()));
+    // Drawn on a real machine: `ready-<env>-0a1b2` here.
+    store.update(|s| s.branch_part = "0a1b2".into());
     let cell = Arc::new(RwLock::new(Arc::new(cfg)));
     let ctx = Ctx::with_tick(cell, store, fake.clone(), Some(Duration::from_millis(10)));
     Harness { ctx, fake, dir }

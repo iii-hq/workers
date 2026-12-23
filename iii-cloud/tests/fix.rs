@@ -43,7 +43,7 @@ struct Agent {
 
 struct World {
     h: Harness,
-    server: MockServer,
+    server: Arc<MockServer>,
     repo: Repo,
     agent: Arc<Mutex<Agent>>,
 }
@@ -180,12 +180,18 @@ async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
     )
     .await;
     log(&server, PROD, lines).await;
+    machine(Arc::new(server), repo)
+}
 
+/// A machine whose person is signed in, with its clone of the repository and an agent of its own.
+fn machine(server: Arc<MockServer>, repo: Repo) -> World {
     let h = harness(
         &server.uri(),
         Arc::new(Fake::default()).with_secret("IIICLOUD_SESSION", "iiia_test"),
     );
     h.ctx.store.update(|s| {
+        // Its own, as on a real machine.
+        s.branch_part.clear();
         s.connection = Some(Connection {
             status: ConnStatus::Connected,
             method: Some(Method::Browser),
@@ -297,6 +303,11 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
 }
 
 impl World {
+    /// Another person of the team, on their own machine.
+    fn colleague(&self) -> World {
+        machine(self.server.clone(), self.repo.elsewhere())
+    }
+
     fn target(&self, environment: &str) -> HandoffTarget {
         HandoffTarget {
             path: self.repo.checkout.to_string_lossy().into_owned(),
@@ -1166,6 +1177,63 @@ async fn it_is_ready_with_a_change_that_passed_and_its_pull_request() {
     let sent = w.sent().len();
     assert!(w.ask(w.deploy_fix(FAILED)).await.reused);
     assert_eq!(w.sent().len(), sent);
+}
+
+/// Two people of a team fix the same environment, each on their machine: two branches and two pull
+/// requests, and neither has the other's commits.
+#[tokio::test]
+async fn two_colleagues_fix_one_environment_without_meeting_in_a_branch() {
+    let one = world(&["boom"]).await;
+    let other = one.colleague();
+    // GitHub, for the `gh` of both: a branch has one pull request, with the number it was opened with.
+    let pulls = tempfile::tempdir().unwrap();
+    let file_of = |branch: &str| pulls.path().join(branch.replace('/', "_"));
+    for w in [&one, &other] {
+        let gh = format!(
+            r#"#!/bin/sh
+[ "$1 $2" = "pr view" ] || exit 0
+n=$(cat "{}/$(echo "$3" | tr / _)" 2>/dev/null) || {{ echo "no pull requests found" >&2; exit 1; }}
+printf '{{"number": %s, "url": "u", "title": "Fix", "state": "OPEN", "headRefName": "%s", "headRefOid": "%s", "baseRefName": "main", "body": "", "createdAt": "2099-01-01T00:00:00Z", "statusCheckRollup": []}}' "$n" "$3" "$(git -C "{}" rev-parse "$3")"
+"#,
+            pulls.path().display(),
+            one.repo.origin.display(),
+        );
+        std::fs::write(w.h.dir.path().join("gh"), gh).unwrap();
+    }
+
+    let mut branches = vec![];
+    for (w, file, number) in [(&one, "one", "7"), (&other, "other", "8")] {
+        w.ask(w.deploy_fix(FAILED)).await;
+        w.ends(no_risk());
+        w.sends(2).await;
+        w.passes(Some(file)).await;
+        let h = w.h.ctx.store.read(|s| s.handoffs[0].clone());
+        git(
+            &w.worktree(),
+            &["push", "-q", "--force-with-lease", "-u", "origin", "HEAD"],
+        );
+        if !file_of(&h.branch).exists() {
+            std::fs::write(file_of(&h.branch), number).unwrap();
+        }
+        iii_cloud::fix::note_pull(&w.h.ctx, &h, &mut None).await;
+        branches.push(h.branch);
+    }
+    for (w, branch, file, number) in [
+        (&one, &branches[0], "one", 7),
+        (&other, &branches[1], "other", 8),
+    ] {
+        let on_github = ["ls-tree", "--name-only", branch, "--", "one", "other"];
+        assert_eq!(git(&one.repo.origin, &on_github), file, "{branches:?}");
+        assert_eq!(w.fixes().await[0].pull_request, Some(number));
+    }
+    // What tells them apart says nothing of the person or the machine.
+    for branch in &branches {
+        let part = branch.strip_prefix("iii-cloud/ready-production-").unwrap();
+        assert!(
+            part.len() == 5 && part.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{branch}"
+        );
+    }
 }
 
 /// Whether the cause was seen or guessed is what the agent last said, and nothing when it said nothing.

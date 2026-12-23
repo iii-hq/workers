@@ -77,6 +77,8 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// This machine's part of the names of its fix branches (`branch_part`).
+    pub branch_part: String,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
     /// requests created before are an earlier try's, not this one's.
     pub worktree_started: std::collections::BTreeMap<String, String>,
@@ -227,6 +229,15 @@ impl State {
             map.remove(k);
         }
         serde_json::from_value(serde_json::Value::Object(map)).map(|s| (s, bad))
+    }
+
+    /// What tells this machine's fix branches from a colleague's on GitHub, the same for as long as
+    /// this state is kept. It is drawn, so it says nothing of the person or the machine.
+    pub fn branch_part(&mut self) -> String {
+        if self.branch_part.is_empty() {
+            self.branch_part = crate::ctx::new_id()[..5].to_string();
+        }
+        self.branch_part.clone()
     }
 
     /// A value reached iii cloud for the check's environment after the check: its plan read
