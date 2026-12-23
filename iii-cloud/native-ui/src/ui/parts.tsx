@@ -47,10 +47,14 @@ function Heard(props: { children: JSX.Element }) {
 /** The tone of a level of the log. */
 export const TONE: Record<Level, Tone> = { debug: 'faint', info: 'muted', warn: 'warning', error: 'danger' }
 
-/** Three layouts: a phone, a fold or a tablet held upright, a desk. */
+/** Lower than this, whatever stands still leaves no room for what is read. */
+const LOW = 500
+/** A phone on its side, or a window as low as one: only the bar stands still. */
+export const low = (): boolean => iii.env.height > 0 && iii.env.height < LOW
+/** Three layouts: a phone, however it is held; a fold or a tablet held upright; a desk. */
 export type Room = 'phone' | 'fold' | 'desk'
 export function room(): Room {
-  if (iii.env.windowClass !== 'wide') return 'phone'
+  if (iii.env.windowClass !== 'wide' || low()) return 'phone'
   return iii.env.width >= 1080 ? 'desk' : 'fold'
 }
 

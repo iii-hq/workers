@@ -53,6 +53,8 @@ const PERSONS_DATA =
   /\/resources\/[^/]+\/(exports\/[^/]+\/download|data\/(?!(session|tables|table|topics|topic)$)[^/]+)/
 const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
 export const FOLD = { windowClass: 'wide', width: 851, height: 900 } as const
+/** A phone on its side: as wide as a fold, and as low as nothing else. */
+export const TURNED = { windowClass: 'wide', width: 844, height: 390 } as const
 export const DESK = { windowClass: 'wide', width: 1440, height: 900 } as const
 
 export async function app(w: Worker, { env, ...options }: Partial<TestHostOptions> = {}): Promise<TestHost> {
