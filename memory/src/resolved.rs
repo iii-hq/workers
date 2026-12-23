@@ -218,12 +218,11 @@ impl ClosedTickets {
     #[cfg(test)]
     pub(crate) fn of(keys: &[&str]) -> Self {
         let tickets = Self::default();
-        tickets
-            .0
-            .write()
-            .unwrap()
-            .closed
-            .extend(keys.iter().map(|key| key.to_string()));
+        let mut board = tickets.0.write().unwrap();
+        board.closed.extend(keys.iter().map(|key| key.to_string()));
+        let prefix = |key: &&str| key.split('-').next().map(str::to_string);
+        board.prefix = keys.first().and_then(prefix);
+        drop(board);
         tickets
     }
 }

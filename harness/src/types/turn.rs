@@ -707,8 +707,9 @@ pub struct TurnRecord {
     pub compacting: Option<String>,
     /// A Stop abandoned the compaction at the end of this turn. It stopped
     /// the compaction only: the reply was already final, and a message
-    /// queued during it keeps its continuation, so `harness::stop` neither
-    /// takes that continuation back nor stops the turn it seeds.
+    /// queued during it keeps its continuation, so `harness::stop` never takes
+    /// that continuation back. `written_at` then holds the stamp of that Stop:
+    /// only a later one stops the turn it seeds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_stopped: bool,
     /// Function ids the spawn granted at dispatch level only (the discovery

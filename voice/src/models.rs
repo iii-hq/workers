@@ -1,18 +1,18 @@
 //! The built-in model catalog and the download that installs one.
 //!
-//! Nothing ships inside the binary: the first `voice::dictation::start` or
-//! `voice::transcribe` on the `local` backend downloads the configured
-//! models into `models_dir`, one file at a time, verifying every file's
-//! SHA-256 before it is trusted. A second worker instance racing on the same
+//! Nothing ships inside the binary, and nothing is downloaded by itself: a
+//! person says yes to a model with its size on the screen, and it comes into
+//! `models_dir`, one file at a time, verifying every file's SHA-256 before it
+//! is trusted. A second worker instance racing on the same
 //! directory sees the same verified files, because a file is renamed into
 //! place only after its hash matched.
 //!
 //! The catalog includes streaming and offline ONNX transducers, plus GGML
-//! weights for Whisper. GGML models download only
-//! when explicitly requested; the whisper.cpp backend never fetches weights.
+//! weights for Whisper.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
@@ -93,30 +93,30 @@ impl ModelSpec {
 }
 
 #[cfg(test)]
-const ZIPFORMER_EN_20M_BASE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/";
+const ZIPFORMER_EN_20M_BASE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/";
 
 static ZIPFORMER_EN_20M_FILES: [ModelFile; 4] = [
     ModelFile {
         name: "encoder-epoch-99-avg-1.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/encoder-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/encoder-epoch-99-avg-1.int8.onnx",
         sha256: "3810755ce7c3ab26b42a8bcf39d191308fa27fb0f53358823ba46141d03b7eb3",
         size_bytes: 42_845_182,
     },
     ModelFile {
         name: "decoder-epoch-99-avg-1.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/decoder-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/decoder-epoch-99-avg-1.int8.onnx",
         sha256: "21e2a2acd961b3ac72f55be2f10f1a285e1b0b0ba010d7c0b6eab141411b163c",
         size_bytes: 539_499,
     },
     ModelFile {
         name: "joiner-epoch-99-avg-1.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/joiner-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/joiner-epoch-99-avg-1.int8.onnx",
         sha256: "e085d73b593cf9b0707f370dbd656d58327d3fe36d80d849202ef81df02cb01e",
         size_bytes: 259_572,
     },
     ModelFile {
         name: "tokens.txt",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/tokens.txt",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/tokens.txt",
         sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
         size_bytes: 5_048,
     },
@@ -125,25 +125,25 @@ static ZIPFORMER_EN_20M_FILES: [ModelFile; 4] = [
 static ZIPFORMER_EN_LARGE_FILES: [ModelFile; 4] = [
     ModelFile {
         name: "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         sha256: "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1",
         size_bytes: 71_083_163,
     },
     ModelFile {
         name: "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         sha256: "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02",
         size_bytes: 1_307_236,
     },
     ModelFile {
         name: "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         sha256: "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297",
         size_bytes: 259_335,
     },
     ModelFile {
         name: "tokens.txt",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/tokens.txt",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/tokens.txt",
         sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
         size_bytes: 5_048,
     },
@@ -352,22 +352,23 @@ static CATALOG: [ModelSpec; 11] = [
     ),
 ];
 
+// Pinned: a later revision of the voice has other bytes than these checksums.
 static PIPER_FABER_FILES: [ModelFile; 3] = [
     ModelFile {
         name: "pt_BR-faber-medium.onnx",
-        url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+        url: "https://huggingface.co/rhasspy/piper-voices/resolve/1162a9173d0ce503555aed757976b7a9912eae4c/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
         sha256: "858555e3a064209c57088fe6bd70c4c3dc54d03eaa00c45d5ecaf43a33f95aa7",
         size_bytes: 63_201_294,
     },
     ModelFile {
         name: "pt_BR-faber-medium.onnx.json",
-        url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json",
+        url: "https://huggingface.co/rhasspy/piper-voices/resolve/1162a9173d0ce503555aed757976b7a9912eae4c/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json",
         sha256: "7e694de195ae3fc36dd732c445eb04fb49b649854893cb5506b978f0d50a1d6f",
         size_bytes: 4855,
     },
     ModelFile {
         name: "MODEL_CARD",
-        url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/MODEL_CARD",
+        url: "https://huggingface.co/rhasspy/piper-voices/resolve/1162a9173d0ce503555aed757976b7a9912eae4c/pt/pt_BR/faber/medium/MODEL_CARD",
         sha256: "01f1a5bcfd0538782726059ae407eae9c2dd1b5b35f7298fd53a68de91afe563",
         size_bytes: 279,
     },
@@ -376,31 +377,31 @@ static PIPER_FABER_FILES: [ModelFile; 3] = [
 // Sizes and SHA-256 digests from ggerganov/whisper.cpp's Hugging Face LFS metadata.
 static WHISPER_TINY: [ModelFile; 1] = [ModelFile {
     name: "ggml-tiny.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
     sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
     size_bytes: 77_691_713,
 }];
 static WHISPER_BASE: [ModelFile; 1] = [ModelFile {
     name: "ggml-base.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     size_bytes: 147_951_465,
 }];
 static WHISPER_SMALL: [ModelFile; 1] = [ModelFile {
     name: "ggml-small.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
     sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
     size_bytes: 487_601_967,
 }];
 static WHISPER_MEDIUM: [ModelFile; 1] = [ModelFile {
     name: "ggml-medium.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.bin",
     sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
     size_bytes: 1_533_763_059,
 }];
 static WHISPER_TURBO: [ModelFile; 1] = [ModelFile {
     name: "ggml-large-v3-turbo.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
     sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
     size_bytes: 1_624_555_275,
 }];
@@ -463,6 +464,13 @@ pub struct Progress {
 
 pub type ProgressSink = Arc<dyn Fn(Progress) + Send + Sync>;
 
+/// Bytes of `spec` still to come into `models_dir`.
+pub fn missing_bytes(spec: &ModelSpec, models_dir: &Path) -> u64 {
+    let dir = spec.dir(models_dir);
+    let missing = spec.files.iter().filter(|file| !file.is_installed_in(&dir));
+    missing.map(|file| file.size_bytes).sum()
+}
+
 /// Install every missing file of `spec` under `models_dir`. Files already
 /// present with the right size are kept. Returns the bytes written.
 pub async fn download(
@@ -474,10 +482,7 @@ pub async fn download(
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+    let client = download_client().map_err(|e| format!("http client: {e}"))?;
     let mut written = 0u64;
     for file in spec.files {
         let target = dir.join(file.name);
@@ -494,15 +499,55 @@ pub async fn download(
     Ok(written)
 }
 
-#[cfg(voice_accelerator)]
-pub(crate) fn accelerator_download_client() -> Result<reqwest::Client, reqwest::Error> {
-    use std::time::Duration;
+/// Longest a download may go without a byte.
+const SILENT: Duration = Duration::from_secs(120);
 
+/// It gives up on a server that says nothing: a person waits for this.
+pub(crate) fn download_client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(120))
+        .read_timeout(SILENT)
         .build()
+}
+
+/// Nobody writes a download that stood still for this long.
+pub(crate) const OVER: Duration = Duration::from_secs(SILENT.as_secs() * 5);
+
+/// Removes from `dir` what downloads left when the worker was stopped in the
+/// middle of them, and answers its bytes. One that goes on writes all the
+/// time, here or in another worker that shares the folder: it stays.
+pub(crate) fn sweep(dir: &Path, over: Duration) -> u64 {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    // The bytes of a file, or of all in a folder, once it stood still.
+    fn still(path: &Path, over: Duration) -> Option<u64> {
+        let meta = path.symlink_metadata().ok()?;
+        let quiet = meta.modified().ok()?.elapsed().ok()? >= over;
+        if !quiet || !meta.is_dir() {
+            return quiet.then_some(meta.len());
+        }
+        let inside = std::fs::read_dir(path).ok()?.flatten();
+        inside.map(|entry| still(&entry.path(), over)).sum()
+    }
+    let mut bytes = 0;
+    for entry in entries(dir) {
+        let (path, name) = (entry.path(), entry.file_name());
+        let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let name = name.to_string_lossy();
+        // As `tempfile` names them.
+        if !name.starts_with(".tmp") || !(folder || name.ends_with(".part")) {
+            continue;
+        }
+        let Some(size) = still(&path, over) else {
+            continue;
+        };
+        let gone = match folder {
+            true => std::fs::remove_dir_all(&path),
+            false => std::fs::remove_file(&path),
+        };
+        bytes += gone.map_or(0, |()| size);
+    }
+    bytes
 }
 
 #[cfg(voice_accelerator)]
@@ -519,7 +564,7 @@ pub(crate) async fn download_accelerator_weights(
     {
         return Ok(());
     }
-    let client = accelerator_download_client().map_err(|e| format!("http client: {e}"))?;
+    let client = download_client().map_err(|e| format!("http client: {e}"))?;
     let result = download_one(&client, spec, file, &target, progress).await;
     report_download_error(spec, file, progress, &result);
     result.map(|_| ())
@@ -750,6 +795,59 @@ mod tests {
         remove(spec, dir.path()).await.unwrap();
         assert!(!spec.dir(dir.path()).exists());
         assert_eq!(std::fs::read(custom).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn every_file_comes_from_a_fixed_revision() {
+        for spec in catalog() {
+            for file in spec.files {
+                let revision = file
+                    .url
+                    .split_once("/resolve/")
+                    .and_then(|(_, rest)| rest.split('/').next())
+                    .unwrap_or_default();
+                assert!(
+                    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "{} {} is not pinned: {}",
+                    spec.id,
+                    file.name,
+                    file.url
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_stopped_download_left_goes_and_one_that_goes_on_stays() {
+        let old = std::time::SystemTime::now() - 2 * OVER;
+        let made = |path: PathBuf, bytes: &[u8], when: Option<std::time::SystemTime>| {
+            std::fs::write(&path, bytes).unwrap();
+            if let Some(when) = when {
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(when).unwrap();
+            }
+            path
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let left = made(at(".tmpAbC123.part"), b"half a model", Some(old));
+        let going = made(at(".tmpXyZ789.part"), b"another", None);
+        let model = made(at("encoder.int8.onnx"), b"a model", Some(old));
+        // The program of a graphics card comes in a folder.
+        for name in [".tmpLeft00", ".tmpGoing0"] {
+            std::fs::create_dir(at(name)).unwrap();
+        }
+        made(at(".tmpLeft00/runtime.archive"), b"four", Some(old));
+        made(at(".tmpGoing0/runtime.archive"), b"five", None);
+        for name in [".tmpLeft00", ".tmpGoing0"] {
+            let folder = std::fs::File::open(at(name)).unwrap();
+            folder.set_modified(old).unwrap();
+        }
+
+        assert_eq!(sweep(dir.path(), OVER), 12 + 4);
+        assert!(!left.exists() && !at(".tmpLeft00").exists());
+        assert!(going.exists() && model.exists() && at(".tmpGoing0").exists());
+        assert_eq!(sweep(&at("no such folder"), OVER), 0);
     }
 
     #[test]

@@ -47,8 +47,14 @@ sha2 = "0.10"
 hound = "3"
 tempfile = "3"
 which = "8"
+# Free memory of the machine, for the note beside a model that takes more.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
+tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(any(target_os = "linux", all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
 # Build the native Vulkan backend and inspect the ggml device registry.

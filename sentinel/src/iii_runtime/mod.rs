@@ -10,7 +10,8 @@
 pub mod harness;
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,6 +20,8 @@ use iii_sdk::{CallAction, CallRequest, IIIClient};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+use crate::asker::{self, Gate, Verdict};
+use crate::handover::{JobQueue, QueueDepth};
 use crate::ingest::{CheckoutVersions, IngestJob, Telemetry, TraceSummary, ring::PhantomRing};
 use crate::registry::{EngineRegistry, FunctionEntry, WorkerEntry};
 use crate::service::TraceAvailability;
@@ -59,6 +62,31 @@ impl Runtime {
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, SentinelError> {
         self.call_within(function_id, payload, CALL_TIMEOUT_MS)
             .await
+    }
+
+    /// Whether a function is registered. The engine writes a call to one that
+    /// is not down as an error, and this worker would read its own question
+    /// back as a problem; asking writes nothing.
+    async fn is_there(&self, function_id: &str) -> Result<bool, SentinelError> {
+        let asked = json!({ "function_id": function_id });
+        match self.call("engine::functions::info", asked).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.to_string().to_lowercase().contains("not_found") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`Self::call`] of a worker that need not be there: `None` when it is
+    /// not.
+    async fn call_if_there(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> Result<Option<Value>, SentinelError> {
+        if !self.is_there(function_id).await? {
+            return Ok(None);
+        }
+        self.call(function_id, payload).await.map(Some)
     }
 
     /// [`Self::call`] for an ingest job's trace reads. The engine answers
@@ -590,16 +618,20 @@ impl EngineRegistry for IiiRegistry {
                                 .and_then(Value::as_str)
                                 .unwrap_or("default")
                                 .to_string(),
-                            version: entry
-                                .get("version")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
+                            version: word(entry, "version"),
+                            runtime: word(entry, "runtime"),
+                            os: word(entry, "os"),
+                            connected_at_ms: entry.get("connected_at_ms").and_then(Value::as_i64),
                         })
                     })
                     .collect()
             })
             .unwrap_or_default())
     }
+}
+
+fn word(entry: &Value, key: &str) -> Option<String> {
+    entry.get(key)?.as_str().map(str::to_string)
 }
 
 /// The durable ingest queue.
@@ -660,9 +692,33 @@ impl IngestQueue {
             }
         }
     }
+}
+
+#[async_trait]
+impl JobQueue for IngestQueue {
+    async fn depth(&self) -> Result<Option<QueueDepth>, SentinelError> {
+        let answer = self
+            .runtime
+            .call_if_there("engine::queue::topic_stats", json!({ "queue": QUEUE_NAME }))
+            .await;
+        match answer {
+            Ok(Some(stats)) => Ok(stats["depth"].as_u64().map(|waiting| QueueDepth {
+                waiting,
+                failed: stats["dlq_depth"].as_u64().unwrap_or(0),
+            })),
+            // No queue worker, or one that does not count: defining the queue
+            // again tells them apart, and changes nothing where it is.
+            Ok(None) | Err(_) => {
+                if !self.runtime.is_there("queue::define").await? {
+                    return Err(SentinelError::dependency("no queue worker runs"));
+                }
+                self.ensure().await.map(|()| None)
+            }
+        }
+    }
 
     /// Hand a job to the queue rather than running it inline.
-    pub async fn enqueue(&self, job: &IngestJob) -> Result<(), SentinelError> {
+    async fn enqueue(&self, job: &IngestJob) -> Result<(), SentinelError> {
         let payload = serde_json::to_value(job)
             .map_err(|error| SentinelError::dependency(error.to_string()))?;
         let iii = self.runtime.iii.clone();
@@ -687,34 +743,134 @@ impl IngestQueue {
     }
 }
 
+/// approval-gate, asked about a call without making it.
+pub struct IiiGate {
+    runtime: Runtime,
+}
+
+impl IiiGate {
+    pub fn new(runtime: Runtime) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl Gate for IiiGate {
+    async fn verdict(
+        &self,
+        session_id: &str,
+        function_id: &str,
+        arguments: &Value,
+    ) -> Result<Option<Verdict>, SentinelError> {
+        let question = asker::question(session_id, function_id, arguments);
+        let answer = self
+            .runtime
+            .call_if_there("approval::evaluate", question)
+            .await?;
+        answer
+            .map(|answer| {
+                asker::verdict_of(&answer)
+                    .ok_or_else(|| SentinelError::dependency("approval::evaluate: no verdict"))
+            })
+            .transpose()
+    }
+}
+
 /// The commit a mapped checkout is on, for workers whose self-reported
 /// version is too indistinct to detect a regression.
 pub struct Checkouts {
     config: crate::ConfigCell,
+    /// `(path, worker)` → when it connected, and the commit its checkout was
+    /// on then.
+    started: Mutex<HashMap<(String, String), BTreeMap<i64, String>>>,
 }
+
+/// Starts of one worker kept: a failure is read soon after it happened.
+const KEPT_STARTS: usize = 16;
 
 impl Checkouts {
     pub fn new(config: crate::ConfigCell) -> Self {
-        Self { config }
+        Self {
+            config,
+            started: Mutex::default(),
+        }
+    }
+
+    async fn path_of(&self, worker: &str) -> Option<String> {
+        let config = self.config.read().await.clone();
+        Some(config.repository_for_worker(worker)?.path.clone())
+    }
+
+    fn started(&self) -> MutexGuard<'_, HashMap<(String, String), BTreeMap<i64, String>>> {
+        self.started
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
 #[async_trait]
 impl CheckoutVersions for Checkouts {
     async fn version_for(&self, worker: &str) -> Option<String> {
-        let config = self.config.read().await.clone();
-        let repository = config.repository_for_worker(worker)?;
-        head_commit(&repository.path).await
+        head_commit(&self.path_of(worker).await?).await
+    }
+
+    async fn running_version(
+        &self,
+        worker: &str,
+        connected_ms: Option<i64>,
+        at_ms: i64,
+    ) -> Option<String> {
+        let path = self.path_of(worker).await?;
+        let key = (path.clone(), worker.to_string());
+        if let Some(since) = connected_ms
+            && !self
+                .started()
+                .get(&key)
+                .is_some_and(|starts| starts.contains_key(&since))
+        {
+            // Without a reflog the commit of its first failure is the closest.
+            let commit = match commit_at(&path, since).await {
+                Some(commit) => commit,
+                None => head_commit(&path).await?,
+            };
+            let mut started = self.started();
+            let starts = started.entry(key.clone()).or_default();
+            starts.insert(since, commit);
+            if starts.len() > KEPT_STARTS {
+                starts.pop_first();
+            }
+        }
+        // It may have failed before the worker started again, or be gone.
+        let known = self.started().get(&key).and_then(|starts| {
+            let of_then = starts.range(..=at_ms).next_back();
+            of_then
+                .or_else(|| starts.first_key_value())
+                .map(|(_, commit)| commit.clone())
+        });
+        match known {
+            Some(commit) => Some(commit),
+            None => head_commit(&path).await,
+        }
     }
 }
 
-/// `git rev-parse --short HEAD`, or nothing. A missing or non-git path is
-/// normal — it just means this worker has no version to compare against.
+/// The commit a checkout is on. A missing or non-git path is normal — it just
+/// means this worker has no version to compare against.
 pub async fn head_commit(path: &str) -> Option<String> {
+    commit_of(path, "HEAD").await
+}
+
+/// The commit a checkout was on at `at_ms`, from its reflog.
+async fn commit_at(path: &str, at_ms: i64) -> Option<String> {
+    commit_of(path, &format!("HEAD@{{{}}}", at_ms.div_euclid(1000))).await
+}
+
+/// `git rev-parse --short <revision>`, or nothing.
+async fn commit_of(path: &str, revision: &str) -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::process::Command::new("git")
-            .args(["-C", path, "rev-parse", "--short", "HEAD"])
+            .args(["-C", path, "rev-parse", "--short", revision])
             .output(),
     )
     .await

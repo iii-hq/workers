@@ -1,0 +1,52 @@
+{
+  "description": "The models an investigation can run on, as the `model` and `provider` that sentinel::investigate takes, with a name to show: for a person to pick one when the configuration names none. The one the latest investigation ran on comes first. Reads only.",
+  "function_id": "sentinel::investigate::models",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "The models a person can start an investigation with.",
+    "title": "InvestigationModelsRequestV1",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "InvestigationModelV1": {
+        "additionalProperties": false,
+        "description": "`model` and `provider` are what `sentinel::investigate` takes.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "name",
+          "provider"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "models": {
+        "description": "The one the latest investigation ran on first, then by name.",
+        "items": {
+          "$ref": "#/definitions/InvestigationModelV1"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "models"
+    ],
+    "title": "InvestigationModelsResponseV1",
+    "type": "object"
+  }
+}

@@ -34,7 +34,7 @@ export interface BuildResult {
   bytes: number
   /** sha256 of its UTF-8 bytes, lower-case hex (the descriptor's `bundle.hash`). */
   sha256: string
-  /** Size warnings (above limits.bundleWarnBytes). */
+  /** Size warnings (above limits.bundleWarnBytes, and above limits.bundleFailBytes with a `failBytes` of its own). */
   warnings: string[]
   /** The `ready` the bundle sent in the smoke run (null with `smoke: false`). */
   ready: ReadyInfo | null
@@ -55,6 +55,11 @@ export interface BuildOptions {
   minify?: boolean
   /** Run the bundle in the test harness before writing it (default true). */
   smoke?: boolean
+  /**
+   * The size this app's build fails above, in bytes: for one that is really
+   * bigger. Default limits.bundleFailBytes; at most limits.maxBundleBytes.
+   */
+  failBytes?: number
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -67,7 +72,7 @@ export declare function buildNativeUi(options: BuildOptions): Promise<BuildResul
 /** The size limits and the smoke run on a built bundle; throws when it must not ship. */
 export declare function checkBundle(
   source: string,
-  options?: { ns?: string; smoke?: boolean },
+  options?: { ns?: string; smoke?: boolean; failBytes?: number },
 ): Promise<{ bytes: number; warnings: string[]; ready: ReadyInfo | null }>
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */

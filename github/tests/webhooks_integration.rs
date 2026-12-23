@@ -937,6 +937,23 @@ async fn an_observer_id_another_connection_holds_is_observed_again_after_1_then_
     engine.shutdown().await;
 }
 
+/// The Queue shows `github-webhooks` as this worker's own by that mark, apart
+/// from the queues a person made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_consumer_of_the_job_queue_is_marked_internal() {
+    let fixture = Fixture::start().await;
+    let frames = fixture.engine.frames();
+    let internal = |id: &str| {
+        let of = |f: &&Value| f["type"] == "registerfunction" && f["id"] == id;
+        let frame = frames.iter().find(of).expect(id);
+        frame["metadata"]["internal"] == true
+    };
+    assert!(internal("github::webhooks::process"));
+    // What others call stays in the engine's list.
+    assert!(!internal("github::pr::watch"));
+    fixture.shutdown().await;
+}
+
 /// The removed hook of `github::pr::on-event`: disposing an observer drops
 /// its subscriber, and marks the watches it was the last listener of as
 /// orphaned; they stop after `orphan_grace_minutes` unless an observer

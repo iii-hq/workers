@@ -30,6 +30,7 @@ packages:
   - eval/ui
   - harness/ui
   - memory/ui
+  - memory/native-ui
   - pdf/ui
   - image-resize/ui
   - state/ui
@@ -37,13 +38,16 @@ packages:
   - storage/ui
   - cron/ui
   - cron/native-ui
+  - queue/native-ui
   - ide/ui
   - claude-code/ui
   - pi/ui
   - worktree/ui
   - security-scan/ui
   - sentinel/ui
+  - sentinel/native-ui
   - github/ui
+  - github/native-ui
   - iii-cloud/ui
   - llm-router/ui
   - provider-openai-codex/ui

@@ -7,6 +7,8 @@
 //! investigation whose first pass never started is a failed investigation and
 //! saying otherwise would leave a row running forever.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
@@ -30,6 +32,11 @@ impl Harness for IiiHarness {
     async fn profile(&self, id: &str) -> Result<Value, SentinelError> {
         self.runtime
             .call("directory::agents::get", json!({"id":id}))
+            .await
+    }
+    async fn models(&self) -> Result<Value, SentinelError> {
+        self.runtime
+            .call("router::models::list", json!({ "capability": "tools" }))
             .await
     }
     async fn holds_to_a_folder(&self) -> bool {
@@ -150,6 +157,23 @@ impl Harness for IiiHarness {
             duration_ms: pick(&response, &["duration_ms", "wall_ms"]).and_then(Value::as_i64),
             cost_usd: pick(&response, &["cost_usd", "total_cost_usd"]).and_then(Value::as_f64),
         }
+    }
+
+    async fn waiting_for_somebody(&self) -> HashSet<String> {
+        // Without approval-gate nothing is ever held.
+        let answer = self
+            .runtime
+            .call_if_there("approval::list-pending", json!({ "limit": 500 }))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        answer["pending"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|held| held["session_id"].as_str().map(str::to_string))
+            .collect()
     }
 
     async fn ensure_session(

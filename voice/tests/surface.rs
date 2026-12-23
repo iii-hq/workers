@@ -15,6 +15,10 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::dictation::push",
             "voice::dictation::stop",
             "voice::dictation::list",
+            "voice::call::start",
+            "voice::call::push",
+            "voice::call::cut",
+            "voice::call::stop",
             "voice::transcribe",
             "voice::setup::detect_language",
             "voice::speak",
@@ -25,8 +29,40 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::models::download",
             "voice::models::remove",
             "voice::doctor",
+            "voice::choices::list",
+            "voice::choices::set",
+            "voice::choices::check",
+            "voice::choices::cancel",
+            "voice::choices::remove",
+            "voice::voices::list",
+            "voice::voices::sample",
         ]
     );
+}
+
+/// The rules an agent meets, in the worker's own file and in the repository's.
+#[test]
+fn an_agent_may_look_and_never_spends() {
+    let rules = |file: &str| -> Vec<String> {
+        let file: serde_json::Value = serde_yaml_ng::from_str(file).unwrap();
+        let rules = file["rules"].as_array().unwrap().iter();
+        let ours = rules.filter_map(|rule| rule.as_str());
+        ours.filter(|rule| rule.trim_start_matches('!').starts_with("voice::"))
+            .map(String::from)
+            .collect()
+    };
+    let own = rules(include_str!("../iii-permissions.yaml"));
+    assert_eq!(
+        own,
+        [
+            "!voice::choices::check",
+            "!voice::voices::sample",
+            "voice::choices::list",
+            "voice::voices::list",
+            "voice::doctor",
+        ]
+    );
+    assert_eq!(rules(include_str!("../../iii-permissions.yaml")), own);
 }
 
 #[test]
@@ -41,10 +77,27 @@ fn the_event_functions_are_pinned() {
             "voice::on-transcript",
             "voice::on-session-started",
             "voice::on-session-stopped",
+            "voice::on-call",
             "voice::on-model-progress",
             "voice::on-hotkey",
+            "voice::on-choice",
         ]
     );
+}
+
+/// The engine adds `_caller_worker_id` to a call: a request that refuses what
+/// it does not know refuses every call.
+#[test]
+fn every_request_takes_a_field_it_does_not_know() {
+    for spec in functions::catalog() {
+        let schema = serde_json::to_value(&spec.request_schema).unwrap();
+        assert_ne!(
+            schema["additionalProperties"],
+            serde_json::json!(false),
+            "{}",
+            spec.function_id
+        );
+    }
 }
 
 #[test]
