@@ -11,6 +11,8 @@ use crate::redact::HIDDEN;
 const VALUE: usize = 1 << 10;
 /// Bytes of a name looked at.
 const NAME: usize = 80;
+/// Bytes of a value that is a secret by its look alone. A longer one is a text, or a file.
+const LONG: usize = 512;
 
 pub type Span = (usize, usize);
 
@@ -114,6 +116,7 @@ pub fn about_one(name: &str) -> bool {
         "seconds",
         "secure",
         "size",
+        "source",
         "stage",
         "store",
         "strategy",
@@ -126,6 +129,7 @@ pub fn about_one(name: &str) -> bool {
         "url",
         "user",
         "username",
+        "var",
         "version",
         "zone",
     ];
@@ -175,8 +179,10 @@ pub fn says(name: &str) -> Says {
         "app",
         "auth",
         "client",
+        "cookie",
         "deploy",
         "encryption",
+        "jwt",
         "license",
         "master",
         "private",
@@ -198,15 +204,21 @@ pub fn says(name: &str) -> Says {
         "login",
         "seed",
         "session",
-        "tokens",
         "webhook",
     ];
-    if name.is_empty() || about_one(name) {
-        return Says::Nothing;
-    }
     let words = words(name);
     let last = words.last().map_or("", String::as_str);
     let before = words.len().checked_sub(2).map_or("", |i| words[i].as_str());
+    if about_one(name) {
+        // `apiKeys.stage` is the one of a stage, and `authHeader` may be the header.
+        let part = |(of, _): (&str, &str)| !an_id(name) && says(of) == Says::Secret;
+        return match last == "header" && has(PERHAPS, before)
+            || name.rsplit_once('.').is_some_and(part)
+        {
+            true => Says::Perhaps,
+            false => Says::Nothing,
+        };
+    }
     // `tokenKey`, `existingSecret`: what it is kept under.
     if last == "key" && before == "token" || words.first().is_some_and(|w| w == "existing") {
         return Says::Perhaps;
@@ -223,19 +235,93 @@ pub fn says(name: &str) -> Says {
         .iter()
         .any(|e| w.ends_with(e))
     };
-    let known = |w: &String| SECRET.binary_search(&w.as_str()).is_ok() || ends(w);
+    let known = |w: &String| has(SECRET, w) || ends(singular(w));
+    // `signing_keys.current`, `signingkey`.
+    let key = |(n, w): (usize, &String)| match singular(w).strip_suffix("key") {
+        Some("") => n > 0 && has(KEYS, &words[n - 1]),
+        Some(of) => has(KEYS, of),
+        None => false,
+    };
     if words.iter().any(known)
-        || matches!(last, "key" | "keys") && KEYS.contains(&before)
+        || words.iter().enumerate().any(key)
         // A kubeconfig's `client-key-data`, npm's `_auth`.
         || last == "data" && before == "key"
         || name == "_auth"
     {
         Says::Secret
-    } else if words.iter().any(|w| PERHAPS.contains(&w.as_str())) {
+    } else if words.iter().any(|w| has(PERHAPS, w)) {
         Says::Perhaps
     } else {
         Says::Nothing
     }
+}
+
+/// `keys` as `key`.
+fn singular(word: &str) -> &str {
+    word.strip_suffix('s').unwrap_or(word)
+}
+
+/// The word is in a list of words in order, as it is or in the singular.
+fn has(list: &[&str], word: &str) -> bool {
+    [word, singular(word)]
+        .iter()
+        .any(|w| list.binary_search(w).is_ok())
+}
+
+/// A name for several secrets: `apiKeys`, `credentials`. What is in it has names that somebody chose.
+fn many(name: &str) -> bool {
+    let several = |w: &String| {
+        let one = singular(w);
+        one != w && (one.ends_with("key") || !one.ends_with('s') && says(one) == Says::Secret)
+            || matches!(w.as_str(), "creds" | "credentials")
+    };
+    words(name).iter().any(several)
+}
+
+/// A number under it is how many there are: `max_tokens: 8000`, `api_keys=1200`.
+fn how_many(name: &str) -> bool {
+    let words = words(name);
+    let last = words.last().map_or("", String::as_str);
+    words.iter().any(|w| w == "tokens")
+        || last.ends_with("keys")
+        || matches!(last, "secrets" | "creds" | "credentials")
+}
+
+/// The name of what is to be read as it is, however it looks: which one, or of what bytes.
+fn an_id(name: &str) -> bool {
+    const IDS: &[&str] = &[
+        "checksum",
+        "commit",
+        "cursor",
+        "digest",
+        "etag",
+        "fingerprint",
+        "h1",
+        "hash",
+        "id",
+        "integrity",
+        "md5",
+        "revision",
+        "sha",
+        "sha1",
+        "sha256",
+        "sha512",
+        "uuid",
+    ];
+    words(name).iter().any(|w| has(IDS, w))
+}
+
+/// A key under a name that doesn't say so: long, and small letters, capitals and digits change too often in it.
+/// `ip-10-0-3-57`, an UUID, a commit and a digest are none.
+fn unnamed(value: &str) -> bool {
+    let sign = |c: u8| c.is_ascii_alphanumeric() || b"+/_-=".contains(&c);
+    // A certificate in Base64 is for everybody; a private key is told by itself.
+    (24..=LONG).contains(&value.len())
+        && !value.starts_with("LS0tLS1CRUdJTi")
+        && value.bytes().all(sign)
+        && value
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part.len() >= 12 && turning(part) && sentence::random(part.as_bytes()))
 }
 
 /// A value everybody has: to hide it would hide the word everywhere.
@@ -649,6 +735,9 @@ fn spans(how: How, text: &str) -> Vec<Span> {
         machine: how.kind != Kind::Log && text.contains("machine "),
         flow: false,
         said: false,
+        held: Vec::new(),
+        section: None,
+        brackets: 0,
     };
     veil.secret = document(text);
     let mut at = 0;
@@ -656,6 +745,7 @@ fn spans(how: How, text: &str) -> Vec<Span> {
         if line.starts_with("---") {
             veil.secret = document(&text[at + line.len()..]);
             veil.data = None;
+            veil.held.clear();
         }
         veil.line(at, line.trim_end_matches(['\n', '\r']));
         at += line.len();
@@ -729,11 +819,14 @@ const KEY: usize = 64 << 10;
 
 /// Base64 of some length, as nobody writes words: `x509CertificateFromPemText` has a number in one place.
 fn mixed(run: &str) -> bool {
+    run.len() >= 24 && run.bytes().all(base64) && turning(run)
+}
+
+/// Letters of both cases, and numbers in more than one place.
+fn turning(run: &str) -> bool {
     let has = |of: fn(&u8) -> bool| run.as_bytes().iter().any(of);
     let number = |w: &&[u8]| !w[0].is_ascii_digit() && w[1].is_ascii_digit();
-    run.len() >= 24
-        && run.bytes().all(base64)
-        && run.as_bytes().windows(2).filter(number).count() >= 2
+    run.as_bytes().windows(2).filter(number).count() >= 2
         && has(u8::is_ascii_uppercase)
         && has(u8::is_ascii_lowercase)
 }
@@ -1093,6 +1186,32 @@ struct Veil {
     flow: bool,
     /// It comes after a colon with no quotes, in a log: it may be a word of a sentence.
     said: bool,
+    /// The names of secrets that what is read now is in: `apiKeys: { acme: … }`.
+    held: Vec<Held>,
+    /// The same of a `[section]`.
+    section: Option<Of>,
+    /// How many brackets are open.
+    brackets: usize,
+}
+
+/// What the name of a secret says of the names in it.
+#[derive(Clone, Copy)]
+struct Of {
+    /// It is of several: each name in it is one's. Else they are of what is known about it: `password: { hint: … }`.
+    many: bool,
+    /// The numbers in it are how many.
+    count: bool,
+}
+
+/// What comes after the name of a secret, in brackets or deeper than it.
+struct Held {
+    of: Of,
+    /// How deep the line of the name is.
+    deep: usize,
+    /// Where its bracket is, and how many were open before it. Without one it is by how deep the lines are.
+    bracket: Option<(usize, usize)>,
+    /// A line of it was deeper than its name.
+    deeper: bool,
 }
 
 /// A name and what comes after it.
@@ -1100,6 +1219,8 @@ struct Pair<'a> {
     name: &'a str,
     /// `define('NAME', 'value')`.
     call: bool,
+    /// What it is a part of: `apiKeys['acme']`.
+    of: &'a str,
 }
 
 impl Veil {
@@ -1123,6 +1244,7 @@ impl Veil {
         if self.data.is_some_and(|above| deep <= above) {
             self.data = None;
         }
+        self.leave(bare, deep);
         if let Some((above, says)) = self.list {
             match bare.strip_prefix("- ") {
                 Some(item) if deep >= above => {
@@ -1160,6 +1282,105 @@ impl Veil {
         self.addresses(at, line);
         self.words(at, line);
         self.pairs(at, line, deep);
+    }
+
+    /// Leaves what ended before this line.
+    fn leave(&mut self, bare: &str, deep: usize) {
+        let comment = bare.starts_with('#') || bare.starts_with("//");
+        while let Some(held) = self.held.last_mut().filter(|_| !comment) {
+            let item = held.bracket.is_none() && bare.starts_with("- ");
+            let ends = held.deeper || held.bracket.is_none() && !item;
+            if deep > held.deep || deep == held.deep && !ends {
+                held.deeper |= deep > held.deep;
+                break;
+            }
+            if let Some((_, open)) = held.bracket {
+                self.brackets = open;
+            }
+            self.held.pop();
+        }
+        // `[auth.signing_keys]`, `[[tokens]]`.
+        if self.kind == Kind::Settings
+            && let Some(name) = bare
+                .strip_prefix('[')
+                .and_then(|b| b.trim_end().strip_suffix(']'))
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '[')
+            && name.len() <= NAME
+        {
+            self.section = self.of(name);
+        }
+    }
+
+    /// What a name says of the names in it, when it is a secret's.
+    fn of(&self, name: &str) -> Option<Of> {
+        (self.told(name) == Says::Secret).then(|| Of {
+            many: many(name),
+            count: words(name).iter().any(|w| w == "tokens"),
+        })
+    }
+
+    /// What a name says by itself.
+    fn told(&self, name: &str) -> Says {
+        match self.kind {
+            Kind::Log => says_in_a_log(name),
+            // The ones of a design: `tokens.color = 'red'`.
+            Kind::Code | Kind::Words if words(name).iter().any(|w| w == "tokens") => Says::Perhaps,
+            _ => says(name),
+        }
+    }
+
+    /// What is in the brackets that come after the name of a secret, or on the lines under it, is its own.
+    fn hold(&mut self, at: usize, line: &str, deep: usize, pair: &Pair<'_>, from: usize) {
+        let rest = line[from..].trim_start();
+        // Go's `map[string]string{`.
+        let typed = |c: char| c.is_ascii_alphanumeric() || b"_.:<>[]&*, ".contains(&(c as u8));
+        let start = match rest.find('{') {
+            _ if rest.starts_with(['{', '[']) => Some(0),
+            Some(n) if self.kind == Kind::Code && n <= NAME && rest[..n].chars().all(typed) => {
+                Some(n)
+            }
+            _ => None,
+        };
+        let under =
+            self.kind == Kind::Settings && (rest.is_empty() || rest.starts_with(['#', '&']));
+        if start.is_none() && !under {
+            return;
+        }
+        let own = self.of(pair.name);
+        let above = self.around(pair);
+        // `apiKeys: { support: { value: … } }`.
+        let Some(of) = own.filter(|own| own.many).or(above).or(own) else {
+            return;
+        };
+        self.held.push(Held {
+            of,
+            deep,
+            bracket: start.map(|n| (at + line.len() - rest.len() + n, self.brackets)),
+            deeper: false,
+        });
+    }
+
+    /// The name of a secret that a name is in.
+    fn around(&self, pair: &Pair<'_>) -> Option<Of> {
+        let outer = (!pair.of.is_empty()).then(|| self.of(pair.of)).flatten();
+        outer
+            .or_else(|| self.held.last().map(|held| held.of))
+            .or(self.section)
+    }
+
+    /// A bracket at `at`.
+    fn bracket(&mut self, at: usize, open: bool) {
+        if open {
+            self.brackets += 1;
+            return;
+        }
+        self.brackets = self.brackets.saturating_sub(1);
+        let ended = |held: &Held| {
+            (held.bracket).is_some_and(|(start, open)| start < at && self.brackets <= open)
+        };
+        while self.held.last().is_some_and(ended) {
+            self.held.pop();
+        }
     }
 
     /// The value of a name on the line before: `const apiKey =`, then `"natal57";`. How far it goes, when it is one.
@@ -1482,6 +1703,11 @@ impl Veil {
                     open => open,
                 };
             }
+            // A log has JSON in a text of JSON.
+            let plain = inside.is_none() || self.kind == Kind::Log;
+            if plain && matches!(c, b'{' | b'[' | b'}' | b']') {
+                self.bracket(at + i, matches!(c, b'{' | b'['));
+            }
             if !matches!(c, b'=' | b':' | b',' | b'>') {
                 i += 1;
                 continue;
@@ -1507,6 +1733,9 @@ impl Veil {
             };
             self.flow = flow < value;
             let next = self.value(at, line, deep, &pair, value, inside);
+            if next.is_none() && plain && !pair.call {
+                self.hold(at, line, deep, &pair, value);
+            }
             i = next.unwrap_or(i + 1).max(i + 1);
         }
     }
@@ -1574,8 +1803,17 @@ impl Veil {
         let back = to - to.min(NAME + 8);
         let back = line.ceil_char_boundary(back);
         let mut before = line[back..to].trim_end_matches([' ', '\t']);
+        let mut of = "";
         if b[i] == b'=' {
+            let whole = before;
             before = self.before(before);
+            // `config['apiKeys']['acme']`.
+            if whole.ends_with(']') && !whole.starts_with(before) {
+                let outer = whole.rsplit_once('[').map_or("", |(outer, _)| outer);
+                let part = |c: char| c.is_ascii_alphanumeric() || b"_-.$[]\"'".contains(&(c as u8));
+                of = outer.trim_start_matches(|c| !part(c));
+                of = of.rsplit(|c| !part(c)).next().unwrap_or("");
+            }
         }
         let quoted = before.ends_with(['"', '\'', '`']);
         let before = if quoted {
@@ -1598,7 +1836,7 @@ impl Veil {
         {
             return None;
         }
-        Some((Pair { name, call }, from))
+        Some((Pair { name, call, of }, from))
     }
 
     /// Hides the value at `from` when it is a secret: where to go on, past it.
@@ -1612,10 +1850,21 @@ impl Veil {
         inside: Option<u8>,
     ) -> Option<usize> {
         let name = pair.name.rsplit(['.', '$']).find(|n| !n.is_empty())?;
-        let mut says = match self.kind {
-            Kind::Log => says_in_a_log(pair.name),
-            _ => says(pair.name),
-        };
+        // A text of a program is about its own.
+        let of = Some(pair).filter(|_| inside.is_none() || self.kind == Kind::Log);
+        let of = of.and_then(|pair| self.around(pair));
+        let mut says = self.told(pair.name);
+        // `tokens: { input: 8000 }`.
+        let counts = says != Says::Secret && of.is_some_and(|of| of.count);
+        if let Some(of) = of
+            && says != Says::Secret
+            && !an_id(pair.name)
+        {
+            says = match of.many && !about_one(pair.name) && !beside(pair.name) {
+                true => Says::Secret,
+                false => Says::Perhaps,
+            };
+        }
         let b = line.as_bytes();
         let mut start = from + (line[from..].len() - line[from..].trim_start().len());
         // `DB_PASSWORD= DB_USER=shop`: an empty one. The next is read by itself.
@@ -1650,7 +1899,10 @@ impl Veil {
         });
         let key = matches!(name, "name" | "key" | "Name" | "Key");
         let value = matches!(name, "value" | "Value" | "default");
-        if says == Says::Nothing && !key && !value || key && quote.is_none() && inside.is_some() {
+        if says == Says::Nothing && !key && !value {
+            return self.unnamed(at, line, pair, start, quote);
+        }
+        if key && quote.is_none() && inside.is_some() {
             return None;
         }
         let (text, end) = match quote {
@@ -1668,15 +1920,21 @@ impl Veil {
             None => {
                 let (before, rest) = line.split_at(start);
                 let len = self.bare(before, rest, inside, VALUE).or_else(|| {
-                    let long = says == Says::Secret;
+                    // The items of a list are read one by one.
+                    let list = inside.is_none() && rest.starts_with('[');
+                    let long = says == Says::Secret && !list;
                     long.then(|| self.bare(before, rest, inside, rest.len()))?
                 });
-                let len = len?;
+                let mut len = len?;
+                // JSON's own, after a number.
+                if b[from - 1] == b':' && line[..from - 1].ends_with('"') {
+                    len -= usize::from(rest[..len].ends_with(','));
+                }
                 (&rest[..len], start + len)
             }
         };
         if key {
-            self.named = text.len() <= NAME && self::says(text) == Says::Secret;
+            self.named = text.len() <= NAME && self::says(text) == Says::Secret && !how_many(text);
             // `"Jwt": {"Key": "Zx81qmLeRcPa57Vb"}`. A log's is the name of a pod, or what a thing is kept under.
             if self.kind != Kind::Log
                 && text.len() <= VALUE
@@ -1688,7 +1946,7 @@ impl Veil {
             return None;
         }
         if value {
-            if !std::mem::take(&mut self.named) {
+            if !std::mem::take(&mut self.named) && of.is_none() {
                 return None;
             }
             says = Says::Secret;
@@ -1707,6 +1965,10 @@ impl Veil {
                 return None;
             }
             if let Some(items) = rest.strip_prefix('[') {
+                // What is in `[{ id: … }]` has names of its own.
+                if items.trim_start().starts_with('{') {
+                    return None;
+                }
                 let mut from = start + 1;
                 for (n, item) in items.split(['"', '\'']).enumerate() {
                     if n % 2 == 1 && self.kind == Kind::Log && cookie(name) {
@@ -1750,7 +2012,7 @@ impl Veil {
             let judged = default.unwrap_or(text);
             self.said = self.kind == Kind::Log && !quoted && b[from - 1] == b':';
             // Said in a text of a program: `"password: missing"`.
-            let said = self.kind == Kind::Code
+            let said = (self.kind == Kind::Code || inside.is_some() && how_many(pair.name))
                 && !quoted
                 && b[from - 1] == b':'
                 && judged.bytes().all(|c| c.is_ascii_alphabetic());
@@ -1762,8 +2024,11 @@ impl Veil {
             let counted = name.eq_ignore_ascii_case("pass") && number(judged) && {
                 let near = line[near].to_ascii_lowercase();
                 ["fail", "skip", "test"].iter().any(|w| near.contains(w))
-            };
-            let not = word || said || named || counted;
+            } || (how_many(pair.name) || counts) && a_count(judged);
+            // In several secrets, a sentence is about one of them, and `SHOP_KEY` where it comes from.
+            let inner = self.told(pair.name) != Says::Secret
+                && (judged.trim().contains(' ') || a_name(judged));
+            let not = word || said || named || counted || inner;
             if !not && self.is_one(says, judged, quoted) && !same(name, judged) {
                 self.hide(at + start, at + start + text.len());
                 // Past the quote that closes it.
@@ -1789,6 +2054,36 @@ impl Veil {
             }
         }
         None
+    }
+
+    /// Hides the value at `start` when it is a key by its look alone: how far it goes.
+    fn unnamed(
+        &mut self,
+        at: usize,
+        line: &str,
+        pair: &Pair<'_>,
+        start: usize,
+        quote: Option<u8>,
+    ) -> Option<usize> {
+        if quote.is_none() && self.quotes {
+            return None;
+        }
+        let start = start + usize::from(quote.is_some());
+        let rest = &line.as_bytes()[start..];
+        let ends = |c: &u8| c.is_ascii_whitespace() || b"\"'`,;&}])<\\".contains(c);
+        let len = rest.iter().take(LONG + 1).position(ends);
+        let len = len.or((rest.len() <= LONG).then_some(rest.len()))?;
+        let value = line.get(start..start + len)?;
+        // A log is full of `req_…`, `msg_…` and `evt_…`: which one it was. The keys that begin so are known.
+        let kind = value.split_once('_').map_or("", |(kind, _)| kind);
+        let id = self.kind == Kind::Log
+            && (2..=8).contains(&kind.len())
+            && kind.bytes().all(|c| c.is_ascii_lowercase());
+        if id || !unnamed(value) || an_id(pair.name) {
+            return None;
+        }
+        self.hide(at + start, at + start + len);
+        Some(start + len + usize::from(quote.is_some()))
     }
 
     /// How far a value without quotes goes, looked for in the first `most` bytes of `rest`.
@@ -1883,15 +2178,41 @@ fn says_in_a_log(name: &str) -> Says {
     if place || matches!(last, "error" | "exception" | "warning") {
         return Says::Nothing;
     }
+    let key = singular(last) == "key";
     match says(name) {
         Says::Perhaps
-            if !words.iter().any(|w| SESSION.contains(&w.as_str()))
-                && (last != "key" || before.is_empty() || KEPT_UNDER.contains(&before)) =>
+            if !words.iter().any(|w| has(SESSION, w))
+                && (!key || before.is_empty() || KEPT_UNDER.contains(&before)) =>
         {
             Says::Nothing
         }
         says => says,
     }
+}
+
+/// What is known of a secret, beside it: `apiKeys: { acme: { status: … } }`.
+fn beside(name: &str) -> bool {
+    const BESIDE: &[&str] = &[
+        "comment",
+        "created",
+        "description",
+        "error",
+        "from",
+        "hint",
+        "kind",
+        "message",
+        "note",
+        "owner",
+        "placeholder",
+        "reason",
+        "state",
+        "status",
+        "title",
+        "updated",
+    ];
+    let words = words(name);
+    let last = words.last().map_or("", String::as_str);
+    BESIDE.binary_search(&last).is_ok() || words.first().is_some_and(|w| w == "existing")
 }
 
 /// `token=expired`: how a secret is, not the secret.
@@ -1953,10 +2274,17 @@ fn number(value: &str) -> bool {
     value.len() >= 4 && value.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// `8000`, `1.5k`, `1532/8000`.
+fn a_count(value: &str) -> bool {
+    let unit =
+        value.trim_start_matches(|c: char| c.is_ascii_digit() || b".,_-%/".contains(&(c as u8)));
+    value.starts_with(|c: char| c.is_ascii_digit()) && unit.len() <= 3
+}
+
 /// `pin: 4829`: a number that is a secret by its name alone. As one of the values that are hidden wherever they are,
 /// it would hide a port and a year too.
 pub fn numbered(name: &str, value: &str) -> bool {
-    says(name) == Says::Secret && number(value.trim())
+    says(name) == Says::Secret && number(value.trim()) && !how_many(name)
 }
 
 /// `token: expected`, `pass: 1500ms`, `auth: 12:57`: a word after a colon, a time or a size.
@@ -2228,6 +2556,17 @@ mod tests {
             "key='",
             "|| \"",
             "$",
+            "apiKeys:{",
+            "{tokens:[",
+            "apiKeys:{a:b}",
+            "apiKeys:\n ",
+            "secrets:\n",
+            "[secrets]\n",
+            "a['b']=",
+            "secrets.a.id=",
+            "a=",
+            "a=Zq8",
+            "a: \"",
         ] {
             for path in ["a.ts", "a.yaml", "a.md", "a.properties"] {
                 let started = std::time::Instant::now();

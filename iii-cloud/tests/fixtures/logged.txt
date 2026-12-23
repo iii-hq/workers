@@ -98,6 +98,25 @@
 + Cookie: sid=[*] user=57; order=9157
 - curl -H 'Cookie: sid=s57a9b2c4d6e; theme=dark' http://shop.test/orders?page=57
 + curl -H 'Cookie: sid=[*]; theme=[*]' http://shop.test/orders?page=57
+# By a part of the name
+- apiKeys.acme=natal57 ready
++ apiKeys.acme=[*] ready
+- signing_keys.current=natal57 cookieKeys=natal57 port=5432
++ signing_keys.current=[*] cookieKeys=[*] port=5432
+- {"apiKeys":{"acme":"natal57","id":"key-57"},"city":"natal57"}
++ {"apiKeys":{"acme":"[*]","id":"key-57"},"city":"natal57"}
+- {"body":"{\"apiKeys\":{\"acme\":\"natal57\"},\"city\":\"natal57\"}"}
++ {"body":"{\"apiKeys\":{\"acme\":\"[*]\"},\"city\":\"natal57\"}"}
+- { apiKeys: { acme: 'natal57', shop: 'natal57' }, city: 'natal57' }
++ { apiKeys: { acme: '[*]', shop: '[*]' }, city: 'natal57' }
+- {⏎  tokens: {⏎    acme: 'natal57'⏎  },⏎  city: 'natal57'⏎}
++ {⏎  tokens: {⏎    acme: '[*]'⏎  },⏎  city: 'natal57'⏎}
+- tokens.acme=natal57 tokens.input=1532
++ tokens.acme=[*] tokens.input=1532
+- authHeader=Zx81qmLeRcPa57Vb sent
++ authHeader=[*] sent
+- acme=Zx81qmLeRcPa57VbZx81qmLeRcPa57Vb sent
++ acme=[*] sent
 # By place
 - Authorization: Bearer q81mzx57natal
 + Authorization: Bearer [*]
@@ -279,3 +298,21 @@ attempts=3 port=5432
 passenger=57 seat=12A
 passed: 57, failed: 3
 compass: 157deg
+tokens={"input":1532,"output":57}
+{"usage":{"tokens":{"input":1532,"output":57,"kind":"cached"}}}
+{"tokens":{"id":"9f8e7d6c5b4a3b2c","user":"ana"}}
+{ tokens: 1532, model: 'small' }
+tokens=1.5k took=57ms
+api_keys=1200 loaded
+webhooks: 3 sent
+webhooks=orders,labels
+keys: acme, support
+hotkeys=on
+cookies: none
+authHeader=missing
+session_key=ana:orders:57 opened
+{"request":"req_011CSHoEeqs5C35K2UUqFy7R","message_id":"msg_01NFDUDYJgAACzvnptvVoYEL"}
+payment_intent=pi_3NkQa2eZvKYlo2C1kYp8mWq paid
+pod=shop-7f9c8d6b5-x2x9k node=ip-10-0-3-57
+ssh key fingerprint SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU
+class=Label57PrinterFor2Pages loaded
