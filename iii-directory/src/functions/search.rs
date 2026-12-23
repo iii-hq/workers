@@ -152,8 +152,9 @@ pub struct CatalogCell {
 /// What the last refresh says about the rows of a [`CatalogCell`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct CatalogState {
-    /// Listed functions without any contract, not even an older one: they are
-    /// in no row, so no search finds them.
+    /// Listed functions the engine has not answered for: they have no contract,
+    /// not even an older one, so no search finds them. One it refuses has none
+    /// either, but does not count.
     pub missing: usize,
     /// The refresh read nothing.
     pub failed: bool,
@@ -1422,7 +1423,7 @@ now. {again}"
 /// What every answer begins with while listed functions have no contract.
 pub(super) fn missing_note(missing: usize, retried: bool) -> String {
     let instead = match retried {
-        true => "search again in a few seconds, or use engine::functions::list.",
+        true => "search again later, or use engine::functions::list.",
         false => "use engine::functions::list.",
     };
     format!(

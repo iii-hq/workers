@@ -28,6 +28,8 @@ struct State {
     silent: Vec<String>,
     /// Left out of the answer to their batch, without an error.
     left_out: Vec<String>,
+    /// How long an answer takes.
+    delay: Duration,
     list_fails: bool,
     /// When each info batch was asked for, and its ids.
     batches: Vec<(Instant, Vec<String>)>,
@@ -83,13 +85,14 @@ impl Engine {
                 }
                 let ids: Vec<String> =
                     serde_json::from_value(payload["function_ids"].clone()).unwrap();
-                let silent = {
+                let (silent, delay) = {
                     let mut state = state.lock().unwrap();
                     state.batches.push((Instant::now(), ids.clone()));
-                    ids.iter().any(|id| state.silent.contains(id))
+                    let silent = ids.iter().any(|id| state.silent.contains(id));
+                    (silent, state.delay)
                 };
+                tokio::time::sleep(if silent { CALL_TIMEOUT } else { delay }).await;
                 if silent {
-                    tokio::time::sleep(CALL_TIMEOUT).await;
                     return Err("timed out");
                 }
                 let state = state.lock().unwrap();
@@ -514,6 +517,16 @@ async fn the_count_of_missing_functions_follows_every_answer() {
     engine.silence(&[id(0)]);
     engine.change().await.unwrap();
     assert_eq!(missing(), 0);
+    // One that was gone is new when it comes back. f097 is gone for good, or it
+    // would count again: its "not_found" ends at the next list.
+    engine.silence(&[]);
+    engine.state().functions.remove(&id(97));
+    engine.state().functions.remove(&id(5));
+    engine.change().await.unwrap();
+    engine.set(&id(5), contract(&id(5), "back"));
+    engine.silence(&[id(5)]);
+    engine.change().await.unwrap();
+    assert_eq!(missing(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -558,30 +571,77 @@ async fn the_note_does_not_promise_a_retry_when_none_is_left() {
 #[tokio::test(start_paused = true)]
 async fn a_row_of_two_namespaces_keeps_only_the_one_that_got_no_answer() {
     let refresh: &'static CatalogRefresh = Box::leak(Box::new(CatalogRefresh::new()));
-    let cell = CatalogCell::new(vec![ToolSchema {
-        name: "ops::run".into(),
-        description: "first".into(),
-        parameters: json!({ "type": "object" }),
-        namespaces: vec!["alpha".into(), "proj".into()],
-    }]);
-    let call = |function_id: &'static str, payload: Value| async move {
-        let row = |namespace: &str| json!({ "function_id": "ops::run", "namespace": namespace });
-        match (function_id, payload["namespace"].as_str()) {
-            ("engine::functions::list", _) => {
-                Ok(json!({ "functions": [row("alpha"), row("proj")] }))
-            }
-            (_, Some("alpha")) => {
-                Ok(json!({ "functions": [{ "function_id": "ops::run", "error": "forbidden" }] }))
-            }
-            _ => Err("timed out"),
-        }
+    let cell = CatalogCell::default();
+    let round = |later: bool| {
+        let call = move |function_id: &'static str, payload: Value| async move {
+            let row =
+                |namespace: &str| json!({ "function_id": "ops::run", "namespace": namespace });
+            let entry = match (function_id, payload["namespace"].as_str()) {
+                ("engine::functions::list", _) => {
+                    return Ok(json!({ "functions": [row("alpha"), row("proj")] }));
+                }
+                (_, Some("alpha")) if later => {
+                    json!({ "function_id": "ops::run", "error": "forbidden" })
+                }
+                _ if later => return Err("timed out"),
+                _ => contract("ops::run", "first"),
+            };
+            Ok(json!({ "functions": [entry] }))
+        };
+        refresh.refresh(call, cell.clone(), SemanticSearch::default())
     };
-    let changed = refresh.refresh(call, cell.clone(), SemanticSearch::default());
-    assert_eq!(changed.await, Ok(true));
+    assert_eq!(round(false).await, Ok(true));
+    assert_eq!(cell.read().await[0].namespaces, ["alpha", "proj"]);
+    assert_eq!(round(true).await, Ok(true));
     let catalog = cell.read().await.clone();
     assert_eq!(catalog.len(), 1);
     assert_eq!(catalog[0].namespaces, ["proj"]);
     assert_eq!(cell.state().missing, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_function_counts_as_missing_while_the_round_still_runs() {
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    engine.set("area::new", contract("area::new", "new"));
+    engine.state().delay = Duration::from_secs(4);
+    let change = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.change().await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Only that one: the others have a contract, if an old one.
+    let (found, guidance) = engine.search("area::new").await;
+    assert!(
+        !found && guidance.starts_with(&missing_note(1, true)),
+        "{guidance}"
+    );
+    assert!(!change.is_finished());
+    assert_eq!(change.await.unwrap(), Ok(true));
+    let (found, guidance) = engine.search("area::new").await;
+    assert!(found && !guidance.contains("Not loaded yet"), "{guidance}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_function_that_was_not_found_is_missing_when_the_next_list_has_it() {
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    engine.state().delay = Duration::from_secs(4);
+    let change = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.change().await }
+    });
+    // Its worker restarts between the list and the answer.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    engine.state().functions.remove(&id(5));
+    assert_eq!(change.await.unwrap(), Ok(true));
+    assert!(!engine.catalog().await.contains_key(&id(5)));
+    assert_eq!(engine.cell.state().missing, 0);
+
+    engine.set(&id(5), contract(&id(5), "back"));
+    engine.silence(&[id(5)]);
+    engine.change().await.unwrap();
+    assert_eq!(engine.cell.state().missing, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -598,4 +658,6 @@ async fn a_forbidden_contract_does_not_come_back_when_a_later_round_gets_no_answ
     let catalog = engine.catalog().await;
     assert_eq!(catalog.len(), 99);
     assert!(!catalog.contains_key(&id(40)));
+    // Nor does it count as missing: the engine has answered for it.
+    assert_eq!(engine.cell.state().missing, 0);
 }

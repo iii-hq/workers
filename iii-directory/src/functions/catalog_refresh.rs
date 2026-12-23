@@ -2,7 +2,7 @@
 //! a contract that gets no answer keeps its previous version, and is asked for
 //! again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
@@ -27,14 +27,25 @@ const RETRIES: u32 = 7;
 
 /// The refreshes of one catalog: one at a time, the last one retried.
 pub struct CatalogRefresh {
-    /// Held by a running round or retry; the retry that waits for its pause.
-    retry: Mutex<Option<AbortHandle>>,
+    /// Held by a running round or retry.
+    state: Mutex<Option<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The retry that waits for its pause.
+    retry: Option<AbortHandle>,
+    /// Listed functions the engine has answered for since they were listed:
+    /// they have a contract, if only an older one, or none that a search may
+    /// find. All others are missing. `true` = the answer was "not_found", which
+    /// holds until the next list: a worker that restarts is in both.
+    answered: HashMap<(String, String), bool>,
 }
 
 impl CatalogRefresh {
     pub const fn new() -> Self {
         Self {
-            retry: Mutex::const_new(None),
+            state: Mutex::const_new(None),
         }
     }
 
@@ -51,16 +62,17 @@ impl CatalogRefresh {
         F: Future<Output = Result<Value, E>> + Send + 'static,
         E: std::fmt::Display + Send + 'static,
     {
-        let mut retry = self.retry.lock().await;
+        let mut state = self.state.lock().await;
+        let state = state.get_or_insert_default();
         // This round asks for everything, what the older one misses included.
-        if let Some(older) = retry.take() {
+        if let Some(older) = state.retry.take() {
             older.abort();
         }
         let mut round = Round::default();
-        let result = round.run(&call, &cell, &semantic, RETRIES).await;
+        let result = round.run(&call, &cell, &semantic, state, RETRIES).await;
         if !round.is_complete() {
             let retries = self.retry(round, call, cell, semantic);
-            *retry = Some(tokio::spawn(retries).abort_handle());
+            state.retry = Some(tokio::spawn(retries).abort_handle());
         }
         result
     }
@@ -80,15 +92,23 @@ impl CatalogRefresh {
             tokio::time::sleep(RETRY_PAUSE * 2u32.pow(retry)).await;
             // A change waits for a running retry: aborted, its calls would go on
             // in the engine beside those of the next round.
-            let _running = self.retry.lock().await;
+            let mut state = self.state.lock().await;
+            let state = state.get_or_insert_default();
             let left = RETRIES - retry - 1;
-            let _ = round.run(&call, &cell, &semantic, left).await;
+            let _ = round.run(&call, &cell, &semantic, state, left).await;
             if round.is_complete() {
                 let functions = cell.read().await.len();
                 tracing::info!(functions, "discovery catalog complete again");
                 return;
             }
         }
+    }
+}
+
+impl State {
+    fn missing(&self, listed: &[(String, String)]) -> usize {
+        let missing = |pair: &&(String, String)| !self.answered.contains_key(*pair);
+        listed.iter().filter(missing).count()
     }
 }
 
@@ -114,6 +134,7 @@ impl Round {
         call: &C,
         cell: &CatalogCell,
         semantic: &SemanticSearch,
+        known: &mut State,
         retries_left: u32,
     ) -> Result<bool, String>
     where
@@ -127,6 +148,17 @@ impl Round {
                 .map_err(|error| error.to_string());
             match list.and_then(|list| listed_functions(&list)) {
                 Ok(listed) => {
+                    let pairs: HashSet<_> = listed.iter().collect();
+                    known
+                        .answered
+                        .retain(|pair, gone| pairs.contains(pair) && !*gone);
+                    // New functions count as missing from here on, not only
+                    // when all the others are read.
+                    cell.set_state(CatalogState {
+                        missing: known.missing(&listed),
+                        retried: true,
+                        ..cell.state()
+                    });
                     self.unanswered = listed.clone();
                     self.listed = Some(listed);
                 }
@@ -141,14 +173,15 @@ impl Round {
                 }
             }
         }
-        let error = self.ask(call).await;
+        let error = self.ask(call, known).await;
         // Meant: a changed function keeps its old contract until a retry reads
         // the new one, since a search finds it by an old one and not by none.
         self.keep(&cell.read().await.clone());
-        let missing = |pair: &&(String, String)| !self.entries.contains_key(*pair);
-        let missing = self.unanswered.iter().filter(missing).count();
+        let listed = self.listed.as_deref().unwrap_or_default();
+        let missing = known.missing(listed);
         if !self.unanswered.is_empty() {
-            let kept = self.unanswered.len() - missing;
+            let kept = |pair: &&(String, String)| self.entries.contains_key(*pair);
+            let kept = self.unanswered.iter().filter(kept).count();
             let error = error.unwrap_or_else(|| "no answer for some functions".into());
             tracing::warn!(
                 kept,
@@ -158,7 +191,6 @@ impl Round {
                 "catalog incomplete: kept older contracts, missing functions are not searchable"
             );
         }
-        let listed = self.listed.as_deref().unwrap_or_default();
         let catalog = catalog_from_entries(listed, &self.entries);
         let failed = !listed.is_empty() && self.unanswered.len() == listed.len();
         let state = CatalogState {
@@ -176,7 +208,7 @@ impl Round {
     /// One `functions::info` pass over the unanswered functions, in batches of
     /// one namespace each, fired concurrently, each under the same per-call
     /// timeout. Returns the first batch's error.
-    async fn ask<C, F, E>(&mut self, call: &C) -> Option<String>
+    async fn ask<C, F, E>(&mut self, call: &C, known: &mut State) -> Option<String>
     where
         C: Fn(&'static str, Value) -> F,
         F: Future<Output = Result<Value, E>> + Send + 'static,
@@ -210,6 +242,11 @@ impl Round {
         }
         // An entry's own error ("forbidden", "not_found") is an answer too.
         self.unanswered.retain(|pair| !answers.contains_key(pair));
+        let gone = |entry: &Value| entry["error"] == "not_found";
+        let answered = answers
+            .iter()
+            .map(|(pair, entry)| (pair.clone(), gone(entry)));
+        known.answered.extend(answered);
         self.entries.extend(answers);
         first_error
     }
