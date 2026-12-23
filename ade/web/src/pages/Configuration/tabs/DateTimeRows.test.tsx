@@ -25,6 +25,10 @@ vi.mock('@/components/shadcn/select', () => ({
   SelectItem: () => null,
 }))
 
+const date = 'console-date-format'
+const clock = 'console-clock-format'
+const metadata = { iii_console: 'date-time' }
+
 it('saves only display settings and keeps the confirmed choice when both save and refresh fail', async ({
   onTestFinished,
 }) => {
@@ -38,21 +42,27 @@ it('saves only display settings and keeps the confirmed choice when both save an
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
-  let remote = { date: 'system', clock: 'system' }
+  const remote: Record<string, string> = { [date]: 'system', [clock]: 'system' }
   let offline = false
   let failWrite = false
+  let foreign = false
   const writes: unknown[] = []
   const call = vi.fn(
-    async (fn: string, payload: { id: string; value: typeof remote }) => {
+    async (fn: string, payload: { id: string; value: string }) => {
       if (offline) throw new Error('offline')
-      if (fn === 'configuration::get') return { value: remote }
+      const { id, value } = payload
+      if (fn === 'configuration::schema')
+        return { id, metadata: foreign ? null : metadata }
+      if (fn === 'configuration::get') return { id, value: remote[id] }
+      if (fn !== 'configuration::set') throw new Error(fn)
       writes.push(payload)
       if (failWrite) {
         offline = true
         throw new Error('save failed')
       }
-      remote = payload.value
-      return {}
+      const old_value = remote[id]
+      remote[id] = value
+      return { old_value, new_value: value }
     },
   )
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
@@ -77,28 +87,28 @@ it('saves only display settings and keeps the confirmed choice when both save an
     selects.get('24h')?.('24h')
   })
   await settle()
-  expect(writes).toEqual([
-    { id: 'console-date-time', value: { date: 'dmy-dot', clock: 'system' } },
-    { id: 'console-date-time', value: { date: 'dmy-dot', clock: '24h' } },
-  ])
+  expect(writes).toHaveLength(2)
+  expect(writes).toContainEqual({ id: date, value: 'dmy-dot' })
+  expect(writes).toContainEqual({ id: clock, value: '24h' })
   failWrite = true
   act(() => selects.get('12h')?.('12h'))
   await settle()
   expect(host.querySelector('[role=alert]')).not.toBeNull()
-  expect(qc.getQueryData(['console-date-time'])).toEqual({
-    date: 'dmy-dot',
-    clock: '24h',
-  })
+  expect(qc.getQueryData([clock])).toBe('24h')
   offline = false
   failWrite = false
+  act(() => selects.get('ymd')?.('ymd'))
+  await settle()
+  expect(remote[date]).toBe('ymd')
+  expect(host.querySelector('[role=alert]')).not.toBeNull()
+  // A change in a second browser must survive the clock retry.
+  remote[date] = 'dmy'
   act(() => selects.get('12h')?.('12h'))
   await settle()
-  expect(remote).toEqual({ date: 'dmy-dot', clock: '12h' })
+  expect(remote).toEqual({ [date]: 'dmy', [clock]: '12h' })
   expect(host.querySelector('[role=alert]')).toBeNull()
   const count = writes.length
-  remote = Object.assign({}, remote, {
-    allowed_origins: ['https://example.org'],
-  })
+  foreign = true
   act(() => selects.get('24h')?.('24h'))
   await settle()
   expect(writes).toHaveLength(count)

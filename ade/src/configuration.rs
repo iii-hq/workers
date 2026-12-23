@@ -313,39 +313,8 @@ pub async fn register_console_config(
     Ok(())
 }
 
-/// One entry per engine, shared across ADE instances. A format change must
-/// never replace the listener, allowed origins or worker visibility settings.
-pub async fn register_date_time(iii: &IIIClient) -> Result<(), String> {
-    const ID: &str = "console-date-time";
-    if config_id() == ID {
-        return Err(format!("{ID} is already the ADE runtime configuration"));
-    }
-    let payload = json!({
-        "id": ID,
-        "name": "Date and time",
-        "description": "Display preferences shared by browsers on this engine.",
-        "initial_value": { "date": "system", "clock": "system" },
-        "schema": {
-            "type": "object",
-            "description": "Date and time display for all browsers on this engine. Set in General settings.",
-            "properties": {
-                "date": {
-                    "type": "string",
-                    "enum": ["system", "dmy-dot", "dmy", "mdy", "ymd"],
-                    "default": "system",
-                    "description": "Date format, for example 23.12.2026, 23/12/2026, 12/23/2026 or 2026-12-23."
-                },
-                "clock": {
-                    "type": "string",
-                    "enum": ["system", "12h", "24h"],
-                    "default": "system",
-                    "description": "Clock format. Times stay in the browser's time zone."
-                }
-            }
-        }
-    });
-    ensure_configuration(iii, payload).await
-}
+mod date_time;
+pub use date_time::register_date_time;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {

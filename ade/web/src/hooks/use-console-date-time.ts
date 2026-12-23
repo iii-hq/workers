@@ -5,52 +5,47 @@ import {
 } from '@iii-dev/console-ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect } from 'react'
-import { getIiiClient } from '@/lib/iii-client'
+import { formatIds, isFormatConfiguration } from '@/lib/date-time-configuration'
 import { subscribeObserved } from '@/lib/observe-events'
+import {
+  getConfiguration,
+  getConfigurationSchema,
+  setConfiguration,
+} from '@/pages/Configuration/tabs/WorkersTab/api'
 
-// configuration::set replaces a whole document. Only display preferences
-// belong here, so a save can never revert a concurrent runtime edit.
-const id = 'console-date-time'
-const queryKey = [id] as const
+type Field = keyof DateTimePreferences
 
-async function readPreferences() {
-  const client = await getIiiClient()
-  const entry = await client.call<{ value: unknown }>('configuration::get', {
-    id,
-    raw: true,
-  })
-  // A custom configuration name could already occupy this id. Never
-  // replace an unrelated document with just the two display fields.
-  const value = entry.value
-  if (
-    value &&
-    typeof value === 'object' &&
-    Object.keys(value).some((key) => key !== 'date' && key !== 'clock')
-  ) {
-    throw new Error('The date and time entry contains unrelated settings.')
+async function checkEntry(id: string) {
+  const entry = await getConfigurationSchema(id)
+  if (entry.id !== id || !isFormatConfiguration(entry)) {
+    throw new Error('The format entry belongs to another worker.')
   }
-  return parseDateTime(value)
 }
 
-export function useDateTimePreferences() {
+export function useFormatField<K extends Field>(field: K) {
+  const id = formatIds[field]
   return useQuery({
-    queryKey,
-    queryFn: readPreferences,
+    queryKey: [id],
+    queryFn: async () => {
+      await checkEntry(id)
+      const value = await getConfiguration(id)
+      return parseDateTime({ [field]: value })[field]
+    },
     staleTime: 30_000,
     retry: 1,
     refetchOnWindowFocus: true,
   })
 }
 
-export function useSaveDateTime() {
+export function useSaveFormat<K extends Field>(field: K) {
   const qc = useQueryClient()
+  const id = formatIds[field]
+  const queryKey = [id]
   return useMutation({
-    // Serialize rapid choices and re-read the other field before every write.
     scope: { id },
-    mutationFn: async (patch: Partial<DateTimePreferences>) => {
-      const value = { ...(await readPreferences()), ...patch }
-      const client = await getIiiClient()
-      await client.call('configuration::set', { id, value })
+    mutationFn: async (value: DateTimePreferences[K]) => {
+      await checkEntry(id)
+      await setConfiguration({ id, value })
       return value
     },
     onSuccess: async (value) => {
@@ -67,24 +62,29 @@ export function useSaveDateTime() {
 /** One subscription for the whole page, including independently bundled workers. */
 export function ConsoleDateTime() {
   const qc = useQueryClient()
-  const { data } = useDateTimePreferences()
+  const { data: date } = useFormatField('date')
+  const { data: clock } = useFormatField('clock')
   useLayoutEffect(() => {
-    publishDateTimeFormat(data)
-  }, [data])
+    publishDateTimeFormat({ date, clock })
+  }, [date, clock])
 
   useEffect(() => {
     let cancelled = false
     let dispose: (() => void) | undefined
     const refresh = () => {
-      void qc.invalidateQueries({ queryKey })
+      for (const id of Object.values(formatIds)) {
+        void qc.invalidateQueries({ queryKey: [id] })
+      }
     }
     async function watch() {
       const off = await subscribeObserved(
         'configuration::on-updated',
         {
           filters: {
-            'input.id': { $eq: id },
-            'input.event_type': { $eq: 'configuration:updated' },
+            'input.id': { $in: Object.values(formatIds) },
+            'input.event_type': {
+              $in: ['configuration:registered', 'configuration:updated'],
+            },
           },
         },
         refresh,
