@@ -99,8 +99,15 @@ fn first_words(canvas: &mut Canvas, words: Option<(&By, &str)>) -> Res<String> {
                 quoted(&format!("asked: {}", cut(about, WORDS)))
             ));
         }
-        for note in notes(canvas, &round.notes, Some(&round)) {
+        for (note, kept) in notes(canvas, &round.notes, Some(&round))
+            .iter()
+            .zip(&round.notes)
+        {
             let on = note.board.as_deref().unwrap_or("the whole canvas");
+            let on = match note.reply_to {
+                Some(_) => format!("{on}, to what was asked back"),
+                None => on.to_string(),
+            };
             past.push_str(&format!(
                 "{}\n",
                 quoted(&format!(
@@ -109,7 +116,11 @@ fn first_words(canvas: &mut Canvas, words: Option<(&By, &str)>) -> Res<String> {
                     cut(&note.words, WORDS)
                 ))
             ));
-            let said = [("answered", &note.answer), ("asked back", &note.question)];
+            let asked = match canvas.was_replied(kept) {
+                true => "asked back, and a later note answers it",
+                false => "asked back, and nobody answered yet",
+            };
+            let said = [("answered", &note.answer), (asked, &note.question)];
             for (what, said) in said {
                 if let Some(said) = said {
                     past.push_str(&format!(

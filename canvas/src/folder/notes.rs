@@ -162,6 +162,7 @@ impl Canvas<'_> {
         }
         let now = self.now;
         let notes = std::mem::take(&mut self.file.notes);
+        self.replies_went(&notes, i64::MAX)?;
         let n = match sent {
             Some(n) => {
                 let round = self.round_mut(n)?;
@@ -294,13 +295,21 @@ impl Canvas<'_> {
         self.round(n).cloned()
     }
 
-    /// Where a note that was sent is: its round, and its place in it.
-    fn find_note(&mut self, id: &str) -> Res<(u32, usize)> {
-        for n in self.round_numbers()?.into_iter().rev().take(BACK) {
+    /// Where a note that was sent is, in the last `back` rounds: its round, and
+    /// its place in it.
+    pub(super) fn sent_note(&mut self, id: &str, back: usize) -> Res<Option<(u32, usize)>> {
+        for n in self.round_numbers()?.into_iter().rev().take(back) {
             let Ok(round) = self.round(n) else { continue };
             if let Some(at) = round.notes.iter().position(|note| note.id == id) {
-                return Ok((n, at));
+                return Ok(Some((n, at)));
             }
+        }
+        Ok(None)
+    }
+
+    fn find_note(&mut self, id: &str) -> Res<(u32, usize)> {
+        if let Some(found) = self.sent_note(id, BACK)? {
+            return Ok(found);
         }
         if self.file.notes.iter().any(|note| note.id == id) {
             return Err(not_found(format!(
@@ -340,6 +349,9 @@ impl Canvas<'_> {
         let note = &mut round.notes[at];
         (note.answer, note.question) = (said(text), said(question));
         let note = note.clone();
+        if note.question.is_some() {
+            self.asks_again(id);
+        }
         self.changed(What::Notes);
         Ok((n, note))
     }

@@ -206,7 +206,8 @@ pub(super) fn news(canvas: &mut Canvas) -> Res<Option<News>> {
         let changed = round.changed.iter().filter(|change| drawn(change.what));
         boards.extend(changed.map(|change| change.board.clone()));
         let asked = round.notes.iter().filter(|note| note.question.is_some());
-        news.questions += asked.count();
+        let asked: Vec<_> = asked.cloned().collect();
+        news.questions += asked.iter().filter(|note| canvas.is_asking(note)).count();
     }
     news.boards = boards.len();
     Ok((news.rounds > 0).then_some(news))

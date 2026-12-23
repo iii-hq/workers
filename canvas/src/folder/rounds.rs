@@ -168,11 +168,17 @@ impl Canvas<'_> {
                 match self.load(n) {
                     Ok(round) => {
                         let sent: Vec<_> = round.notes.iter().map(|note| note.id.clone()).collect();
+                        let sent_at = round.created_at;
                         if !round.status.is_over() {
                             open.push(n);
                         }
                         // A crash may have left them in both files.
-                        self.file.notes.retain(|note| !sent.contains(&note.id));
+                        let both = |note: &mut Note| sent.contains(&note.id);
+                        let went: Vec<_> = self.file.notes.extract_if(.., both).collect();
+                        if !went.is_empty() {
+                            self.replies_went(&went, sent_at)?;
+                            self.touched();
+                        }
                     }
                     Err(refusal) => tracing::warn!(canvas = %self.id, "{refusal}"),
                 }

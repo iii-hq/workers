@@ -344,24 +344,13 @@ pub fn round_head(round: &Round, watch: Watch) -> RoundHead {
 pub fn notes(canvas: &Canvas, notes: &[Note], round: Option<&Round>) -> Vec<NoteView> {
     let status = round.map(|round| round.status);
     let mut doing = status == Some(Status::Drawing) && round.is_some_and(|r| r.read_at.is_some());
-    // A question that a later note answers waits for nobody.
-    let replied = |id: &str| {
-        let later = canvas
-            .file
-            .notes
-            .iter()
-            .chain(canvas.waiting().into_iter().flat_map(|r| &r.notes));
-        later
-            .chain(notes)
-            .any(|note| note.reply_to.as_deref() == Some(id))
-    };
     notes
         .iter()
         .enumerate()
         .map(|(index, note)| {
             let state = match status {
                 None => NoteState::Draft,
-                _ if note.question.is_some() && !replied(&note.id) => NoteState::Asked,
+                _ if canvas.is_asking(note) => NoteState::Asked,
                 _ if note.is_answered() => NoteState::Done,
                 Some(Status::Done | Status::Stopped) => NoteState::NotAnswered,
                 Some(_) if std::mem::take(&mut doing) => NoteState::Doing,

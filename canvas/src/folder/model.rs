@@ -58,6 +58,10 @@ pub struct CanvasFile {
     /// The notes not sent yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
+    /// The notes whose question the person answered, each with the moment it
+    /// was asked. Missing: an earlier version of this worker wrote this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replied: Option<BTreeMap<String, i64>>,
     /// Screens whose file went away: it may come back, and then they are where
     /// they were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

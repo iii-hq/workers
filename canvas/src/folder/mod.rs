@@ -21,6 +21,7 @@ pub mod names;
 pub mod notes;
 pub mod objects;
 pub mod once;
+mod replies;
 pub mod rounds;
 pub mod saving;
 pub mod sync;
@@ -230,6 +231,7 @@ impl Store {
             (&self.facts, &self.sizes),
             self.now(),
         );
+        canvas.find_replies()?;
         canvas.find_rounds()?;
         Ok(canvas)
     }
@@ -253,6 +255,7 @@ impl Store {
             title,
             created_at: now,
             updated_at: now,
+            replied: Some(BTreeMap::new()),
             ..CanvasFile::default()
         };
         let dir = Dir::new(self.root.root().join(&id));
