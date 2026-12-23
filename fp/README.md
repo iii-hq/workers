@@ -169,7 +169,8 @@ fp::batch { calls: [
   are refused, fail-closed. A path-access rejection inside a pipe just fails
   the step; only a direct call offers the access-grant ladder.
 - Statically refused as steps: `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
-  control; agents observe through `harness::observe`), nested pipes, and every class the
+  control; agents observe through `harness::observe`), `engine::workers::register` (it would give
+  fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
   metadata reads `list`/`get`/`status`/`detect` (credentials),

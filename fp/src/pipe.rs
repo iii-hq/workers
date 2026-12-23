@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -446,6 +446,11 @@ fn forbidden_unprefixed_step(
     }
     if function_id == "engine::observers::dispose" {
         return Some("observer control calls are not supported in a pipe — call them directly");
+    }
+    // Workers go by who calls them, and this one makes every step's call: a
+    // step could give it another name.
+    if function_id == "engine::workers::register" {
+        return Some("a step cannot say what this worker is called");
     }
     // Session READS are at most needs_approval for agents (the policy hard-denies
     // the writes and the raw `session::store::*` protocol), and the pipe call
@@ -1311,6 +1316,7 @@ mod tests {
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
             ("engine::observers::dispose", "observer control"),
+            ("engine::workers::register", "what this worker is called"),
             ("session::append", "worker"),
             ("session::put-attachment", "worker"),
             ("session::store::get-attachment", "worker"),

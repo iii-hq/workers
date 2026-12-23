@@ -40,7 +40,7 @@ for small values).
   per-step dispatch policy, so `fp::pipe` is not agent-callable without
   approval by default; the pure transforms are (see iii-permissions.yaml).
 - Refused as steps: `shell::*`/`coder::*`, observer control
-  (`engine::observers::dispose`; observe through `harness::observe`), nested pipes, `fp::batch` as a step (a batch is not a pipe step),
+  (`engine::observers::dispose`; observe through `harness::observe`), `engine::workers::register`, nested pipes, `fp::batch` as a step (a batch is not a pipe step),
   and the agent-policy hard-denied classes (session writes/`approval::*`,
   credentials via `configuration::*`/`oauth::*`/`secrets::*` (but
   `secrets::list`/`get`/`status`/`detect`), model spend via
