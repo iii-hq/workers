@@ -642,6 +642,28 @@ mod tests {
                 Box::new(move |size| format!("error {} end", unit.repeat(size / unit.len()))),
             ));
         }
+        // One path, one host, one version, one run of letters, as long as the line.
+        for (head, unit) in [
+            ("/", "-5"),
+            ("/", "~a"),
+            ("/", "ORA-"),
+            ("https://", "_A"),
+            ("https://", "/1.2"),
+            ("http://", "-5"),
+            ("", "/2s1A"),
+            ("", "/Monse9"),
+            ("", "v10.0.0.7"),
+            ("", "2s1ORA-10.0.0.7"),
+            ("", "Dec 23:e9"),
+            ("", "Z“"),
+            ("", "日A"),
+            ("", "A«"),
+        ] {
+            texts.push((
+                format!("{head:?} {unit:?}"),
+                Box::new(move |size| format!("{head}{}", unit.repeat(size / unit.len()))),
+            ));
+        }
         let mut rng = StdRng::seed_from_u64(57);
         for _ in 0..150 {
             let unit: String = (0..rng.gen_range(2..6))
