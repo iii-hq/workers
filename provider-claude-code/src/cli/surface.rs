@@ -118,6 +118,14 @@ pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission car
      state: applied | failed }; the card's relay state follows through harness::ask::relay. \
      Error not_found when no answer to that card waits to be given.";
 
+pub const TERMINAL_NEEDS_ID: &str = "claude-code::terminal::needs";
+pub const TERMINAL_NEEDS_DESC: &str = "Internal: each time Claude Code waited on the person \
+     outside its hooks, newest first: what it showed, the Claude Code version, whether the Chat \
+     could answer it (answer_in: chat, a card with the dialog's options | terminal) and how it \
+     ended. answer_in: terminal lists the cases that sent the person to Claude Code's terminal, \
+     for the worker to learn. total counts the ones that fit; file holds them all, one JSON \
+     object a line (a later line of the same id replaces it).";
+
 pub const SWITCH_NOW_ID: &str = "claude-code::accounts::switch-now";
 pub const SWITCH_NOW_DESC: &str = "Internal: \"Switch now\" for one claude-code conversation \
      (harness-hub D393), which the harness calls: moves its Claude Code to the chosen account \
@@ -198,6 +206,26 @@ pub struct StoppedIn {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StopHoldersAnswer {
     pub conversations: Vec<StoppedIn>,
+}
+
+/// `claude-code::terminal::needs`'s request.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NeedsRequest {
+    /// Only this conversation's (its iii session).
+    pub session_id: Option<String>,
+    /// Only these: chat | terminal.
+    pub answer_in: Option<String>,
+    /// At most this many (default 50).
+    pub limit: Option<u32>,
+}
+
+/// `claude-code::terminal::needs`'s answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NeedsAnswer {
+    pub needs: Vec<crate::cli::needs::Need>,
+    pub total: u32,
+    pub file: String,
 }
 
 /// `claude-code::permissions::list`'s request.
@@ -795,6 +823,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_RETRY_RELAY_ID,
             PERMISSIONS_RETRY_RELAY_DESC,
         ),
+        spec::<NeedsRequest, NeedsAnswer>(TERMINAL_NEEDS_ID, TERMINAL_NEEDS_DESC),
         spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
         spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),
     ]

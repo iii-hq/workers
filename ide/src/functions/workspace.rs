@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -51,7 +52,43 @@ pub struct WorkspaceListResponse {
     pub entries: Vec<WorkspaceEntry>,
 }
 
-pub fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
+/// Runs a picker's filesystem work on the blocking pool.
+///
+/// Handlers run on the SDK's connection thread, which also sends the
+/// keepalive pings. macOS holds an `open` of a protected folder (Downloads,
+/// Documents, Desktop) until the person answers its permission prompt: on
+/// that thread, the engine stops hearing from the worker and drops every
+/// function it registered.
+async fn off_connection_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, FsError> + Send + 'static,
+) -> Result<T, FsError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| FsError::new("S216", format!("workspace task join failed: {e}")))?
+}
+
+/// `shell::workspace::roots`.
+pub async fn handle_roots(cfg: Arc<ShellConfig>) -> Result<WorkspaceRootsResponse, FsError> {
+    off_connection_thread(move || Ok(workspace_roots(&cfg))).await
+}
+
+/// `shell::workspace::validate`.
+pub async fn handle_validate(
+    req: WorkspaceValidateRequest,
+    cfg: Arc<ShellConfig>,
+) -> Result<WorkspaceValidateResponse, FsError> {
+    off_connection_thread(move || validate_workspace_path(req, &cfg)).await
+}
+
+/// `shell::workspace::list`.
+pub async fn handle_list(
+    req: WorkspaceListRequest,
+    cfg: Arc<ShellConfig>,
+) -> Result<WorkspaceListResponse, FsError> {
+    off_connection_thread(move || list_workspace_dirs(req, &cfg)).await
+}
+
+fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
     let mut candidates = cfg.fs.roots();
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd);
@@ -76,7 +113,7 @@ pub fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
     }
 }
 
-pub fn validate_workspace_path(
+fn validate_workspace_path(
     req: WorkspaceValidateRequest,
     cfg: &ShellConfig,
 ) -> Result<WorkspaceValidateResponse, FsError> {
@@ -86,7 +123,7 @@ pub fn validate_workspace_path(
     })
 }
 
-pub fn list_workspace_dirs(
+fn list_workspace_dirs(
     req: WorkspaceListRequest,
     cfg: &ShellConfig,
 ) -> Result<WorkspaceListResponse, FsError> {
@@ -171,6 +208,53 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned()
+    }
+
+    /// Polls `call` while the only blocking thread is held, as a pending
+    /// macOS permission prompt holds it. A handler that touches the
+    /// filesystem inline finishes here; one that offloads it stays pending
+    /// and leaves this thread free, then finishes once the pool is released.
+    fn assert_offloads<T>(call: impl std::future::Future<Output = Result<T, FsError>>) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let holder = tokio::task::spawn_blocking(move || {
+                let _ = held.recv();
+            });
+            let mut call = std::pin::pin!(call);
+            let early = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(call.as_mut().poll(cx).is_ready())
+            })
+            .await;
+            drop(release);
+            assert!(!early, "filesystem work ran on the calling thread");
+            holder.await.unwrap();
+            assert!(call.await.is_ok());
+        });
+    }
+
+    #[test]
+    fn handlers_keep_filesystem_work_off_the_connection_thread() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().to_string_lossy().into_owned();
+        let cfg = Arc::new(cfg_with_root(dir.path().to_path_buf()));
+
+        assert_offloads(handle_roots(cfg.clone()));
+        assert_offloads(handle_validate(
+            WorkspaceValidateRequest { path: path.clone() },
+            cfg.clone(),
+        ));
+        assert_offloads(handle_list(
+            WorkspaceListRequest {
+                path,
+                page_size: None,
+            },
+            cfg,
+        ));
     }
 
     #[test]

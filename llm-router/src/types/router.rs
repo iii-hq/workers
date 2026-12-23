@@ -72,6 +72,9 @@ pub struct ChatRequest {
     /// configured limit; zero disables retries. Can only reduce that limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_max: Option<u32>,
+    /// See [`ProviderStreamInput::local_only`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>, // namespaced by provider id
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -416,6 +419,10 @@ pub struct ProviderStreamInput {
     pub model_meta: Option<Model>, // hint, never source of truth
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution_key: Option<String>,
+    /// Send this call only to an endpoint on this machine, and fail it
+    /// otherwise (`provider_scaffold::http::require_local`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
 }
 
 /// Output of a provider's `provider::<id>::stream` (spec § stream contract):

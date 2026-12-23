@@ -80,9 +80,10 @@ same caller-supplied `request_id`.
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
-| `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
+| `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
+| `router::provider::check` | What a provider's key may do, for the person who just typed it: `{provider, spend?}` → `{provider, supported, checks[{id, name, state: yes\|no\|unknown, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url?, sample?{audio_base64, mime}}`, from `provider::<id>::check`; `supported: false` for a provider without one. Spends nothing unless `spend` is true, and never returns the key. See [Checking a key](#checking-a-key). |
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
 `supports`, `router::provider::list`); everything else is denied to in-run
@@ -153,8 +154,9 @@ The provider worker itself exposes `provider::<id>::stream` and, when
 capable, `provider::<id>::refresh_models` (model discovery),
 `provider::<id>::count_tokens` (prompt token counting),
 `provider::<id>::embed` (embeddings), the speech pair
-`provider::<id>::transcribe` / `provider::<id>::speak`, and
-`provider::<id>::voices` (voice listing).
+`provider::<id>::transcribe` / `provider::<id>::speak`,
+`provider::<id>::voices` (voice listing), and `provider::<id>::check` (what
+its key may do).
 
 A worker that serves only embeddings registers `provider::<id>::embed` and
 never calls `router::provider::register`, so it stays out of
@@ -203,6 +205,24 @@ another host.
 A provider caches its `api_url` for up to 30 seconds. After an edit from a
 remote endpoint to a loopback one it is still reported as `remote` for 45
 seconds, so a `local_only` call never reaches the old endpoint.
+
+`router::chat` and `router::complete` take `local_only` too: a provider that is
+not `local` is refused with `router/not_local` before anything is sent. The
+router passes the flag on to `provider::<id>::stream` and
+`provider::<id>::embed`, and the provider checks the endpoint it is about to
+call (`provider_scaffold::http::require_local`), since an edit can replace it
+after the router looked. A provider that always uses an account service refuses
+every such call. A router or provider built before the flag ignores it.
+
+A refusal by the provider reads differently per surface, and `not_local` is
+never its code:
+
+- `router::embed` fails with `provider/not_local: ...` in the error message.
+- `router::chat` ends the stream with an `error` frame whose `error_message`
+  starts with `provider/not_local`, and answers `error.code`
+  `router/provider_rejected`.
+- `router::complete` answers normally, with that assistant error as its
+  message.
 
 Limit: a proxy on loopback that forwards to a cloud API reads as `local`.
 
@@ -366,8 +386,10 @@ file. In-run agents may only **read** the catalog and provider list:
 - **Denied to agents:** the chat/spend surface (`router::chat`,
   `router::complete`, `router::abort`, `router::route`), the whole
   provider/credential protocol (`router::provider::resolve` / `register` /
-  `update_credential`, `router::models::reconcile`), and direct `provider::*`
-  calls.
+  `update_credential`, `router::models::reconcile`),
+  `router::provider::check`, and direct `provider::*` calls.
+- **No rule there, so the person is asked:** `router::speak`,
+  `router::transcribe` and `router::voices::list`.
 
 Worker-to-worker calls bypass the agent gate, so the harness, context-manager,
 and provider workers reach the full surface — only in-run agents are
@@ -607,11 +629,16 @@ refuses them with a message that names the right door.
   "speech": { "modality": "stt", "languages": ["en", "hi"], "streaming": true } }
 ```
 
+`speech.trait` is optional: `better` on the model a provider says sounds or
+writes best, `faster` on the one it says answers soonest, each on at most one
+of a modality. A picker then offers two words instead of two ids.
+
 | Function | Request | Response |
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
-| `provider::<id>::voices` | `{model?, language?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?}]}` |
+| `provider::<id>::voices` | `{model?, language?, search?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
+| `provider::<id>::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?, manage_url?, sample?}` |
 
 `model` arrives as the id the caller named, or `null` for the provider's
 default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
@@ -677,6 +704,31 @@ and has no voices surface, `router/provider_unavailable` when it declared
 it but its surface is not registered now, `router/bad_provider_response`
 when the reply lacks a voices array). The router keeps provider error
 codes and drops upstream response excerpts. Each provider gets 10 seconds.
+
+For a voice picker, a voice may carry `preview_url` (an `https` address of a
+recorded sample: hearing it there spends nothing, while a `router::speak`
+may), `own` (the caller's account made the voice) and `category` in the
+provider's words. `search` is sent to a provider only when the caller gives
+it. One that searches its whole account answers `searched: true`; the router
+searches the reply of any other, in the name, the description, the languages
+and the category. A provider that has more voices than it listed answers
+`more: true` and is named under `more`: a `search` finds the rest.
+
+### Checking a key
+
+Some services give each key its own permissions, so a key that signs in may
+still not speak. A provider that can tell serves `provider::<id>::check`, and
+`router::provider::check` asks it, after reading the slice's `secret://` or
+`env://` reference again so that a key replaced a moment ago is the one
+checked. Each line has a `state`: `yes`, `no` with `how` to give the key that
+permission, or `unknown` when nobody could tell. Never answer `yes` or `no` on
+a guess. A check spends nothing of the account; a line that only a real
+request can settle is `unknown` with a `proof`, a sentence that says what it
+would take, and `spend: true` does it; what was read aloud then comes back in
+`sample`, to be heard instead of paid for again. The sentences go to a person as they
+are: write them plain, and never repeat what the service answered. The
+function is denied to agents: it is the person who checks a key, and who pays
+for it.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference

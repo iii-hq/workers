@@ -26,7 +26,7 @@
       },
       "model": {
         "default": null,
-        "description": "Speech-to-text model id; `scribe_v1` when omitted.",
+        "description": "Speech-to-text model id; `scribe_v3` when omitted.",
         "type": [
           "string",
           "null"
