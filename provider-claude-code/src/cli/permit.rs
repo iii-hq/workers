@@ -775,7 +775,7 @@ impl Worker {
         let state = match outcome {
             Relayed::Applied(detail) => {
                 let outcome = match detail.as_str() {
-                    CLOSED_IN_TERMINAL => "answered_in_terminal",
+                    CLOSED_IN_TERMINAL => "closed_in_terminal",
                     WITHDRAW_TURN_STOPPED => "stopped",
                     _ => "chosen_in_chat",
                 };
@@ -1020,7 +1020,7 @@ impl Worker {
                             if stopped {
                                 "stopped"
                             } else {
-                                "answered_in_terminal"
+                                "closed_in_terminal"
                             },
                             None,
                         );
@@ -1298,7 +1298,7 @@ impl Worker {
                 self.need_ended(question, "chosen_in_chat", Some(&choice.label));
             }
             Typed::Gone => {
-                self.need_ended(question, "answered_in_terminal", None);
+                self.need_ended(question, "closed_in_terminal", None);
                 self.notice(
                     id,
                     &format!(
@@ -1399,6 +1399,9 @@ impl Worker {
         };
         let chosen = crate::cli::ask::chosen(&crate::cli::turns::card_answer_json(&answer))
             .map(str::to_string);
+        if chosen.as_deref() == Some(TERM_DONE) {
+            self.need_ended(question, "answered_in_terminal", None);
+        }
         if chosen.as_deref() == Some(TERM_STOP) {
             self.need_ended(question, "stopped", None);
             let Some(pane) = self.pane(id) else {
@@ -1529,7 +1532,7 @@ fn need_outcome(detail: &str) -> &'static str {
     if detail == WITHDRAW_TURN_STOPPED {
         "stopped"
     } else {
-        "answered_in_terminal"
+        "closed_in_terminal"
     }
 }
 
@@ -1622,7 +1625,7 @@ case "$1" in
 agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"waiting","waitingFor":"permission prompt","state":"blocked"}}]' ;;
 attach)
   stty raw -echo 2>/dev/null
-  prompt() {{ printf '\033[2J\033[H⏺ done\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; }}
+  prompt() {{ printf '\033[2J\033[H⏺ done\r\n'; [ -e '{root}/busy' ] && printf '✻ Working… (3s)\r\n'; printf '────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; }}
   if [ ! -e '{root}/held' ]; then prompt; sleep 5; exit 0; fi
   if [ -e '{root}/three' ]; then n=3; else n=2; fi
   tool=$(cat '{root}/held')
@@ -3262,24 +3265,45 @@ esac
         ticks(&w, "the message typed", || !typed(root).is_empty()).await;
         assert_eq!(chose(root), ["chose Yes"]);
         assert_eq!(typed(root), ["say BANANA"]);
-        // In the answer's turn, which Claude Code's next end is not the end
-        // of until it ran the message.
+        until("noted as typed", || {
+            w.with("c1", |s| s.typed_entry.clone()).flatten().as_deref() == Some("e_t1")
+        })
+        .await;
+        // In the answer's turn, as the message of any turn.
         assert!(!ended(&w, "t2"));
+        w.with("c1", |s| {
+            let turn = s.turn.as_ref().unwrap();
+            assert_eq!(turn.id, "t2");
+            assert!(!turn.untyped && !turn.prompt_seen);
+            assert!(s.steers.is_empty() && s.unsent.is_none());
+        });
+        w.stop();
+    }
+
+    // Prevents: a message typed while Claude Code goes on with the work its
+    // question interrupted: that work's end closed the message's turn (PR
+    // #2556 review). A later retry must not type an older message either.
+    #[tokio::test]
+    async fn a_message_behind_a_card_goes_into_the_work_that_goes_on() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        std::fs::write(root.join("busy"), "").unwrap();
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| s.unsent = Some(json!("stopped long ago")));
+        sent(&w, "t2", "Claude Code: Yes").await;
+        ticks(&w, "the message typed", || !typed(root).is_empty()).await;
+        assert_eq!(typed(root), ["say BANANA"]);
         w.with("c1", |s| {
             assert_eq!(s.turn_id().as_deref(), Some("t2"));
             assert_eq!(s.steers.len(), 1);
             assert_eq!(s.steers[0].entry_id, "e_t1");
             assert_eq!(s.unsent, None);
         });
-        assert_eq!(
-            w.with("c1", crate::cli::steer::idle),
-            Some(crate::cli::steer::Idle::Hold)
-        );
+        use crate::cli::steer::{Idle, idle};
+        assert_eq!(w.with("c1", idle), Some(Idle::Hold));
         assert_eq!(w.on_steered_prompt("c1", "say BANANA").await, None);
-        assert_eq!(
-            w.with("c1", crate::cli::steer::idle),
-            Some(crate::cli::steer::Idle::End)
-        );
+        assert_eq!(w.with("c1", idle), Some(Idle::End));
         w.stop();
     }
 
@@ -3323,7 +3347,16 @@ esac
                 until("its turn ended as well", || ended(&w, "t3")).await;
             }
             let all = if by_hand { 3 } else { 2 };
-            ticks(&w, "both typed", || typed(root).len() == all).await;
+            ticks(&w, "both typed", || {
+                // Claude Code took the one just typed, and ran it.
+                w.with("c1", |s| {
+                    if let Some(t) = s.turn.as_mut().filter(|t| !t.untyped) {
+                        t.prompt_seen = true;
+                    }
+                });
+                typed(root).len() == all
+            })
+            .await;
             assert_eq!(typed(root)[..2], ["say BANANA", "and then APPLE"]);
             assert_eq!(chose(root), ["chose Yes"]);
             w.stop();
@@ -3376,29 +3409,47 @@ esac
     }
 
     // Prevents: a command typed into the middle of Claude Code's work, or
-    // taken for a message sent into the turn.
+    // held for good by what the conversation above the prompt says.
     #[tokio::test]
-    async fn a_command_behind_a_card_runs_as_a_prompt_of_its_own() {
+    async fn a_command_behind_a_card_waits_for_claude_code_to_be_idle() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let (w, _) = held_at_launch(root, false).await;
+        std::fs::write(root.join("busy"), "").unwrap();
         until("the asking turn ended", || ended(&w, "t1")).await;
         w.with("c1", |s| {
             s.behind[0].message = json!({ "role": "user", "content": "/compact" })
         });
         sent(&w, "t2", "Claude Code: Yes").await;
-        ticks(&w, "the command's turn", || {
-            w.with("c1", |s| s.turn.as_ref().is_some_and(|t| t.want.is_some())) == Some(true)
-        })
-        .await;
-        w.with("c1", |s| {
-            assert!(s.steers.is_empty());
-            assert!(s.behind.is_empty());
-            let turn = s.turn.as_ref().unwrap();
-            assert_eq!(turn.id, "t2");
-            assert!(!turn.prompt_seen);
-        });
+        until("chosen", || !chose(root).is_empty()).await;
+        for _ in 0..5 {
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.behind.len()), Some(1));
+        assert!(typed(root).is_empty());
         w.stop();
+    }
+
+    // Prevents: a failure before a waiting message is typed handing the
+    // harness the card's answer to type again, and a message kept again
+    // after the ones sent later (PR #2556 review).
+    #[tokio::test]
+    async fn a_waiting_message_stays_the_first_and_is_not_its_turns_own() {
+        let mut s = crate::cli::sess::Sess::new("c1", "/w");
+        s.behind
+            .push(serde_json::from_value(json!({ "message": "second", "entry": "e2" })).unwrap());
+        let mut turn = crate::cli::sess::Turn::new("t2", now_ms());
+        turn.untyped = true;
+        turn.borrowed = true;
+        turn.entry = Some("e1".into());
+        s.turn = Some(turn.clone());
+        s.unsent = Some(json!("first"));
+        let report = crate::cli::turns::end_report("c1", &turn, "failed", json!({}));
+        assert!(report.get("undelivered").is_none(), "{report}");
+        assert!(crate::cli::behind::keep(&mut s, "t2"));
+        let order: Vec<&Value> = s.behind.iter().map(|b| &b.message).collect();
+        assert_eq!(order, [&json!("first"), &json!("second")]);
     }
 
     // Prevents: a message behind a card lost as the worker restarts, or

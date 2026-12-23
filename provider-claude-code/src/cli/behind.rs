@@ -4,9 +4,9 @@
 //! answer as a message of its own, so the asking turn ends when a card opens
 //! (`cards.rs`). What that turn still had to type, and what the person sends
 //! beside the card, is kept here, saved with the conversation, and typed in
-//! the turn that runs once Claude Code shows its prompt: as a message sent
-//! into it (`steer.rs`), whose text is found in the transcript whether
-//! Claude Code is idle or still at the work the question interrupted.
+//! the turn that runs once Claude Code shows its prompt: as any turn types
+//! its message when Claude Code is idle, or as one sent into the turn
+//! (`steer.rs`) while it goes on with the work the question interrupted.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,12 +32,16 @@ pub struct Behind {
 }
 
 /// How long Claude Code may show neither its prompt nor a dialog the worker
-/// can read before the messages are given up.
+/// can read, or not be reached, before the messages are given up.
 const BLIND_MS: u64 = if cfg!(test) { 1_000 } else { 180_000 };
 
 const WAKES: &str = "Claude Code gets the message that waited for its question.";
 pub const STOPPED: &str =
     "Stopped before your message reached Claude Code; send it again if it still counts.";
+
+/// How long a terminal that draws nothing is before its prompt counts as
+/// idle, whatever the screen reads like: Claude Code at work draws its clock.
+const STILL_MS: u64 = 30_000;
 
 /// What a look at the terminal does with the messages that wait.
 enum Next {
@@ -58,17 +62,25 @@ pub fn keep(s: &mut Sess, turn_id: &str) -> bool {
     // that answers a folder's card types the message of the one before it.
     let owes = turn.untyped
         || (launching
-            && (turn.want.is_some() || turn.recovering || (s.owes_unsent && s.unsent.is_some())));
+            && (turn.want.is_some()
+                || turn.recovering
+                || (s.owes_unsent.is_some() && s.unsent.is_some())));
     if !owes {
         return false;
     }
     turn.behind = true;
     turn.untyped = false;
-    s.behind.push(Behind {
+    let first = Behind {
         message: s.unsent.take().unwrap_or_else(retry_message),
         entry: turn.entry.clone(),
-        want: turn.want.clone().unwrap_or_default(),
-    });
+        want: turn
+            .want
+            .clone()
+            .or_else(|| s.owes_unsent.clone())
+            .unwrap_or_default(),
+    };
+    // Sent before any that waits already.
+    s.behind.insert(0, first);
     true
 }
 
@@ -152,8 +164,9 @@ impl Worker {
         let screen = pane.screen();
         let dialog = pane::open_dialog(&screen).is_some();
         let clear = pane::free_prompt(&screen);
-        let idle = clear && !screen.to_lowercase().contains("esc to interrupt");
         let now = now_ms();
+        let idle = pane::quiet_for_restart(&screen) == Some(true)
+            || now.saturating_sub(pane.last_output_ms()) >= STILL_MS;
         let next = self.with(id, |s| {
             if !clear {
                 s.behind_looks = 0;
@@ -171,37 +184,36 @@ impl Worker {
             if s.behind_looks < 2 {
                 return None;
             }
-            let first = s.behind.first()?;
-            let alone = crate::cli::steer::message_refusal(&first.message).is_some();
+            // A command is a prompt of its own: never typed into other work.
+            let alone = crate::cli::steer::message_refusal(&s.behind.first()?.message).is_some();
             let Some(turn) = s.turn.as_mut() else {
                 return Some(Next::Wake);
             };
             // Its own message, a command, a stop or a restart goes first.
-            let own = !turn.behind && !turn.held && (!turn.prompt_seen || turn.slash);
-            if own || turn.stopping || turn.recovering || (alone && !idle) {
+            if turn.at_its_own() || turn.stopping || turn.recovering || (alone && !idle) {
                 return None;
             }
             s.behind_looks = 0;
             turn.behind = false;
             turn.held = false;
             turn.idle_since = None;
+            turn.slash = false;
             let first = s.behind.remove(0);
-            s.typed_entry = first.entry.clone();
-            if alone {
-                // A command is a prompt of its own, and Claude Code is idle.
+            if idle {
+                turn.wake = false;
                 turn.prompt_seen = false;
                 turn.command_seen = false;
-                turn.slash = false;
                 turn.untyped = true;
+                turn.borrowed = true;
                 turn.started_at = now;
                 turn.want = Some(first.want.clone());
                 turn.entry = first.entry.clone();
-                s.typed_entry = None;
                 s.unsent = Some(first.message.clone());
                 return Some(Next::Run(turn.id.clone(), first));
             }
+            s.unsent = None;
+            s.typed_entry = first.entry.clone();
             turn.prompt_seen = true;
-            turn.slash = false;
             let entry_id = first
                 .entry
                 .unwrap_or_else(|| format!("behind_{}", uuid::Uuid::new_v4()));
@@ -237,15 +249,20 @@ impl Worker {
             Some(Next::Wake) => self.wake(id, WAKES).await,
             Some(Next::Steer) => {
                 self.save_state();
-                tracing::info!(session = %id, "Claude Code's question is answered: typing the message that waited for it");
+                tracing::info!(session = %id, "Claude Code's question is answered: typing the message that waited for it into Claude Code's work");
             }
             Some(Next::Run(turn_id, b)) => {
                 self.save_state();
-                tracing::info!(session = %id, turn = %turn_id, "Claude Code's question is answered: running the command that waited for it");
-                let (me, id) = (self.clone(), id.to_string());
-                tokio::spawn(async move {
-                    me.run_turn(&id, &turn_id, &b.message, b.entry, b.want, None)
-                        .await
+                tracing::info!(session = %id, turn = %turn_id, "Claude Code's question is answered: running the message that waited for it");
+                let (me, sid) = (self.clone(), id.to_string());
+                // After what is still being typed.
+                self.with(id, |s| {
+                    s.typing.push(Box::pin(async move {
+                        tokio::spawn(async move {
+                            me.run_turn(&sid, &turn_id, &b.message, b.entry, b.want, None)
+                                .await
+                        });
+                    }))
                 });
             }
         }

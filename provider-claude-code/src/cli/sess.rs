@@ -125,6 +125,10 @@ pub struct Turn {
     /// A card opened before the turn typed its message, which waits behind
     /// it (`behind.rs`): only an agent's sub-agent's turn goes on then.
     pub behind: bool,
+    /// The message it types waited behind a card, and is not the one the
+    /// harness has for this turn: a failure before it is typed is not
+    /// `undelivered`, and a retry types it (`unsent`).
+    pub borrowed: bool,
 }
 
 impl Turn {
@@ -146,7 +150,14 @@ impl Turn {
             recovering: false,
             sign_in_label: None,
             behind: false,
+            borrowed: false,
         }
+    }
+
+    /// Whether the turn is still at a message or a command of its own:
+    /// nothing else goes into it.
+    pub fn at_its_own(&self) -> bool {
+        !self.behind && !self.held && (!self.prompt_seen || self.slash)
     }
 }
 
@@ -432,8 +443,8 @@ pub struct Sess {
     /// Messages typed once Claude Code's question is answered (`behind.rs`).
     pub behind: Vec<crate::cli::behind::Behind>,
     /// The launch under way is for the message a folder's card held back
-    /// (`unsent`), whatever turn runs.
-    pub owes_unsent: bool,
+    /// (`unsent`), whatever turn runs, and what that one wanted.
+    pub owes_unsent: Option<Want>,
     /// Looks in a row that found the prompt free for them.
     pub behind_looks: u8,
     /// Since when neither the prompt nor a dialog showed.
@@ -545,7 +556,7 @@ impl Sess {
             prompt_owed: None,
             ready_wait: false,
             behind: Vec::new(),
-            owes_unsent: false,
+            owes_unsent: None,
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,

@@ -48,7 +48,10 @@ pub struct Need {
     /// The dialog's options, when the card offered them.
     #[serde(default)]
     pub options: Vec<String>,
-    /// chosen_in_chat | answered_in_terminal | stopped | turned_down (the
+    /// chosen_in_chat | answered_in_terminal (the person said so on the
+    /// card) | closed_in_terminal (the dialog went with no choice from the
+    /// Chat: as a rule, answered there) | stopped | asked_again (a message
+    /// came beside the card, which opened again below it) | turned_down (the
     /// card answered with none of the options: the terminal's card follows) |
     /// failed (the card did not open, or the terminal did not take the
     /// option chosen in the Chat); none while it waits, or when the worker
@@ -66,10 +69,10 @@ static FILE: Mutex<()> = Mutex::new(());
 /// worker could have written whole (a crash) is skipped.
 fn read(file: &Path) -> Vec<Need> {
     let mut needs: Vec<Need> = Vec::new();
-    for need in std::fs::read_to_string(file)
+    for need in std::fs::read(file)
         .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Need>(line).ok())
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Need>(line).ok())
     {
         match needs.iter_mut().find(|n| n.id == need.id) {
             Some(known) => *known = need,
@@ -79,8 +82,23 @@ fn read(file: &Path) -> Vec<Need> {
     needs
 }
 
+/// Whether `file` ends where a line does (an empty or missing one does).
+fn ends_a_line(file: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let last = || -> std::io::Result<u8> {
+        let mut file = std::fs::File::open(file)?;
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        Ok(last[0])
+    };
+    last().map_or(true, |b| b == b'\n')
+}
+
 fn append(file: &Path, need: &Need) -> Result<()> {
-    if std::fs::metadata(file).is_ok_and(|m| m.len() > FILE_MAX as u64) {
+    let mut line = serde_json::to_string(need)? + "\n";
+    let size = std::fs::metadata(file).map_or(0, |m| m.len());
+    if size + line.len() as u64 > FILE_MAX as u64 {
         let mut size = 0;
         let mut lines: Vec<String> = read(file)
             .iter()
@@ -97,7 +115,10 @@ fn append(file: &Path, need: &Need) -> Result<()> {
         crate::cli::hooks::write_private(&beside, lines.concat().as_bytes())?;
         std::fs::rename(&beside, file)?;
     }
-    let line = serde_json::to_string(need)? + "\n";
+    // A line cut short (a crash as it was written) does not take this one.
+    if !ends_a_line(file) {
+        line.insert(0, '\n');
+    }
     std::fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -218,7 +239,7 @@ mod tests {
         w.need_opened("c1", "n1", "dialog", "Pick\u{7} a file\n1. One", vec![]);
         w.need_opened("c2", "n2", "dialog", "Resume?", vec!["Yes".into()]);
         w.need_ended("n2", "chosen_in_chat", Some("Yes"));
-        w.need_ended("n2", "answered_in_terminal", None);
+        w.need_ended("n2", "closed_in_terminal", None);
         w.need_ended("unknown", "stopped", None);
 
         let all = w.needs_list(&NeedsRequest::default());
@@ -250,11 +271,30 @@ mod tests {
             w.need_opened("c1", &format!("n{n}"), "dialog", &text, vec![]);
         }
         let size = std::fs::metadata(w.needs_file()).unwrap().len();
-        assert!(size < (FILE_MAX + 2 * TEXT_MAX) as u64, "{size}");
+        assert!(size <= FILE_MAX as u64, "{size}");
         assert!(size > (FILE_MAX / 4) as u64, "{size}");
         assert_eq!(
             w.needs_list(&NeedsRequest::default())["needs"][0]["id"],
             "n299"
         );
+    }
+
+    // Prevents: a write cut short by a crash emptying the list, or taking
+    // the next record with it (PR #2556 review).
+    #[test]
+    fn a_line_cut_short_costs_only_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        std::fs::create_dir_all(&w.config.state_dir).unwrap();
+        w.need_opened("c1", "n1", "dialog", "Resume?", vec![]);
+        let mut torn = std::fs::read(w.needs_file()).unwrap();
+        torn.extend_from_slice(b"{\"id\":\"n2\",\"text\":\"\xe2\x9d");
+        std::fs::write(w.needs_file(), torn).unwrap();
+        w.need_opened("c1", "n3", "dialog", "Trust?", vec![]);
+        w.need_ended("n3", "stopped", None);
+        let all = w.needs_list(&NeedsRequest::default());
+        assert_eq!(all["total"], 2, "{all}");
+        assert_eq!(all["needs"][0]["id"], "n3");
+        assert_eq!(all["needs"][0]["outcome"], "stopped");
     }
 }

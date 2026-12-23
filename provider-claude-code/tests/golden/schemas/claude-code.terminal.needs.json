@@ -88,7 +88,7 @@
             "type": "array"
           },
           "outcome": {
-            "description": "chosen_in_chat | answered_in_terminal | stopped | turned_down (the card answered with none of the options: the terminal's card follows) | failed (the card did not open, or the terminal did not take the option chosen in the Chat); none while it waits, or when the worker did not see its end.",
+            "description": "chosen_in_chat | answered_in_terminal (the person said so on the card) | closed_in_terminal (the dialog went with no choice from the Chat: as a rule, answered there) | stopped | asked_again (a message came beside the card, which opened again below it) | turned_down (the card answered with none of the options: the terminal's card follows) | failed (the card did not open, or the terminal did not take the option chosen in the Chat); none while it waits, or when the worker did not see its end.",
             "type": [
               "string",
               "null"

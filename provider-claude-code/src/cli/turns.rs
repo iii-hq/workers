@@ -1662,7 +1662,10 @@ impl Worker {
                         s.typed_entry = Some(entry.clone());
                     }
                     // A card that opened as it was typed kept it.
-                    s.behind.retain(|b| b.message != *message);
+                    s.behind.retain(|b| match &entry {
+                        Some(_) => b.entry != entry,
+                        None => b.entry.is_some() || b.message != *message,
+                    });
                     if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                         turn.untyped = false;
                         turn.recovering = false;
@@ -1781,9 +1784,9 @@ impl Worker {
             Some(turn_id) => Owner::Turn(turn_id),
             None => Owner::Wake,
         };
-        self.with(id, |s| s.owes_unsent = true);
+        self.with(id, |s| s.owes_unsent = Some(want.clone()));
         let started = self.ensure_claude_for(id, want, owner, None).await;
-        self.with(id, |s| s.owes_unsent = false);
+        self.with(id, |s| s.owes_unsent = None);
         match started {
             Ok(_) => {
                 // The prompt about to be typed is the worker's, in the turn the
@@ -2616,10 +2619,11 @@ impl Worker {
         }
         let me = self.clone();
         let dropped = self.forget_behind(&id, "stopped");
+        if dropped > 0 {
+            let (me, id) = (self.clone(), id.clone());
+            tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
+        }
         tokio::spawn(async move {
-            if dropped > 0 {
-                me.notice(&id, crate::cli::behind::STOPPED).await;
-            }
             sleep_ms(CANCEL_GRACE_MS).await;
             if me.turn_is(&id, &turn_id) {
                 me.end_turn(&id, "cancelled", json!({}), false).await;
@@ -2935,7 +2939,7 @@ impl Worker {
                 }
             };
             // A message goes into it next (`behind.rs`).
-            if self.with(&id, |s| !s.behind.is_empty()) == Some(true) {
+            if !turn.at_its_own() && self.with(&id, |s| !s.behind.is_empty()) == Some(true) {
                 continue;
             }
             if !turn.prompt_seen && !asking && self.prompt_held(&id, &turn, &pane).await {
@@ -3504,7 +3508,7 @@ fn report_moot(running: Option<Option<String>>, turn_id: &str) -> bool {
 
 /// The `harness::turn::report` that ends `turn` with `status`, and `extra`
 /// (its reason, its failure).
-fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
+pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
     let mut payload =
         json!({ "session_id": id, "turn_id": turn.id, "kind": "completed", "status": status });
     if let Value::Object(extra) = extra {
@@ -3512,7 +3516,7 @@ fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
             payload[k] = v;
         }
     }
-    if status == "failed" && turn.untyped {
+    if status == "failed" && turn.untyped && !turn.borrowed {
         // Failed before Claude Code got the message: the harness's retry
         // hands it over again, even after this worker restarts.
         payload["undelivered"] = json!(true);
