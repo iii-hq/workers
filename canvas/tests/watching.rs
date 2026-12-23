@@ -187,13 +187,67 @@ async fn an_event_that_got_lost_is_said_again_once() {
     assert_eq!(room.said()[0].2, format!("canvas-{}-2-2", room.canvas));
 }
 
+/// The disk says no between the message and the note that it was sent: it goes
+/// again, with the same key. The harness hears a key once, also after it and
+/// this worker began anew (tried with the real one: see the README's
+/// development part).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reminder_that_couldnt_be_written_down_keeps_its_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut room = room().await;
+    room.desk.around.talk("s-1", Talk::Idle);
+    room.send("Larger").await;
+    let folder = room
+        .desk
+        .worker
+        .store
+        .folder_of(&room.canvas)
+        .join("rounds");
+    let full = |mode: u32| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&folder, mode).unwrap();
+    };
+    full(0o555);
+    room.watch(60).await;
+    let said = room.said();
+    assert!(said.len() > 1, "{said:?}");
+    assert!(said.iter().all(|(_, _, key)| *key == said[0].2));
+    full(0o755);
+    room.watch(60).await;
+    assert_eq!(room.said().len(), 1);
+    room.watch(60).await;
+    assert_eq!(room.said(), []);
+}
+
 #[tokio::test]
 async fn a_busy_agent_is_waited_for() {
     let mut room = room().await;
     room.send("Larger").await;
-    room.watch(600).await;
+    room.watch(560).await;
     assert_eq!(room.said(), []);
     assert_eq!(room.round(2).await, ("sent".into(), None), "nobody is late");
+    // A person who waits this long wants to know what for.
+    while room.events.try_recv().is_ok() {}
+    room.watch(180).await;
+    let (status, why) = room.round(2).await;
+    let why = why.unwrap();
+    assert_eq!(status, "sent");
+    assert!(
+        why.starts_with("Its agent has been busy with something else for 12 minutes"),
+        "{why}"
+    );
+    let ask = json!({ "round": 2 });
+    let round = room.call("canvas::rounds::get", ask).await;
+    assert_eq!(round["why_stuck"], json!(why));
+    let since = round["busy_since"].as_i64().unwrap();
+    assert!(since > 0 && since <= round["created_at"].as_i64().unwrap() + 30_000);
+    let mut changes = 0;
+    while let Ok(event) = room.events.try_recv() {
+        changes += usize::from(matches!(event, Event::Changed { .. }));
+    }
+    assert_eq!(changes, 1, "told once, and not at every minute");
+    assert_eq!(room.said(), [], "and the agent isn't told twice");
     room.desk.around.talk("s-1", Talk::Idle);
     room.watch(4).await;
     assert_eq!(room.said().len(), 1);

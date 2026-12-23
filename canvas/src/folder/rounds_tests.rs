@@ -1,9 +1,9 @@
 use super::super::model::{ChangeKind, Kind};
 use super::super::testing::*;
-use super::super::watched::Heard;
+use super::super::watched::{Heard, Trouble};
 use super::*;
 
-fn trouble(box_: &Box_, n: u32) -> Option<&'static str> {
+fn trouble(box_: &Box_, n: u32) -> Option<Trouble> {
     box_.with(|canvas| {
         let watch = canvas.watch();
         Ok(canvas.round(n)?.trouble(watch))
@@ -76,10 +76,10 @@ fn a_round_that_was_announced_waits_to_be_ended() {
     assert_eq!(trouble(&box_, 1), None);
     box_.store.pass(60 * MINUTE);
     assert_eq!(box_.round(1).status, Status::Drawing);
-    assert!(trouble(&box_, 1).is_some());
-    assert!(box_.with(|canvas| canvas.finish(None, None)).is_ok());
-    let none = box_.with(|canvas| canvas.finish(None, None));
-    assert_eq!(none.unwrap_err().code, codes::NOT_FOUND);
+    assert_eq!(trouble(&box_, 1), Some(Trouble::Stopped));
+    let finish = || box_.with(|canvas| canvas.finish(None, None)).unwrap();
+    assert!(matches!(finish(), Finish::Closed(_)));
+    assert!(matches!(finish(), Finish::Already(round) if round.n == 1));
 }
 
 #[test]
@@ -87,14 +87,17 @@ fn notes_wait_for_who_draws_and_not_for_long() {
     let box_ = canvas();
     box_.draw("cart", "<p>1");
     note(&box_, "cart", "Bigger");
-    let sent = box_.with(|canvas| canvas.send_notes(None)).unwrap();
+    let sent = box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     assert_eq!(sent, (2, 1));
     assert_eq!(box_.round(1).status, Status::Drawing, "it was just writing");
     let start = box_.with(|canvas| canvas.start_round("More", None, None));
     assert_eq!(start.unwrap_err().code, codes::NOTES_WAIT);
     // More notes before anybody read the first join them.
     note(&box_, "cart", "Bolder");
-    assert_eq!(box_.with(|canvas| canvas.send_notes(None)).unwrap(), (2, 2));
+    assert_eq!(
+        box_.with(|canvas| canvas.send_notes(None, None)).unwrap(),
+        (2, 2)
+    );
     box_.store.pass(MINUTE);
     assert_eq!(box_.round(1).status, Status::Done);
     // Whoever draws now draws for the notes.
@@ -122,8 +125,11 @@ fn the_end_of_a_turn_ends_what_was_drawn_in_it() {
     };
     draw("<p>1");
     let hear = |drawer: Talk| {
-        let agent = Talk::Unknown;
-        box_.store.hear(&box_.id, Heard { agent, drawer });
+        let heard = Heard {
+            drawer,
+            ..Heard::default()
+        };
+        box_.store.hear(&box_.id, heard);
     };
     let open = &box_.store.open_ones()[0];
     assert_eq!(
@@ -163,7 +169,7 @@ fn a_note_without_an_answer_holds_the_end_once() {
     box_.draw("cart", "<p>1");
     box_.finish();
     let (first, second) = (note(&box_, "cart", "Bigger"), note(&box_, "cart", "Why?"));
-    box_.with(|canvas| canvas.send_notes(None)).unwrap();
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
     box_.with(|canvas| canvas.answer(&first, Some("Done"), None))
         .unwrap();
@@ -211,7 +217,7 @@ fn the_person_sees_how_far_it_is() {
     );
     let first = note(&box_, "b", "Bigger");
     note(&box_, "a", "Smaller");
-    box_.with(|canvas| canvas.send_notes(None)).unwrap();
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     assert_eq!(steps(&box_.round(2)), [Waiting, Waiting]);
     box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
     assert_eq!(steps(&box_.round(2)), [Drawing, Waiting]);
@@ -281,7 +287,7 @@ fn a_crash_between_the_two_files_loses_no_round() {
     box_.finish();
     note(&box_, "cart", "Bigger");
     let before = std::fs::read(box_.path("canvas.json")).unwrap();
-    box_.with(|canvas| canvas.send_notes(None)).unwrap();
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     // The round is on disk and what points at it isn't.
     std::fs::write(box_.path("canvas.json"), before).unwrap();
     let box_ = box_.again();

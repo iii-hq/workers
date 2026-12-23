@@ -116,6 +116,10 @@
       }
     },
     "properties": {
+      "already": {
+        "description": "It had ended already: this is that round again, and nothing was done.",
+        "type": "boolean"
+      },
       "changed": {
         "items": {
           "$ref": "#/definitions/Changed"

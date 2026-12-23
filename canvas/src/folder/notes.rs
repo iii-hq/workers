@@ -13,6 +13,8 @@ const MOST_WORDS: usize = 4_000;
 const BACK: usize = 20;
 /// An agent just told of notes reads all there are when it comes to them.
 const JUST_TOLD: i64 = 20_000;
+/// Sent again with nothing new this soon, it is the same press of the button.
+const JUST_SENT: i64 = 60_000;
 
 fn words(text: &str, what: &str) -> Res<String> {
     let text: String = text
@@ -115,9 +117,34 @@ impl Canvas<'_> {
         Ok(note)
     }
 
+    /// The round whose notes this request sent. The answer to it may be
+    /// nowhere else: a crash can come between the round and `canvas.json`.
+    pub fn sent_by(&mut self, request: &str) -> Option<(u32, usize)> {
+        let sent = |round: &Round| round.requests.iter().any(|known| known == request);
+        self.last_rounds(sent)
+    }
+
+    /// The batch that was sent a moment ago.
+    pub fn just_sent(&mut self) -> Option<(u32, usize)> {
+        let now = self.now;
+        self.last_rounds(|round| {
+            round.kind == Kind::Notes && now.saturating_sub(round.created_at) < JUST_SENT
+        })
+    }
+
+    fn last_rounds(&mut self, is: impl Fn(&Round) -> bool) -> Option<(u32, usize)> {
+        let last = self.round_numbers().ok()?.into_iter().rev().take(3);
+        for n in last {
+            if let Some(round) = self.round(n).ok().filter(|round| is(round)) {
+                return Some((n, round.notes.len()));
+            }
+        }
+        None
+    }
+
     /// Sends every note that waits, as one round. With `again`, tells of that
     /// round once more. Its number, and how many notes it has.
-    pub fn send_notes(&mut self, again: Option<u32>) -> Res<(u32, usize)> {
+    pub fn send_notes(&mut self, again: Option<u32>, request: Option<&str>) -> Res<(u32, usize)> {
         let sent = self.waiting().map(|round| round.n);
         if again.is_some() && again != sent {
             return Err(refuse(
@@ -126,7 +153,9 @@ impl Canvas<'_> {
             ));
         }
         if self.file.notes.is_empty() && again.is_none() {
-            return Err(bad("there are no notes to send"));
+            return Err(bad(
+                "there are no notes to send: write one with canvas::notes::add",
+            ));
         }
         let now = self.now;
         let notes = std::mem::take(&mut self.file.notes);
@@ -151,6 +180,9 @@ impl Canvas<'_> {
                 ..Round::default()
             }),
         };
+        if let Some(request) = request {
+            self.round_mut(n)?.requests.push(request.to_string());
+        }
         self.changed(What::Notes);
         self.settle()?;
         let round = self.round(n)?;

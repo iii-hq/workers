@@ -32,6 +32,34 @@ pub struct Dir {
     root: PathBuf,
 }
 
+/// A file that has only to take its place. Dropped, nothing of it stays.
+#[derive(Debug)]
+pub struct Half {
+    dir: Dir,
+    rel: Rel,
+    half: String,
+    landed: bool,
+}
+
+impl Half {
+    pub fn land(mut self) -> Res<Stat> {
+        let landed = self.dir.made(&self.rel)?;
+        let landed = landed.land(&self.half, self.rel.name(), true);
+        self.landed = landed.is_ok();
+        landed.map(Stat::from).map_err(disk(self.rel.as_str()))
+    }
+}
+
+impl Drop for Half {
+    fn drop(&mut self) {
+        if !self.landed
+            && let Ok(Some(folder)) = self.dir.way(self.rel.folder(), false)
+        {
+            let _ = folder.remove(&self.half);
+        }
+    }
+}
+
 impl Dir {
     /// `root` is trusted: it comes from the settings, or is a canvas's folder
     /// under it. It is no link itself.
@@ -95,11 +123,25 @@ impl Dir {
     /// Writes the file whole: whoever reads it finds what was there or all of
     /// `bytes`, also after a crash. The folders on the way are made.
     pub fn write(&self, rel: &Rel, bytes: &[u8]) -> Res<Stat> {
-        let folder = self
-            .way(rel.folder(), true)?
-            .ok_or_else(|| refuse(codes::DISK, format!("{} went away", self.root.display())))?;
-        let written = folder.put(rel.name(), bytes, true);
-        written.map(Stat::from).map_err(disk(rel.as_str()))
+        self.half(rel, bytes)?.land()
+    }
+
+    /// The file whole on the disk, and not in its place yet. A disk with no
+    /// room says so here, while nothing has changed.
+    pub fn half(&self, rel: &Rel, bytes: &[u8]) -> Res<Half> {
+        let half = self.made(rel)?.half(bytes, true);
+        Ok(Half {
+            half: half.map_err(disk(rel.as_str()))?,
+            dir: self.clone(),
+            rel: rel.clone(),
+            landed: false,
+        })
+    }
+
+    /// The folder of a file, made if it isn't there.
+    fn made(&self, rel: &Rel) -> Res<Held> {
+        let folder = self.way(rel.folder(), true)?;
+        folder.ok_or_else(|| refuse(codes::DISK, format!("{} went away", self.root.display())))
     }
 
     /// Whether it was there.

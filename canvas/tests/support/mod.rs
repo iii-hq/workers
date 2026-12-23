@@ -55,6 +55,8 @@ pub struct Around {
     pub said: Mutex<Vec<(String, String, String)>>,
     pub noted: Mutex<Vec<(String, String)>>,
     pub begun: Mutex<Vec<(New, String)>>,
+    /// What each beginning was known by.
+    pub keys: Mutex<Vec<String>>,
     /// What happened to conversations, in order.
     pub order: Mutex<Vec<String>>,
     pub saved: Mutex<Vec<Value>>,
@@ -193,10 +195,16 @@ impl Agents for Fake {
         self.0.does(format!("note {session_id}"));
         Ok(())
     }
-    async fn begin(&self, new: &New, text: &str) -> Res<String> {
+    async fn begin(&self, new: &New, text: &str, key: &str) -> Res<String> {
         if new.harness == "nobody" {
             return Err(refuse(codes::NOT_FOUND, "there is no harness \"nobody\""));
         }
+        // As the harness: the same key is the same conversation.
+        let mut keys = self.0.keys.lock().unwrap();
+        if keys.contains(&key.to_string()) {
+            return Ok("s-new".to_string());
+        }
+        keys.push(key.to_string());
         self.0
             .begun
             .lock()

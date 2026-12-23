@@ -770,6 +770,14 @@
               }
             ]
           },
+          "busy_since": {
+            "description": "When it waits for an agent that is busy with something else: since when that one is, as far as was seen.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "by": {
             "anyOf": [
               {
@@ -1003,6 +1011,13 @@
           }
         ],
         "description": "For its times, when `viewer_timezone` was given."
+      },
+      "disk_trouble": {
+        "description": "Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "drawing": {
         "anyOf": [

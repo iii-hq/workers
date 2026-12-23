@@ -264,28 +264,46 @@ impl Canvas<'_> {
         board.file = Some(file.clone());
         self.file.boards[index] = board;
 
-        // The bytes first, then the round with what was there, then the file:
-        // a crash at any point leaves either screen whole.
+        // The bytes first, then the round with what was there, then the files:
+        // a crash at any point leaves either screen whole, and a disk with no
+        // room says so before anything changed.
         objects::put(&self.dir, &draw.bytes)?;
+        let mut halves = Vec::new();
+        for (place, bytes) in assets {
+            objects::put(&self.dir, bytes)?;
+            halves.push(self.dir.half(&place, bytes)?);
+        }
+        halves.push(self.dir.half(&place, &draw.bytes)?);
+        self.room()?;
         self.drew(was, std::slice::from_ref(&id));
         self.save_rounds()?;
-        for (place, bytes) in assets {
-            self.dir.write(&place, bytes)?;
+        for half in halves {
+            half.land()?;
         }
-        self.dir.write(&place, &draw.bytes)?;
-        if let Some(old) = old
-            .filter(|old| *old != file)
-            .and_then(|old| board_place(&old))
-        {
-            self.dir.remove(&old)?;
-        }
-        self.look_again(index)?;
-        self.read_who_uses(&draw.assets, index)?;
+        self.files_are_in();
+        let old = old.filter(|old| *old != file);
+        let seen = self.after_drawing(index, old.as_deref(), &draw.assets);
+        self.go_on(seen)?;
         self.drop_empty_sections();
         self.arrange();
         self.prune_files();
         self.changed(What::Boards);
+        self.save_rest()?;
         Ok(self.file.boards[index].clone())
+    }
+
+    /// Reads the screen that was just written, and goes over what it was.
+    fn after_drawing(
+        &mut self,
+        index: usize,
+        old: Option<&str>,
+        assets: &[(String, Vec<u8>)],
+    ) -> Res<()> {
+        if let Some(old) = old.and_then(board_place) {
+            self.dir.remove(&old)?;
+        }
+        self.look_again(index)?;
+        self.read_who_uses(assets, index)
     }
 
     /// Other screens may use the files that came with one.
@@ -353,10 +371,12 @@ impl Canvas<'_> {
             .filter(|board| leaves(board) && board.version.is_some())
             .map(|board| board.id.clone())
             .collect();
+        self.room()?;
         if !drawn.is_empty() {
             self.drew(was, &drawn);
             self.save_rounds()?;
         }
+        self.files_are_in();
         for board in self.file.boards.iter().filter(|board| leaves(board)) {
             if let Some(place) = board.file.as_deref().and_then(board_place) {
                 self.dir.remove(&place)?;

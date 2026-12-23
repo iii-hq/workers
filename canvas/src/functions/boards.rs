@@ -96,6 +96,10 @@ pub struct Written {
     /// The page has more letters than can be shown, and what weighs the most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub too_heavy: Option<String>,
+    /// The page is in its place, and not all that goes with it could be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -120,6 +124,10 @@ fn from_base64(data: &str, what: &str) -> Res<Vec<u8>> {
 
 /// Whoever is refused isn't left to wonder what the screen is now.
 fn nothing(refusal: Refusal) -> Refusal {
+    if refusal.code == codes::DISK {
+        // It says what became of it.
+        return refusal;
+    }
     Refusal {
         message: format!(
             "{}. Nothing was written",
@@ -173,9 +181,13 @@ async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
 /// be wrong with it without drawing it.
 fn written(canvas: &Canvas, board: &Board, changed: Option<usize>) -> Res<Written> {
     let id = board.version.as_deref().unwrap_or_default();
-    let version = canvas.version(id)?;
+    let version = match canvas.version(id) {
+        // It couldn't be written: there is no more to say of it.
+        Err(_) if canvas.disk_trouble.is_some() => None,
+        version => Some(version?),
+    };
     let (mut wont_load, mut too_heavy) = (Vec::new(), None);
-    if !board.is_picture() {
+    if let Some(version) = version.filter(|_| !board.is_picture()) {
         let whole = canvas.whole(&version)?;
         let waits = |address: &str| crate::page::fonts::style(address).is_some();
         // A font may still be on its way.
@@ -210,6 +222,7 @@ fn written(canvas: &Canvas, board: &Board, changed: Option<usize>) -> Res<Writte
         changed,
         wont_load,
         too_heavy,
+        disk_trouble: canvas.disk_trouble.clone(),
     })
 }
 
@@ -360,7 +373,7 @@ async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
             cut,
         })
     };
-    worker.on(&ask.canvas_id, look).await
+    worker.look(&ask.canvas_id, look).await
 }
 
 pub fn write_down(book: &mut impl Book) {

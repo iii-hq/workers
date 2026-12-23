@@ -237,6 +237,14 @@
               }
             ]
           },
+          "busy_since": {
+            "description": "When it waits for an agent that is busy with something else: since when that one is, as far as was seen.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "by": {
             "anyOf": [
               {
@@ -387,6 +395,29 @@
           }
         ]
       },
+      "UnreadableRound": {
+        "description": "A round whose file somebody or something spoiled.",
+        "properties": {
+          "file": {
+            "description": "The file, on the engine's machine.",
+            "type": "string"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "round",
+          "why"
+        ],
+        "type": "object"
+      },
       "Who": {
         "enum": [
           "person",
@@ -407,6 +438,13 @@
         ],
         "description": "For its times, when `viewer_timezone` was given."
       },
+      "disk_trouble": {
+        "description": "Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "more": {
         "description": "There are older ones: ask again with `before`.",
         "type": "boolean"
@@ -415,6 +453,13 @@
         "description": "The newest first.",
         "items": {
           "$ref": "#/definitions/RoundHead"
+        },
+        "type": "array"
+      },
+      "unreadable": {
+        "description": "The ones among them that can't be read, and why.",
+        "items": {
+          "$ref": "#/definitions/UnreadableRound"
         },
         "type": "array"
       }

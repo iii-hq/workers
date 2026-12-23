@@ -333,23 +333,37 @@ impl Held {
     /// `bytes`. A link of that name gives its place, and what it leads to
     /// stays as it was. With `safely`, also after a crash.
     pub fn put(&self, name: &str, bytes: &[u8], safely: bool) -> io::Result<Look> {
+        let half = self.half(bytes, safely)?;
+        self.land(&half, name, safely)
+    }
+
+    /// The first part of it, which takes the room and the time: all of
+    /// `bytes`, under a name nobody looks for.
+    pub fn half(&self, bytes: &[u8], safely: bool) -> io::Result<String> {
         let half = format!("{HALF}{}", uuid::Uuid::new_v4().simple());
-        let written = (|| {
-            let mut file = self.create(&half)?;
+        let written = self.create(&half).and_then(|mut file| {
             file.write_all(bytes)?;
-            if safely {
-                file.sync_all()?;
+            if safely { file.sync_all() } else { Ok(()) }
+        });
+        match written {
+            Ok(()) => Ok(half),
+            Err(error) => {
+                let _ = self.remove(&half);
+                Err(error)
             }
-            self.rename(&half, name)?;
-            if safely {
-                self.sync();
-            }
-            self.look(name)
-        })();
-        if written.is_err() {
-            let _ = self.remove(&half);
         }
-        written
+    }
+
+    /// The second: it takes its place.
+    pub fn land(&self, half: &str, name: &str, safely: bool) -> io::Result<Look> {
+        if let Err(error) = self.rename(half, name) {
+            let _ = self.remove(half);
+            return Err(error);
+        }
+        if safely {
+            self.sync();
+        }
+        self.look(name)
     }
 }
 

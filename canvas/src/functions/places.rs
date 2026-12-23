@@ -11,7 +11,7 @@ use super::looks::{PATIENCE, Seen, Sight, in_time, late, picture};
 use super::view::NoteView;
 use crate::check::measured::Under;
 use crate::crop::Picture;
-use crate::error::Res;
+use crate::error::{Res, codes};
 use crate::folder::Canvas;
 use crate::worker::Worker;
 
@@ -175,23 +175,29 @@ async fn board(
                 picture: match open {
                     Ok(open) => open.around(at, size).and_then(|bytes| match inside {
                         true => Ok(Shot::Bytes("image/png", bytes)),
-                        false => keep(canvas, &version, at, &bytes).map(Shot::File),
+                        false => match keep(canvas, &version, at, &bytes) {
+                            // The disk takes nothing: here it is.
+                            Err(refusal) if refusal.code == codes::DISK => {
+                                Ok(Shot::Bytes("image/png", bytes))
+                            }
+                            kept => kept.map(Shot::File),
+                        },
                     }),
                     Err(refusal) => Err(refusal.clone()),
                 },
                 under: under.next().flatten(),
             },
             _ => Place {
-                picture: Ok(match inside {
-                    true => Shot::Bytes(mime, bytes.clone()),
-                    false => Shot::File(path.clone()),
+                picture: Ok(match &path {
+                    Some(path) if !inside => Shot::File(path.clone()),
+                    _ => Shot::Bytes(mime, bytes.clone()),
                 }),
                 under: None,
             },
         };
         Ok(at.into_iter().map(&mut place).collect())
     };
-    worker.on(&sight.screen.canvas_id, cut).await
+    worker.look(&sight.screen.canvas_id, cut).await
 }
 
 /// The picture of a place, beside those of its screen: it goes when they do.

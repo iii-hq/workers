@@ -62,7 +62,8 @@ pub struct ListResponse {
     pub tags: Vec<Count>,
     /// How many are put away.
     pub archived: usize,
-    /// Folders that hold a canvas nobody can read.
+    /// Canvases nobody can read, and why. Whatever `project`, `tag` and `text`
+    /// leave out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<UnreadableFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,6 +81,9 @@ pub struct Count {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct UnreadableFolder {
+    /// canvas::delete takes it.
+    pub canvas_id: String,
+    /// On the engine's machine.
     pub folder: String,
     pub why: String,
 }
@@ -87,6 +91,7 @@ pub struct UnreadableFolder {
 impl From<Unreadable> for UnreadableFolder {
     fn from(from: Unreadable) -> Self {
         Self {
+            canvas_id: from.canvas_id,
             folder: from.folder,
             why: from.why,
         }
@@ -112,6 +117,10 @@ pub struct Row {
     pub last: Option<RoundHead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub news: Option<News>,
+    /// Nothing can be written to the engine's disk, and why: this is how the
+    /// canvas was the last time something could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
 }
 
 /// What the person hasn't seen: canvas::update `{seen_round}` says they did.
@@ -212,6 +221,7 @@ fn row(canvas: &mut Canvas, most: usize) -> Res<Row> {
         open,
         last,
         news: news(canvas)?,
+        disk_trouble: canvas.disk_trouble.clone(),
     })
 }
 
@@ -386,7 +396,7 @@ async fn find(worker: Arc<Worker>, ask: FindRequest) -> Res<FindResponse> {
         })
     };
     let mut canvases = match ask.canvas_id {
-        Some(id) => vec![worker.on(&id, look).await?],
+        Some(id) => vec![worker.look(&id, look).await?],
         None => worker.off_thread(move |store| store.each(look)).await?.0,
     };
     canvases.retain(|canvas| !canvas.boards.is_empty());

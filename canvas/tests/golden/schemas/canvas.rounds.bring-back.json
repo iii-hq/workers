@@ -180,6 +180,14 @@
               }
             ]
           },
+          "busy_since": {
+            "description": "When it waits for an agent that is busy with something else: since when that one is, as far as was seen.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "by": {
             "anyOf": [
               {
@@ -339,6 +347,13 @@
       }
     },
     "properties": {
+      "disk_trouble": {
+        "description": "The screens are back, and not all that goes with them could be written.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "round": {
         "allOf": [
           {

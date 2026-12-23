@@ -223,6 +223,13 @@
             },
             "type": "array"
           },
+          "disk_trouble": {
+            "description": "Nothing can be written to the engine's disk, and why: these are the screens as they were the last time something could.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "more": {
             "description": "Screens left out: name them in another call.",
             "items": {

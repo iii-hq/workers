@@ -169,7 +169,9 @@ async fn export(worker: Arc<Worker>, ask: ExportRequest) -> Res<ExportResponse> 
     worker.with_fonts(&ask.canvas_id).await?;
     let id = ask.canvas_id.clone();
     let named = ask.boards.clone();
-    let chosen = worker.on(&id, move |canvas| choose(canvas, &named)).await?;
+    let chosen = worker
+        .look(&id, move |canvas| choose(canvas, &named))
+        .await?;
     let to = match (&ask.to, ask.kind) {
         (Some(to), _) => Some(allowed(&worker, folder(to)?).await?),
         (None, As::Folder) => {
@@ -200,7 +202,7 @@ async fn export(worker: Arc<Worker>, ask: ExportRequest) -> Res<ExportResponse> 
         As::Folder => {
             let boards: Vec<String> = chosen.boards.iter().map(|board| board.id.clone()).collect();
             items = worker
-                .on(&id, move |canvas| all_files(canvas, &boards))
+                .look(&id, move |canvas| all_files(canvas, &boards))
                 .await?;
             files.extend(items.iter().map(|item| Exported {
                 name: item.name.clone(),
@@ -300,14 +302,14 @@ async fn pages(worker: &Arc<Worker>, id: &str, boards: &[Board], kind: As) -> Re
         if kind == As::Html || board.is_picture() {
             items.push(
                 worker
-                    .on(id, move |canvas| canvas.as_one_file(&name))
+                    .look(id, move |canvas| canvas.as_one_file(&name))
                     .await?,
             );
             continue;
         }
         let version_id = board.version.clone().unwrap_or_default();
         let of = version_id.clone();
-        let version = worker.on(id, move |canvas| canvas.version(&of)).await?;
+        let version = worker.look(id, move |canvas| canvas.version(&of)).await?;
         let width = view::widths(version.w, version.h).pop().unwrap_or(780);
         let screen = Screen {
             canvas_id: id.to_string(),
@@ -317,7 +319,7 @@ async fn pages(worker: &Arc<Worker>, id: &str, boards: &[Board], kind: As) -> Re
         let shot = worker.pictures.shot(&worker.store, &screen, width);
         items.push(Item {
             name: format!("{name}.png"),
-            bytes: shot.await?.0,
+            bytes: shot.await?,
         });
     }
     Ok(items)

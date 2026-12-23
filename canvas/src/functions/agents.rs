@@ -128,6 +128,11 @@ pub struct HandRequest {
     /// What to tell the new agent first, in the person's words.
     #[serde(default)]
     pub words: Option<String>,
+    /// Up to 64 letters of the caller's own, new for each time a canvas is
+    /// given. The same one within a day gets the first answer again, and
+    /// starts no other conversation.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 /// An open conversation, by `session_id`; or a new one, by `harness`.
@@ -173,13 +178,13 @@ impl HandTo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandResponse {
     /// Who has the canvas now.
     pub agent: AgentView,
     pub notes: Reach,
     /// The round the agent before was drawing: it was stopped there.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<u32>,
 }
 

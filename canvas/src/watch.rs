@@ -9,7 +9,7 @@ use crate::agent::Seen;
 use crate::error::{Res, codes};
 use crate::folder::Canvas;
 use crate::folder::notes::Reminder;
-use crate::folder::watched::{Heard, Open, Talk};
+use crate::folder::watched::{Heard, Open, Talk, Trouble};
 use crate::worker::Worker;
 
 /// A conversation between two turns looks idle for a moment: it is so once it
@@ -93,7 +93,7 @@ pub struct Watch {
     /// What didn't work, by canvas, and when it is tried again.
     later: HashMap<(String, &'static str), i64>,
     /// What the screens know of the rounds that got stuck.
-    trouble: HashMap<(String, u32), Option<&'static str>>,
+    trouble: HashMap<(String, u32), Option<Trouble>>,
     looks: u32,
 }
 
@@ -122,6 +122,8 @@ impl Watch {
             let mut heard = Heard::default();
             if let Some(agent) = &open.agent {
                 heard.agent = self.ask(&mut asked, agent).await;
+                let known = self.known.get(agent).map(|known| known.since);
+                heard.busy_since = known.filter(|_| heard.agent == Talk::Busy);
             }
             if let Some(session) = open.drawing.as_ref().and_then(|open| open.session.as_ref()) {
                 heard.drawer = self.ask(&mut asked, session).await;

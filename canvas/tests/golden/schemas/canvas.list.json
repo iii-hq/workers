@@ -474,6 +474,14 @@
               }
             ]
           },
+          "busy_since": {
+            "description": "When it waits for an agent that is busy with something else: since when that one is, as far as was seen.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "by": {
             "anyOf": [
               {
@@ -601,6 +609,13 @@
           "created_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "disk_trouble": {
+            "description": "Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "drafts": {
             "description": "Notes written and not sent.",
@@ -737,7 +752,12 @@
       },
       "UnreadableFolder": {
         "properties": {
+          "canvas_id": {
+            "description": "canvas::delete takes it.",
+            "type": "string"
+          },
           "folder": {
+            "description": "On the engine's machine.",
             "type": "string"
           },
           "why": {
@@ -745,6 +765,7 @@
           }
         },
         "required": [
+          "canvas_id",
           "folder",
           "why"
         ],
@@ -820,7 +841,7 @@
         "type": "integer"
       },
       "unreadable": {
-        "description": "Folders that hold a canvas nobody can read.",
+        "description": "Canvases nobody can read, and why. Whatever `project`, `tag` and `text` leave out.",
         "items": {
           "$ref": "#/definitions/UnreadableFolder"
         },

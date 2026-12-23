@@ -121,14 +121,27 @@ pub async fn on<T: Send + 'static>(
     work: impl FnOnce(&mut Canvas) -> Res<T> + Send + 'static,
 ) -> Res<T> {
     let (store, id) = (store.clone(), id.to_string());
-    tokio::task::spawn_blocking(move || store.with(&id, work))
-        .await
-        .map_err(|error| {
-            refuse(
-                codes::BROKEN,
-                format!("this canvas can't be worked on: {error}"),
-            )
-        })?
+    blocking(move || store.with(&id, work)).await
+}
+
+/// The same for who only looks.
+pub async fn look<T: Send + 'static>(
+    store: &Arc<Store>,
+    id: &str,
+    work: impl FnOnce(&mut Canvas) -> Res<T> + Send + 'static,
+) -> Res<T> {
+    let (store, id) = (store.clone(), id.to_string());
+    blocking(move || store.look(&id, work)).await
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|error| {
+        refuse(
+            codes::BROKEN,
+            format!("this canvas can't be worked on: {error}"),
+        )
+    })?
 }
 
 impl Canvas<'_> {

@@ -125,10 +125,10 @@ pub struct CreateResponse {
 }
 
 /// Whether the person's notes reach the agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Reach {
     pub reach_you: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
 }
 
@@ -258,6 +258,10 @@ pub struct GetResponse {
     /// 500 MB. They go as rounds grow old: `keep_days` of canvas::settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_bytes: Option<u64>,
+    /// Nothing can be written to the engine's disk, and why: this is how the
+    /// canvas was the last time something could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<NoPictures>,
     /// For its times, when `viewer_timezone` was given.
@@ -275,7 +279,7 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
     let zone = viewer(ask.viewer_timezone.as_deref())?;
     let no_pictures = no_pictures(&worker);
     let mut answer = worker
-        .on(&ask.canvas_id, move |canvas| {
+        .look(&ask.canvas_id, move |canvas| {
             let watch = canvas.watch();
             let numbers = canvas.round_numbers()?;
             let mut rounds = Vec::new();
@@ -319,6 +323,7 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
                 news,
                 agreed: agreed_lines(&canvas.agreed().unwrap_or_default()),
                 history_bytes: canvas.heavy_history()?,
+                disk_trouble: canvas.disk_trouble.clone(),
                 no_pictures,
                 clock: None,
             })
@@ -493,7 +498,7 @@ fn agreed_view(text: String) -> AgreedResponse {
 
 async fn agreed(worker: Arc<Worker>, ask: AgreedRequest) -> Res<AgreedResponse> {
     worker
-        .on(&ask.canvas_id, |canvas| canvas.agreed().map(agreed_view))
+        .look(&ask.canvas_id, |canvas| canvas.agreed().map(agreed_view))
         .await
 }
 

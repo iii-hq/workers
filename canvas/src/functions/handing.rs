@@ -12,6 +12,7 @@ use crate::caller::Caller;
 use crate::error::{Refusal, Res, bad, codes, refuse};
 use crate::folder::Canvas;
 use crate::folder::model::{Agent, By, Status};
+use crate::folder::once::request;
 use crate::words::{named, one_line, quoted};
 use crate::worker::Worker;
 
@@ -165,7 +166,44 @@ async fn hear(worker: &Arc<Worker>, canvas_id: &str, session_id: &str, tries: u3
     }
 }
 
+const HAND: &str = "canvas::hand";
+
 pub(super) async fn hand(worker: Arc<Worker>, ask: HandRequest) -> Res<HandResponse> {
+    let Some(request) = request(ask.request_id.clone())? else {
+        return give(worker, ask, None).await;
+    };
+    // One that comes while the first is at work waits for its answer.
+    let _turn = worker.turn(format!("{}/{request}", ask.canvas_id)).await;
+    let (canvas_id, known) = (ask.canvas_id.clone(), request.clone());
+    let known = worker.look(&canvas_id, move |canvas| {
+        Ok(canvas.answered::<HandResponse>(HAND, Some(&known)))
+    });
+    if let Some(answer) = known.await? {
+        return Ok(answer);
+    }
+    let answer = give(worker.clone(), ask, Some(&request)).await?;
+    let kept = answer.clone();
+    let keep = move |canvas: &mut Canvas| {
+        canvas.remember(HAND, Some(&request), &kept);
+        Ok(())
+    };
+    if let Err(refusal) = worker.on(&canvas_id, keep).await {
+        tracing::warn!(canvas = %canvas_id, "how it was given isn't kept: {refusal}");
+    }
+    Ok(answer)
+}
+
+/// Gives it. What the harness is asked carries a key made of the request: made
+/// again after a crash in the middle, it starts and says nothing twice.
+async fn give(worker: Arc<Worker>, ask: HandRequest, request: Option<&str>) -> Res<HandResponse> {
+    let key = match request {
+        Some(request) => format!("canvas-{}-hand-{request}", ask.canvas_id),
+        None => format!(
+            "canvas-{}-hand-{}",
+            ask.canvas_id,
+            uuid::Uuid::new_v4().simple()
+        ),
+    };
     let to = ask.to.read()?;
     let by = Caller::now().by();
     let words = ask
@@ -211,7 +249,7 @@ pub(super) async fn hand(worker: Arc<Worker>, ask: HandRequest) -> Res<HandRespo
                 title: one_line(&title, 80),
                 ..new.clone()
             };
-            let session_id = worker.agents.begin(&new, &text).await?;
+            let session_id = worker.agents.begin(&new, &text, &key).await?;
             // It is at work already: what the one before was drawing is in its
             // way. That one hears the notes a moment longer.
             let begun = Agent {
@@ -267,7 +305,6 @@ pub(super) async fn hand(worker: Arc<Worker>, ask: HandRequest) -> Res<HandRespo
         }
     }
     if let To::Session(session_id) = to {
-        let key = format!("canvas-{canvas_id}-hand-{}", uuid::Uuid::new_v4().simple());
         trouble = worker.agents.say(&session_id, &text, &key).await.err();
     }
     Ok(HandResponse {

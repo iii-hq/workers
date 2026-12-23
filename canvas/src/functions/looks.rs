@@ -97,6 +97,10 @@ pub struct LookResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct LookDetails {
     pub boards: Vec<Looked>,
+    /// Nothing can be written to the engine's disk, and why: these are the
+    /// screens as they were the last time something could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
     /// Screens left out: name them in another call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<String>,
@@ -164,15 +168,15 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
     // A picture with the wrong letters would be judged for them.
     worker.with_fonts(&ask.canvas_id).await?;
     let only = ask.boards.clone();
-    let (sights, more) = worker
-        .on(&ask.canvas_id, move |canvas| {
+    let (sights, more, disk_trouble) = worker
+        .look(&ask.canvas_id, move |canvas| {
             let (boards, more) = pick(canvas, &only, AT_ONCE)?;
             let mut sights = Vec::new();
             for board in boards {
                 let findings = check::of_page(canvas, &board.id)?;
                 sights.push((Arc::new(Sight::of(canvas, board)?), findings));
             }
-            Ok((sights, more))
+            Ok((sights, more, canvas.disk_trouble.clone()))
         })
         .await?;
     if sights.is_empty() {
@@ -188,6 +192,7 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
         return Err(first.clone());
     }
     let (mut content, mut boards) = (Vec::new(), Vec::new());
+    content.extend(disk_trouble.clone().map(Block::text));
     for ((sight, findings), shot) in sights.into_iter().zip(shots) {
         let board = &sight.board;
         let (seen, measured) = match shot {
@@ -218,14 +223,16 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
             said.push_str(&format!("\n- no fault: {remark}"));
         }
         let (path, why_not) = match seen {
-            Ok(seen) if !inside => {
-                content.push(Block::text(format!("{said}\nPicture: {}", seen.path)));
-                (Some(seen.path), None)
+            Ok(Seen {
+                path: Some(path), ..
+            }) if !inside => {
+                content.push(Block::text(format!("{said}\nPicture: {path}")));
+                (Some(path), None)
             }
             Ok(seen) => {
                 content.push(Block::text(said));
                 content.push(Block::image(seen.mime, STANDARD.encode(seen.bytes)));
-                (Some(seen.path), None)
+                (seen.path, None)
             }
             Err(refusal) => {
                 content.push(Block::text(format!(
@@ -253,7 +260,11 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
     }
     Ok(LookResponse {
         content,
-        details: LookDetails { boards, more },
+        details: LookDetails {
+            boards,
+            disk_trouble,
+            more,
+        },
     })
 }
 
@@ -269,7 +280,8 @@ pub fn late<T>(answer: Option<Res<T>>) -> Res<T> {
 pub struct Seen {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
-    pub path: String,
+    /// Missing: it couldn't be written.
+    pub path: Option<String>,
     pub measured: Option<Measured>,
     pub under: Vec<Option<Under>>,
 }
@@ -285,12 +297,12 @@ pub async fn picture(
     if let Source::Picture(sha) = &screen.version.source {
         let (sha, file) = (sha.clone(), sight.board.file.clone().unwrap_or_default());
         return worker
-            .on(&screen.canvas_id, move |canvas| {
+            .look(&screen.canvas_id, move |canvas| {
                 let bytes = canvas.bytes(&sha)?;
                 let path = canvas.dir.root().join("boards").join(file);
                 Ok(Seen {
                     mime: kind::mime("", &bytes),
-                    path: path.display().to_string(),
+                    path: Some(path.display().to_string()),
                     bytes,
                     measured: None,
                     under: Vec::new(),
@@ -304,7 +316,7 @@ pub async fn picture(
     Ok(Seen {
         bytes: drawn.bytes,
         mime: "image/png",
-        path: drawn.path.display().to_string(),
+        path: drawn.path.map(|path| path.display().to_string()),
         measured: drawn.measured,
         under: drawn.under,
     })
@@ -338,7 +350,7 @@ pub struct CheckResponse {
 async fn check_boards(worker: Arc<Worker>, ask: CheckRequest) -> Res<CheckResponse> {
     worker.with_fonts(&ask.canvas_id).await?;
     let (boards, mut more) = worker
-        .on(&ask.canvas_id, move |canvas| {
+        .look(&ask.canvas_id, move |canvas| {
             let (boards, more) = pick(canvas, &ask.boards, CHECKED)?;
             let boards = boards.into_iter().map(|board| {
                 let findings = check::of_page(canvas, &board.id)?;

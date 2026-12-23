@@ -9,7 +9,7 @@ use crate::folder::model::{
     Board, Brought, By, Change, ChangeKind, Kind, Note, Round, Said, Scene, Shown, Status,
 };
 use crate::folder::rounds::StepState;
-use crate::folder::watched::Watch;
+use crate::folder::watched::{Trouble, Watch};
 use crate::pictures::MOST_PIXELS;
 
 /// Letters of a version that name it in an answer.
@@ -297,6 +297,10 @@ pub struct RoundHead {
     /// Why, in a sentence for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_stuck: Option<String>,
+    /// When it waits for an agent that is busy with something else: since when
+    /// that one is, as far as was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_since: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brought: Option<Brought>,
 }
@@ -330,7 +334,8 @@ pub fn round_head(round: &Round, watch: Watch) -> RoundHead {
         created_at: round.created_at,
         done_at: round.done_at,
         stuck: trouble.is_some(),
-        why_stuck: trouble.map(str::to_string),
+        why_stuck: trouble.map(|trouble| trouble.words(watch.now())),
+        busy_since: trouble.and_then(Trouble::busy_since),
         brought: round.brought.clone(),
     }
 }
