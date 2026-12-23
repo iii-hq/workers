@@ -27,6 +27,7 @@ import {
 import type { Bars } from '../model/api'
 import { clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
 import { edgeOf } from '../model/release'
+import { sameList } from '../model/same'
 import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
 import { along, left, right } from './along'
 import { Axis } from './clock'
@@ -207,12 +208,19 @@ export function Week(props: {
   selected: string | null
   onSelect: (id: string) => void
   height: number
+  /** Those whose number and dot are drawn already: the bars of all of them come at once. */
+  drawn: ReadonlySet<string>
 }) {
   const slots = createMemo(() => slotsOf(props.turns, props.from, props.from + WEEK, SLOTS, props.now))
   const here = createMemo(() => slots().flatMap((t) => (t ? [t] : [])))
   const n = (went: Went) => here().filter((t) => t.went === went).length
   const live = () => n('live') + n('past')
   const at = () => slots().findIndex((t) => t?.d.id === props.selected)
+  /** By their ids, which stay: with each minute that goes by none is drawn again. */
+  const places = createMemo(() => new Map(slots().flatMap((t, i) => (t ? [[t.d.id, { t, i }] as const] : []))))
+  const ids = createMemo<readonly string[]>(() => [...places().keys()].filter((id) => props.drawn.has(id)), [], {
+    equals: sameList,
+  })
   const LABEL = 16
   const room = () => props.height - DOT - LABEL
   const px = (t: Turn) => (heightOf(t, props.usual) / props.top) * room()
@@ -256,38 +264,48 @@ export function Week(props: {
               </Column>
             )}
           </Show>
-          <For each={slots().flatMap((t, i) => (t ? [{ t, i }] : []))}>
-            {({ t, i }) => {
-              const tall = () => px(t) + (t.d.id === props.selected ? RING : 0)
-              const place = createMemo(() => numberAt(slots(), i, under()))
+          <For each={ids()}>
+            {(id) => {
+              // One that is leaving keeps its place until it is gone.
+              const one = createMemo<{ t: Turn; i: number }>(
+                (had) => places().get(id) ?? had,
+                places().get(id) as { t: Turn; i: number },
+                { equals: (a, b) => a.t === b.t && a.i === b.i },
+              )
+              const [t, i] = [() => one().t, () => one().i]
+              const chosen = () => id === props.selected
+              const tall = () => px(t()) + (chosen() ? RING : 0)
+              const place = createMemo(() => numberAt(slots(), i(), under()))
+              const served = () => t().went !== 'failed' && t().went !== 'never'
               return (
                 <Column width={-1} height={props.height} justify="end">
-                  <Row width={-1} visible={place().free || t.d.id === props.selected}>
+                  <Row width={-1} visible={place().free || chosen()}>
                     {along([
-                      <Spacer weight={i + 0.5} visible={!place().left} />,
-                      <Column weight={place().left ? i + 0.5 : SLOTS - i - 0.5} align={place().left ? right() : left()}>
+                      <Spacer weight={i() + 0.5} visible={!place().left} />,
+                      <Column
+                        weight={place().left ? i() + 0.5 : SLOTS - i() - 0.5}
+                        align={place().left ? right() : left()}
+                      >
                         <Text
                           role="codeSmall"
-                          tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'muted'}
+                          tone={chosen() ? 'default' : t().went === 'failed' ? 'danger' : 'muted'}
                           maxLines={1}
                         >
-                          {String(t.d.number)}
+                          {String(t().d.number)}
                         </Text>
                       </Column>,
-                      <Spacer weight={SLOTS - i - 0.5} visible={place().left} />,
+                      <Spacer weight={SLOTS - i() - 0.5} visible={place().left} />,
                     ])}
                   </Row>
-                  <Spacer
-                    size={Math.max(0, place().over - tall() - (t.went === 'failed' || t.went === 'never' ? 0 : DOT))}
-                  />
+                  <Spacer size={Math.max(0, place().over - tall() - (served() ? DOT : 0))} />
                   {/* As wide as its bar's slot, so that it stands right over it. */}
                   <Row width={-1}>
                     {along([
-                      <Spacer weight={Math.max(0.001, i)} />,
+                      <Spacer weight={Math.max(0.001, i())} />,
                       <Column weight={1} align="center">
-                        <Over turn={t} px={tall()} width={7} />
+                        <Over turn={t()} px={tall()} width={7} />
                       </Column>,
-                      <Spacer weight={Math.max(0.001, SLOTS - i - 1)} />,
+                      <Spacer weight={Math.max(0.001, SLOTS - i() - 1)} />,
                     ])}
                   </Row>
                 </Column>
