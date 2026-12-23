@@ -64,7 +64,7 @@ describe('a secret in a worker’s configuration', () => {
     expect(isHidden('url', 'postgres://ana:pw@db.acme.example/x')).toBe(true)
     expect(isHidden('adapter', { config: { password: 'pw' } })).toBe(true)
     expect(isHidden('keys', ['sk_live_0f9d0f9d0f9d'])).toBe(true)
-    expect(isHidden('push.api_key', '${PUSH_KEY}')).toBe(false)
+    expect(isHidden('push.api_key', ['$', '{PUSH_KEY}'].join(''))).toBe(false)
     expect(isHidden('url', 'https://acme.example')).toBe(false)
     expect(isHidden('max_tokens', 200)).toBe(false)
   })

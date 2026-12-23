@@ -30,6 +30,7 @@ export function slice(b: Bars, from: number, to: number): Bars {
     errors: b.errors.slice(first, last),
     timed: b.timed?.slice(first, last) ?? null,
     quick: b.quick?.slice(first, last) ?? null,
+    within: b.within?.map((one) => one.slice(first, last)),
   }
 }
 

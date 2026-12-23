@@ -325,13 +325,21 @@ export function Silence(props: { world: World }) {
 }
 
 /** A name and what it is worth, one figure of a few side by side. */
-export function Figure(props: { value: string; label: string; tone?: Tone; testTag?: string }) {
+export function Figure(props: { value: string; label: string; tone?: Tone; testTag?: string; onPress?: () => void }) {
   return (
     <Column gap={2} weight={1} testTag={props.testTag}>
-      <Text role="heading" tone={props.tone} maxLines={1}>
+      <Text
+        role="heading"
+        tone={props.tone}
+        maxLines={1}
+        testTag={props.onPress && `${props.testTag}:open`}
+        onPress={props.onPress}
+      >
         {props.value}
       </Text>
-      <Small maxLines={2}>{props.label}</Small>
+      <Small maxLines={2} onPress={props.onPress}>
+        {props.label}
+      </Small>
     </Column>
   )
 }

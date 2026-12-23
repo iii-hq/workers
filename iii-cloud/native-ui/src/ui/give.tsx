@@ -31,6 +31,7 @@ import { GENERATE, type Give, give, restart, restartKey, SAVE, setKey } from '..
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { does, lateText, type Row as Named, type Plate, type Reads, thenText, tookAt } from '../model/plates'
+import { shortName } from '../model/text'
 import type { Value } from '../model/values'
 import { and } from '../model/words'
 import type { World } from '../store'
@@ -163,10 +164,10 @@ export function About(props: { of: Worth; rows: readonly Named[]; envs: readonly
                 props.rows.filter((r) => r.name !== props.of.row.name && r.readers.includes(who)).map((r) => r.name)
               return (
                 <Row gap={12} align="start">
-                  <Text role="smallStrong" width={92} maxLines={1}>
+                  <Text role="smallStrong" weight={2} maxLines={2}>
                     {who}
                   </Text>
-                  <Text role="codeSmall" tone="muted" weight={1} maxLines={3}>
+                  <Text role="codeSmall" tone="muted" weight={5} maxLines={3}>
                     {others().length ? `also ${others().join(', ')}` : 'only this'}
                   </Text>
                 </Row>
@@ -182,10 +183,10 @@ export function About(props: { of: Worth; rows: readonly Named[]; envs: readonly
             const p = () => props.of.row.plates.get(e.id)
             return (
               <Row gap={12} align="center">
-                <Text role="smallStrong" width={92} maxLines={1}>
+                <Text role="smallStrong" weight={2} maxLines={2}>
                   {props.nameOf(e)}
                 </Text>
-                <Text role="small" tone="muted" weight={1} maxLines={1}>
+                <Text role="small" tone="muted" weight={3} maxLines={1}>
                   {p()?.at ? (p()?.by ?? 'nobody says who') : 'by nobody'}
                 </Text>
                 <Timestamp at={p()?.at} style="date" role="codeSmall" tone="muted" visible={!!p()?.at} />
@@ -336,7 +337,7 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
             loading={isBusy(restartKey(w().env, groups()))}
             onHeld={() => void restart(w().env, groups())}
           >
-            {`Hold to restart ${and(groups())}`}
+            {`Hold to restart ${and(groups().map((g) => shortName(g)))}`}
           </HoldButton>
         </Show>
         <Show when={waiting()}>

@@ -1,8 +1,9 @@
 /** The inside of an environment as iii cloud keeps it: its values, and what a change of one leaves behind. */
 import { answerConfig, type Configured, configured } from './config'
 import type { Worker } from './fake'
+import { type Built, built, changeGroup, kept, machinesOf } from './machines'
 import { valuesOf } from './values'
-import { answer, at, iso, type Json, NOW } from './world'
+import { answer, at, iso, type Json, MINUTE, NOW } from './world'
 
 export interface Kept {
   type: 'secret' | 'variable'
@@ -19,6 +20,9 @@ export interface Inside {
   save: 'ok' | 'role' | 'api_key'
   /** What the workers are told, by environment; one that isn't here is told nothing. */
   config: Record<string, Configured>
+  /** The machines of an environment, by its id; one that isn't here has what world.ts says. */
+  machines: Record<string, Built>
+  stores: Record<string, Json[]>
 }
 export const SECRET = 'sk_kept-in-the-cloud'
 /** Every name of a project, by who reads it. */
@@ -42,6 +46,8 @@ export function inside(): Inside {
     activity: [],
     save: 'ok',
     config: { 'cour-prod': configured() },
+    machines: built(),
+    stores: { 'cour-prod': kept(iso(NOW - 3 * MINUTE)) },
   }
   let n = 0
   for (const env of [
@@ -129,6 +135,14 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
       return of.config[config[1]]
         ? answerConfig(of.config[config[1]], 'GET', config[2] ?? '', q, {})
         : { status: 200, body: { version: 0, draft_changed: false, workers: [], versions: [] } }
+    const inside = /\/environments\/([^/]+)\/(machines|resources)$/.exec(path)
+    if (inside && !refused) {
+      const [, env, what] = inside
+      if (what === 'resources') return { status: 200, body: { resources: of.stores[env] ?? [] } }
+      const serves = (w.cloud.deployments[env] ?? []).find((d) => d.current)
+      if (of.machines[env])
+        return { status: 200, body: machinesOf(of.machines[env], serves ? String(serves.id) : null) }
+    }
     const vars = /\/environments\/([^/]+)\/variables$/.exec(path)
     if (vars && !refused) {
       const env = vars[1]
@@ -181,6 +195,11 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
     if (config && !refused) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
       return answerConfig(of.config[config[1]], method, config[2], {}, (p.body ?? {}) as Json)
+    }
+    const group = /\/environments\/([^/]+)\/machines\/groups\/([^/]+)$/.exec(path)
+    if (group && method === 'PATCH' && !refused && of.machines[group[1]]) {
+      w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
+      return changeGroup(of.machines[group[1]], group[2], (p.body ?? {}) as Json, p.if_match)
     }
     return change ? change(p, host) : answer(w.cloud, method, path, {}, p.idempotency_key, p.body)
   }

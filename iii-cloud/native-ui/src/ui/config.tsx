@@ -17,7 +17,6 @@ import {
   Icon,
   type JsonValue,
   ListRow,
-  onCleanup,
   Row,
   Scroll,
   Segmented,
@@ -50,11 +49,13 @@ import {
   same,
 } from '../model/config'
 import { clean } from '../model/logs'
-import { and, DAY, MINUTE, many, Refusal, SECOND, why } from '../model/words'
+import { and, DAY, MINUTE, many, Refusal, why } from '../model/words'
 import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
+import { along } from './along'
 import { HoldOr } from './give'
 import { Each, Heading } from './parts'
 import { Release, type ReleaseState } from './release'
+import { useSoon } from './soon'
 
 const sure = <T,>(value: T | null): T => {
   if (value === null) throw new Refusal('unreadable', 'iii cloud answered something this app doesn’t know')
@@ -114,19 +115,7 @@ export function ConfigView(props: {
   const config = () => kept().value
   const versions = () => history().value ?? []
   const pending = createMemo(() => versions().find((v) => v.status === 'pending') ?? null)
-  createEffect(() => {
-    if (!pending()) return
-    const id = env().id
-    let next: ReturnType<typeof setTimeout>
-    const wait = () => {
-      next = setTimeout(() => {
-        againConfig(id)
-        wait()
-      }, 5 * SECOND)
-    }
-    wait()
-    onCleanup(() => clearTimeout(next))
-  })
+  useSoon(pending, () => againConfig(env().id))
   const recent = createMemo(() => versions().slice(-SHOWN))
   const next = () => Math.max(config()?.version ?? 0, versions()[versions().length - 1]?.number ?? 0) + 1
   const activity = useRead<readonly Act[]>(() => appliedAsk(env()))
@@ -295,12 +284,15 @@ export function ConfigView(props: {
                 {`${l.worker} ${l.key}`}
               </Text>
               <Row gap={8} align="center" wrap>
-                <Text role="code" size={size()} tone="muted" maxLines={2}>
-                  {`${was} →`}
-                </Text>
-                <Text role="code" size={size()} maxLines={2}>
-                  {is}
-                </Text>
+                {/* The arrow points at what it becomes, whatever way the language is read. */}
+                {along([
+                  <Text role="code" size={size()} tone="muted" maxLines={2}>
+                    {`${was} →`}
+                  </Text>,
+                  <Text role="code" size={size()} maxLines={2}>
+                    {is}
+                  </Text>,
+                ])}
               </Row>
             </Column>
           )
@@ -411,12 +403,14 @@ export function ConfigView(props: {
                     leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
                     trailing={
                       <Row gap={6} align="center">
-                        <Text role="codeSmall" tone="muted" visible={!!was()}>
-                          {was()}
-                        </Text>
-                        <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
-                          {is()}
-                        </Text>
+                        {along([
+                          <Text role="codeSmall" tone="muted" visible={!!was()}>
+                            {was()}
+                          </Text>,
+                          <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
+                            {is()}
+                          </Text>,
+                        ])}
                       </Row>
                     }
                     onPress={
@@ -436,7 +430,7 @@ export function ConfigView(props: {
       </Each>
       <Show when={some()}>
         <Button testTag="all-fields" kind="ghost" onPress={() => setAll((on) => !on)}>
-          {all() ? 'Only what somebody set' : 'Show the defaults and the fixed ones too'}
+          {all() ? 'Only what somebody set' : 'Show every field'}
         </Button>
       </Show>
     </Column>

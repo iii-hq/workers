@@ -327,11 +327,13 @@ export function Memory(props: {
         kind="bar"
         width={-1}
         height={props.height}
-        series={points()}
+        // A bar that is touched says its number: in a measure that is read.
+        series={points().map((p) => (p === null ? null : Math.round(p / MIB)))}
+        unit="MiB"
         tones={tones()}
         min={0}
-        max={props.group.limit ? props.group.limit * 1.08 : null}
-        thresholds={props.group.limit ? [{ value: props.group.limit, tone: 'muted' }] : null}
+        max={props.group.limit ? (props.group.limit / MIB) * 1.08 : null}
+        thresholds={props.group.limit ? [{ value: props.group.limit / MIB, tone: 'muted' }] : null}
       />
       <For each={restarts()}>
         {(at) => (
@@ -344,6 +346,7 @@ export function Memory(props: {
   )
 }
 const KILL = 6
+const MIB = 1024 * 1024
 
 /** The warnings and the errors of the log, one bar a stretch: red where one was an error. */
 export function ProblemsChart(props: { place: Place; height: number }) {
@@ -436,7 +439,16 @@ export function Figures(props: {
     </Show>
   )
   const quick = () => (
-    <Show when={m().quick}>{(q) => <Figure testTag="f-quick" value={q()} label="within 0.3 s" />}</Show>
+    <Show when={m().quick}>
+      {(q) => (
+        <Figure
+          testTag="f-quick"
+          value={q()}
+          label="within 0.3 s"
+          onPress={() => void iii.nav.push('speed', { id: props.place.env().id, at: props.place.at() ?? 0 })}
+        />
+      )}
+    </Show>
   )
   const serving = () => (
     <Show when={m().serving}>
@@ -674,7 +686,7 @@ export function getsOf(p: Place): string[] {
 export function Steps(props: { place: Place; small?: boolean }) {
   const p = () => props.place
   const env = () => p().env()
-  const canStart = () => env().status === 'stopped' && !env().ownerOnly
+  const canStart = () => p().world.can(FN.write) && env().status === 'stopped' && !env().ownerOnly
   const line = () =>
     wayBack(p().deployments().value ?? []) && env().status === 'active'
       ? backLine(p().deployments().value)

@@ -8,6 +8,7 @@ import { iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
 import { isLost, once, write } from './actions'
 import { type Env, list, obj, str, time } from './model/api'
 import { type Config, draftMark, readConfig } from './model/config'
+import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
 import { and, called, Refusal, why } from './model/words'
 import { again, againEnv, cloud, envPath, toast, type World } from './store'
 
@@ -80,10 +81,13 @@ export const give = (env: Env, name: string, seen: Seen, what: Give): Promise<bo
 
 export const restartKey = (env: Pick<Env, 'id'>, groups: readonly string[]): string =>
   `restart ${env.id} ${groups.join()}`
+/** iii itself: no group of anybody's. */
+export const ENGINE = 'iii'
 /** Starts these groups again, when the version that was on the screen still serves. */
 export const restart = (env: Env, groups: readonly string[]): Promise<boolean | null> =>
   once(restartKey(env, groups), async () => {
     let sent = false
+    const who = and(groups)
     try {
       const serves = str(obj(await cloud(`${envPath(env)}/machines`))?.current_deployment_id)
       if (serves && serves !== env.current?.id) {
@@ -92,14 +96,17 @@ export const restart = (env: Env, groups: readonly string[]): Promise<boolean | 
       }
       sent = true
       for (const g of groups)
-        await write(`restart ${env.id} ${g}`, `${envPath(env)}/machines/groups/${encodeURIComponent(g)}/restart`)
-      toast(`${and(groups)} ${groups.length > 1 ? 'restart' : 'restarts'} on ${called(env)}`, 'success')
+        await write(
+          `restart ${env.id} ${g}`,
+          `${envPath(env)}/machines/${g === ENGINE ? 'engine' : `groups/${encodeURIComponent(g)}`}/restart`,
+        )
+      toast(`${who} ${groups.length > 1 ? 'restart' : 'restarts'} on ${called(env)}`, 'success')
       return true
     } catch (e) {
       toast(
         sent && isLost(e)
-          ? `No answer about ${and(groups)}. Look at its machines before you try again.`
-          : `Couldn’t restart ${and(groups)}: ${why(e)}`,
+          ? `No answer about ${who}. Look at its machines before you try again.`
+          : `Couldn’t restart ${who}: ${why(e)}`,
         'error',
       )
       return false
@@ -108,6 +115,51 @@ export const restart = (env: Env, groups: readonly string[]): Promise<boolean | 
       againEnv(env.id)
     }
   })
+
+/** The machines of an environment change one thing at a time. */
+export const machinesKey = (env: Pick<Env, 'id'>): string => `machines ${env.id}`
+/** Changes a group that is still as it was on the screen. */
+const regroup = (env: Env, seen: Machines, group: string, body: JsonObject, done: string): Promise<boolean | null> =>
+  once(machinesKey(env), async () => {
+    let sent = false
+    try {
+      const now = readMachines(await cloud(`${envPath(env)}/machines`))
+      if (!now || !sameMachines(now, seen)) {
+        toast('Somebody changed its machines meanwhile. Nothing was sent.', 'error')
+        return false
+      }
+      sent = true
+      await write(
+        `group ${env.id} ${group} ${JSON.stringify(body)}`,
+        `${envPath(env)}/machines/groups/${encodeURIComponent(group)}`,
+        body,
+        'PATCH',
+        seen.version,
+      )
+      toast(done, 'success')
+      return true
+    } catch (e) {
+      toast(
+        sent && isLost(e) ? 'No answer. Look at its size before you try again.' : `Nothing changed: ${why(e)}`,
+        'error',
+      )
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+/** Another size for a group: what serves takes it at once. */
+export const resize = (env: Env, seen: Machines, m: Machine, size: string): Promise<boolean | null> =>
+  regroup(env, seen, m.name, { size }, `${m.title} gets ${sizeText(size)} on ${called(env)}`)
+/** A worker in another group, from the next deploy on. */
+export const moveWorker = (env: Env, seen: Machines, worker: string, to: Machine): Promise<boolean | null> =>
+  regroup(
+    env,
+    seen,
+    to.name,
+    { workers: [...to.saved, worker] },
+    `${worker} is in ${to.title} from the next deploy of ${called(env)} on`,
+  )
 
 /** Whether this person's part in the team lets them change it; a part nobody says is let through, and iii cloud answers. */
 export function mayChange(world: World, env: Pick<Env, 'teamId' | 'production'>): boolean {

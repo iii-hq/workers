@@ -220,3 +220,21 @@ describe('who may', () => {
     expect(sent()[0]).toEqual(['POST', '/apply', { expected_version: 9 }])
   })
 })
+
+describe('where a language is read from right to left', () => {
+  it('has the arrow pointing at what it becomes', async () => {
+    const order = async (env: Json) => {
+      host = await app(giveInside(worker(world()), inside()), { env })
+      await host.mount('config', { id: 'cour-prod' })
+      await host.tick(300)
+      await host.press('field:tracker eta.refresh_s').catch(() => undefined)
+      await host.select('version', 1)
+      await host.tick(200)
+      const [was, is] = read(host, 'changes').slice(1, 3)
+      return [was.endsWith('→'), is.endsWith('→')]
+    }
+    expect(await order({})).toEqual([true, false])
+    host.dispose()
+    expect(await order({ platform: 'android', locale: 'ar-EG' })).toEqual([false, true])
+  })
+})

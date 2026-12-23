@@ -12,6 +12,7 @@ export type Json = Record<string, unknown>
 export const obj = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null)
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 export const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+export const strs = (v: unknown): string[] => list(v).flatMap((s) => str(s) ?? [])
 export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const count = (v: unknown): number => Math.max(0, num(v) ?? 0)
 export const among = <T extends string>(v: unknown, of: readonly T[]): T | null =>
@@ -291,7 +292,7 @@ export function readChanges(raw: unknown): Changes | null {
             added: num(f.added),
             removed: num(f.removed),
             secret: f.secret === true,
-            workers: list(f.workers).flatMap((w) => str(w) ?? []),
+            workers: strs(f.workers),
           }
         : null
     }),
@@ -336,6 +337,8 @@ export interface Bars {
   /** Of the timed ones: how many came back within 300 ms, per stretch; null where only the whole is known. */
   timed: readonly number[] | null
   quick: readonly number[] | null
+  /** The same within each of 0.1, 0.3, 1.2 and 5 s, per stretch; missing where only the whole is known. */
+  within?: readonly (readonly number[])[]
   /** When iii cloud last read its counters; null: it never did. */
   asOf: number | null
 }
@@ -428,7 +431,7 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
                 ? {
                     status,
                     at: time(health.checked_at),
-                    looping: list(health.crashlooping).flatMap((w) => str(w) ?? []),
+                    looping: strs(health.crashlooping),
                   }
                 : null,
             current: readDeployment(e.current),
@@ -455,6 +458,7 @@ export function readTraffic(raw: unknown): Bars | null {
     errors: rows.map((b) => count(b.errors)),
     timed: rows.map((b) => count(b.timed)),
     quick: rows.map((b) => count(b.under_300ms)),
+    within: ['under_100ms', 'under_300ms', 'under_1200ms', 'under_5s'].map((k) => rows.map((b) => count(b[k]))),
     asOf: time(o.as_of),
   }
 }
@@ -509,6 +513,8 @@ export function readVitals(raw: unknown): Vitals | null {
 
 /** The memory of a group's machine, by the name of its size. */
 const MIB: Record<string, number> = { '0.25x': 500, '0.5x': 1024, '1x': 2048, '2x': 4096, '4x': 8192 }
+/** What a size gives, in bytes; null: one this version of the app doesn't know. */
+export const memoryOfSize = (size: string | null): number | null => (size && MIB[size] ? MIB[size] * 1024 * 1024 : null)
 
 export interface Group {
   name: string
@@ -526,17 +532,17 @@ export const readGroups = (raw: unknown): Group[] =>
     return name
       ? {
           name,
-          workers: list(workers).flatMap((w) => str(w) ?? []),
-          limit: size && MIB[size] ? MIB[size] * 1024 * 1024 : null,
-          replicas: count(g.replicas),
+          workers: strs(workers),
+          limit: memoryOfSize(size),
+          replicas: count(obj(g.replicas)?.current),
         }
       : null
   })
 
-/** A group's memory, one machine's: null where it wasn't read. */
+/** A group's memory in bytes and its CPU in thousandths, one machine's at its highest: null where it wasn't read. */
 export interface Usage {
   every: number
-  groups: readonly { name: string; points: readonly { at: number; memory: number | null }[] }[]
+  groups: readonly { name: string; points: readonly { at: number; memory: number | null; cpu: number | null }[] }[]
 }
 
 export function readUsage(raw: unknown): Usage | null {
@@ -552,7 +558,9 @@ export function readUsage(raw: unknown): Usage | null {
             name,
             points: each(g.points, (p) => {
               const at = time(p.at)
-              return at === null ? null : { at, memory: num(p.replica_memory_bytes) }
+              return at === null
+                ? null
+                : { at, memory: num(p.replica_memory_bytes), cpu: num(p.replica_cpu_millicores) }
             }).sort((a, b) => a.at - b.at),
           }
         : null
