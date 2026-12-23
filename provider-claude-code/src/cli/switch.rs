@@ -393,6 +393,27 @@ impl Worker {
         }
     }
 
+    /// The launch lock of the conversation, once no launch holds it: None at
+    /// `until`, or at once while one waits behind a card, as long as the
+    /// person takes to answer it.
+    async fn launch_over<'a>(
+        &self,
+        id: &str,
+        launching: &'a tokio::sync::Mutex<()>,
+        until: tokio::time::Instant,
+    ) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+        loop {
+            if let Ok(free) = tokio::time::timeout(LOOK, launching.lock()).await {
+                return Some(free);
+            }
+            let behind_card = self.with(id, |s| s.ready_wait && s.term_card.is_some());
+            if behind_card == Some(true) || tokio::time::Instant::now() >= until {
+                return None;
+            }
+        }
+    }
+
     /// Step 2, under the launch lock: no turn types into Claude Code
     /// meanwhile (one that comes waits, then starts it on the target).
     /// What can be seen to fail is checked before anything stops (D403):
@@ -410,7 +431,8 @@ impl Worker {
         label: &str,
     ) -> Result<(Stopped, Ended, Option<SessAccount>), SwitchError> {
         // A launch may keep it for as long as a card waits for the person.
-        let Ok(_launching) = tokio::time::timeout(LAUNCH_WAIT, launching.lock()).await else {
+        let until = tokio::time::Instant::now() + LAUNCH_WAIT;
+        let Some(_launching) = self.launch_over(id, launching, until).await else {
             return Err(SwitchError::Busy(
                 "Claude Code is starting, or waits for an answer in the conversation; nothing was stopped. Answer it or stop the turn, then try again.".into(),
             ));
@@ -791,6 +813,8 @@ impl Worker {
                 .collect()
         };
         let mut conversations = Vec::new();
+        // One wait for all of them: the harness gives the whole 80 s.
+        let until = tokio::time::Instant::now() + LAUNCH_WAIT;
         for (id, _) in on_it {
             // A "Switch now" of the conversation first: one at a time, and
             // it may move the conversation elsewhere meanwhile.
@@ -818,7 +842,7 @@ impl Worker {
                 continue;
             };
             // One that starts, or waits for an answer, holds nothing yet.
-            let Ok(_launching) = tokio::time::timeout(LAUNCH_WAIT, launching.lock()).await else {
+            let Some(_launching) = self.launch_over(&id, &launching, until).await else {
                 tracing::warn!(session = %id, "a launch under way keeps the conversation; what holds the switch of the default account there was not stopped");
                 continue;
             };
@@ -1032,10 +1056,16 @@ mod tests {
         let target: SessAccount =
             serde_json::from_value(json!({ "id": "personal", "source": "session" })).unwrap();
         let config = w.config.clone();
+        w.with("c1", |s| {
+            s.ready_wait = true;
+            s.term_card = Some(("cc_q_term_1".into(), "Resume?".into()));
+        });
+        let since = std::time::Instant::now();
         let stopped = w
             .stop_for_switch("c1", &target, None, &config, &launching, "Personal")
             .await;
         assert!(matches!(stopped, Err(SwitchError::Busy(_))));
+        assert!(since.elapsed() < LAUNCH_WAIT, "said at once");
         assert_eq!(w.with("c1", |s| s.account.clone()).flatten(), None);
     }
 }

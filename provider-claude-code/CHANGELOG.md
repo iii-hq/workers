@@ -74,7 +74,8 @@
   dialog is a plain list of up to six options, the card now has those
   options, in every app and with no app update, and the worker chooses the
   person's in the terminal. A message of the Chat's behind such a dialog
-  waits for the answer (up to 12 h) instead of failing after 45 s.
+  waits for the answer (up to 12 h) instead of failing after 45 s, and so
+  does one sent while the card is open, unless it names an option.
 
 - **A record of what sent the person to the terminal.** Each time Claude Code
   waits outside its hooks, `terminal-needs.jsonl` in the worker's folder gets

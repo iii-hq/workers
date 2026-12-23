@@ -1021,7 +1021,7 @@ impl Worker {
                 self.with(&id, |s| {
                     s.dialog_since = None;
                     // Gone for good, not a redraw caught halfway.
-                    if pane::shows_prompt(&screen) {
+                    if pane::shows_prompt(&screen) && !pane::points_at_option(&screen) {
                         s.term_by_hand = None;
                     }
                 });
@@ -3116,7 +3116,7 @@ esac
     // turn that waits on.
     #[tokio::test]
     async fn a_message_waits_for_the_card_in_its_way() {
-        for stop in [false, true] {
+        for (stop, ended) in [(false, false), (true, false), (true, true)] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path();
             let w = worker(root);
@@ -3151,7 +3151,22 @@ esac
                 w.with("c1", |s| s.held_turn.clone()).flatten().as_deref(),
                 Some("t1")
             );
-            if stop {
+            // What the person sends meanwhile is no answer, unless it is one.
+            let behind = |words: &str| {
+                w.with("c1", |s| {
+                    crate::cli::cards::waits_behind(
+                        &s.asks,
+                        &json!({ "role": "user", "content": [{ "type": "text", "text": words }] }),
+                    )
+                })
+                .unwrap()
+            };
+            assert!(behind("and fix the tests"));
+            assert!(!behind("Yes"));
+            if ended {
+                // "Stop the turn" of a card ends it before the next look.
+                w.with("c1", |s| s.turn = None);
+            } else if stop {
                 w.with("c1", |s| s.turn.as_mut().unwrap().stopping = true);
             } else {
                 w.on_answer(json!({

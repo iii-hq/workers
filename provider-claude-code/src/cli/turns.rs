@@ -1387,7 +1387,9 @@ impl Worker {
                     wake: turn.wake,
                     ended,
                 }
-            } else if !s.asks.is_empty() {
+            } else if !s.asks.is_empty()
+                && !crate::cli::cards::waits_behind(&s.asks, &payload["message"])
+            {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
@@ -3232,7 +3234,8 @@ impl Worker {
         let mut until = since + READY_TIMEOUT_MS;
         let mut accepted = 0;
         loop {
-            if turn.is_some_and(|t| self.turn_stopping(id, t)) {
+            // Stopped, ended ("Stop the turn" of the card) or replaced.
+            if turn.is_some_and(|t| !self.turn_runs(id, t)) {
                 return Err(EnsureError::Stopped);
             }
             if !pane.alive() {
@@ -3605,12 +3608,15 @@ impl ReadyWait {
 
 impl Drop for ReadyWait {
     fn drop(&mut self) {
+        // The worker stops: what it saves says the message was held.
+        let closing = self
+            .worker
+            .closing
+            .load(std::sync::atomic::Ordering::SeqCst);
         let held = self.worker.with(&self.id, |s| {
             s.ready_wait = false;
-            s.held_turn.take().is_some()
+            !closing && s.held_turn.take().is_some()
         });
-        // Dropped with the runtime too, as the worker stops: what it saved
-        // then says the message was held.
         if held == Some(true) && tokio::runtime::Handle::try_current().is_ok() {
             self.worker.save_state();
         }

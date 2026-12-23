@@ -23,6 +23,22 @@ pub const TERM_PREFIX: &str = "cc_term_";
 /// apps, as every `cc_q_` card is.
 pub const TERM_CHOICE_PREFIX: &str = "cc_q_term_";
 
+/// Whether a message sent while the cards `asks` wait is no answer to them:
+/// they are about dialogs that take one of their options and nothing else,
+/// and it names none. It waits behind them, as one sent before they opened.
+pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Value) -> bool {
+    let words = crate::cli::background::text_of(match message {
+        Value::Object(o) => o.get("content").unwrap_or(message),
+        _ => message,
+    });
+    !asks.is_empty()
+        && asks.iter().all(|(question, card)| {
+            let answers = crate::cli::ask::answers_from_message(&card.request, &words);
+            question.starts_with(TERM_CHOICE_PREFIX)
+                && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
+        })
+}
+
 /// Whether `question` is a card the tick opened for a dialog with no card.
 fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
