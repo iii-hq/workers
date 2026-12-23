@@ -195,6 +195,7 @@ describe('its question', () => {
     w.without.delete('iii-cloud::logs::said')
     w.more['iii-cloud::logs::said'] = () => ({
       read: 215,
+      whole: { problems: true, others: true },
       groups: [
         { id: 'heap', say: 'Reached heap limit', worker: 'tracker', level: 'error', count: 4, state: 'new' },
         { id: 'route', say: 'GET /parcels 503', worker: 'api', level: 'warn', count: 208, state: 'same' },
