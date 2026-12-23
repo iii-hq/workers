@@ -168,6 +168,11 @@ test "reads who observes our functions" {
         .FunctionRegistered { ns, observers, .. } => assert ns is .None && observers.is_empty(),
         _ => assert false,
     }
+    match wire.parse_inbound(b"{\"type\":\"observerremoved\",\"function_id\":\"f\",\"namespace\":\"blood\",\"revision\":4,\"id\":\"o1\"}")? {
+        .ObserverRemoved { function_id, id } => assert function_id == "f" && id == "o1",
+        _ => assert false,
+    }
+    assert wire.parse_inbound(b"{\"type\":\"observerremoved\",\"function_id\":\"f\"}")? is .Ignored
 }
 
 test "broken text fails without a trap" {

@@ -12,7 +12,8 @@ pub struct Updated {
     pub errors: Vec<state_blood.update_ops.OpError>
 }
 
-pub enum Cas { Swapped, Missed { current: state_blood.canon.Json } }
+/// old is .None when the key was not there.
+pub enum Cas { Swapped { old: Option<state_blood.canon.Json> }, Missed { current: state_blood.canon.Json } }
 
 pub fn Store.from_loaded(move l: state_blood.disk.Loaded) -> Store {
     let s = Store { scopes: [], index: Map.new() }
@@ -74,8 +75,7 @@ pub fn Store.compare_and_set(
         .None => current.text == "null",
     }
     if !hit { return Cas.Missed { current: move current } }
-    let _ = s.set(scope, key, move value)
-    Cas.Swapped
+    Cas.Swapped { old: s.set(scope, key, move value) }
 }
 
 /// The scope's values as one JSON list.

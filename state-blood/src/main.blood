@@ -23,6 +23,7 @@ priv struct Worker {
     kv: config.Kv
     events_enabled: bool
     max_value_bytes: Option<u64>
+    watchers: observers.Watchers
     save_at: u64
     store: store.Store
     saver: saver.Saver
@@ -79,7 +80,10 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
             return 1
         },
     }
-    link.register(specs.public())
+    // on-changed first: when the engine sends the first write, it has said who watches.
+    let functions: Vec<specs.FunctionSpec> = [specs.on_changed()]
+    functions.append_move(specs.public())
+    link.register(move functions)
     let dir = w.kv.dir.clone()
     let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
     let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
@@ -121,6 +125,8 @@ priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.Signa
         if !w.saver.busy() && std.sys.Clock.now() >= link.retry_at() {
             try {
                 link.connect()?
+                // The engine says who watches on this connection. If it does not take on-changed, nobody does.
+                w.watchers = observers.Watchers.new()
                 return true
             } catch {
                 e => note("cannot connect to ${w.url}: ${e.why}"),
@@ -140,11 +146,21 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
         if stopped(signals, 0) { return .Some(End.Stopped) }
         match link.next(turn_ms(w)) {
             .Call(invoke) => {
-                let reply = answer(mut w.store, mut invoke, link.v2())
+                let (reply, change) = answer(mut w, mut invoke, link.v2())
+                if change is .Some(c) { link.emit(specs.ON_CHANGED, handlers.event(c), invoke) }
                 if invoke.invocation_id is .Some(_) { link.enqueue(move reply) }
             },
             // Nothing here makes a call yet.
             .Answer { .. } => {},
+            .Observed { function_id, ids } => {
+                if function_id == specs.ON_CHANGED { w.watchers.registered(ids) }
+            },
+            .ObserverAdded { function_id, id } => {
+                if function_id == specs.ON_CHANGED { w.watchers.added(id) }
+            },
+            .ObserverRemoved { function_id, id } => {
+                if function_id == specs.ON_CHANGED { w.watchers.removed(id) }
+            },
             .Idle => {},
             .Lost { why } => {
                 note("lost the connection: $why")
@@ -158,14 +174,17 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
     }
 }
 
-priv fn answer(mut store: store.Store, mut invoke: wire.Invoke, v2: bool) -> str {
+/// The reply, and the change that the watchers of on-changed must hear of before it goes.
+priv fn answer(mut w: Worker, mut invoke: wire.Invoke, v2: bool) -> (str, Option<handlers.Change>) {
     let id = invoke.invocation_id ?? ""
     // Nothing reads the input after the call.
     let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
+    let rules = handlers.Rules { max_value_bytes: w.max_value_bytes, watched: w.events_enabled && w.watchers.any() }
     try {
-        wire.result_ok(id, invoke.function_id, handlers.dispatch(mut store, invoke.function_id, move data)?, v2)
+        let handlers.Outcome { reply, change } = handlers.dispatch(mut w.store, invoke.function_id, move data, rules)?
+        (wire.result_ok(id, invoke.function_id, reply, v2), move change)
     } catch {
-        e => wire.result_err(id, invoke.function_id, e.code, e.message),
+        e => (wire.result_err(id, invoke.function_id, e.code, e.message), .None),
     }
 }
 

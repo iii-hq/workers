@@ -16,6 +16,10 @@ pub enum Event {
     Call { invoke: state_blood.wire.Invoke }
     /// How a call that we made ended.
     Answer { invocation_id: str, reply: state_blood.wire.Reply }
+    /// The engine took one of our functions, and these are all who observe it.
+    Observed { function_id: str, ids: Vec<str> }
+    ObserverAdded { function_id: str, id: str }
+    ObserverRemoved { function_id: str, id: str }
     /// The wait ended with nothing to do.
     Idle
     /// The connection is gone; connect again.
@@ -34,6 +38,8 @@ pub linear struct Session {
     priv reattach_token: Option<str>
     /// The messages that did not go out, for the next connection.
     priv unsent: std.VecDeque<str>
+    /// The calls of emit that did not go out: the function, and the message.
+    priv held: std.VecDeque<(str, str)>
     /// What came while call_and_wait waited for its answer.
     priv early: std.VecDeque<Event>
     priv v2: bool
@@ -64,6 +70,7 @@ pub fn Session.new(move cfg: Config) -> Session {
         worker_id: .None,
         reattach_token: .None,
         unsent: std.VecDeque.new(),
+        held: std.VecDeque.new(),
         early: std.VecDeque.new(),
         v2: false,
         refused: false,
@@ -105,13 +112,21 @@ pub fn Session.next(mut s: Session, wait_ms: u64) -> Event
 pub fn Session.enqueue(mut s: Session, move text: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
-    if text.len() > state_blood.wire.MAX_MESSAGE {
-        // It would end this connection and each one after it.
-        std.sys.Stdio.eprintln("state-blood: dropped a message of ${text.len()} bytes, which is over the limit")
-        return
-    }
+    if !fits(text) { return }
     if s.unsent.is_empty() && s.send(text) { return }
     s.unsent.push_back(move text)
+}
+
+/// Calls one of our own functions for who observes it, without an answer. What does not go out waits until
+/// the engine has taken the function on the next connection: before that nobody observes it. from is the
+/// call that makes this one.
+pub fn Session.emit(mut s: Session, function_id: str, data: state_blood.canon.Json, from: state_blood.wire.Invoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let text = state_blood.wire.invoke(.None, function_id, s.cfg.ns, data, .Some(from))
+    if !fits(text) { return }
+    if s.held.is_empty() && s.send(text) { return }
+    s.held.push_back((function_id.clone(), move text))
 }
 
 /// Calls a function of the engine and does nothing else until it answers, so this is only for the
@@ -256,13 +271,27 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
         .FunctionRegistered { function_id, ns, revision, observers } => {
             // After a reconnection the observers that were there are here, and wait to be accepted again.
             for id in observers { let _ = s.send(state_blood.wire.observer_ack(function_id, ns, id, revision)) }
+            s.release(function_id)
+            return .Some(Event.Observed { function_id: move function_id, ids: move observers })
         },
         .ObserverAdded { function_id, ns, revision, id } => {
             let _ = s.send(state_blood.wire.observer_ack(function_id, ns, id, revision))
+            return .Some(Event.ObserverAdded { function_id: move function_id, id: move id })
+        },
+        .ObserverRemoved { function_id, id } => {
+            return .Some(Event.ObserverRemoved { function_id: move function_id, id: move id })
         },
         .Ignored => {},
     }
     .None
+}
+
+/// Sends what emit kept for this function. What does not go out now stays, in its order.
+priv fn Session.release(mut s: Session, function_id: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let held = std.mem.replace(mut s.held, std.VecDeque.new())
+    while held.pop_front() is .Some(call) {
+        if call.0 != function_id || !s.send(call.1) { s.held.push_back(call) }
+    }
 }
 
 /// The link comes out of the session to be used, and goes back in here.
@@ -278,6 +307,14 @@ priv fn Session.send(mut s: Session, text: str) -> bool needs { std.sys.Net, std
     let sent = (try link.conn.send_text(text, SEND_TIMEOUT_MS)) is .Ok(_)
     s.keep(move link)
     sent
+}
+
+/// Whether the engine takes a message of this length. One that is longer would end this connection and
+/// each one after it.
+priv fn fits(text: str) -> bool needs { std.sys.Stdio } {
+    if text.len() <= state_blood.wire.MAX_MESSAGE { return true }
+    std.sys.Stdio.eprintln("state-blood: dropped a message of ${text.len()} bytes, which is over the limit")
+    false
 }
 
 /// The next text, or .None when the deadline comes first.

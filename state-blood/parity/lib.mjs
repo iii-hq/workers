@@ -267,7 +267,7 @@ export const BOTH = [
   (args, env) => start(BLOOD, args, env),
 ]
 
-/** call() rejects with the engine's error: { code, message }. observe() runs seen for each event. */
+/** call() rejects with the engine's error: { code, message }. observe() runs seen for each event that the filters let through. */
 export function client(url, workerName = 'state-blood-tests') {
   // Without one the SDK takes III_URL, and then the port of a real engine.
   if (!url) throw new Error('a client needs an address')
@@ -275,10 +275,10 @@ export function client(url, workerName = 'state-blood-tests') {
   let observers = 0
   return {
     call: (functionId, payload, namespace) => iii.trigger({ function_id: functionId, payload, namespace }),
-    observe: (functionId, namespace, seen) => {
+    observe: (functionId, namespace, seen, filters) => {
       const target = 'tests::seen-' + ++observers
       iii.registerFunction(target, async (event) => (seen(event), null))
-      return iii.observe({ function_id: functionId, namespace }, target)
+      return iii.observe({ function_id: functionId, namespace, filters }, target)
     },
     close: () => iii.shutdown(),
   }

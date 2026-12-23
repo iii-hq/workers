@@ -160,11 +160,9 @@ test "keys follow the order of their bytes and pointers follow RFC 6901" {
 }
 
 priv fn barrier_call(mut s: store.Store, data: str) -> str fails { canon.BadJson } {
-    let input = canon.parse(std.bytes.of_str(data))?
-    try {
-        handlers.dispatch(mut s, "state::barrier", move input)?.text
-    } catch {
+    try { call(mut s, "state::barrier", data)? } catch {
         handlers.HandlerError { code, message } => "$code: $message",
+        _ => ?,
     }
 }
 
@@ -182,7 +180,7 @@ test "the function writes the barrier only when it changes" {
     assert barrier_call(mut s, r#"[{"key":"b"},["j",2]]"#)?.contains("\"decision\":\"allow\"")
     assert s.is_dirty()
     // Its own scope is bookkeeping, not a group.
-    assert handlers.dispatch(mut s, "state::list_groups", canon.parse(std.bytes.of_str("{}"))?)?.text == r#"{"groups":[]}"#
+    assert call(mut s, "state::list_groups", "{}")? == r#"{"groups":[]}"#
 }
 
 test "the function refuses a call without a rule" {

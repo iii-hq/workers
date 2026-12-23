@@ -12,6 +12,21 @@ pub struct FunctionSpec {
     pub r#private: bool
 }
 
+pub const ON_CHANGED: str = "state::on-changed"
+
+/// Called once for each change, so that others can observe it. Only this worker may call it.
+pub fn on_changed() -> FunctionSpec {
+    let event = r##"{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"StateEventType":{"enum":["state:created","state:updated","state:deleted"],"type":"string"}},"description":"One committed state change: the input and output of `state::on-changed`.","properties":{"event_type":{"allOf":[{"$ref":"#/definitions/StateEventType"}],"description":"`state:created`, `state:updated` or `state:deleted`."},"key":{"description":"The changed key.","type":"string"},"new_value":{"description":"The value after the change; `null` for a deleted key."},"old_value":{"description":"The value before the change; `null` for a created key."},"scope":{"description":"Scope of the changed key.","type":"string"},"type":{"description":"Always `state`.","type":"string"}},"required":["event_type","key","new_value","scope","type"],"title":"StateEventData","type":"object"}"##
+    FunctionSpec {
+        id: ON_CHANGED,
+        description: r#"One call per committed state change (state::set, state::update, state::delete, a swapped state::compare-and-set). The handler returns the change event it is called with, { type, event_type, scope, key, old_value, new_value }, so observers observe it as input and output. Observe it with no args and filter on input.scope / input.key / input.event_type; caller.function_id is the state function that wrote, and caller.parent the worker that called it. Private: only the state worker calls it. Private namespaces never emit, and `events_enabled: false` silences it."#,
+        request_format: event.clone(),
+        response_format: move event,
+        metadata: .None,
+        r#private: true,
+    }
+}
+
 /// The content function of the console page. Not one of public(): nothing serves it yet.
 pub fn ui_content() -> FunctionSpec {
     FunctionSpec {

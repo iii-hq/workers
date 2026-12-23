@@ -40,18 +40,26 @@ test "an emptied scope is still listed" {
 
 test "compare and set treats null as absent" {
     let s = new_store()
-    assert s.compare_and_set("s", "k", .None, kept("null")?) is .Swapped
-    assert s.compare_and_set("s", "k", .None, kept("{\"a\":1,\"b\":2}")?) is .Swapped
-    assert s.compare_and_set("s", "k", .Some(kept("{\"b\":2,\"a\":1}")?), kept("1")?) is .Swapped
+    assert swapped(s.compare_and_set("s", "k", .None, kept("null")?)) == "absent"
+    assert swapped(s.compare_and_set("s", "k", .None, kept("{\"a\":1,\"b\":2}")?)) == "null"
+    assert swapped(s.compare_and_set("s", "k", .Some(kept("{\"b\":2,\"a\":1}")?), kept("1")?)) == r#"{"a":1,"b":2}"#
     match s.compare_and_set("s", "k", .Some(kept("1.0")?), kept("2")?) {
         .Missed { current } => assert current.text == "1",
-        .Swapped => assert false,
+        _ => assert false,
     }
     match s.compare_and_set("s", "new", .Some(kept("1")?), kept("2")?) {
         .Missed { current } => assert current.text == "null",
-        .Swapped => assert false,
+        _ => assert false,
     }
-    assert s.compare_and_set("s", "new", .Some(kept("null")?), kept("2")?) is .Swapped
+    assert swapped(s.compare_and_set("s", "new", .Some(kept("null")?), kept("2")?)) == "absent"
+}
+
+/// What the swap replaced.
+priv fn swapped(result: store.Cas) -> str {
+    match result {
+        .Swapped { old } => text_of(old),
+        .Missed { .. } => "missed",
+    }
 }
 
 test "a missed compare and set creates nothing" {

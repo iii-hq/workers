@@ -1,7 +1,21 @@
 namespace state_blood
 
 priv fn call(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
-    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?)?.text
+    outcome(mut s, id, data, handlers.Rules { max_value_bytes: .None })?.reply.text
+}
+
+priv fn outcome(mut s: store.Store, id: str, data: str, rules: handlers.Rules) -> handlers.Outcome
+    fails { canon.BadJson, handlers.HandlerError }
+{
+    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?, rules)?
+}
+
+/// The event of a call, or "none".
+priv fn event_of(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
+    match outcome(mut s, id, data, handlers.Rules { max_value_bytes: .None })?.change {
+        .Some(c) => handlers.event(c).text,
+        .None => "none",
+    }
 }
 
 /// The error code of a call that must fail.
@@ -9,7 +23,7 @@ priv fn code_of(id: str, data: str) -> str fails { canon.BadJson } {
     let s = new_store()
     let input = canon.parse(std.bytes.of_str(data))?
     try {
-        let _ = handlers.dispatch(mut s, id, input)?
+        let _ = handlers.dispatch(mut s, id, input, handlers.Rules { max_value_bytes: .None })?
         "no failure"
     } catch {
         handlers.HandlerError { code, .. } => code,
@@ -56,6 +70,92 @@ test "refuses bad input" {
     assert code_of("state::compare-and-set", r#"{"scope":"s","key":"k","expected":1}"#)? == "invocation_failed"
     assert code_of("state::list_groups", "null")? == "invocation_failed"
     assert code_of("state::nope", "{}")? == "function_not_found"
+}
+
+test "a write says what changed" {
+    let s = new_store()
+    let k = r#""scope":"s","key":"k""#
+    // The function, its input, and event_type, new_value and old_value.
+    for c in [
+        ("set", "{$k,\"value\":1}", "created", "1", "null"),
+        ("set", "{$k,\"value\":1}", "updated", "1", "1"),
+        ("update", "{$k,\"ops\":[{\"type\":\"increment\",\"path\":\"\",\"by\":2}]}", "updated", "3", "1"),
+        ("compare-and-set", "{$k,\"expected\":3,\"value\":null}", "updated", "null", "3"),
+        // A stored null is a value here, though a swap takes it for none.
+        ("compare-and-set", "{$k,\"value\":{\"a\":1}}", "updated", r#"{"a":1}"#, "null"),
+        // Stored, so it is an event, also when no operation worked.
+        ("update", "{$k,\"ops\":[{\"type\":\"append\",\"path\":\"a\",\"value\":\"x\"}]}", "updated", r#"{"a":1}"#, r#"{"a":1}"#),
+        ("delete", "{$k}", "deleted", "null", r#"{"a":1}"#),
+        ("delete", "{$k}", "deleted", "null", "null"),
+        ("update", "{$k,\"ops\":[]}", "created", "{}", "null"),
+        ("delete", "{$k}", "deleted", "null", "{}"),
+        ("compare-and-set", "{$k,\"value\":2}", "created", "2", "null"),
+    ] {
+        assert event_of(mut s, "state::${c.0}", c.1)? == "{\"event_type\":\"state:${c.2}\",\"key\":\"k\",\"new_value\":${c.3},\"old_value\":${c.4},\"scope\":\"s\",\"type\":\"state\"}"
+    }
+    assert event_of(mut s, "state::set", r#"{"scope":"a \"b\"","key":"\n","value":"é"}"#)? == r#"{"event_type":"state:created","key":"\n","new_value":"é","old_value":null,"scope":"a \"b\"","type":"state"}"#
+}
+
+test "a call that writes nothing for others has no change" {
+    let s = new_store()
+    let _ = call(mut s, "state::set", r#"{"scope":"s","key":"k","value":1}"#)?
+    for c in [
+        ("compare-and-set", r#"{"scope":"s","key":"k","value":2}"#),
+        ("get", r#"{"scope":"s","key":"k"}"#),
+        ("list", r#"{"scope":"s"}"#),
+        ("list_keys", r#"{"scope":"s"}"#),
+        ("list_groups", "{}"),
+        ("barrier", r#"{"event":{"key":"a"},"condition_config":{"id":"j","expect":2}}"#),
+        ("on-changed", "{}"),
+    ] {
+        assert event_of(mut s, "state::${c.0}", c.1)? == "none"
+    }
+}
+
+test "nobody watching makes no change and the same reply" {
+    let watched = new_store()
+    let alone = new_store()
+    let rules = handlers.Rules { max_value_bytes: .None, watched: false }
+    for c in [
+        ("set", r#"{"scope":"s","key":"k","value":{"a":1}}"#),
+        ("update", r#"{"scope":"s","key":"k","ops":[{"type":"increment","path":"a","by":1}]}"#),
+        ("compare-and-set", r#"{"scope":"s","key":"k","expected":{"a":2},"value":3}"#),
+        ("delete", r#"{"scope":"s","key":"k"}"#),
+    ] {
+        let got = outcome(mut alone, "state::${c.0}", c.1, rules)?
+        assert got.change is .None
+        assert got.reply.text == call(mut watched, "state::${c.0}", c.1)?
+    }
+}
+
+test "only set checks the size" {
+    let s = new_store()
+    let rules = handlers.Rules { max_value_bytes: .Some(10) }
+    // 10 bytes of JSON: the quotes count, and é is two of them.
+    let _ = outcome(mut s, "state::set", r#"{"scope":"s","key":"k","value":"123456é"}"#, rules)?
+    for value in [r#""1234567é""#, r#""1234567\n""#, "[1,2,3,4,5]", "1234567.125"] {
+        let why = try {
+            let _ = outcome(mut s, "state::set", "{\"scope\":\"t\",\"key\":\"k\",\"value\":$value}", rules)?
+            "it passed"
+        } catch {
+            handlers.HandlerError { code, message } => "$code: $message",
+            _ => ?,
+        }
+        assert why == "invocation_failed: handler error: VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of 10"
+    }
+    assert call(mut s, "state::list_groups", "{}")? == r#"{"groups":["s"]}"#
+    assert call(mut s, "state::get", r#"{"scope":"s","key":"k"}"#)? == r#""123456é""#
+    let _ = outcome(mut s, "state::compare-and-set", r#"{"scope":"s","key":"c","value":"12345678901"}"#, rules)?
+    let _ = outcome(mut s, "state::update", r#"{"scope":"s","key":"c","ops":[{"type":"append","path":"","value":"2"}]}"#, rules)?
+    assert call(mut s, "state::get", r#"{"scope":"s","key":"c"}"#)? == r#""123456789012""#
+}
+
+test "the event comes back without what the engine added" {
+    let s = new_store()
+    let event = r#"{"event_type":"state:updated","key":"k","new_value":{"_caller_worker_id":"mine"},"old_value":1.0,"scope":"s \"q\"","type":"state"}"#
+    let sent = event.replace("\"event_type\"", "\"_caller_worker_id\":\"w\",\"event_type\"")
+    assert sent != event
+    assert call(mut s, "state::on-changed", sent)? == event
 }
 
 test "describes every function it serves" {

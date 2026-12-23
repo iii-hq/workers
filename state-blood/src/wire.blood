@@ -38,6 +38,7 @@ pub enum Inbound {
     FunctionRegistered { function_id: str, ns: Option<str>, revision: u64, observers: Vec<str> }
     /// One observer more, with this id.
     ObserverAdded { function_id: str, ns: Option<str>, revision: u64, id: str }
+    ObserverRemoved { function_id: str, id: str }
     Ignored
 }
 
@@ -101,6 +102,11 @@ pub fn parse_inbound(text: [u8]) -> Inbound fails { state_blood.canon.BadJson } 
             let .Some(observer) = m.get_view("observer") else { return Inbound.Ignored }
             let id = text_of(observer, "id") ?? return Inbound.Ignored
             Inbound.ObserverAdded { function_id: move function_id, ns: text_of(m, "namespace"), revision, id: move id }
+        },
+        "observerremoved" => {
+            let function_id = text_of(m, "function_id") ?? return Inbound.Ignored
+            let id = text_of(m, "id") ?? return Inbound.Ignored
+            Inbound.ObserverRemoved { function_id: move function_id, id: move id }
         },
         _ => Inbound.Ignored,
     }

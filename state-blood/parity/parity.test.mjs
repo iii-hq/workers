@@ -5,20 +5,20 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { client, exactClient, num, ready, startBlood, startEngine, startRust, tempDir } from './lib.mjs'
+import { client, exactClient, kv, num, ready, sleep, startBlood, startEngine, startRust, tempDir, waitFor } from './lib.mjs'
 
 const NAMESPACES = { rust: 'default', blood: 'blood' }
 const START = { rust: startRust, blood: startBlood }
 
-/** Runs body with a fresh engine and the named workers, each on its directory. */
-async function withWorkers(dirs, body) {
+/** Runs body with a fresh engine and the named workers, each on its directory and with these settings too. */
+async function withWorkers(dirs, body, settings = {}) {
   const engine = await startEngine()
   const sdk = client(engine.url)
   const raw = await exactClient(engine.url)
   const workers = []
   try {
     for (const [kind, dataDir] of Object.entries(dirs)) {
-      workers.push(START[kind]({ url: engine.url, dataDir }))
+      workers.push(START[kind]({ url: engine.url, dataDir, seed: { ...kv(dataDir), ...settings } }))
       await ready(sdk, NAMESPACES[kind], 20000)
     }
     const one = (kind, fn, payload) => raw.call('state::' + fn, payload, NAMESPACES[kind])
@@ -27,7 +27,13 @@ async function withWorkers(dirs, body) {
       assert.deepStrictEqual(blood, rust, 'state::' + fn + ' ' + JSON.stringify(payload).slice(0, 500))
       return rust
     }
-    await body({ one, both, raw, sdk })
+    /** Like one, with the message of an error, and numbers as JS has them. */
+    const reply = (kind, fn, payload) =>
+      sdk.call('state::' + fn, payload, NAMESPACES[kind]).then(
+        (result) => ({ result }),
+        ({ code, message }) => ({ code, message }),
+      )
+    await body({ one, both, reply, raw, sdk })
   } catch (error) {
     error.message += workers.map((w) => '\n--- worker log\n' + w.logs.slice(-2000)).join('')
     throw error
@@ -195,17 +201,12 @@ test('same replies for a damaged barrier state', async () => {
     mkdirSync(dir)
     writeFileSync(join(dir, 'state_barrier.bin'), scopeFile(Object.fromEntries(states.map((state, i) => ['b' + i, state]))))
   }
-  await withWorkers(dirs, async ({ one, sdk }) => {
+  await withWorkers(dirs, async ({ one, reply }) => {
     for (const [i, state] of states.entries()) {
       // Twice: the first call may rewrite the state.
       for (const key of ['a', 'a']) {
         const [rust, blood] = await Promise.all(
-          ['rust', 'blood'].map((kind) =>
-            sdk.call('state::barrier', arrival('b' + i, key, 2), NAMESPACES[kind]).then(
-              (result) => ({ result }),
-              ({ code, message }) => ({ code, message }),
-            ),
-          ),
+          ['rust', 'blood'].map((kind) => reply(kind, 'barrier', arrival('b' + i, key, 2))),
         )
         assert.deepStrictEqual(blood, rust, JSON.stringify(state))
         if (state === 'not a barrier') assert.match(blood.message, /state is unreadable/)
@@ -272,27 +273,31 @@ async function burst(one, both, scope, r) {
   for (const { key } of writes) await both('get', { scope, key })
 }
 
+/** What a random script picks its next call from. */
+function randomCalls(r) {
+  const scope = 'r' + r.pick([1, 2, 3])
+  const at = { scope, key: r.pick(['k1', 'k2', 'k3', 'k4', 'k5']) }
+  return [
+    () => ['set', { ...at, value: r.value() }],
+    () => ['update', { ...at, ops: r.ops() }],
+    () => ['update', { ...at, ops: r.ops() }],
+    () => ['compare-and-set', { ...at, expected: r.pick([undefined, null, r.value()]), value: r.value() }],
+    () => ['delete', at],
+    () => ['get', at],
+    () => ['list', { scope }],
+    () => ['list_keys', { scope }],
+    () => ['list_groups', {}],
+    () => ['barrier', barrierCall(r)],
+    () => ['barrier', barrierCall(r)],
+  ]
+}
+
 test('same replies for random scripts', () =>
   withWorkers(pair(), async ({ one, both }) => {
     for (let seed = 1; seed <= 20; seed++) {
       const r = random(seed)
       for (let i = 0; i < 200; i++) {
-        const scope = 'r' + r.pick([1, 2, 3])
-        const at = { scope, key: r.pick(['k1', 'k2', 'k3', 'k4', 'k5']) }
-        const [fn, payload] = r.pick([
-          () => ['set', { ...at, value: r.value() }],
-          () => ['update', { ...at, ops: r.ops() }],
-          () => ['update', { ...at, ops: r.ops() }],
-          () => ['compare-and-set', { ...at, expected: r.pick([undefined, null, r.value()]), value: r.value() }],
-          () => ['delete', at],
-          () => ['get', at],
-          () => ['list', { scope }],
-          () => ['list_keys', { scope }],
-          () => ['list_groups', {}],
-          () => ['barrier', barrierCall(r)],
-          () => ['barrier', barrierCall(r)],
-          () => ['burst', 'burst-' + seed + '-' + i],
-        ])()
+        const [fn, payload] = r.pick([...randomCalls(r), () => ['burst', 'burst-' + seed + '-' + i]])()
         const run = fn === 'burst' ? burst(one, both, payload, r) : both(fn, payload)
         await run.catch((error) => {
           error.message = 'seed ' + seed + ', call ' + i + ': ' + error.message
@@ -301,6 +306,76 @@ test('same replies for random scripts', () =>
       }
     }
   }))
+
+/** Resolves to the events of a worker, a list that grows. Ids and times are left out. */
+async function watch(sdk, kind, filters) {
+  const events = []
+  const seen = ({ status, input, output, caller }) => events.push({ status, input, output, by: caller.function_id, for: caller.parent.worker_name })
+  const observer = sdk.observe('state::on-changed', NAMESPACES[kind], seen, filters)
+  await waitFor(() => observer.state === 'active', 5000)
+  return events
+}
+
+test('same events', () =>
+  withWorkers(pair(), async ({ reply, sdk }) => {
+    const seen = {}
+    for (const kind of ['rust', 'blood']) {
+      seen[kind] = { all: await watch(sdk, kind), r2: await watch(sdk, kind, { 'input.scope': { $eq: 'r2' } }) }
+      const r = random(21)
+      let writes = 0
+      for (let i = 0; i < 200; i++) {
+        const [fn, payload] = r.pick(randomCalls(r))()
+        const { result } = await reply(kind, fn, payload)
+        if (['set', 'update', 'delete'].includes(fn) || result?.swapped) writes++
+        // The Rust worker starts a task for each event, and two of them can change places.
+        if (kind === 'rust') await waitFor(() => seen.rust.all.length === writes, 5000)
+      }
+      await waitFor(() => seen[kind].all.length >= writes, 5000)
+      await sleep(200) // an event too many would show here
+      assert.equal(seen[kind].all.length, writes, kind)
+    }
+    assert.deepStrictEqual(seen.blood, seen.rust)
+    const { all, r2 } = seen.blood
+    assert.deepStrictEqual(r2, all.filter(({ input }) => input.scope === 'r2'))
+    assert.deepEqual(new Set(all.map(({ by }) => by)), new Set(['set', 'update', 'delete', 'compare-and-set'].map((name) => 'state::' + name)))
+    assert.deepEqual(new Set(all.map((event) => event.input.event_type)), new Set(['state:created', 'state:updated', 'state:deleted']))
+    for (const event of all) {
+      assert.deepEqual(Object.keys(event.input).sort(), ['event_type', 'key', 'new_value', 'old_value', 'scope', 'type'])
+      assert.deepStrictEqual(event.output, event.input)
+      assert.equal(event.for, 'state-blood-tests')
+    }
+  }))
+
+test('no events when they are off', () =>
+  withWorkers(pair(), async ({ reply, sdk }) => {
+    const seen = { rust: await watch(sdk, 'rust'), blood: await watch(sdk, 'blood') }
+    for (const kind of ['rust', 'blood']) assert.ok((await reply(kind, 'set', { scope: 's', key: 'k', value: 1 })).result)
+    await sleep(300)
+    assert.deepEqual(seen, { rust: [], blood: [] })
+  }, { events_enabled: false }))
+
+test('same size limit', () =>
+  withWorkers(pair(), async ({ reply, both }) => {
+    const values = [
+      'ação 😀', '"\\/\b\f\n\r\t\u0000\u001f\u007f\u2028', { 'é"': [], b: null, a: [true, {}] }, num('18446744073709551615'),
+      ...['1.0', '-0.0', '2.50', '1e2', '1e15', '1e16', '1e21', '1e-5', '1e-7', '0.1234567890123456789', '5e-324', '1.7976931348623157e308',
+        '18446744073709551616'].map(num),
+    ]
+    for (const [i, value] of values.entries()) {
+      const at = { scope: 's', key: 'k' + i }
+      let taken = 0
+      // The text grows by one byte each time, so each value meets the limit.
+      for (let more = 0; more <= 80; more++) {
+        const payload = { ...at, value: [value, 'x'.repeat(more)] }
+        const [rust, blood] = await Promise.all([reply('rust', 'set', payload), reply('blood', 'set', payload)])
+        assert.deepStrictEqual(blood, rust)
+        if (rust.result) taken = more + 1
+        else assert.match(rust.message, /VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of 80$/)
+      }
+      assert.ok(taken > 0 && taken <= 80, taken + ' of ' + JSON.stringify(value))
+      assert.equal((await both('get', at)).result[1].length, taken - 1)
+    }
+  }, { max_value_bytes: 80 }))
 
 test('both refuse bad input', () =>
   withWorkers(pair(), async ({ both }) => {
@@ -344,7 +419,7 @@ test('both refuse bad input', () =>
   }))
 
 /** The functions that both workers have. */
-const FUNCTIONS = ['set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
+const FUNCTIONS = ['on-changed', 'set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
 
 test('same registrations', () =>
   withWorkers(pair(), async ({ raw }) => {
@@ -465,12 +540,7 @@ function badInputs() {
 }
 
 test('same error texts', () =>
-  withWorkers(pair(), async ({ one, sdk }) => {
-    const reply = (kind, name, input) =>
-      sdk.call('state::' + name, input, NAMESPACES[kind]).then(
-        (result) => ({ result }),
-        ({ code, message }) => ({ code, message }),
-      )
+  withWorkers(pair(), async ({ reply }) => {
     const different = []
     for (const [name, input] of badInputs()) {
       const [rust, blood] = [await reply('rust', name, input), await reply('blood', name, input)]

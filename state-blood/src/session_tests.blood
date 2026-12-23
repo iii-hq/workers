@@ -116,6 +116,21 @@ test "a message that no engine takes is not kept" {
     }
 }
 
+test "a call for observers does not wait with the replies" {
+    provide { std.sys.Host } {
+        let s = new_session(1)
+        defer session.Session.close(move s)
+        let from = received(r#"{"type":"invokefunction","invocation_id":"i1","function_id":"state::set"}"#)?
+        s.emit("f", canon.Json { text: "\"${"x".repeat(wire.MAX_MESSAGE)}\"" }, from)
+        assert s.held.is_empty()
+        s.emit("f", kept("1")?, from)
+        s.emit("f", kept("2")?, from)
+        assert s.unsent.is_empty() && s.held.len() == 2
+        let .Some(first) = s.held.front() else { fail std.NotFound {} }
+        assert first.1 == wire.invoke(.None, "f", .None, kept("1")?, .Some(from))
+    }
+}
+
 /// Whether this is one line that starts like this and says more.
 priv fn is_line(text: str, start: str) -> bool {
     text.starts_with(start) && text.len() > start.len() + 1 && text.split("\n").len() == 2
@@ -137,6 +152,9 @@ priv fn happened(event: session.Event) -> str {
     match event {
         .Call(invoke) => "call ${invoke.invocation_id ?? ""}",
         .Answer { reply, .. } => "answer ${said(reply)}",
+        .Observed { function_id, ids } => "observed $function_id ${std.text.join(ids, " ")}",
+        .ObserverAdded { function_id, id } => "added $function_id $id",
+        .ObserverRemoved { function_id, id } => "removed $function_id $id",
         .Idle => "idle",
         .Lost { why } => "lost: $why",
         .Fatal { code } => "fatal: $code",

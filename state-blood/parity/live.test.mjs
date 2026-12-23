@@ -208,6 +208,100 @@ test('its functions can be observed', async () => {
   }
 })
 
+/** What an engine says about the observers of a function: one more or one less, and all when it takes the function. */
+const observing = (type, name, more) => ({ type, function_id: 'state::' + name, namespace: 'blood', revision: 7, ...more })
+const taken = (name, ...ids) => ({ type: 'functionregistered', id: 'state::' + name, namespace: 'blood', revision: 7, observers: ids.map((id) => ({ id })) })
+
+test('calls on-changed before it replies, and only when somebody observes it', () =>
+  withFakeEngine(async (_, link) => {
+    const from = link.messages.length
+    const set = (id) => link.send({
+      type: 'invokefunction', invocation_id: id, function_id: 'state::set', data: { scope: 's', key: 'k', value: id },
+      caller: { worker_id: 'w', worker_name: 'app' },
+    })
+    link.send(observing('observeradded', 'set', { observer: { id: 'other' } }))
+    set('i0')
+    link.send(taken('on-changed', 'o1'))
+    set('i1')
+    link.send(observing('observerremoved', 'on-changed', { id: 'o1' }))
+    set('i2')
+    link.send(observing('observeradded', 'on-changed', { observer: { id: 'o2' } }))
+    set('i3')
+    link.send(taken('on-changed'))
+    set('i4')
+    await waitFor(() => link.replies().length === 5, 5000)
+    const sent = link.messages.slice(from)
+    assert.deepEqual(sent.map(({ type, invocation_id, id }) => [type, invocation_id ?? id].join(' ')), [
+      'observerack other', 'invocationresult i0', 'observerack o1', 'invokefunction ', 'invocationresult i1', 'invocationresult i2',
+      'observerack o2', 'invokefunction ', 'invocationresult i3', 'invocationresult i4',
+    ])
+    assert.deepEqual(sent[3], {
+      type: 'invokefunction', function_id: 'state::on-changed', namespace: 'blood', action: { type: 'void' },
+      caller: { function_id: 'state::set', invocation_id: 'i1', parent: { worker_id: 'w', worker_name: 'app' } },
+      data: { type: 'state', event_type: 'state:updated', scope: 's', key: 'k', old_value: 'i0', new_value: 'i1' },
+    })
+  }))
+
+test('keeps the events that did not go out until on-changed has its observers again', () =>
+  withFakeEngine(async (fake, first) => {
+    const set = (key, value) => first.send({ type: 'invokefunction', invocation_id: key, function_id: 'state::set', data: { scope: 's', key, value } })
+    first.send(observing('observeradded', 'on-changed', { observer: { id: 'o1' } }))
+    await waitFor(() => first.messages.some(({ type }) => type === 'observerack'), 5000)
+    // The engine reads no more, so the first event stops halfway.
+    first.ws.pause()
+    first.ws._socket.cork()
+    set('large', 'x'.repeat(20 * 1024 * 1024))
+    set('small', 1)
+    first.ws._socket.uncork()
+    await sleep(1000)
+    first.ws.terminate()
+    const { messages, send, replies } = await fake.link(1)
+    // First, so that no write comes before the engine said who watches.
+    assert.equal(messages.find(({ type }) => type === 'registerfunction').id, 'state::on-changed')
+    const events = () =>
+      messages.filter(({ type, function_id }) => type === 'invokefunction' && function_id === 'state::on-changed').map(({ data }) => data.key)
+    assert.deepEqual(replies().map((reply) => reply.invocation_id), ['large', 'small'])
+    send(taken('set', 'o3'))
+    send({ type: 'invokefunction', invocation_id: 'i3', function_id: 'state::set', data: { scope: 's', key: 'unwatched', value: 1 } })
+    await waitFor(() => replies().length === 3, 5000)
+    assert.deepEqual(events(), [])
+    send(taken('on-changed', 'o1', 'o2'))
+    await waitFor(() => events().length === 2, 10000)
+    assert.deepEqual(events(), ['large', 'small'])
+    assert.deepEqual(messages.slice(-4, -2).map(({ id }) => id), ['o1', 'o2'])
+  }))
+
+test('an event outlives its connection, as with the Rust worker', async () => {
+  const MIB = 1024 * 1024
+  for (const [start, namespace] of [[startRust, 'default'], [startBlood, 'blood']]) {
+    const relay = await startRelay(engine.url)
+    const worker = start({ url: relay.url, dataDir: join(tempDir(), 'data'), configName: 'cut-' + namespace })
+    const set = (key, value) => c.call('state::set', { scope: 's', key, value }, namespace)
+    const keys = []
+    let observer
+    try {
+      await ready(c, namespace)
+      observer = c.observe('state::on-changed', namespace, ({ input }) => keys.push(input.key))
+      await waitFor(() => observer.state === 'active', 5000)
+      relay.cutAfter(MIB)
+      await assert.rejects(set('cut', 'x'.repeat(5 * MIB)), { code: 'invocation_stopped' })
+      await ready(c, namespace)
+      await waitFor(() => keys.length === 1, 5000)
+      await set('next', 1)
+      await waitFor(() => keys.length >= 2, 5000)
+      await sleep(200) // an event too many would show here
+      assert.deepEqual(keys, ['cut', 'next'])
+    } catch (error) {
+      error.message += '\n--- worker log\n' + worker.logs
+      throw error
+    } finally {
+      await observer?.dispose()
+      await worker.stop()
+      relay.close()
+    }
+  }
+})
+
 test('waits between reconnections', async () => {
   const relay = await startRelay(engine.url)
   try {
