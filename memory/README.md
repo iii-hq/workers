@@ -29,7 +29,35 @@ With the harness running there is nothing else to wire: chat normally and memory
 
 ## Configuration
 
-All fields hot-reload through the `configuration` worker and are editable in the worker's explicit form in the Console's global Settings modal; `data_dir` reopens the store on the fly. Fields: `data_dir`, `default_bank`, `inject_rules`, `inject_memories`, `recall_in_automation` (default off: a session of kind `automation` gets no recalled memories, only its rules and pinned ones: workflow nodes, kanban dispatches, sentinel investigations and the like, and their sub-agents), `agent_notes_in_captured` (default off: see [Permissions](#permissions)), `retire_expired_after_days` (default 30; `0` keeps them: see Work in progress leaves turns), `recall_limit`, `recall_budget_tokens`, `pinned_limit` (default 5), `pinned_max_chars` (default 1000), `extraction_enabled`, `extraction_model`, `extraction_window`, `extraction_timeout_ms`, `max_memories_per_turn` (also the new notes one turn may save), `rule_learning_enabled`, `max_rule_chars`, `learned_max_chars` (default 3000; `0` turns the cap off), `decay_half_life_days` (default 60; older installs keep their stored 30 — set 60 in Settings to adopt the tuned recall curve), `embeddings_enabled`, `embedding_model`.
+All fields hot-reload through the `configuration` worker and are editable in the worker's explicit form in the Console's global Settings modal; `data_dir` reopens the store on the fly. Fields: `data_dir`, `default_bank`, `local_only` (see [Where data goes](#where-data-goes)), `inject_rules`, `inject_memories`, `recall_in_automation` (default off: a session of kind `automation` gets no recalled memories, only its rules and pinned ones: workflow nodes, kanban dispatches, sentinel investigations and the like, and their sub-agents), `agent_notes_in_captured` (default off: see [Permissions](#permissions)), `retire_expired_after_days` (default 30; `0` keeps them: see Work in progress leaves turns), `recall_limit`, `recall_budget_tokens`, `pinned_limit` (default 5), `pinned_max_chars` (default 1000), `extraction_enabled`, `extraction_model`, `extraction_window`, `extraction_timeout_ms`, `max_memories_per_turn` (also the new notes one turn may save), `rule_learning_enabled`, `max_rule_chars`, `learned_max_chars` (default 3000; `0` turns the cap off), `decay_half_life_days` (default 60; older installs keep their stored 30 — set 60 in Settings to adopt the tuned recall curve), `embeddings_enabled`, `embedding_provider`, `embedding_model`.
+
+### Where data goes
+
+Two features call a model, each with its own switch:
+
+| Feature | What it sends | When |
+|---|---|---|
+| Extraction (`extraction_enabled`) | The new messages of a turn, related memories, learned lines and the hand-written rules, with known secret shapes redacted | After each finished turn, through `router::complete` |
+| Embeddings (`embeddings_enabled`) | The text of each memory, and each recall query | On save, edit and backfill, and on each turn's recall, through `router::embed` |
+
+A remote provider can charge for every one of these calls. `memory::providers` says, for the live configuration or a draft of it, which provider and model each feature uses, why that one, whether it is `local`, `remote` or `unknown`, what blocks it and its latest failure. It calls no provider. The settings form shows the same answer above the fields, before you save.
+
+Whether a provider is local is llm-router's word (`locality`, see its README): a loopback endpoint or an in-process model. A provider on the local network is remote, and one that does not say is treated as remote.
+
+**`local_only`** keeps every one of these calls on this machine: extraction, recall queries, vector backfill and the doctor probe. It covers pinned choices and automatic ones, and is read again before each call, so turning it on stops a pass that is already running at its next call.
+
+- No local chat model: nothing is captured. Finished turns are stepped past, as with extraction off, so turning the mode off later never sends what was said meanwhile. Turns that finished before and still wait in the queue are stepped past too. `memory::doctor` and the Memory page say so.
+- A local provider that is registered but down: the pass fails and the queue retries it, as for any provider. Turn the mode off before it returns, and those turns go to the model chosen then.
+- No local embedding provider: recall is lexical-only.
+- An llm-router too old to report localities: everything is blocked.
+
+The check comes right before each call, not inside the provider, and with the mode on llm-router does not retry a failed extraction call by itself: the queue does, after a new check. What is left is the time between the check and the provider reading its endpoint: change it from a local endpoint to a remote one right then, and that one call can reach the new endpoint.
+
+A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. So does one that Compose stored from a `config_override` before the first start: add `local_only: true` there. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with.
+
+**`embedding_provider`** names the provider `router::embed` is asked for. Empty lets the router pick: `openai` first, then the other registered providers by id, then embed-only workers such as `minilm`. A named provider is never replaced by another: when it is gone or cannot embed, recall is lexical-only until it returns.
+
+Changing the embedding provider or model never touches a memory. Vectors are tagged with the model the provider reports, so a new model re-embeds every live memory in the background, about 640 per bank and pass, one pass a minute. Until that ends recall reports `covered < live` and matches the rest by words. A remote provider charges for the re-embed.
 
 ### Extraction model
 
@@ -121,6 +149,7 @@ The extraction consumer observes under a stable id: the worker name (`memory`, o
 | `memory::rule::list / set` | The always-injected markdown rules; empty content removes. `list` returns content redacted, as it is injected. `set` takes an optional `expected`, the content as last read: the write is refused with `rule_changed` when the rule holds anything else by then; `""` means the rule must not exist yet |
 | `memory::supersede` | Retire one memory in favor of another (tombstone + pointer) — the consolidation seam; `reinforce` makes it a merge (a non-pinned survivor absorbs the retired record's observations), `reason` rides the events |
 | `memory::doctor` | End-to-end self-test (roundtrip, sibling reachability, embeddings, each bank's vector coverage, recent extraction failures, the extraction model, dead-lettered extraction jobs, extraction cost) |
+| `memory::providers` | Where extraction and embeddings send data: provider, model, reason, locality, what blocks each and its latest failure, for the live configuration or a draft given as fields (see [Where data goes](#where-data-goes)) |
 | `memory::reload` | Reload every bank from disk after hand-editing files |
 
 Every function above is also a REST route through the http worker: the worker observes `http::on-request` with args `{ method: "POST", path }` per function, the path being the function id with `::` as `/` (`POST /memory/save`, `POST /memory/bank/create`). Every route targets `memory::rest` (internal), which receives the `HttpRequest`, runs the function with the request's JSON body as its input (an empty body is `{}`), and returns the `HttpResponse`: `200` with the function's result, or `{ error: { code, message } }` with `400` (`invalid_input`, also a body that does not fit the function's input, a stale `memory::rule::set`, whose message contains `rule_changed`, and a write on a retired memory, whose message starts with `memory_retired` and names the live memory that replaced it), `403` (`forbidden`, a request carrying an agent turn's baggage to a function only a human may call, see [Permissions](#permissions)), `404` (`bank_not_found`, `memory_not_found`), `500` (`storage`) or `503` (`sibling_unavailable`).

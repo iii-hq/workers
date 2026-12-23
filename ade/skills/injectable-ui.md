@@ -163,6 +163,8 @@ consoles: feature-detect them.
 navigation on the outer edge); `tabId` and `paneId?` (key persisted UI state
 and per-instance resources on `paneId` — the same page can be open in two
 columns of one tab — falling back to `tabId` on older consoles);
+`visible?` (dismiss portals when `false`, including behind another pane tab
+or in a hidden mobile column, and handle browser visibility separately);
 `onRequestClose?` (wire to `PageHeader.onClose`); `workingDir?` (the active
 conversation's live directory, for filesystem-shaped pages only);
 `panelContext?` and `conversationId?`; `setDirty?` (report unsaved work) and

@@ -230,12 +230,47 @@ active.
 ```yaml
 gh_executable: ""            # path to gh; empty = `gh` on PATH
 token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; empty = ambient `gh auth login`
+allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
 ```
 
 Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
+
+### Which server a call reaches
+
+gh calls whatever host a repository names (`HOST/OWNER/REPO`, or a whole
+address), with the names in the path and with `GH_ENTERPRISE_TOKEN` when it is
+set. An agent that something it read talked into such a call would hand data
+to a stranger's server. So `repo` is `owner/name` in every function that takes
+one, and the call goes to the host gh itself uses: `GH_HOST` of the worker's
+environment; without it, the enterprise host gh is signed in to, when that is
+its only login; github.com in every other case. Where gh uses an enterprise
+host, a repository on github.com is `github.com/owner/name`, with `github.com`
+listed as below.
+
+`head` of `github::pr::create` is a branch, or `owner:branch`: gh would take the
+address of a pull request there, and look for it on its server. It sends every
+other text of a call (a title, a base, a label, a search) to the call's host as
+data.
+
+To name another host in a call (`ghe.example.com/owner/name`), list it in
+`allowed_hosts` of the worker's entry (`github`) in the configuration worker:
+`configuration::set` writes it, and replaces the whole entry, so read it first
+with `configuration::get` and `raw: true` (without that, a `${GH_TOKEN}` in it
+comes back as the token itself). The ADE's form keeps the list and does not
+show it. Only that host is taken: no pattern, no subdomain, no other port
+(`github::pr::attention` and `github::pr::reply` need a host without a port:
+`gh api` takes none). gh sends `GH_ENTERPRISE_TOKEN` to every host listed. The
+next call follows a change. Everything else is refused before gh starts, with
+an error that names the setting and does not repeat the value.
+
+`github::info` answers `repo_boundary: true` when the worker holds to this; an
+older worker has no such function and passes any host on.
+
+`github::exec` and `github::api` are outside it: they run what they are given,
+so they can reach any host. That is one reason they wait for an approval.
 
 ### The token
 
@@ -255,7 +290,8 @@ Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
   this worker, and name it in the entry's `token` (or in `config.yaml`):
 
   ```bash
-  iii call secrets::set --json '{"name": "GH_TOKEN", "value": "…", "consumers": ["github"]}'
+  iii call secrets::set --json '{"name": "GH_TOKEN", "value": "…", "consumers": ["github"]}' \
+    manager_token="$(cat ~/.config/iii/secrets/manager.token)"
   ```
 
   ```yaml

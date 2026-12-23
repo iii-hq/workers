@@ -194,6 +194,18 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
   `onKeyboard(false)` when the person closes the keyboard, `onError(message)`
   when the stream fails. The wire of the browser and the placeholders:
   design §6.7 and §6.8, `catalog.json` › `remoteScreen`.
+  What the person does reaches the functions of `input` in the order it was
+  done: keys and text once everything before them was answered, a press, a
+  long press or a scroll once the keys and the text before it were. So answer
+  as soon as the act is done: a press that is answered when its page has
+  loaded holds back what is typed after it. **Answer with an error only when
+  the act didn't happen**: an error throws away what already waits behind it,
+  or what was typed after a press on a field would land in another one. An
+  act that never left does the same: nothing goes out more than 15 s after
+  the person did it (`onLongPress` isn't called then either). The app says it
+  once, and what the person does from then on goes as ever. A call that got
+  no answer in 15 s may have happened: it counts as answered, and drops
+  nothing.
 
 ### Catalogue 2: Markdown, Lanes, drag and drop, hues, listFill
 
@@ -651,11 +663,18 @@ a few words to whoever answers for it; so there it takes no text from the
 person. Never count on typing in it, on any device: a filter by taps is fine,
 and what the person writes goes in a `TextField`. Nothing should live only in
 the page either: six are alive at once in view, in the whole app (one more
-shows its `label` and Show), and two more out of view, the last two seen; one
-let go of opens again as new. `onLink(href)` is a link the person pressed; it
-goes nowhere by itself, and any other way the page tries to leave says
-nothing. `onError` may also say `stopped` (the page doesn't answer) or
-`crashed`. With neither `height` nor `weight` it is 400 dp high.
+shows its `label` and Show), and up to two more out of view, the last two
+seen, which a device may let go of after a minute; one let go of opens again
+as new. Out of sight a page is silent, whatever its script starts, and what
+sounded goes on when it is back. No page has `speechSynthesis`; on an iPhone
+or an iPad a frame inside it has no Web Audio either. A page with tabs may
+move along its own history (`pushState` and `replaceState` with a query or a
+place as the address, `?tab=2` or `#costs`, back and forward); on an iPhone
+or an iPad `location` stays `about:blank`, so it reads where it is from
+`history.state`. `onLink(href)` is a link the person pressed; it goes
+nowhere by itself, and any other way the page tries to leave says nothing.
+`onError` may also say `stopped` (the page doesn't answer) or `crashed`. With
+neither `height` nor `weight` it is 400 dp high.
 
 **`Markdown`** draws the pictures you give it in `images`, by the address
 written in the text; the others keep their alt text. `onOpen(address)` makes
@@ -735,29 +754,29 @@ What catalogue 6 adds to older pieces:
 **The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a new
 conversation's field (the person sends it), `iii.chat.open(session)` one that
 exists. Both resolve false when there is none to open, or when the person left
-the page before the engine answered; `open` also when the engine hasn't
-answered within 10 s, and then nothing moves later either. What the person had
-written there and not sent stays: `text` goes after it, a blank line between,
-and the app says so. The Chat comes at once, over a Sheet or a menu of the
-app's own too, and the promise resolves as soon as it is there. The Sheet
-leaves the screen with its page and is there again when the person comes back:
-close it in the script if it shouldn't be. Only a question of the app's own
-(`confirm`, `prompt`, `openUrl`, `saveFile` on a computer, the microphone's)
-is answered first. A stranger's text can go in it, for the app keeps these
-forms, which its composers, the engine or Claude Code read as more, as words:
-a `#file(…)`, an `@fn(…)`, an `@database(id="…")` and a `/skill:…` get a
-character nobody sees after their sign; a `/`, `!` or `&` that starts the
-text, and an `@` before a path that leaves the folder or is hidden
-(`@../notes`, `@src/.env`), an MCP server's resource (`@demo:doc://notes`) or
-an agent (`@agent-okapi`), a backslash before it, which the person sees and
-the agent reads. Control characters go, and so does U+FFFC, which the
-composers keep for the place of a pill; a text of nothing else is `invalid`,
-as an empty one. What stays as it is: `@src/a.ts`, a file of the folder, which
-an agent may attach (it works there already), and the words that Claude Code
-obeys without a sign: `ultracode` anywhere sets more agents to work, and
-`exit`, `quit`, `:q` or `:wq` (these two with a `!` too) as the whole text
-closes it. Put words of your own around a stranger's, so that a text is never
-only such a word.
+the page before the engine answered; `open` also when the engine answers with
+an error, or not within 10 s, and then nothing moves later either. What the
+person had written there and not sent stays: `text` goes after it, a blank
+line between, and the app says so. The Chat comes at once, over a Sheet or a
+menu of the app's own too, and the promise resolves as soon as it is there.
+The Sheet leaves the screen with its page and is there again when the person
+comes back: close it in the script if it shouldn't be. Only a question of the
+app's own (`confirm`, `prompt`, `openUrl`, `saveFile` on a computer, the
+microphone's) is answered first. A stranger's text can go in it, for the app
+keeps these forms, which its composers, the engine or Claude Code read as
+more, as words: a `#file(…)`, an `@fn(…)`, an `@database(id="…")` and a
+`/skill:…` get a character nobody sees after their sign; a `/`, `!` or `&`
+that starts the text, and an `@` before a path that leaves the folder or is
+hidden (`@../notes`, `@src/.env`), an MCP server's resource
+(`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash before it,
+which the person sees and the agent reads. Control characters go, and so does
+U+FFFC, which the composers keep for the place of a pill; a text of nothing
+else is `invalid`, as an empty one. What stays as it is: `@src/a.ts`, a file
+of the folder, which an agent may attach (it works there already), and the
+words that Claude Code obeys without a sign: `ultracode` anywhere sets more
+agents to work, and `exit`, `quit`, `:q` or `:wq` (these two with a `!` too)
+as the whole text closes it. Put words of your own around a stranger's, so
+that a text is never only such a word.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:
@@ -783,25 +802,27 @@ let recording: Promise<MicRecording> | undefined
 It is 16-bit mono PCM at 16,000 samples a second, a call each `chunkMs` (200
 by default); in `args`, `$seq` is the call's number, `$pcm` its base64,
 `$last` true in the last one. `start` works only within 5 s of a touch of the
-person: a press, a hold, a long press, a choice or a Page's shortcut that the
-script got as an event. A choice is what they leave chosen, told once at the
-end: a Slider let go, a time taken, something dropped. A yes to `confirm`, an
-item taken from `actionMenu` and the button of a `toast` are touches too, from
-when they are given. Typing in a field, its submit, a `prompt`'s answer, a
-`ValueView`'s edit, a scroll and a focus are none, nor is the end of a hold:
-`release` and `cancel` take back the start's, so a quick tap starts no
-recording that nobody holds. One touch starts one recording: a script that
-starts again when one ends gets `forbidden`, and so it does after the app's
-own Stop, or on another page than the one that was touched, `iii.nav.push`
-included. The recording uses the touch up for a widget's `iii.nav.push` and
-`iii.chat` too. The app asks them once per environment and worker, before the
-first recording, with no default button (Return doesn't answer it): `start`
-rejects with `denied` when they or the system say no (the next `start` asks
-again), and with `busy` when a recording runs already. Without `to`, the app
-keeps up to 10 s until `sendTo` says where it goes, which covers a worker that
-has to open a session first. `done` always resolves, with `reason`: `stopped`,
-`limit`, `left`, `interrupted` or `failed`. The app shows the person that the
-microphone is on, with a Stop of its own.
+person: a press, a hold, a long press, a choice, a link pressed (`Markdown`,
+`HtmlView`) or a Page's shortcut that the script got as an event. A choice is
+what they leave chosen, told once at the end: a Slider let go, a time taken,
+something dropped. A yes to `confirm`, an item taken from `actionMenu` and the
+button of a `toast` are touches too, from when they are given. Typing in a
+field, its submit, a `prompt`'s answer, a `ValueView`'s edit, a scroll and a
+focus are none, nor is the end of a hold: `release` and `cancel` take back the
+start's, so a quick tap starts no recording that nobody holds. One touch
+starts one recording: a script that starts again when one ends gets
+`forbidden`, and so it does after the app's own Stop, or on another page than
+the one that was touched, `iii.nav.push` included. The recording uses the
+touch up for a widget's `iii.nav.push` and `iii.chat` too; so does a no
+(`denied`), and only `busy` leaves it. The app asks them once per environment
+and worker, before the first recording, with no default button (Return doesn't
+answer it): `start` rejects with `denied` when they or the system say no (the
+next press may ask again), and with `busy` when a recording runs already.
+Without `to`, the app keeps up to 10 s until `sendTo` says where it goes,
+which covers a worker that has to open a session first. `done` always
+resolves, with `reason`: `stopped`, `limit`, `left`, `interrupted` or
+`failed`. The app shows the person that the microphone is on, with a Stop of
+its own.
 
 ### Home widgets (catalogue 4)
 
@@ -1089,9 +1110,11 @@ for it:
 - **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
   `actionMenu`, `openUrl`, `share`, `saveFile` (which asks on a computer only)
   and the microphone's question listen once 500 ms have gone by with no press
-  and no key, and are dimmed until then. Nothing to do for it in the script;
-  but don't put one question right after another for the same finger, and give
-  no time limit to an answer.
+  and no key, and are dimmed until then. One asked with the app's own Sheet
+  open comes over the Sheet, which is as it was once it is answered: don't
+  close the Sheet to ask. Nothing to do for it in the script; but don't put
+  one question right after another for the same finger, and give no time
+  limit to an answer.
 - **A page keeps its place: don't move it yourself.** Left for another tab or
   under a page it pushed, it comes back with every `Scroll`, `List` and
   `DataGrid` where it was, with what the script changed meanwhile. A script

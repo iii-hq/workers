@@ -1155,15 +1155,19 @@ fn overlay_control_contract(item: &mut Value, id: &str) {
 
 /// The `is_error` result for a policy denial (no allow match or a deny match).
 pub fn denied_result(function_id: &str) -> ResultData {
-    denied_result_with_hint(function_id, None, &[])
+    denied_result_with_hint(function_id, false, None, &[])
 }
 
 /// [`denied_result`] naming the permitted id the model most likely meant
 /// (see [`closest_permitted`]): a mistyped id is denied like a forbidden one,
 /// and without the hint the model reads it as a policy problem. `namespaces`
-/// (see [`permitted_namespaces`]) are where the same id may run.
+/// (see [`permitted_namespaces`]) are where the same id may run. `held`: the
+/// session keeps the functions it was opened with
+/// (`TurnOptions::keeps_to_folder`), so the refusal says, to the person too,
+/// what does change it.
 pub fn denied_result_with_hint(
     function_id: &str,
+    held: bool,
     did_you_mean: Option<&str>,
     namespaces: &[String],
 ) -> ResultData {
@@ -1178,10 +1182,20 @@ pub fn denied_result_with_hint(
             namespaces.join(", ")
         )
     };
+    let why = if held {
+        format!(
+            "{function_id} was not run: this chat can only do what it was opened with, and no \
+             message in it changes that. Open a new chat to change things."
+        )
+    } else {
+        format!(
+            "function {function_id} is not permitted by this agent's dispatch policy (no \
+             allow-glob match or a deny-glob match)."
+        )
+    };
     let msg = format!(
-        "function {function_id} is not permitted by this agent's dispatch policy (no allow-glob \
-         match or a deny-glob match).{hint}{elsewhere} Calling it again will be denied again: \
-         use a permitted function or report the blocker."
+        "{why}{hint}{elsewhere} Calling it again will be denied again: use a permitted function \
+         or report the blocker."
     );
     ResultData {
         content: vec![ContentBlock::text(msg.clone())],
@@ -3358,7 +3372,7 @@ mod tests {
 
         let hint = closest_permitted("default", typo, &policy, &snapshot);
         assert_eq!(hint.as_deref(), Some(exec));
-        let denied = denied_result_with_hint(typo, hint.as_deref(), &[]);
+        let denied = denied_result_with_hint(typo, false, hint.as_deref(), &[]);
         let text = denied.details["message"].as_str().unwrap();
         assert!(
             text.contains("not permitted by this agent's dispatch policy"),
@@ -3369,6 +3383,15 @@ mod tests {
             text.contains("Calling it again will be denied again"),
             "{text}"
         );
+
+        // A session held to its folder keeps the hint, and says in the words
+        // the person needs why no message of theirs changes it.
+        let held = denied_result_with_hint(typo, true, hint.as_deref(), &[]);
+        let text = held.details["message"].as_str().unwrap();
+        assert_eq!(held.details["error"], "policy_denied");
+        assert!(!text.contains("dispatch policy"), "{text}");
+        assert!(text.contains("Open a new chat to change things."), "{text}");
+        assert!(text.contains(&format!("did you mean {exec}?")), "{text}");
 
         // A real function the policy denies gets no suggestion, nor does an
         // id nothing permitted resembles.
@@ -3453,8 +3476,12 @@ mod tests {
             closest_permitted("proj", "shell::exec", &policy, &snapshot),
             None
         );
-        let denied =
-            denied_result_with_hint("shell::exec", None, &["desk".into(), "laptop".into()]);
+        let denied = denied_result_with_hint(
+            "shell::exec",
+            false,
+            None,
+            &["desk".into(), "laptop".into()],
+        );
         let text = denied.details["message"].as_str().unwrap();
         assert!(
             text.contains(

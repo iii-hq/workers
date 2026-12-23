@@ -193,15 +193,21 @@ pub async fn store(
             .filter(|c| c.as_str() != WORKER_NAME)
             .cloned(),
     );
-    let answer = engine(
-        "secrets::compare-and-set".to_string(),
-        json!({
-            "name": name,
-            "expected": null,
-            "value": value,
-            "consumers": readers,
-        }),
-    )
+    let shared = readers.len() > 1;
+    let mut payload = json!({
+        "name": name,
+        "expected": null,
+        "value": value,
+        "consumers": readers,
+    });
+    // Naming other readers takes the manager token, where the secrets worker
+    // has one.
+    if shared
+        && let Ok(status) = engine(iii_secrets_manager::STATUS_FN.to_string(), json!({})).await
+    {
+        iii_secrets_manager::attach(&mut payload, &status);
+    }
+    let answer = engine("secrets::compare-and-set".to_string(), payload)
     .await
     .map_err(|error| {
         format!(

@@ -281,6 +281,7 @@ const WITH_FALLBACK: &[Builtin] = &[Builtin {
         earlier: &[],
         env: "FAKE_AGENT_EXECUTABLE",
         missing: "Install fake-cli.",
+        runs_needs: false,
     }),
     ..TABLE[0]
 }];

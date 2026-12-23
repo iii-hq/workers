@@ -58,8 +58,27 @@
   `not_supported` and changes nothing), and the answer says
   `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
   only their project pins.
+- A send may hold its session to its folder with `metadata.fs_scope.boundary: "workspace"`,
+  whatever `filesystem_boundary` is and with or without approval-gate. Its scoped calls
+  (`coder::*`, `shell::fs::*`, an exec's `cwd`) then stay in the folder; a command that an
+  allowed `shell::exec` runs is not a scoped call. The session, its later turns, its sub-agents
+  and its side chats keep the folder and the functions they were opened with: a later
+  message may narrow them, never widen them, and a sub-agent in another harness is refused
+  (`session_held`). A message that names a folder outside it is refused, and so is one that asks
+  for the hold while a turn without it runs. `harness::filesystem::info` answers
+  `session_boundary: true`.
+- A copy of a held session (`session::fork`) is held as well: its first
+  turn keeps the folder and the functions of the conversation it was copied from.
 
 ### Added
+
+- **A worker's question card takes a free-text question, a longer list and a choice with no
+  free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
+  the person types the answer to, a question may have up to 12 options (it was 4), and
+  `free_text: false` on a question makes it take only its options: the card shows no
+  "Something else" row, and an answer with `other` text for it is refused. A model's
+  `harness::ask` keeps its 2 to 4 options and its free-text row, and is refused when it sends
+  `free_text`. The Chat's question card shows each of the three.
 
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
   conversation }` (internal; the person approves) has the Chat harness that runs a conversation
@@ -204,6 +223,30 @@
 
 ### Fixed
 
+- **A message sent right after a Stop is answered.** While the stopped turn still ended, the
+  message joined its queue and the turn's end dropped it: the person saw it in the chat with
+  nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so
+  does one that joins a stopped turn while a function of another worker runs. As before, what
+  already waited in the queue is dropped with the turn (the ADE takes it back to the composer
+  first), an agent's or an observer's message starts nothing, and a second Stop ends the new turn.
+  The turn record keeps `stopped_at`, `written_at` and `opened_at`: stamps taken when the stop or
+  the message came. They only go up, so their order holds when the system's clock is set back.
+- **A Stop pressed right after a message stops it.** A send takes a moment to start its turn; a stop
+  that came in that moment found nothing to stop, and the reply was written all the same. Now the
+  turn starts stopped: the message is in the chat, marked as stopped, and the model is not asked.
+  Two stops are not about that message: one that was refused, because the session or its sub-agents
+  could not be read, and the one that only ended the compaction at the end of the turn before (a
+  second stop is).
+- A client that sends a queued message again, because the harness died before it answered the first
+  time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
+  it is also noted before the message leaves the queue.
+- **A message sent again after the harness died is answered once.** The turn started first and the
+  send's `idempotency_key` was noted after it, so a harness that died in between answered the retry
+  with a second turn. The turn record now keeps the keyed sends it took in (`sends`), written with
+  the turn itself, and a retry that finds its key there gets `deduplicated` with the first turn's id.
+  The keys are noted as before when a next turn replaces the record. The same goes for a turn that
+  another harness runs. A stopped turn that nothing follows gives its keys up: the retry is what
+  gets that message an answer.
 - A whole-stack kill no longer breaks a session for good. The state worker saves the turn
   record on a timer, so a kill could roll it back a step while the transcript kept the step's
   reply and the results of its calls. The redelivered step then generated again over that reply

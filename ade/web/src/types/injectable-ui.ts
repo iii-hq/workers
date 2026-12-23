@@ -177,6 +177,8 @@ export interface DecisionChatHandle {
 /** Props the host passes to every registered page render component. */
 export interface PageRenderProps {
   panelSide: PanelSide
+  /** Whether the workspace shows this page. Always true in the standalone shell. */
+  visible: boolean
   /**
    * Stable id of the workspace tab whose pane hosts this render — the key
    * for per-tab UI state (workspace tabs persist across reloads). Empty
@@ -507,6 +509,12 @@ export interface ConfigFormProps {
    * responsibility. Absent when the editor was not opened via a field link.
    */
   focusField?: readonly string[]
+  /**
+   * Ask workspace Settings to close with the usual unsaved changes prompt.
+   * This does not wait for a pane to open. Standalone pages, embedded
+   * forms and older hosts omit this callback.
+   */
+  requestCloseSettings?(): void
 }
 
 /** Layout the Console should reserve for a configuration-form override. */

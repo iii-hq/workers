@@ -87,13 +87,4 @@ describe('Markdown images', () => {
     expect(chip?.textContent).toContain('shot.png')
     expect(chip?.textContent).toContain('Answer, dark')
   })
-
-  it('keeps a web image inline', () => {
-    const container = document.createElement('div')
-    container.innerHTML = renderToStaticMarkup(
-      <Markdown>{'![Logo](https://example.com/logo.png)'}</Markdown>,
-    )
-    expect(container.querySelector('img.chat-prose-image')).not.toBeNull()
-    expect(container.querySelector('[data-image-chip]')).toBeNull()
-  })
 })

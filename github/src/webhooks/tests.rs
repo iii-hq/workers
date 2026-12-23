@@ -277,6 +277,38 @@ fn watch_selector_is_canonical_and_strict() {
     invalid.pr_url = Some("https://github.com/owner/repo/pull/1".into());
     assert!(invalid.validate().is_err());
 }
+#[test]
+fn a_watch_takes_no_host_and_no_address() {
+    let watch = |of: Value| {
+        let mut watch = json!({"watch_id":"w","expires_at":"2099-01-01T00:00:00Z"});
+        for (key, value) in of.as_object().unwrap() {
+            watch[key] = value.clone();
+        }
+        serde_json::from_value::<WatchRequest>(watch)
+            .unwrap()
+            .validate()
+    };
+    for repo in [
+        "stranger.example/owner/repo",
+        "https://stranger.example/owner/repo",
+        "git@stranger.example:owner/repo",
+        "-owner/repo",
+        "owner/..",
+        "owner/repo?x=",
+    ] {
+        assert!(watch(json!({"repo":repo,"number":1})).is_err(), "{repo}");
+        assert!(super::types::validate_repo(repo).is_err(), "{repo}");
+    }
+    for url in [
+        "https://stranger.example/owner/repo/pull/1",
+        "https://github.com.stranger.example/owner/repo/pull/1",
+        "https://github.com/stranger.example/owner/repo/pull/1",
+        "http://github.com/owner/repo/pull/1",
+        "https://github.com/../repo/pull/1",
+    ] {
+        assert!(watch(json!({"pr_url":url})).is_err(), "{url}");
+    }
+}
 
 pub(super) async fn service(dir: &std::path::Path) -> Service {
     let path = dir.join("mock.json");
@@ -337,6 +369,7 @@ pub(super) fn seed(s: &Service) {
                     generation: None,
                     create_started: false,
                     cleanup_attempts: 0,
+                    cleanup_blocked_http_status: None,
                     error: None,
                 },
             );

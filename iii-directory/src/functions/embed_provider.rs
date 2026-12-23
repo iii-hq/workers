@@ -54,7 +54,9 @@ pub fn register(iii: &Arc<IIIClient>, semantic: &SemanticSearch) {
             async move { handle(&semantic, request).await }
         })
         .description(EMBED_DESC)
-        .metadata(json!({ "internal": true })),
+        // `locality`: what the router reports for a provider that never
+        // declares itself (llm-router README, Where a provider runs).
+        .metadata(json!({ "internal": true, "locality": "local" })),
     );
 }
 

@@ -112,6 +112,7 @@ async fn servers_list_has_the_final_shape() {
             "transport": "http",
             "target": mock.url(),
             "auth": "none",
+            "manual": true,
             "state": "ready",
             "stage": null,
             "error": null,

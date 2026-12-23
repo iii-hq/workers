@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-use crate::builtin::iii_cli_env;
+use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
@@ -361,6 +361,10 @@ impl Manager {
         }
         // Under it too: an apply that changes the entry after this ends what it finds.
         let (entry, _) = self.snapshot(key)?;
+        // Found without its adapter: there is nothing to start.
+        if let Some(missing) = missing_adapter(self.options.builtins, &entry) {
+            return Err(missing.into());
+        }
         if let Some(running) = records
             .values()
             .find(|r| r.agent == key && !r.state.borrow().state.ended())
@@ -1072,6 +1076,9 @@ impl Manager {
     /// Signs the agent out, then probes it; under its probe lock throughout.
     pub async fn sign_out(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
         let (entry, _) = self.snapshot(key)?;
+        if let Some(missing) = missing_adapter(self.options.builtins, &entry) {
+            return Err(missing.into());
+        }
         let name = &entry.name;
         let one = self.probe_lock(key);
         let _one = one.lock().await;

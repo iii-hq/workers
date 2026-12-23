@@ -173,6 +173,35 @@ impl RabbitMqContainer {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    /// Queues declared from now on without a type are quorum queues.
+    pub fn quorum_by_default(&self) {
+        self.rabbitmqctl(&[
+            "update_vhost_metadata",
+            "/",
+            "--default-queue-type",
+            "quorum",
+        ]);
+    }
+
+    /// How often a message may be returned to a quorum queue, by policy.
+    pub fn limit_deliveries(&self, limit: i32) {
+        let limit = format!("{{\"delivery-limit\": {limit}}}");
+        self.rabbitmqctl(&["set_policy", "limit", ".*", &limit, "--apply-to", "queues"]);
+    }
+
+    fn rabbitmqctl(&self, args: &[&str]) {
+        let output = Command::new("docker")
+            .args(["exec", &self.container_id, "rabbitmqctl"])
+            .args(args)
+            .output()
+            .expect("run rabbitmqctl in the broker container");
+        assert!(
+            output.status.success(),
+            "rabbitmqctl {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[cfg(feature = "rabbitmq")]
@@ -189,13 +218,20 @@ impl Drop for RabbitMqContainer {
 /// the container fails to start/become ready within the deadline.
 #[cfg(feature = "rabbitmq")]
 pub async fn start_rabbitmq() -> Option<RabbitMqContainer> {
+    start_rabbitmq_version("3").await
+}
+
+/// The same for one version of RabbitMQ, such as `4.2`.
+#[cfg(feature = "rabbitmq")]
+pub async fn start_rabbitmq_version(version: &str) -> Option<RabbitMqContainer> {
     if !docker_available() {
         eprintln!("[skip] docker not reachable — skipping rabbitmq adapter e2e test");
         return None;
     }
 
     let run_output = Command::new("docker")
-        .args(["run", "-d", "--rm", "-p", "0:5672", "rabbitmq:3-alpine"])
+        .args(["run", "-d", "--rm", "-p", "0:5672"])
+        .arg(format!("rabbitmq:{version}-alpine"))
         .output()
         .ok()?;
 
@@ -232,7 +268,7 @@ pub async fn start_rabbitmq() -> Option<RabbitMqContainer> {
 async fn wait_until_amqp_ready(container: &RabbitMqContainer) -> bool {
     use tokio::time::{Duration, Instant, sleep};
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         match lapin::Connection::connect(
             &container.amqp_url(),

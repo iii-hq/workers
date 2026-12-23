@@ -76,12 +76,13 @@ same caller-supplied `request_id`.
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
 | `router::models::supports` | Check one capability flag for one model. |
-| `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
+| `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[], local_only?}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. `local_only` keeps the call on this machine (see [Where a provider runs](#where-a-provider-runs)). |
+| `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
-| `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
+| `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
 `supports`, `router::provider::list`); everything else is denied to in-run
@@ -104,8 +105,10 @@ The main recovery codes are `router/provider_unavailable`,
 A provider can add `error_details` to its error terminal's assistant message:
 `{usage_limit, window?, resets_at_ms?}`, with `window` `five_hour` or `week`
 and `resets_at_ms` in milliseconds since the epoch. `usage_limit: true` means
-the account's usage limit is reached (today `provider-claude-code` sets it from
-Anthropic's `anthropic-ratelimit-unified-*` headers). The kind stays
+the account's usage limit is reached (`provider-claude-code` and
+`provider-anthropic` set it from Anthropic's `anthropic-ratelimit-unified-*`
+headers, `provider-openai` from a 429 whose error type is `usage_limit_reached`,
+`provider-antigravity` from Antigravity's quota). The kind stays
 `rate_limited` and the code `router/provider_rate_limited`, but the router does
 not retry it, the `error` object says `retryable: false`, and it carries the
 same `error_details`. The field is omitted when absent, and readers that do not
@@ -171,6 +174,39 @@ answered embed, or the first 3 minutes after the router starts), whatever else o
 (restarting, partly re-registered, or the router just restarted). After that
 window it no longer blocks: the registry keeps every record, so a removed
 provider must not hold the fallback for good.
+
+### Where a provider runs
+
+`router::provider::list` and `router::embed::providers` report a `locality`
+for each provider:
+
+- `local`: its effective `api_url` is a loopback address, or it has none and
+  declares `locality: "local"` (llama.cpp, which then looks for a server on
+  this machine).
+- `remote`: any other `api_url`, a server on the local network included, or a
+  provider that declares `locality: "remote"` because it always uses an account
+  service (Claude Code, Codex, Copilot, Antigravity).
+- `unknown`: neither says. Treat it as remote.
+
+An embed-only worker says it in the metadata of `provider::<id>::embed`
+(`"locality": "local"`), as `minilm` does. A `router::embed` call with
+`local_only: true` reaches only `local` providers: a named one that is not is
+refused with `router/not_local`, and an automatic pick skips the rest. A router
+without `router::embed::providers` ignores the field, so check for that
+function first.
+
+Provider workers build their HTTP client with
+`provider_scaffold::http::client_builder`, so a request to a loopback endpoint
+skips the environment's proxies and fails if the endpoint redirects it to
+another host.
+
+A provider caches its `api_url` for up to 30 seconds. After an edit from a
+remote endpoint to a loopback one it is still reported as `remote` for 45
+seconds, so a `local_only` call never reaches the old endpoint.
+
+Limit: a proxy on loopback that forwards to a cloud API reads as `local`.
+
+### Structured prompts
 
 `router::chat` accepts an optional structured prompt next to the flat
 `system_prompt`: `system_sections` (ordered `{text, cache_boundary}` blocks)
@@ -508,6 +544,55 @@ speed with a warning, and a provider that reports the tier it served (and
 downgrades priority to standard under load) warns on a downgrade and bills
 the standard rate (`llm_router::chat::speed`). Models without `speeds`
 run at standard speed only; consoles hide the choice for them.
+
+### Input kinds
+
+Which inputs iii can hand a chat model takes two answers, and both are
+needed.
+
+- **What the vendor documents.** A model's descriptor may carry `inputs`, per
+  route (the vendor endpoint: `chat_completions`, `responses`, `messages`,
+  …), per input kind (`text`, `image`, `audio`, `video`, `file`) and per
+  transport (`inline` bytes, a `provider_file` id, a `url` the vendor
+  fetches, or `tool_only` when only a vendor-side tool reads it). Each entry
+  has `supported` (`yes`, `no` or `unknown`), optional `limits` exactly as
+  the vendor's page states them (with `conditions` for limits that hold only
+  in some case), and the `evidence` it came from (a page, the vendor's model
+  listing, or source at a commit). A route can also carry `request_limits`
+  across a whole request. Anything not listed is unknown, never support:
+  a model's name says nothing here.
+- **What the serving build maps.** A provider lists the inputs it maps onto
+  its vendor's wire, as `(route, kind, transport)`, under `chat_inputs` in
+  its stream function's registration metadata
+  (`llm_router::provider_scaffold::inputs::with_mappings`). The engine returns
+  that metadata per function id in `engine::functions::info`, so a reader
+  learns it from the build that serves the call, not from a declaration
+  that may describe a different build. A build that lists nothing is
+  unknown. A
+  provider tests its list against its own mapping with
+  `provider_scaffold::inputs::probe`, which checks that the wire built from
+  a text, an image and a file block, and from an image inside a function
+  result, carries each declared kind as a part of its own and never the
+  file: a request schema cannot show this, since a schema can accept a
+  block its mapper drops. The probe shows what a build sends, not that the
+  vendor accepts that shape, so a route whose shape is unproven stays
+  undeclared.
+
+`provider_scaffold::inputs::effective` combines the two for a given route:
+`yes` only when the vendor documents it and the build declares it, `no` when
+the vendor says `no` or the build declares and leaves it out, `unknown`
+otherwise, which a caller treats as `no`. Which route a provider uses for a
+call is its own choice (a configured URL, or the tools a request asks for)
+and is not published, so a reader that cannot tell the route takes the
+answer for every route the provider might use. Today the router's content blocks carry text and inline
+images only, so no build can declare more. `provider-openai`,
+`provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
+replaces an image with a marker) declare their mappings; `provider-xai`
+declares images on Chat Completions only, since its Responses body reuses the
+Chat Completions image part, which nothing shows `/v1/responses` accepts.
+Other providers list nothing yet. A new kind or transport needs the router
+upgraded before a provider declares it: an older router reads a value it
+does not know as nothing known.
 
 ### Speech providers
 

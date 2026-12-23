@@ -3,11 +3,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { normalizeMermaidSvg, renderMermaid } from './mermaid'
 
-const { initialize, render } = vi.hoisted(() => ({
+const { globalReset, initialize, render } = vi.hoisted(() => ({
+  globalReset: vi.fn(),
   initialize: vi.fn(),
   render: vi.fn(),
 }))
-vi.mock('mermaid', () => ({ default: { initialize, render } }))
+vi.mock('@/lib/mermaid-frame', () => ({
+  mermaidFrame: async () => ({
+    mermaid: { mermaidAPI: { globalReset }, initialize, render },
+    document,
+  }),
+}))
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 60" />'
 
@@ -17,6 +23,7 @@ beforeEach(() => {
     configurable: true,
     value: vi.fn(() => ({ x: 0, y: 0, width: 0, height: 0 })),
   })
+  globalReset.mockReset()
   initialize.mockReset()
   render.mockReset().mockImplementation(async (_id, _source, host: Element) => {
     host.append(document.createElement('span'))
@@ -51,6 +58,14 @@ describe('Mermaid rendering boundary', () => {
       }),
     )
     expect(document.body.childElementCount).toBe(children)
+  })
+
+  it("drops the last diagram's own settings before the next one", async () => {
+    await renderMermaid('its own settings', 'light')
+    expect(globalReset).toHaveBeenCalledTimes(1)
+    expect(globalReset.mock.invocationCallOrder[0]).toBeLessThan(
+      initialize.mock.invocationCallOrder[0],
+    )
   })
 
   it('serializes diagrams so a second theme cannot change an in-flight render', async () => {

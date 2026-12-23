@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { StoredSpan, TraceSummary } from '../api/traces'
+import type { TraceListItem } from '../hooks/useTraceData'
 import {
   fingerprintTraceList,
   mapSpanToListItem,
   mapTraceSummaryToListItem,
+  resolveRowLabel,
 } from './traceListItem'
 
 function root(overrides: Partial<StoredSpan> = {}): StoredSpan {
@@ -89,5 +91,43 @@ describe('mapTraceSummaryToListItem', () => {
     expect(fingerprintTraceList([changed])).not.toBe(
       fingerprintTraceList([base]),
     )
+  })
+})
+
+describe('resolveRowLabel', () => {
+  const row = (overrides: Partial<TraceListItem>): TraceListItem => ({
+    traceId: 't',
+    rootOperation: 'execute shop::checkout',
+    status: 'ok',
+    startTime: 1,
+    spanCount: 1,
+    workers: ['iii-node'],
+    ...overrides,
+  })
+
+  it('moves the shared execute verb into an optional prefix', () => {
+    expect(resolveRowLabel(row({}))).toEqual({
+      prefix: 'execute',
+      prefixOptional: true,
+      text: 'shop::checkout',
+    })
+  })
+
+  it('prefers the function id, and keeps the full span name on request', () => {
+    expect(resolveRowLabel(row({ functionId: 'shop::checkout' }))).toEqual({
+      text: 'shop::checkout',
+    })
+    expect(resolveRowLabel(row({}), { mode: 'span-name' })).toEqual({
+      text: 'execute shop::checkout',
+    })
+  })
+
+  it('leaves other span names alone', () => {
+    expect(resolveRowLabel(row({ rootOperation: 'GET /api' }))).toEqual({
+      text: 'GET /api',
+    })
+    expect(resolveRowLabel(row({ rootOperation: 'execute' }))).toEqual({
+      text: 'execute',
+    })
   })
 })

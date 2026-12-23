@@ -709,3 +709,354 @@ async fn a_dropped_connection_is_noticed_and_publish_fails_clearly_connect_or_sk
     );
     adapter.shutdown().await;
 }
+
+/// Fails every delivery and stamps when each one arrived.
+#[derive(Default)]
+struct FailingInvoker {
+    arrivals: Mutex<Vec<Instant>>,
+}
+
+#[async_trait]
+impl Invoker for FailingInvoker {
+    async fn call(&self, _subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
+        self.arrivals.lock().await.push(Instant::now());
+        Err("boom".to_string())
+    }
+}
+
+/// A topic subscriber that fails every attempt, with a 300 ms base backoff:
+/// the attempts are spaced 300 ms then 600 ms apart (exponential), and once
+/// they are spent `topic_stats`, `dlq_count` and `dlq_messages` see the
+/// dead-lettered job. Both defects were found on iii cloud, which runs the
+/// queue on RabbitMQ: the retries ran back to back and the DLQ and stats
+/// calls answered zeros.
+#[tokio::test]
+#[serial]
+async fn failing_topic_job_backs_off_then_shows_in_stats_and_dlq() {
+    let container = docker::start_rabbitmq()
+        .await
+        .expect("Docker and a healthy RabbitMQ container are required for this E2E test");
+
+    let invoker = Arc::new(FailingInvoker::default());
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        invoker.clone(),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+
+    let topic = format!("e2e-rmq-dlq-{}", Uuid::new_v4());
+    let config: SubscriberQueueConfig =
+        serde_json::from_value(json!({"max_retries": 3, "backoff_delay_ms": 300})).unwrap();
+    adapter
+        .subscribe(&topic, "sub-1", Subscriber::new("fail-fn"), Some(config))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+
+    wait_until(
+        || {
+            let adapter = &adapter;
+            let topic = topic.clone();
+            async move { adapter.dlq_count(&topic).await.unwrap_or(0) == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+
+    let arrivals = invoker.arrivals.lock().await.clone();
+    assert_eq!(arrivals.len(), 3, "three attempts");
+    let gaps: Vec<u128> = arrivals
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_millis())
+        .collect();
+    assert!(
+        gaps[0] >= 280 && gaps[1] >= 580,
+        "attempts must back off 300 ms then 600 ms, got {gaps:?}"
+    );
+
+    let stats = adapter.topic_stats(&topic).await.unwrap();
+    assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
+    let dead = adapter.dlq_messages(&topic, 10).await.unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0]["payload"], json!({"n": 1}));
+
+    adapter.unsubscribe(&topic, "sub-1", Duration::ZERO).await;
+    adapter.shutdown().await;
+}
+
+#[derive(Default)]
+struct SplitInvoker {
+    ok_calls: Mutex<u32>,
+}
+
+#[async_trait]
+impl Invoker for SplitInvoker {
+    async fn call(&self, subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
+        if subscriber == "ok-fn" {
+            *self.ok_calls.lock().await += 1;
+            Ok(None)
+        } else {
+            Err("boom".to_string())
+        }
+    }
+}
+
+/// Redriving one subscription's DLQ puts the job back on that subscription
+/// only: the healthy subscriber of the topic does not run it again.
+#[tokio::test]
+#[serial]
+async fn redrive_goes_to_the_failing_subscription_only() {
+    let container = docker::start_rabbitmq()
+        .await
+        .expect("Docker and a healthy RabbitMQ container are required for this E2E test");
+    let invoker = Arc::new(SplitInvoker::default());
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        invoker.clone(),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+
+    let topic = format!("e2e-rmq-redrive-{}", Uuid::new_v4());
+    let fast: SubscriberQueueConfig =
+        serde_json::from_value(json!({"backoff_delay_ms": 10})).unwrap();
+    adapter
+        .subscribe(&topic, "good", Subscriber::new("ok-fn"), Some(fast.clone()))
+        .await;
+    adapter
+        .subscribe(&topic, "bad", Subscriber::new("fail-fn"), Some(fast))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    wait_until(
+        || {
+            let adapter = &adapter;
+            let topic = topic.clone();
+            async move { adapter.dlq_count(&topic).await.unwrap_or(0) == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+
+    assert_eq!(adapter.redrive_dlq(&topic).await.unwrap(), 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        *invoker.ok_calls.lock().await,
+        1,
+        "healthy subscriber ran the job once"
+    );
+
+    adapter.shutdown().await;
+}
+
+/// Takes `work` per call, records starts and finishes, and fails or succeeds
+/// as told.
+struct SlowInvoker {
+    work: Duration,
+    fail: bool,
+    started: Mutex<u32>,
+    finished: Mutex<u32>,
+}
+
+impl SlowInvoker {
+    fn new(work: Duration, fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            work,
+            fail,
+            started: Mutex::new(0),
+            finished: Mutex::new(0),
+        })
+    }
+}
+
+#[async_trait]
+impl Invoker for SlowInvoker {
+    async fn call(&self, _subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
+        *self.started.lock().await += 1;
+        tokio::time::sleep(self.work).await;
+        *self.finished.lock().await += 1;
+        if self.fail {
+            Err("boom".into())
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+async fn connect(
+    container: &docker::RabbitMqContainer,
+    invoker: Arc<dyn Invoker>,
+    drain: Duration,
+) -> RabbitMQAdapter {
+    RabbitMQAdapter::from_config(Some(&json!({"amqp_url": container.amqp_url()})), invoker)
+        .await
+        .expect("rabbitmq adapter should connect")
+        .with_shutdown_drain(drain)
+}
+
+fn fast_retry(ms: u64) -> Option<SubscriberQueueConfig> {
+    Some(serde_json::from_value(json!({"backoff_delay_ms": ms})).unwrap())
+}
+
+/// A stop while a job is running lets it finish and ack: it is not run a
+/// second time by whoever starts next.
+#[tokio::test]
+#[serial]
+async fn stop_lets_an_in_flight_job_finish() {
+    let container = docker::start_rabbitmq().await.expect("docker rabbitmq");
+    let invoker = SlowInvoker::new(Duration::from_millis(1500), false);
+    let adapter = connect(&container, invoker.clone(), Duration::from_secs(10)).await;
+    let topic = format!("e2e-rmq-stop-{}", Uuid::new_v4());
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("slow"), None)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    wait_until(
+        || {
+            let invoker = invoker.clone();
+            async move { *invoker.started.lock().await == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+
+    adapter.shutdown().await;
+    assert_eq!(
+        *invoker.finished.lock().await,
+        1,
+        "the job finished before the stop returned"
+    );
+
+    let next = SlowInvoker::new(Duration::ZERO, false);
+    let adapter = connect(&container, next.clone(), Duration::from_secs(1)).await;
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("slow"), None)
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        *next.started.lock().await,
+        0,
+        "an acked job is not run again"
+    );
+    adapter.shutdown().await;
+}
+
+/// A job still running when the drain ends goes back to the queue and runs on
+/// the next worker, with the attempts it had made kept: it fails 3 times in
+/// all, then reaches the DLQ with `retries` 3.
+#[tokio::test]
+#[serial]
+async fn stop_past_the_drain_requeues_the_job_with_its_attempts() {
+    let container = docker::start_rabbitmq().await.expect("docker rabbitmq");
+    let stuck = SlowInvoker::new(Duration::from_secs(60), true);
+    let adapter = connect(&container, stuck.clone(), Duration::from_millis(300)).await;
+    let topic = format!("e2e-rmq-cut-{}", Uuid::new_v4());
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(50))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    wait_until(
+        || {
+            let stuck = stuck.clone();
+            async move { *stuck.started.lock().await == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    adapter.shutdown().await;
+
+    let next = SlowInvoker::new(Duration::ZERO, true);
+    let adapter = connect(&container, next.clone(), Duration::from_secs(1)).await;
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(50))
+        .await;
+    wait_until(
+        || {
+            let adapter = &adapter;
+            let topic = topic.clone();
+            async move { adapter.dlq_count(&topic).await.unwrap_or(0) == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        *next.started.lock().await,
+        3,
+        "the cut run did not count as an attempt"
+    );
+    let dead = adapter.dlq_messages(&topic, 1).await.unwrap();
+    assert_eq!(dead[0]["retries"], json!(3));
+    adapter.shutdown().await;
+}
+
+/// A job waiting out its retry delay when the worker stops is retried by the
+/// next one, and still reaches the DLQ after its attempts.
+#[tokio::test]
+#[serial]
+async fn stop_while_a_job_waits_for_its_retry() {
+    let container = docker::start_rabbitmq().await.expect("docker rabbitmq");
+    let failing = SlowInvoker::new(Duration::ZERO, true);
+    let adapter = connect(&container, failing.clone(), Duration::from_secs(5)).await;
+    let topic = format!("e2e-rmq-wait-{}", Uuid::new_v4());
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(1500))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    wait_until(
+        || {
+            let failing = failing.clone();
+            async move { *failing.finished.lock().await == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    adapter.shutdown().await;
+
+    let next = SlowInvoker::new(Duration::ZERO, true);
+    let adapter = connect(&container, next.clone(), Duration::from_secs(1)).await;
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(100))
+        .await;
+    wait_until(
+        || {
+            let adapter = &adapter;
+            let topic = topic.clone();
+            async move { adapter.dlq_count(&topic).await.unwrap_or(0) == 1 }
+        },
+        Duration::from_secs(15),
+    )
+    .await;
+    assert_eq!(
+        *next.started.lock().await,
+        2,
+        "attempts 2 and 3 ran on the next worker"
+    );
+    adapter.shutdown().await;
+}
+
+/// An idle queue adds no wait to a stop.
+#[tokio::test]
+#[serial]
+async fn stop_of_an_idle_queue_is_quick() {
+    let container = docker::start_rabbitmq().await.expect("docker rabbitmq");
+    let adapter = connect(
+        &container,
+        SlowInvoker::new(Duration::ZERO, false),
+        Duration::from_secs(8),
+    )
+    .await;
+    let topic = format!("e2e-rmq-idle-{}", Uuid::new_v4());
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), None)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t = Instant::now();
+    adapter.shutdown().await;
+    let took = t.elapsed();
+    eprintln!("idle shutdown took {took:?}");
+    assert!(took < Duration::from_millis(500), "idle stop took {took:?}");
+}
