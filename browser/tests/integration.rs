@@ -3444,9 +3444,14 @@ async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
     let tab = started["session_id"].as_str().expect("session_id");
 
     // One page that never ends, and meanwhile the tab and another page answer.
-    let from = std::time::Instant::now();
+    let ended = std::sync::atomic::AtomicBool::new(false);
     let (stuck, ()) = tokio::join!(
-        render(json!({ "html": "<script>for (;;) {}</script>", "timeout_ms": 8000 })),
+        async {
+            let endless = json!({ "html": "<script>for (;;) {}</script>", "timeout_ms": 20_000 });
+            let stuck = render(endless).await;
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            stuck
+        },
         async {
             sleep(Duration::from_millis(1500)).await;
             for n in 0..3 {
@@ -3471,9 +3476,8 @@ async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
                 assert_eq!(drawn["errors"], json!([]));
             }
             assert!(
-                from.elapsed() < Duration::from_secs(8),
-                "{:?}",
-                from.elapsed()
+                !ended.load(std::sync::atomic::Ordering::SeqCst),
+                "they waited for the page that never ends"
             );
         }
     );
