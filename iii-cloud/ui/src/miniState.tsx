@@ -8,7 +8,7 @@ import type { FixWaits } from './fixWaits'
 import { MarkIcon } from './marks'
 import { heldCall } from './model'
 import type { Route } from './route'
-import type { Status } from './types'
+import type { Status, WorkerError } from './types'
 
 export type Next = { label: string; run: () => void; busy?: boolean }
 
@@ -19,7 +19,8 @@ export const MiniState = createContext<{
   /** What waits in Needs you to go live in this environment. */
   fix: FixWaits | null
   /** The fixes that wait for the agent of this environment. */
-  line: FixLine & { read: () => Promise<void> }
+  /** `problem`: why the line couldn't be read, unless the worker is an older one that has none. */
+  line: FixLine & { read: () => Promise<void>; problem: WorkerError | null }
   show: () => void
   go: (r: Route) => void
 }>({
@@ -27,7 +28,7 @@ export const MiniState = createContext<{
   asks: false,
   next: null,
   fix: null,
-  line: { ready: null, carried: [], front: null, waiting: [], left: [], read: async () => undefined },
+  line: { ready: null, carried: [], front: null, waiting: [], left: [], read: async () => undefined, problem: null },
   show: () => undefined,
   go: () => undefined,
 })

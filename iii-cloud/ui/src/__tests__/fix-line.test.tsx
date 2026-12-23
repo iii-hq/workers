@@ -4,9 +4,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { type FixStatus, fixName, lineOf, namedFix, turnWord } from '../fixLine'
 import { agent, base, failedDeploy } from '../fixtures/base'
 import type { Deploy, Status } from '../types'
+import { unfit } from './schema'
 import { btn, click, cloudAnswers, ctx, el, flush, mount, usePage } from './util'
 
 usePage()
+const READ = 'iii-cloud::project::status'
 const ENV = base.project!.environment!.id
 const deploy = (number: number, over: Partial<Deploy> = {}): Deploy => ({
   ...failedDeploy,
@@ -25,8 +27,15 @@ const fix = (n: number, over: Partial<FixStatus> = {}): FixStatus => ({
   deployment_id: `dep-${n}`,
   state: 'starting',
   why: null,
+  files: 0,
   ...over,
 })
+/** The worker's whole answer with `fixes` in it, as its schema has it. */
+const says = (fixes: FixStatus[]) => {
+  const answer = { account: 'connected', read_at: null, iii_version: null, folders: [], fixes }
+  expect(unfit(READ, 'response_schema', answer)).toEqual([])
+  return answer
+}
 const behind = (id: string, position: number, asks = false) => ({ waits_for: { handoff_id: id, position, asks } })
 const of = (fixes: FixStatus[], s: Partial<Status> = {}) => lineOf(fixes, { ...base, deploys, ...s }, ENV, Date.now())
 
@@ -129,7 +138,7 @@ describe('the line of fixes', () => {
     const status = { ...base, deploys, check: null, checks: [], pr: null, agent: a } as Status
     const h = await mount(status, ctx({ at: 'deploy', env: ENV, deploy: `dep-${n}` }), {
       ...cloudAnswers({}),
-      'iii-cloud::project::status': () => ({ fixes: fixes() }),
+      [READ]: () => says(fixes()),
       'control-plane::attention::list': () => ({ items: [item] }),
       'control-plane::attention::respond': () => ({ status: 'completed' }),
     })
@@ -160,6 +169,33 @@ describe('the line of fixes', () => {
     expect(line()?.textContent).toContain('Fix #43Next in line')
   })
 
+  it('what an older worker lacks is not said, and any other refusal is, with the way to read it again', async () => {
+    let answer: () => unknown = () => {
+      throw { code: 'invalid_request', message: 'missing field `folders`' }
+    }
+    const status = { ...base, deploys, check: null, checks: [], pr: null, agent: at42 } as Status
+    const h = await mount(status, ctx({ at: 'deploy', env: ENV, deploy: 'dep-42' }), {
+      ...cloudAnswers({}),
+      [READ]: () => answer(),
+    })
+    for (let i = 0; i < 5; i++) await flush()
+    const sorry = "Couldn't read the fixes in line"
+    expect(el.textContent).toContain(sorry)
+    answer = () => says([fix(42, { state: 'working' }), fix(43, behind('h42', 1))])
+    await click(btn('Try again'))
+    expect(el.textContent).not.toContain(sorry)
+    expect(el.querySelector('section[aria-label="Fixes in line"]')?.textContent).toContain('Fix #43Next in line')
+    answer = () => {
+      throw { code: 'function_not_found', message: 'Function iii-cloud::project::status not found' }
+    }
+    const line = h.observed.find((o) => o.target.includes('-line-'))
+    await act(async () => {
+      h.handlers.get(line?.target ?? '')?.({ kind: 'queue', id: ENV })
+      await flush()
+    })
+    expect(el.textContent).not.toContain(sorry)
+  })
+
   it('on the page of one that goes with another, the way there is the one button', async () => {
     const both = [
       fix(41, { state: 'stopped', why: 'replaced', goes_with: 'h42' }),
@@ -187,7 +223,7 @@ describe('the line of fixes', () => {
       const status = { ...base, deploys: [up, ...deploys], check: null, checks: [], pr: null, agent: null } as Status
       await mount(status, ctx({ at: 'deploy', env: ENV, deploy: `dep-${n}` }), {
         ...cloudAnswers({}),
-        'iii-cloud::project::status': () => ({ fixes }),
+        [READ]: () => says(fixes),
         'control-plane::attention::list': () => ({ items: [] }),
       })
       for (let i = 0; i < 5; i++) await flush()
@@ -222,7 +258,7 @@ describe('the line of fixes', () => {
     } as Status
     const h = await mount(status, ctx({ at: 'env', env: ENV }), {
       ...cloudAnswers({}),
-      'iii-cloud::project::status': () => ({ fixes }),
+      [READ]: () => says(fixes),
       'iii-cloud::handoff::stop': () => {
         fixes = fixes.filter((f) => f.handoff_id !== 'h43')
         return {}

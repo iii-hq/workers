@@ -6506,3 +6506,20 @@ async fn the_press_goes_with_its_own_fix() {
     w.order(None);
     assert!(w.may_edit().await);
 }
+
+/// D-170: the page reads the line by `project::status`, with no folder of its own to ask about.
+#[tokio::test]
+async fn the_fixes_of_every_folder_are_read_with_no_folder() {
+    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
+    let asked = |payload: Value| {
+        let request: Result<ProjectStatusRequest, _> = serde_json::from_value(payload);
+        request.map(|request| iii_cloud::linked::status(&w.h.ctx, request))
+    };
+    assert!(asked(json!({})).is_err(), "`folders` is not optional");
+    let answer = asked(json!({ "folders": [] })).unwrap().await.unwrap();
+    assert!(answer.folders.is_empty());
+    let [fix] = &answer.fixes[..] else {
+        panic!("{:?}", answer.fixes)
+    };
+    assert_eq!((&fix.handoff_id, fix.state), (&id, FixState::Ready));
+}

@@ -5,18 +5,19 @@
 // to fix.
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Bot, Clock, MessageSquare } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLaunch } from './asked'
 import { sameCommit } from './commits'
 import type { FixWaits } from './fixWaits'
-import { canOpenChat, openChatFor, openUnsent } from './handoff'
+import { canOpenChat, isMissingFunction, openChatFor, openUnsent } from './handoff'
 import { useActions } from './hub'
 import { MarkIcon } from './marks'
 import { MiniState } from './miniState'
-import { EVENTS_FN, plural, unsent } from './model'
-import { ErrorPanel } from './parts'
-import type { ChangeEvent, Deploy, Status, WaitsFor } from './types'
+import { EVENTS_FN, plainMessage, plural, unsent, workerError } from './model'
+import { ErrorPanel, Notice } from './parts'
+import type { ChangeEvent, Deploy, Status, WaitsFor, WorkerError } from './types'
 
 const READ = 'iii-cloud::project::status'
 
@@ -158,16 +159,21 @@ export function namedFix(fix: FixWaits | null, line: Pick<FixLine, 'ready'>): Fi
 /** The line of `envId`, read again when the worker says it changed, and when a deployment or a press may have moved it. */
 export function useFixLine(host: Host, status: Status, envId: string, commit?: string | null) {
   const [fixes, setFixes] = useState<FixStatus[]>([])
+  const [problem, setProblem] = useState<WorkerError | null>(null)
   const launch = useLaunch()
   const newest = status.deploys.find((d) => d.environment_id === envId)
   const at = `${status.agent?.handoff_id}:${status.agent?.state}:${newest?.id}:${newest?.outcome}:${status.refreshed_at}`
   const read = useCallback(
     () =>
       host.iii
-        .call<{ fixes?: FixStatus[] }>(READ, {})
-        .then((answer) => setFixes(answer?.fixes ?? []))
-        // An older worker, or no answer: what was read before stays, and nothing new is said.
-        .catch(() => undefined),
+        // The fixes are of every folder; each folder asked for would have its projects read too.
+        .call<{ fixes?: FixStatus[] }>(READ, { folders: [] })
+        .then((answer) => {
+          setFixes(answer?.fixes ?? [])
+          setProblem(null)
+        })
+        // An older worker has no line. What else goes wrong is said, beside what was read before.
+        .catch((e) => setProblem(isMissingFunction(e) ? null : workerError(e, errorCode(e), errorMessage(e)))),
     [host],
   )
   useEffect(() => void read(), [at, launch, commit, read])
@@ -184,8 +190,8 @@ export function useFixLine(host: Host, status: Status, envId: string, commit?: s
     }
   }, [host, fn, read])
   return useMemo(
-    () => ({ ...lineOf(fixes, status, envId, Date.now(), commit), read }),
-    [fixes, status, envId, commit, read],
+    () => ({ ...lineOf(fixes, status, envId, Date.now(), commit), read, problem }),
+    [fixes, status, envId, commit, read, problem],
   )
 }
 
@@ -269,10 +275,22 @@ export function FixLineCard({
   const { line, fix } = useContext(MiniState)
   const { busy, error, call } = useActions(host)
   const box = useRef<HTMLElement>(null)
-  const { ready, carried, front, waiting, left, read } = line
+  const { ready, carried, front, waiting, left, read, problem } = line
   // One that is ready alone is the page's own news, but on the page of another deployment.
   const elsewhere = !!ready && !!here && ready.deploy !== here
-  if (!waiting.length && !left.length && !carried.length && !(ready && front) && !elsewhere) return null
+  const lost = problem ? (
+    <Notice
+      variant="warn"
+      headline="Couldn't read the fixes in line"
+      detail={plainMessage(problem)}
+      action={
+        <Button size="sm" variant="secondary" onClick={() => void read()}>
+          Try again
+        </Button>
+      }
+    />
+  ) : null
+  if (!waiting.length && !left.length && !carried.length && !(ready && front) && !elsewhere) return lost
   const chat = front?.chat && canOpenChat(host) ? front.chat : null
   const draft = !!front?.draft
   const name = front ? (draft ? 'Your unsent message' : fixName(front, 'Your agent')) : ''
@@ -387,6 +405,7 @@ export function FixLineCard({
           : ''}
       </span>
       {error ? <ErrorPanel error={error} /> : null}
+      {lost}
     </section>
   )
 }

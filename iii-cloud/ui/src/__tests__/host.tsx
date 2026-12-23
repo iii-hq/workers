@@ -1,10 +1,15 @@
 import type { Host } from '@iii-dev/console-ui'
-import { vi } from 'vitest'
+import { afterEach, expect, vi } from 'vitest'
 import type { Status } from '../types'
+import { unfit } from './schema'
 
 export type Call = { id: string; payload: Record<string, unknown> | undefined }
 
 const READ_EVERYWHERE = ['iii-cloud::alerts', 'control-plane::attention::list', 'iii-cloud::project::status']
+
+/** What the worker would have refused of a test's calls: the page may keep quiet about a refusal, and a test may not. */
+const refused: string[] = []
+afterEach(() => expect(refused.splice(0)).toEqual([]))
 
 /** A fake host: `iii.call` answers `status` from the fixture (or a function, read on every call) and records every call. */
 export function fakeHost(
@@ -20,6 +25,7 @@ export function fakeHost(
     iii: {
       browserId: 'console-test',
       call: vi.fn(async (id: string, payload?: Record<string, unknown>) => {
+        refused.push(...unfit(id, 'request_schema', payload))
         // Every page reads the alerts and what waits in Needs you: a suite that gave no answer for them did not ask.
         if (!READ_EVERYWHERE.includes(id) || id in answers) calls.push({ id, payload })
         if (id === 'iii-cloud::status') return typeof status === 'function' ? status() : status
