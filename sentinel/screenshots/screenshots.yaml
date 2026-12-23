@@ -1,11 +1,12 @@
 # Store screenshots of the sentinel worker, in display order (the registry CLI's
 # `registry publish --screenshots` list). Each comes from the iii app over a
-# made-up day of acme/shop, Friday 18 December held at 14:26, dark on black,
-# without a status bar. A caption says what the person gets, in up to 28
-# letters and without a period at its end.
+# made-up day of acme/shop, Friday 18 December held at 14:26, dark on black.
+# A phone's status bar says the same hour, and nothing else. A caption says
+# what the person gets, in up to 28 letters and without a period at its end.
 #
-# The phone's and the tablet's are still to come, and go before the computer's:
-# the first picture is the worker's cover, and a phone's can be read there.
+# The iPhone's and the iPad's are still to come, and go after the Android
+# phone's and before the computer's. The first picture is the worker's cover: a
+# phone's, that can be read there.
 #
 # What each shows:
 #   today    the opening: what needs you, and what came with it
@@ -13,15 +14,15 @@
 #   agent    an agent at work on another one, with what it says on the way
 #   day      the day as lanes: what began together, and what still goes on
 #
-# - file: android-today.webp
-#   platform: android
-#   caption: What needs you now
-# - file: android-why.webp
-#   platform: android
-#   caption: What broke, and why
-# - file: android-agent.webp
-#   platform: android
-#   caption: An agent looks for the cause
+- file: android-today.webp
+  platform: android
+  caption: What needs you now
+- file: android-why.webp
+  platform: android
+  caption: What broke, and why
+- file: android-agent.webp
+  platform: android
+  caption: An agent looks for the cause
 # - file: iphone-today.webp
 #   platform: iphone
 #   caption: What needs you now

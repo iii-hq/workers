@@ -2,6 +2,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod address;
+pub mod agreed;
 pub mod audio;
 pub mod call;
 pub mod choices;

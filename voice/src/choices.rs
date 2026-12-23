@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::address::{self, Server};
+use crate::cleanup::Tidier;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::host_voices::HostVoice;
 use crate::language_choice::{closeness, listening_is_set, plan_among, whisper_writes};
@@ -140,9 +141,8 @@ pub struct Facts {
     pub reads: Vec<RouterSpeechModel>,
     /// Providers the Chat has models of. `None`: nobody could say.
     pub chats: Option<HashSet<String>>,
-    /// The chat model that would tidy a dictation: the name of its provider,
-    /// and its id.
-    pub tidies: Option<(String, String)>,
+    /// The chat model that would tidy a dictation.
+    pub tidies: Option<Tidier>,
     pub host: bool,
     pub host_voices: Vec<HostVoice>,
     pub piper: bool,
@@ -241,7 +241,23 @@ pub struct Cleanup {
     pub on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Who tidies, also while it is off. Absent: there is no chat model, or
+    /// nobody can tell whose it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<TidiedBy>,
     pub says: String,
+}
+
+/// The provider of the model that tidies a dictation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TidiedBy {
+    /// What `agreed` of voice::dictation::stop takes.
+    pub id: String,
+    pub name: String,
+    /// It runs on the engine's own machine: the text does not leave, and there
+    /// is no yes to ask for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
@@ -276,6 +292,12 @@ pub struct Choice {
     /// Opaque; what `voice::choices::set` takes.
     pub id: String,
     pub kind: Kind,
+    /// Only a service: who it is, as `agreed` of voice::dictation::start,
+    /// voice::transcribe, voice::speak and voice::call::start takes it and a
+    /// `not_agreed` names it. `address:<host>` for `address`, and absent there
+    /// while none is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub name: String,
     pub about: String,
     /// Nothing is missing.
@@ -392,6 +414,12 @@ pub enum Need {
         /// The name to keep it by; absent: it is set up where the provider is.
         #[serde(skip_serializing_if = "Option::is_none")]
         key_name: Option<String>,
+        /// The page of the service where a key is made, when it is known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        /// What to switch on for the key there, by the names on that page.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        allow: Vec<String>,
         says: String,
     },
     /// The address of the person's own server.
@@ -517,17 +545,24 @@ pub(crate) fn bare<'a>(provider: &str, model: &'a str) -> &'a str {
         .unwrap_or(model.trim())
 }
 
+/// The model a router setting without a provider goes to: the router picks
+/// among those that have it, and any will do for an empty one.
+pub(crate) fn owner_of<'a>(
+    model: &str,
+    models: &'a [RouterSpeechModel],
+) -> Option<&'a RouterSpeechModel> {
+    models
+        .iter()
+        .find(|m| model.is_empty() || bare(&m.provider, &m.id) == model)
+}
+
 /// The provider a router setting goes to.
 fn provider_of(model: &str, models: &[RouterSpeechModel]) -> String {
     let model = model.trim();
     if let Some((provider, _)) = model.split_once("::") {
         return provider.to_string();
     }
-    // A bare id, or none: the router picks among those that have it.
-    let owner = models
-        .iter()
-        .find(|m| model.is_empty() || bare(&m.provider, &m.id) == model);
-    owner.map_or_else(|| "router".to_string(), |m| m.provider.clone())
+    owner_of(model, models).map_or_else(|| "router".to_string(), |m| m.provider.clone())
 }
 
 /// Who listens now. `None`: nobody chose, and nothing here writes by itself.
@@ -750,6 +785,7 @@ fn service_choice(side: Side, service: &Service, local: bool) -> Choice {
     Choice {
         id: Pick::Service(service.id.clone()).id(),
         kind: Kind::Service,
+        provider: Some(service.id.clone()),
         name: service.name.clone(),
         about: match side {
             Side::Listening => "Writes each sentence when it ends.".into(),
@@ -872,6 +908,8 @@ fn key_need(service: &Service, key_name: Option<String>) -> Need {
             None => format!("Set {} up in Models & providers.", service.name),
         },
         key_name,
+        url: service.url.clone(),
+        allow: strings(known(&service.id).map_or(&[], |it| it.allow)),
     }
 }
 
@@ -955,6 +993,7 @@ fn own_server(cfg: &WorkerConfig, side: Side, chosen: Option<&Pick>) -> Choice {
         about: "A server of your own, or any that speaks as OpenAI's does.".into(),
         ready: needs.is_empty(),
         needs,
+        provider: is_set.then(|| service.id.clone()),
         goes_to: Some(goes(side, Place::Address, name)),
         address: is_set.then(|| server.base_url.to_string()),
         // One in clear or from a variable, as older versions kept it, is told
@@ -1203,6 +1242,7 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
     if !coming.is_empty() {
         needs.push(download(coming));
     }
+    let memory_bytes = voice.and_then(|spec| memory::taken_by(spec.id));
     Choice {
         id: Pick::Engine(PIPER.to_string()).id(),
         kind: Kind::Engine,
@@ -1213,6 +1253,10 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
         goes_to: Some(stays(Side::Reading)),
         download_bytes,
         disk_bytes: voice.map(ModelSpec::size_bytes),
+        memory_bytes,
+        memory_note: memory_bytes
+            .zip(facts.free_memory)
+            .and_then(|(takes, free)| memory::note(takes, free)),
         speaks_language: speaks(&tags, language),
         languages: strings(&tags),
         voice: voice.map(|spec| Named {
@@ -1279,30 +1323,25 @@ fn live_source(cfg: &WorkerConfig, facts: &Facts) -> Option<LiveSource> {
 
 fn cleanup(cfg: &WorkerConfig, facts: &Facts) -> Cleanup {
     let on = cfg.stt.cleanup.enabled;
-    let pinned = cfg.stt.cleanup.model.trim();
-    let model = match (pinned, &facts.tidies) {
-        ("", Some((provider, model))) => Some((provider.clone(), model.clone())),
-        ("", None) => None,
-        (pinned, _) => {
-            let (provider, model) = pinned.split_once("::").unwrap_or(("", pinned));
-            let named = facts.tidies.as_ref().filter(|(_, m)| m == pinned);
-            let provider = named.map_or_else(|| Service::of(provider).name, |(p, _)| p.clone());
-            Some((provider, model.to_string()))
-        }
-    };
+    let who = facts.tidies.as_ref();
     Cleanup {
         on,
-        says: match (&model, on) {
+        says: match (who, on) {
             (_, false) => "The text stays as it was heard.".to_string(),
             (None, true) => "The text is then tidied by a chat model, once you have one.".into(),
-            (Some((provider, model)), true) if provider.is_empty() => {
+            (Some(Tidier { id, model, .. }), true) if id.is_empty() => {
                 format!("The text then goes to {model}, a chat model that tidies it.")
             }
-            (Some((provider, model)), true) => {
-                format!("The text then goes to {provider}, whose model {model} tidies it.")
+            (Some(Tidier { name, model, .. }), true) => {
+                format!("The text then goes to {name}, whose model {model} tidies it.")
             }
         },
-        model: model.map(|(_, model)| model),
+        model: who.map(|it| it.model.clone()),
+        provider: who.filter(|it| !it.id.is_empty()).map(|it| TidiedBy {
+            id: it.id.clone(),
+            name: it.name.clone(),
+            local: it.local,
+        }),
     }
 }
 
@@ -1856,7 +1895,9 @@ mod tests {
                   "brings": ["llm-router"],
                   "says": "Adds provider-elevenlabs to the engine, with llm-router." },
                 { "kind": "key", "provider": "elevenlabs", "key_name": "ELEVENLABS_API_KEY",
-                  "says": "Add your ElevenLabs key." }
+                  "says": "Add your ElevenLabs key.",
+                  "url": "https://elevenlabs.io/app/developers/api-keys",
+                  "allow": ["Text to Speech", "Speech to Text", "Voices", "Models", "User"] }
             ])
         );
         assert!(service.by.as_ref().unwrap().verified);
@@ -2325,7 +2366,13 @@ mod tests {
         let cfg = WorkerConfig::default();
         let says = |cfg: &WorkerConfig, facts: &Facts| cleanup(cfg, facts).says;
         assert!(says(&cfg, &facts).contains("once you have one"));
-        facts.tidies = Some(("Acme".into(), "small-1".into()));
+        let acme = Tidier {
+            id: "acme".into(),
+            name: "Acme".into(),
+            model: "small-1".into(),
+            local: false,
+        };
+        facts.tidies = Some(acme.clone());
         assert_eq!(
             says(&cfg, &facts),
             "The text then goes to Acme, whose model small-1 tidies it."
@@ -2333,6 +2380,24 @@ mod tests {
         let mut off = cfg.clone();
         off.stt.cleanup.enabled = false;
         assert_eq!(says(&off, &facts), "The text stays as it was heard.");
+        // Who it would be is told before it is turned on, and whether to ask.
+        let by =
+            |facts: &Facts| serde_json::to_value(cleanup(&off, facts)).unwrap()["provider"].take();
+        assert_eq!(by(&facts), json!({ "id": "acme", "name": "Acme" }));
+        facts.tidies = Some(Tidier {
+            local: true,
+            ..acme.clone()
+        });
+        assert_eq!(by(&facts)["local"], true);
+        facts.tidies = Some(Tidier {
+            id: String::new(),
+            ..acme
+        });
+        assert_eq!(by(&facts), Value::Null);
+        assert_eq!(
+            says(&cfg, &facts),
+            "The text then goes to small-1, a chat model that tidies it."
+        );
     }
 
     #[test]
