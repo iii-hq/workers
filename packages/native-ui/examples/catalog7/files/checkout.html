@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en" data-step="cart">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Checkout</title>
+<!-- A checkout of Acme that works, for a page that plays: it types, scrolls, links to other screens and tries the network.
+     Its last line says what a host's test needs to know: how wide it is laid out, where the last touch was, what got out. -->
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+b{font-weight:600}
+body{display:flex;flex-direction:column;background:#fff;color:#16211C;font:15px/22px Inter,system-ui,sans-serif}
+main{flex:1;min-height:0;display:flex}
+section{flex:1;min-width:0;overflow:auto;padding:24px 20px 28px}
+aside{display:none;flex:none;width:42%;max-width:460px;overflow:auto;padding:60px 36px;background:#F6F4EE}
+header{flex:none;display:flex;justify-content:space-between;align-items:center;height:92px;padding:44px 20px 0;
+border-bottom:1px solid #E8E8E3;color:#5A655F;font-size:13px}
+header b,h1,.total b{font-family:Newsreader,Georgia,serif;font-weight:500;color:#16211C;letter-spacing:-.02em}
+header b{font-size:24px}
+h1{font-size:30px;line-height:34px;margin-bottom:18px}
+.steps{display:flex;gap:6px;margin-bottom:22px}
+.steps i{flex:1;height:4px;border-radius:2px;background:#E3E6E1}
+.steps i.on{background:#1C5B43}
+.item{display:flex;gap:14px;align-items:center;margin-bottom:14px}
+.item i{flex:none;width:64px;height:64px;border-radius:10px}
+.item span{flex:1}
+small{display:block;font-size:13px;line-height:18px;color:#5A655F}
+.total{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #E8E8E3;padding-top:14px}
+.total b{font-size:26px}
+label{display:block;font-size:12px;line-height:16px;color:#5A655F;margin-bottom:14px}
+input{display:block;width:100%;height:60px;margin-top:6px;border:2px solid #1C5B43;border-radius:8px;padding:0 14px;
+font:22px/28px Inter,system-ui,sans-serif;color:#16211C;background:#fff}
+button,a.go{display:flex;width:100%;height:54px;margin-top:14px;align-items:center;justify-content:center;border:0;
+border-radius:10px;background:#1C5B43;color:#fff;font:600 16px/22px Inter,system-ui,sans-serif;text-decoration:none}
+button.plain{justify-content:flex-start;height:44px;margin:0;background:none;color:#1C5B43;font-size:14px}
+button.way{flex-direction:column;align-items:flex-start;justify-content:center;height:86px;padding:0 16px;margin:0 0 12px;
+border:1px solid #C6CBC7;border-radius:14px;background:#fff;color:#16211C}
+button.way[aria-pressed=true]{border:2px solid #1C5B43;background:#F4F9F6}
+button:disabled{background:#B9C6BF;color:#16211C}
+.found{padding:14px 16px;border-radius:12px;background:#EEF4F0;margin-bottom:14px}
+footer{flex:none;display:flex;justify-content:space-between;gap:8px;padding:6px 20px;background:#16211C;color:#fff;
+font:11px/16px ui-monospace,monospace}
+footer a{color:#fff;white-space:nowrap}
+@media (min-width:700px){aside{display:block}}
+</style>
+<header><b>acme</b><span id="count">Cart · 3</span></header>
+<main>
+<section id="body">
+<div class="steps" aria-hidden="true"><i></i><i></i><i></i></div>
+<div id="cart" hidden>
+<h1>Your cart</h1>
+<div class="item"><i style="background:#C8623B"></i><span><b>Enamel mug, sand</b><small>2 of them</small></span><b>R$ 118</b></div>
+<div class="item"><i style="background:#D9A227"></i><span><b>Desk lamp, brass</b><small>1 of them</small></span><b>R$ 289</b></div>
+<div class="total"><span>Total</span><b>R$ 407</b></div>
+<button type="button" data-next id="next">Continue</button>
+<h1 style="margin-top:40px">People also take</h1>
+<div id="more"></div>
+<a class="go" id="kept" href="kept.html">Keep it for later</a>
+</div>
+<div id="addr" hidden>
+<h1>Where should it go?</h1>
+<label>Postcode<input id="postcode" inputmode="numeric" autocomplete="off" placeholder="00000-000"></label>
+<div class="found" id="street" hidden><b>Avenida Paulista</b><small>Bela Vista, São Paulo</small></div>
+<button type="button" class="plain" id="use">Use 01310-100</button>
+<button type="button" data-next id="to-pay" disabled>Continue to payment</button>
+</div>
+<div id="pay" hidden>
+<h1>How do you want to pay?</h1>
+<button type="button" class="way" aria-pressed="true" data-way="Pix"><b>Pix, R$ 387</b><small>5% less, confirmed in seconds</small></button>
+<button type="button" class="way" aria-pressed="false" data-way="card"><b>Card, R$ 407</b><small>Up to 4 times of R$ 101.75</small></button>
+<button type="button" data-next id="paying">Pay with Pix</button>
+</div>
+<div id="done" hidden>
+<h1>On its way by Tuesday</h1>
+<p>Order 48213. We sent the receipt to your e-mail.</p>
+<button type="button" data-again id="again">Start again</button>
+<a class="go" id="slow" href="slow.html">When it is slow</a>
+</div>
+</section>
+<aside>
+<div class="item"><i style="background:#C8623B"></i><span><b>Enamel mug, sand</b><small>2 of them</small></span><b>R$ 118</b></div>
+<div class="item"><i style="background:#D9A227"></i><span><b>Desk lamp, brass</b><small>1 of them</small></span><b>R$ 289</b></div>
+<div class="total"><span>Total</span><b>R$ 407</b></div>
+</aside>
+</main>
+<footer><span id="report"></span><a id="tell" href="report">Tell</a></footer>
+<script>
+const $ = (id) => document.getElementById(id)
+const all = (what) => document.querySelectorAll(what)
+const STEPS = ['cart', 'addr', 'pay', 'done']
+let at = STEPS.indexOf(document.documentElement.dataset.step)
+
+function show(step) {
+  at = step
+  for (const [i, id] of STEPS.entries()) $(id).hidden = i !== at
+  for (const [i, line] of all('.steps i').entries()) line.classList.toggle('on', i <= at)
+  $('body').scrollTop = 0
+  report()
+}
+for (const b of all('[data-next]')) b.addEventListener('click', () => show(at + 1))
+document.querySelector('[data-again]').addEventListener('click', () => show(0))
+
+for (const [name, price, tone] of [['Linen napkin', 48, '#B9C6BF'], ['Coffee, 250 g', 62, '#7A5A10'], ['Wool blanket', 340, '#5A655F'],
+  ['Oak tray', 129, '#D9A227'], ['Glass jar', 57, '#1C5B43'], ['Bread knife', 96, '#C8623B']]) {
+  const row = document.createElement('div')
+  row.className = 'item'
+  row.innerHTML = `<i style="background:${tone}"></i><span><b>${name}</b><small>In stock</small></span><b>R$ ${price}</b>`
+  $('more').append(row)
+}
+
+const typed = () => {
+  const found = $('postcode').value.replace(/\D/g, '').length >= 8
+  $('street').hidden = !found
+  $('to-pay').disabled = !found
+  report()
+}
+$('postcode').addEventListener('input', typed)
+$('use').addEventListener('click', () => { $('postcode').value = '01310-100'; typed() })
+for (const way of all('[data-way]')) {
+  way.addEventListener('click', () => {
+    for (const w of all('[data-way]')) w.setAttribute('aria-pressed', String(w === way))
+    $('paying').textContent = `Pay with ${way.dataset.way}`
+  })
+}
+
+// ── What a host's test reads ────────────────────────────────────────────────
+
+/** The network, tried in five ways: none may answer (media.sealed). What did is named. */
+const out = []
+let tried = 0
+function tries(name, start) {
+  const done = (got) => { tried++; if (got) out.push(name); report() }
+  try { start(() => done(true), () => done(false)) } catch { done(false) }
+}
+const ADDRESS = 'https://shop.acme.test/orders'
+tries('fetch', (yes, no) => fetch(ADDRESS, { mode: 'no-cors' }).then(yes, no))
+tries('request', (yes, no) => { const r = new XMLHttpRequest(); r.onload = yes; r.onerror = no; r.open('GET', ADDRESS); r.send() })
+tries('picture', (yes, no) => Object.assign(new Image(), { onload: yes, onerror: no, src: `${ADDRESS}.png` }))
+tries('socket', (yes, no) => Object.assign(new WebSocket('wss://shop.acme.test/live'), { onopen: yes, onerror: no }))
+tries('script', (yes, no) => document.head.append(Object.assign(document.createElement('script'), { onload: yes, onerror: no, src: `${ADDRESS}.js` })))
+
+/** Where the last touch was: in the page, in CSS px; what it was on; and that thing's own middle there. */
+let touch = null
+addEventListener('pointerdown', (e) => {
+  const on = e.target.closest('button, a, input') ?? e.target
+  const r = on.getBoundingClientRect()
+  touch = { x: Math.round(e.clientX), y: Math.round(e.clientY), on: on.id || on.dataset.way || on.tagName.toLowerCase(),
+    cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) }
+  report()
+}, true)
+
+/** On its last line, in its title and in the address of its last link, which sends all of it as the event link. */
+function report() {
+  const held = tried < 5 ? `${tried} of 5 tried` : out.length ? `out: ${out.join(' ')}` : 'held'
+  const where = touch ? `${touch.x},${touch.y}` : 'no touch'
+  $('report').textContent = document.title = `${STEPS[at]} ${innerWidth}×${innerHeight} · ${where} · ${held}`
+  const said = { step: STEPS[at], w: innerWidth, h: innerHeight, ratio: devicePixelRatio, ...touch, scrolled: Math.round($('body').scrollTop),
+    typed: $('postcode').value, net: tried < 5 ? 'trying' : out.join(' ') || 'held' }
+  $('tell').setAttribute('href', `report?${new URLSearchParams(said)}`)
+}
+addEventListener('resize', report)
+$('body').addEventListener('scroll', report)
+show(at)
+</script>
+</html>

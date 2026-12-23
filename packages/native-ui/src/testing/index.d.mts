@@ -18,6 +18,11 @@ export interface Env {
    */
   width?: number
   height?: number
+  /**
+   * Catalogue 7: where the screen bends, in dp of that box; null when nothing does. Sent only when the test gives it,
+   * with the `posture` it goes with.
+   */
+  hinge?: { at: number; size: number } | null
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>
@@ -93,7 +98,7 @@ export interface TestHostOptions {
    * Answers of the dialogs, of the app's Chat and of the microphone; without one: actionMenu -1, confirm false, prompt
    * null, openUrl true, toast (with an action) false, chat true, mic true.
    * A yes of `confirm`, an item of `actionMenu` and a tap on a `toast`'s button are the person's touch, as a press: a
-   * recording can start from them.
+   * recording can start from them, and a file go out.
    */
   ui?: {
     /** A toast with an action: true when the person taps it. */
@@ -189,9 +194,13 @@ export interface TestHost {
   readonly exceptions: { where: string; message: string; stack?: string }[]
   readonly violations: string[]
   readonly toasts: { text: string; kind: string; action?: string }[]
+  /** The words that went there, those of a file too. */
   readonly clipboard: string[]
+  /** Catalogue 7, `iii.clipboard.writeFile`: what the host fetched and put there. */
+  readonly clipboardFiles: { file: FileSource; as: 'image' | 'text'; mime: string; size: number; bytes: Uint8Array }[]
   readonly menus: Json[]
   readonly dialogs: Json[]
+  /** What `iii.share` and `iii.saveFile` asked; one with a `file` (catalogue 7) once it is there, with its `mime` and `size`. */
   readonly shared: Json[]
   readonly saved: Json[]
   readonly opened: string[]
@@ -257,7 +266,16 @@ export interface TestHost {
    * For a press that was on its way when the control went off: `emit(target, 'press')`.
    */
   press(target: Target, x?: number, y?: number): Promise<void>
+  /**
+   * On a Canvas (catalogue 7): a `board` and where on it (fractions, its middle by default), or null and a place in the
+   * world. Throws when the board has no place, when another is drawn over it there, or when a page plays there.
+   */
+  press(target: Target, board: string, x?: number, y?: number): Promise<void>
+  press(target: Target, board: null, x: number, y: number): Promise<void>
   longPress(target: Target, args?: Json[]): Promise<void>
+  /** On a Canvas: as its `press`. */
+  longPress(target: Target, board: string, x?: number, y?: number): Promise<void>
+  longPress(target: Target, board: null, x: number, y: number): Promise<void>
   type(target: Target, texts: string | string[]): Promise<void>
   typeWhileBusy(target: Target, text: string): void
   submit(target: Target): Promise<void>
@@ -273,7 +291,7 @@ export interface TestHost {
    * `select [a, b]`. A Scroll with snap (catalogue 6): the child its content
    * came to rest at after the person's drag; where the last ones all rest at
    * the end of the content a device says the last (this host has no sizes to
-   * tell, so say that one).
+   * tell, so say that one). A Canvas (catalogue 7): the title of a board, or a label, tapped: `select [id]`.
    */
   select(target: Target, value: number | string, second?: number | string | null): Promise<void>
   /** A Slider's thumb or a Dial's hand dragged over `values`, then let go: `change` for each, `commit` with the last. */
@@ -286,11 +304,12 @@ export interface TestHost {
   sort(target: Target, column: string): Promise<void>
   /** A part of a DataGrid column's summary tapped, in a wide window: `filter [column, value]`. */
   filter(target: Target, column: string, value: Json): Promise<void>
-  /** A tile of a Treemap opened: `open [id]`. A picture of a Markdown's `images` tapped (catalogue 6): `open [address]`. */
+  /** A tile of a Treemap opened: `open [id]`. A picture of a Markdown's `images` tapped (catalogue 6): `open [address]`. A pin of a Canvas (catalogue 7): `open [id]`. */
   open(target: Target, id: string): Promise<void>
   /**
    * A tap on a link of a Markdown, or of an HtmlView's page (catalogue 6): `link [href]` (`href` must be in its text,
-   * before limits.maxMarkdownChars, or in its `html`). Throws at an HtmlView that shows no page, as in a widget.
+   * before limits.maxMarkdownChars, or in its `html`). Throws at an HtmlView that shows no page, as in a widget. A link
+   * of the page that plays on a Canvas (catalogue 7), while one does.
    */
   link(target: Target, href: string): Promise<void>
   /**
@@ -311,6 +330,32 @@ export interface TestHost {
    * an Image without a picture, and in a widget.
    */
   region(target: Target, region: [x: number, y: number, w: number, h: number]): Promise<void>
+  /**
+   * A Canvas (catalogue 7) came to rest: the part of the world in its free area, in units, and the zoom. This host has
+   * no sizes, so it says none by itself; `regionOf` of `@iii-dev/native-ui/surface` works one out.
+   */
+  region(target: Target, region: [x: number, y: number, w: number, h: number, zoom: number]): Promise<void>
+  /**
+   * Catalogue 7. An arrow key on a Canvas with the focus: `select` with the board nearest that way from the selected
+   * one. Resolves with its id, or with null when none is that way: nothing is sent then. Throws with nothing selected.
+   */
+  arrow(target: Target, way: 'left' | 'right' | 'up' | 'down'): Promise<string | null>
+  /** Catalogue 7. Escape while a page plays on a Canvas, or in mode `point`: `dismiss`. Throws in neither. */
+  escape(target: Target): Promise<void>
+  /**
+   * What becomes of the page of an HtmlView, or of the one that plays on a Canvas (catalogue 7): it is on screen, or it
+   * failed (`not_found: …`). Throws where there is no page.
+   */
+  pageSays(target: Target, event: 'ready'): Promise<void>
+  pageSays(target: Target, event: 'error', message: string): Promise<void>
+  /** Catalogue 7, an HtmlView with `page`: the size it is laid out at, in whole dp, and how large it is drawn (0..1). */
+  pageSays(target: Target, event: 'frame', w: number, h: number, scale: number): Promise<void>
+  /**
+   * Catalogue 7. A handle of an HtmlView with `page` and `resize` dragged until the page is `w` wide, and let go: held
+   * within `min` and `max`, caught by a stop within 24 dp; the last `frame` of the drag (`scale`: 1 by default), then
+   * `end`. A page with no height needs `h`, which on a device its box gives. Resolves with the size it ended at.
+   */
+  resize(target: Target, w: number, options?: { h?: number; scale?: number }): Promise<[w: number, h: number]>
   /** The box of a DataGrid's row tapped: shown at once, then `check [keys]`; `shift` marks every row from the last one. */
   check(target: Target, key: string | number, options?: { shift?: boolean }): Promise<void>
   /** The box in a DataGrid's header tapped (wide window): every row marked, or none when all of them are. */
@@ -330,12 +375,13 @@ export interface TestHost {
   /**
    * Reads a file as the app does, in parts through `calls`, and checks every answer: base64, sizes, types, any place in
    * any order. `file`: a HostFile, or the Image, Video or HtmlView that has one (its own limit and types count then: an
-   * HtmlView's is `limits.maxHtmlChars`, once decoded).
+   * HtmlView's is `limits.maxHtmlChars`, once decoded). `as` says what a HostFile is for: a `picture` (PNG, JPEG or
+   * WebP: a board's, a Compare's, the clipboard's) or a `page`.
    * Throws at an answer the app could not use.
    */
   readFile(
     file: Target | FileSource,
-    options?: { chunkBytes?: number },
+    options?: { chunkBytes?: number; as?: 'picture' | 'page' },
   ): Promise<{ bytes: Uint8Array; size: number; mime: string; calls: number }>
   /**
    * Drags item `key` out of the List `source` (default: `target`, a reorder) and drops it on the List

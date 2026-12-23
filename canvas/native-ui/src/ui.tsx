@@ -1,0 +1,197 @@
+/** The pieces the pages share. */
+
+import {
+  type Accessor,
+  Button,
+  Card,
+  type Component,
+  createEffect,
+  createMemo,
+  createSignal,
+  EmptyState,
+  For,
+  Image,
+  iii,
+  type JSX,
+  type JsonObject,
+  onCleanup,
+  Show,
+  Spinner,
+  StatusPanel,
+  Text,
+} from '@iii-dev/native-ui'
+import { ask } from './actions'
+import type { NoPictures } from './model/api'
+import type { Picture } from './model/library'
+import { installPictures, OnScreen, pictures, useCanvases, usePictures, usePlace } from './store'
+
+/** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
+export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
+  useCanvases()
+  return (
+    <OnScreen.Provider value={usePlace()}>
+      <View params={props.params} />
+    </OnScreen.Provider>
+  )
+}
+
+export const isWide = (): boolean => iii.env.windowClass === 'wide'
+/** Room for the whole table, or for a surface with its notes beside it at their full width. */
+export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 1000
+
+/** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
+export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>
+  createMemo(work, undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) })
+
+/**
+ * One view for each, kept for as long as its key is there: when something of
+ * one changes only that view hears of it. `atOnce`: so many now, and as many
+ * more at each turn, since a step of the script has to be a short one.
+ */
+export function Each<T>(props: {
+  each: readonly T[]
+  key: (one: T) => string
+  atOnce?: number
+  children: (one: Accessor<T>) => JSX.Element
+}) {
+  const byKey = createMemo(() => new Map(props.each.map((one) => [props.key(one), one])))
+  const [shown, setShown] = createSignal(props.atOnce ?? Number.POSITIVE_INFINITY)
+  createEffect(() => {
+    if (shown() >= byKey().size) return
+    const timer = setTimeout(() => setShown((n) => n + (props.atOnce ?? n)), 0)
+    onCleanup(() => clearTimeout(timer))
+  })
+  return (
+    <For each={[...byKey().keys()].slice(0, shown())}>
+      {(key) => {
+        const first = byKey().get(key) as T
+        // One that goes is still read while its view is taken away.
+        const one = createMemo((was: T) => byKey().get(key) ?? was, first)
+        return props.children(one)
+      }}
+    </For>
+  )
+}
+
+/** Before there is anything to show: reading, or why not. */
+export function Waiting(props: { what: string; error: string; retry: () => void }) {
+  return (
+    <Show when={props.error} fallback={<Spinner testTag="loading" padding={32} alignSelf="center" />}>
+      <EmptyState
+        testTag="error"
+        icon={iii.env.online ? 'circle-alert' : 'wifi-off'}
+        title={`Couldn’t read ${props.what}`}
+        description={props.error}
+        actions={
+          <Button testTag="retry" small enabled={iii.env.online} onPress={() => props.retry()}>
+            Try again
+          </Button>
+        }
+      />
+    </Show>
+  )
+}
+
+/** A screen's picture, cut at its bottom; before it has one, its name on a plain card of its size. */
+export function Shot(props: {
+  picture: Picture
+  radius: number
+  label?: string
+  testTag?: string
+  onPress?: () => void
+}) {
+  return (
+    <Show
+      when={props.picture.file}
+      fallback={
+        <Card
+          width={props.picture.w}
+          height={props.picture.h}
+          padding={8}
+          a11yLabel={props.label ?? props.picture.title}
+          testTag={props.testTag}
+          onPress={props.onPress}
+        >
+          <Text role="small" tone="muted" maxLines={4}>
+            {props.picture.title}
+          </Text>
+        </Card>
+      }
+    >
+      {(file: Accessor<NonNullable<Picture['file']>>) => (
+        <Image
+          testTag={props.testTag}
+          a11yLabel={props.label ?? props.picture.title}
+          file={file()}
+          width={props.picture.w}
+          height={props.picture.h}
+          fit="cover"
+          anchor="top"
+          radius={props.radius}
+          onPress={props.onPress}
+        />
+      )}
+    </Show>
+  )
+}
+
+/** The library, or a project of it, before the first canvas. */
+export function NoCanvas() {
+  return (
+    <EmptyState
+      testTag="empty"
+      icon="layout-dashboard"
+      title="No canvas yet"
+      description="Ask an agent to draw the screens of what you have in mind. They come here, side by side, and you write on them what should change."
+      actions={
+        <Button testTag="ask" kind="primary" icon="message-circle" onPress={() => void ask()}>
+          Ask an agent
+        </Button>
+      }
+    />
+  )
+}
+
+/** Said over screens that have no pictures: the canvas works, only they are missing. */
+export const NoPicturesNotice = (props: { why: NoPictures | null }) => (
+  <Show when={props.why}>{(said: Accessor<NoPictures>) => <NoPicturesNow why={said()} />}</Show>
+)
+
+function NoPicturesNow(props: { why: NoPictures }) {
+  const missing = createMemo(() => props.why.code === 'chromium_missing')
+  usePictures(missing)
+  const coming = () => missing() && pictures()?.state === 'installing'
+  const headline = () => {
+    if (coming()) return 'Getting the browser that draws the pictures'
+    return missing() ? 'The screens have no pictures yet' : 'Some pictures can’t be made now'
+  }
+  const detail = () => {
+    if (coming()) {
+      const far = pictures()?.progress
+      return `${typeof far === 'number' ? `${Math.floor(far * 100)}% so far. ` : ''}It goes on when you leave.`
+    }
+    if (missing()) return pictures()?.why ?? 'The engine needs a browser to draw them with, about 200 MB.'
+    return props.why.why || 'The browser that draws them doesn’t answer.'
+  }
+  return (
+    <StatusPanel
+      testTag="no-pictures"
+      variant={coming() ? 'info' : 'warn'}
+      icon="image"
+      padding={[10, 16]}
+      headline={headline()}
+      detail={detail()}
+      action={
+        <Button
+          testTag="install"
+          small
+          visible={missing() && !coming() && pictures()?.state !== 'off'}
+          enabled={iii.env.online}
+          onPress={() => void installPictures()}
+        >
+          {pictures()?.why ? 'Try again' : 'Install it'}
+        </Button>
+      }
+    />
+  )
+}

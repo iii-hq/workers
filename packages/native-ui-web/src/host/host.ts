@@ -18,6 +18,7 @@
  */
 
 import { catalog, eventsByName, type Json, type JsonObject, propByName, requestsByMethod, typesByTag } from './catalog'
+import { asPng, FileError, type FileUse, fileId, type HostFile, isFile, type ReadFile, readFile, textOf } from './files'
 import { HostTree } from './tree'
 import { createWorkerVm, type VmFactory, type VmMessage, type VmTransport } from './vm'
 
@@ -29,6 +30,9 @@ export interface Env {
   theme: 'dark' | 'light'
   locale: string
   online: boolean
+  timeZone?: string
+  /** Where the screen bends, for a preview of a foldable (with `posture: 'book'`). */
+  hinge?: { at: number; size: number } | null
 }
 
 export type WidgetSize = 'S' | 'M' | 'L' | 'XL'
@@ -210,17 +214,82 @@ export class HostError extends Error {
 
 export const HOST_VERSION = '0.1.0'
 /**
- * The catalogue this host draws, which `init` says: catalog.json may be newer. A bundle that needs more
- * fails to load as on an older iii app ("Needs a newer iii app"). Catalogue 5's types (Countdown,
- * Timeline, DataGrid, …) have no web renderer yet.
+ * The catalogue this host runs, which `init` says: catalog.json may be newer. A bundle that needs more
+ * fails to load as on an older iii app ("Needs a newer iii app").
  */
-export const HOST_CATALOG = 4
+export const HOST_CATALOG = 7
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 const URL_SCHEMES = /^(https?|mailto):/i
 /** The requests that ask the person something: Home draws none, so no widget may (catalog.json › confirm). */
 const QUESTIONS = new Set(['actionMenu', 'confirm', 'prompt', 'openUrl', 'share', 'saveFile'])
 const TOAST_MS = 4000
 const TOAST_ACTION_MS = 6000
+
+/**
+ * What the person presses or chooses, among the events: what lets a file go out within {@link FILE_MS} (clipboardWrite,
+ * surface.touch). Not on these types: typing, a drag that goes on, a scroll, a count that ends.
+ */
+const TOUCHES = new Set([
+  ...['press', 'longPress', 'shortcut', 'select', 'change', 'commit', 'drop'],
+  ...['link', 'open', 'sort', 'filter', 'check', 'end'],
+])
+const NO_TOUCH: Record<string, string[]> = {
+  change: ['TextField', 'Slider', 'Dial'],
+  select: ['Scroll', 'Lanes'],
+  end: ['Countdown'],
+}
+/** The answers that are one too: a yes, an item of a menu, a toast's button. */
+const PRESSED: Record<string, (answer: JsonObject) => boolean> = {
+  confirm: (answer) => answer.ok === true,
+  actionMenu: (answer) => Number(answer.index) >= 0,
+  toast: (answer) => answer.action === true,
+}
+const FILE_MS = 60_000
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** On the clipboard, or fails: a script that says "Copied" says it when it is there. */
+async function toClipboard(what: string | Blob): Promise<null> {
+  const clip = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+  // A page that isn't https has none.
+  if (!clip || (typeof what !== 'string' && typeof ClipboardItem === 'undefined')) {
+    throw new FileError('unsupported', 'this browser has no clipboard for this page')
+  }
+  try {
+    if (typeof what === 'string') await clip.writeText(what)
+    else await clip.write([new ClipboardItem({ [what.type]: what })])
+  } catch (err) {
+    throw new FileError('denied', `the browser refused the clipboard: ${messageOf(err)}`)
+  }
+  return null
+}
+
+/** Through the browser's share sheet, or fails: one that the person closed is cancelled. */
+async function toShareSheet(what: ShareData): Promise<null> {
+  const nav = typeof navigator === 'undefined' ? undefined : navigator
+  if (!nav?.share || (what.files && !nav.canShare?.(what))) {
+    throw new FileError('unsupported', `this browser can't share ${what.files ? 'this file' : 'text'}`)
+  }
+  try {
+    await nav.share(what)
+  } catch (err) {
+    const name = (err as { name?: unknown } | null)?.name
+    if (name === 'AbortError') throw new FileError('cancelled', 'the share sheet was closed')
+    throw new FileError(name === 'NotAllowedError' ? 'denied' : 'unsupported', messageOf(err))
+  }
+  return null
+}
+
+/** The bytes a script gave as base64. */
+function given(args: JsonObject): File {
+  const type = typeof args.mime === 'string' ? args.mime : 'application/octet-stream'
+  try {
+    const bytes = Uint8Array.from(atob(String(args.data)), (c) => c.charCodeAt(0))
+    return new File([bytes], String(args.filename ?? 'file'), { type })
+  } catch {
+    throw new FileError('invalid', 'data is not base64')
+  }
+}
 
 export function defaultEnv(overrides?: Partial<Env>): Env {
   const nav = typeof navigator === 'undefined' ? null : navigator
@@ -232,6 +301,7 @@ export function defaultEnv(overrides?: Partial<Env>): Env {
     theme: 'dark',
     locale: nav?.language || 'en-US',
     online: nav ? nav.onLine !== false : true,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     ...overrides,
   }
 }
@@ -367,6 +437,7 @@ export class WebHost {
     this.dialogReq.clear()
     this.toastReq.clear()
     this.focusRequests.clear()
+    this.files.clear()
     this.nextInst = 1
     this.setState({
       status: 'loading',
@@ -589,13 +660,45 @@ export class WebHost {
   /** A subscribed event of a node: `[2, node, event, args]`. */
   emit(id: number, event: string, args: Json[] = []): void {
     if (!this.subscribed(id, event)) return
+    this.acted(id, event, args)
     this.enqueue([2, id, eventsByName.get(event)!.tag, args])
   }
 
   /** An event of a template node, for the item with `key`: `[3, list, key, node, event, args]`. */
   emitItem(listId: number, key: Json, id: number, event: string, args: Json[] = []): void {
     if (!this.subscribed(id, event)) return
+    this.acted(id, event, args)
     this.enqueue([3, listId, key, id, eventsByName.get(event)!.tag, args])
+  }
+
+  /** When the person last touched a page of the app, by {@link TOUCHES} and {@link PRESSED}. */
+  private pageTouch = Number.NEGATIVE_INFINITY
+
+  /** That of the hold that goes on, and its button: its end takes it away (micStart, clipboardWrite). */
+  private heldTouch = { at: Number.NEGATIVE_INFINITY, node: -1 }
+
+  private acted(id: number, event: string, args: Json[]): void {
+    const type = this.typeName(this.tree.nodes.get(id)?.type ?? -1)
+    // With no page open it is a widget's.
+    if (!this.state.deck.length) return
+    if (event === 'hold' && args[0] === 'start') {
+      this.pageTouch = Date.now()
+      this.heldTouch = { at: this.pageTouch, node: id }
+    } else if (event === 'hold' && (args[0] === 'release' || args[0] === 'cancel')) this.letGo()
+    else if (TOUCHES.has(event) && !NO_TOUCH[event]?.includes(type)) this.pageTouch = Date.now()
+  }
+
+  private letGo(): void {
+    if (this.pageTouch === this.heldTouch.at) this.pageTouch = Number.NEGATIVE_INFINITY
+  }
+
+  /** Refuses a file for clipboardWrite, share and saveFile when nobody touched a page of late. */
+  private untouched(reqId: number): boolean {
+    // A button destroyed while it is held has no end to send.
+    if (!this.tree.nodes.has(this.heldTouch.node)) this.letGo()
+    if (Date.now() - this.pageTouch <= FILE_MS) return false
+    this.error(reqId, 'forbidden', "no touch of the person on this worker's pages in the last minute")
+    return true
   }
 
   /** The person edited a TextField: its count goes up, and (if it subscribed `change`) a `text` entry goes out. */
@@ -708,7 +811,10 @@ export class WebHost {
     const timer = this.callTimers.get(reqId)
     if (timer) clearTimeout(timer)
     this.callTimers.delete(reqId)
+    const asked = this.pending.get(reqId)
     if (!this.pending.delete(reqId)) return
+    if (ok && asked && PRESSED[asked.method]?.(value as JsonObject) && this.state.deck.length)
+      this.pageTouch = Date.now()
     this.enqueue([8, reqId, ok ? 1 : 0, value === undefined ? null : value])
   }
 
@@ -902,22 +1008,18 @@ export class WebHost {
         return
       }
       case 'clipboardWrite': {
-        const text = String(args.text ?? '')
-        const clip = typeof navigator === 'undefined' ? undefined : navigator.clipboard
-        if (!clip) {
-          this.log('info', `clipboard: ${text}`)
-          this.respond(reqId, true, null)
+        if (args.file !== undefined) {
+          this.copyFile(reqId, args)
           return
         }
-        this.answer(reqId, () =>
-          clip.writeText(text).then(
-            () => null,
-            () => {
-              this.log('info', `clipboard (not allowed here): ${text}`)
-              return null
-            },
-          ),
-        )
+        const { text } = args
+        if (typeof text !== 'string') {
+          this.error(reqId, 'invalid', 'clipboardWrite takes text or a file')
+          return
+        }
+        this.copying?.()
+        this.log('info', `clipboard: ${text}`)
+        this.answer(reqId, () => toClipboard(text))
         return
       }
       case 'openUrl': {
@@ -939,25 +1041,32 @@ export class WebHost {
         return
       }
       case 'share': {
-        const text = typeof args.text === 'string' ? args.text : ''
-        this.log('info', `share: ${text || args.filename || ''}`)
-        const nav = typeof navigator === 'undefined' ? undefined : navigator
-        if (text && nav?.share) {
-          this.answer(reqId, () =>
-            nav.share({ text, title: typeof args.title === 'string' ? args.title : undefined }).then(
-              () => null,
-              () => null,
-            ),
-          )
+        const { text, data } = args
+        const title = typeof args.title === 'string' ? args.title : undefined
+        if (args.file !== undefined) {
+          this.sendFile(reqId, args, (file) => toShareSheet({ files: [file], title }))
           return
         }
-        this.respond(reqId, true, null)
+        if (typeof text !== 'string' && typeof data !== 'string') {
+          this.error(reqId, 'invalid', 'share takes text, data or a file')
+          return
+        }
+        this.log('info', `share: ${typeof text === 'string' ? text : (args.filename ?? '')}`)
+        this.answer(reqId, async () =>
+          toShareSheet(typeof data === 'string' ? { files: [given(args)], title } : { text: text as string, title }),
+        )
         return
       }
       case 'saveFile': {
-        const filename = String(args.filename ?? 'file')
-        this.download(String(args.data ?? ''), String(args.mime ?? 'application/octet-stream'), filename)
-        this.respond(reqId, true, { path: `Downloads/${filename}` })
+        if (args.file !== undefined) {
+          this.sendFile(reqId, args, (file) => this.save(file))
+          return
+        }
+        if (typeof args.data !== 'string') {
+          this.error(reqId, 'invalid', 'saveFile takes data or a file')
+          return
+        }
+        this.answer(reqId, async () => this.save(given(args)))
         return
       }
       case 'storageGet':
@@ -1008,19 +1117,80 @@ export class WebHost {
     return Object.fromEntries(this.storage)
   }
 
-  private download(base64: string, mime: string, filename: string): void {
-    if (typeof document === 'undefined' || typeof atob !== 'function') return
-    try {
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }))
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (err) {
-      this.log('warn', `saveFile: ${err instanceof Error ? err.message : String(err)}`)
+  /** A download of the browser's, which says no more than that it began. */
+  private save(file: File): JsonObject {
+    if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      throw new FileError('unsupported', 'nothing can be saved here')
     }
+    const url = URL.createObjectURL(file)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = file.name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return { path: `Downloads/${file.name}` }
+  }
+
+  // ── Files of the worker (catalogue 7) ────────────────────────────────────
+
+  private readonly files = new Map<string, Promise<ReadFile>>()
+  /** Stops the file on its way to the clipboard: another copy takes its place. */
+  private copying: (() => void) | null = null
+
+  /** The whole file, through the caller's `calls`; one with a key is asked for once. */
+  readFile(file: HostFile, use: FileUse): Promise<ReadFile> {
+    const id = `${use} ${fileId(file)}`
+    const known = this.files.get(id)
+    if (known) return known
+    const read = readFile(file, use, async (fn, payload) => {
+      if (!this.allowed(fn)) throw new FileError('forbidden', `${this.ns} may only call ${this.ns}::… functions`)
+      const handler = this.options.calls?.[fn]
+      if (!handler) throw new FileError('function_not_found', `Function ${fn} not found`)
+      return ((await handler(payload, { host: this, ns: this.ns })) ?? null) as Json
+    })
+    if (file.key !== undefined) {
+      this.files.set(id, read)
+      read.catch(() => this.files.delete(id))
+    }
+    return read
+  }
+
+  /** clipboardWrite with a file: it is there once the answer comes, and a newer copy takes its place meanwhile. */
+  private copyFile(reqId: number, args: JsonObject): void {
+    const { file, as } = args
+    if (!this.state.deck.length) {
+      this.error(reqId, 'forbidden', "a widget can't copy a file")
+      return
+    }
+    if (!isFile(file) || args.text !== undefined || (as !== 'image' && as !== 'text')) {
+      this.error(reqId, 'invalid', 'clipboardWrite takes text, or a file and what it goes as: image or text')
+      return
+    }
+    if (this.untouched(reqId)) return
+    this.copying?.()
+    const stopped = new Promise<never>((_, reject) => {
+      this.copying = () => reject(new FileError('cancelled', 'something else was copied'))
+    })
+    const put = async () => {
+      const read = await this.readFile(file, as === 'image' ? 'picture' : 'text')
+      return as === 'text' ? textOf(read) : asPng(new Blob([read.bytes], { type: read.mime }))
+    }
+    this.answer(reqId, () => Promise.race([put(), stopped]).then(toClipboard))
+  }
+
+  /** share and saveFile with a file, in place of the bytes. */
+  private sendFile(reqId: number, args: JsonObject, send: (file: File) => Json | Promise<Json>): void {
+    const { file, filename } = args
+    if (!isFile(file) || args.data !== undefined || typeof filename !== 'string' || !filename) {
+      this.error(reqId, 'invalid', 'a file with its filename, or data: not both')
+      return
+    }
+    if (this.untouched(reqId)) return
+    this.answer(reqId, async () => {
+      const { bytes, mime } = await this.readFile(file, 'file')
+      const type = typeof args.mime === 'string' ? args.mime : mime
+      return send(new File([bytes], filename, { type }))
+    })
   }
 
   private popTop(result: Json): void {

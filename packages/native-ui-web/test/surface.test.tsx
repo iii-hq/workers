@@ -1,0 +1,599 @@
+// @vitest-environment jsdom
+/** Catalogue 7 in the browser: what a Canvas says and draws, the small pieces, a page of its own size, files that go out. */
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type CallHandler, catalog, HostError, type Json, typesByName } from '../src/host'
+import { ALL_COMPONENTS } from '../src/render/components'
+import { createInlineVm } from './helpers'
+import { type Rendered, renderApp } from './render-helpers'
+
+/** Every box measures this, as under jsdom nothing does. */
+const SIZE = { w: 400, h: 600 }
+
+let r: Rendered
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(SIZE.w)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(SIZE.h)
+})
+afterEach(() => {
+  r?.unmount()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+const asked: Record<string, Json>[] = []
+beforeEach(() => {
+  asked.length = 0
+})
+/** test::file, as a worker answers: by `path`, a part at a time. */
+const file: CallHandler = (payload) => {
+  const { path, offset, length } = payload as { path: string; offset: number; length: number }
+  asked.push(payload as Record<string, Json>)
+  if (path === 'gone.png') throw new HostError('not_found', 'There is no gone.png')
+  const html = path.endsWith('.html')
+  const bytes = html
+    ? Buffer.from(`<!doctype html><title>${path}</title><a href="pay.html">Pay</a>`)
+    : Buffer.from(PICTURE, 'base64')
+  return {
+    data: bytes.subarray(offset, offset + length).toString('base64'),
+    size: bytes.length,
+    mime: html ? 'text/html' : 'image/png',
+  }
+}
+
+const app = (body: string, imports = '') => `
+import { Button, Blocks, Canvas, Column, Compare, createList, createSignal, defineApp, defineWidget, HtmlView, iii, List, Page, Pin, Text, Widget ${imports} } from '@iii-dev/native-ui'
+const file = (path, key) => ({ fn: 'test::file', payload: { path }, ...(key ? { key } : {}) })
+const [said, say] = createSignal([])
+const told = (...args) => say((all) => [...all, args.join(' ')])
+const Said = () => <Text testTag="said">{said().join(' | ')}</Text>
+${body}
+`
+const show = async (body: string, options: Parameters<typeof renderApp>[1] = {}, imports = '') => {
+  r = await renderApp(app(body, imports), { calls: { 'test::file': file }, ...options })
+  expect(r.host.tree.violations).toEqual([])
+  return r
+}
+const said = () => r.byTag('said').textContent?.split(' | ').filter(Boolean) ?? []
+const point = (el: Element, type: string, [clientX, clientY]: number[], more: object = {}) =>
+  act(async () => {
+    el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0, ...more }))
+    await new Promise((done) => setTimeout(done, 5))
+  })
+const tap = async (el: Element, at: number[]) => {
+  await point(el, 'pointerdown', at)
+  await point(el, 'pointerup', at)
+}
+const key = (el: Element, name: string) =>
+  act(async () => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
+    await new Promise((done) => setTimeout(done, 5))
+  })
+/** Waits until `check` holds: what the script heard comes back a few turns later, more of them on a busy machine. */
+const soon = async (check: () => void) => {
+  for (let turns = 0; ; turns++) {
+    try {
+      return check()
+    } catch (e) {
+      if (turns === 100) throw e
+      await r.settle()
+    }
+  }
+}
+const wait = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)))
+const placeOf = (el: Element | null) => {
+  const { left, top, width, height } = (el as HTMLElement).style
+  return [left, top, width, height].map((v) => Math.round(Number.parseFloat(v) * 100) / 100)
+}
+
+const CANVAS = `
+const BOARDS = [
+  { id: 'cart', title: 'Cart', playable: true, x: 0, y: 0, w: 100, h: 200, files: [{ w: 50, ...file('a.png', 'k1') }, { w: 400, ...file('b.png', 'k2') }] },
+  { id: 'pay', title: 'Payment', x: 200, y: 0, w: 100, h: 200, state: 'planned', files: [{ w: 50, ...file('c.png') }] },
+]
+const [selected, select] = createSignal(null)
+const [view, setView] = createSignal({ x: 0, y: 0, w: 400, h: 600, pad: 0 })
+const [playing, play] = createSignal(null)
+defineApp({ catalog: 7, pages: { root: () => (
+  <Page actions={<><Button testTag="closer" text="Closer" onPress={() => setView({ by: 2 })} /><Button testTag="play" text="Play" onPress={() => play({ board: 'cart', src: file('cart.html'), page: { w: 400, h: 800 } })} /></>}>
+    <Canvas testTag="canvas" weight={1} label="Checkout" boards={BOARDS} selected={selected()} view={view()} playing={playing()}
+      labels={[{ id: 'way', x: 0, y: 300, text: 'The way' }]}
+      pins={[{ id: 'n1', board: 'cart', x: 0.5, y: 0.5, n: 1 }, { id: 'n2', board: 'nowhere', x: 0, y: 0, n: 2 }]}
+      bar={<Button testTag="go" text="Go" />}
+      onPress={(...a) => { told('press', ...a); select(a[0]) }} onSelect={(id) => { told('select', id); select(id) }} onOpen={(id) => told('open', id)}
+      onLongPress={(...a) => told('long', ...a)} onRegion={(...a) => told('region', ...a)} onReady={() => told('ready')} onDismiss={() => { told('dismiss'); play(null) }} onLink={(h) => told('link', h)} onError={(m) => told('error', m)} />
+    <Said />
+  </Page>
+) } })`
+
+describe('Canvas', () => {
+  it('draws the boards where the arithmetic says, and asks for the width it needs', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    await soon(() => expect(said()).toEqual(['region 0 0 400 600 1']))
+    expect(placeOf(canvas.querySelector('[data-board="cart"]'))).toEqual([0, 0, 100, 200])
+    expect(placeOf(canvas.querySelector('[data-board="pay"]'))).toEqual([200, 0, 100, 200])
+    // 100 px wide on this screen: the first that is wide enough, and nothing for the planned one.
+    expect(asked.map((a) => a.path)).toEqual(['b.png'])
+    expect(canvas.querySelector('[data-board="cart"] img')?.getAttribute('src')).toBe(
+      `data:image/png;base64,${PICTURE}`,
+    )
+    expect(canvas.querySelectorAll('.nui-canvas-pin')).toHaveLength(1)
+    expect(canvas.querySelector('[data-board="pay"]')?.getAttribute('aria-label')).toBe('Payment, empty')
+  })
+
+  it('tells a tap by what is under it: a pin, a title, a label, a board, nothing', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    await tap(canvas, [60, 110])
+    await tap(canvas, [250, 50])
+    await tap(canvas.querySelector('[data-label="way"]') as Element, [20, 280])
+    await tap(canvas, [150, 500])
+    await soon(() => expect(said().slice(1)).toEqual(['open n1', 'press pay 0.5 0.25', 'select way', 'press  150 500']))
+    await point(canvas, 'contextmenu', [210, 100])
+    await soon(() => expect(said().at(-1)).toBe('long pay 0.1 0.5'))
+  })
+
+  it('goes to the board of a double tap, which is told once', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    await tap(canvas, [250, 50])
+    await tap(canvas, [250, 50])
+    await wait(500)
+    expect(said().filter((s) => s.startsWith('press'))).toHaveLength(1)
+    const [, , width] = placeOf(canvas.querySelector('[data-board="pay"]'))
+    expect(width).toBeGreaterThan(200)
+    await soon(() => expect(said().at(-1)).toMatch(/^region /))
+  })
+
+  it('moves with a drag, which is no tap, and says where it came to rest once', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    await point(canvas, 'pointerdown', [250, 50])
+    await point(canvas, 'pointermove', [230, 40])
+    await point(canvas, 'pointermove', [200, 30])
+    await point(canvas, 'pointerup', [200, 30])
+    await wait(200)
+    await soon(() => expect(said().slice(1)).toEqual(['region 50 20 400 600 1']))
+  })
+
+  it('moves 64 for a notch of a mouse that counts three lines, and as far as it says for one that says it', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    for (const [turn, at] of [
+      [{ deltaY: 3, deltaMode: 1 }, 'region 0 64 400 600 1'],
+      [{ deltaY: -30 }, 'region 0 34 400 600 1'],
+      [{ deltaY: 3, deltaMode: 1, ctrlKey: true, clientX: 0, clientY: 0 }, / 0\.7659\d*$/],
+    ] as const) {
+      act(() => void canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...turn })))
+      await wait(200)
+      await soon(() => expect(said().at(-1)).toMatch(at))
+    }
+  })
+
+  it('stops pointing with Escape', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => {
+      const [mode, setMode] = createSignal('point')
+      return <Page><Canvas testTag="canvas" weight={1} label="Checkout" mode={mode()} boards={[{ id: 'a', x: 0, y: 0, w: 100, h: 200 }]}
+        onDismiss={() => { told('dismiss'); setMode('browse') }} /><Said /></Page> } } })`)
+    const canvas = r.byTag('canvas')
+    await key(canvas, 'Escape')
+    await soon(() => expect(said()).toEqual(['dismiss']))
+    await soon(() => expect(canvas.dataset.mode).toBe('browse'))
+    // It is the page's own again.
+    await key(canvas, 'Escape')
+    await wait(50)
+    expect(said()).toEqual(['dismiss'])
+  })
+
+  it('takes the same step each time the script asks for it', async () => {
+    await show(CANVAS)
+    for (const zoom of [2, 4]) {
+      act(() => r.byTag('closer').click())
+      await wait(500)
+      await soon(() => expect(said().at(-1)).toMatch(new RegExp(` ${zoom}$`)))
+    }
+  })
+
+  it('selects with the arrows, and keeps the bar by what is selected', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    expect(canvas.querySelector('.nui-canvas-bar')).toBeNull()
+    await tap(canvas, [10, 190])
+    await soon(() => expect(said().at(-1)).toMatch(/^press cart /))
+    await key(canvas, 'ArrowRight')
+    await soon(() => expect(said().at(-1)).toBe('select pay'))
+    await key(canvas, 'ArrowRight')
+    await soon(() => expect(said().at(-1)).toBe('select pay'))
+    expect(canvas.querySelector('.nui-canvas-bar [data-testid="go"]')).not.toBeNull()
+  })
+
+  it('plays a page in the place of its board, at the size it is laid out at, sealed', async () => {
+    await show(CANVAS)
+    act(() => r.byTag('play').click())
+    await wait(200)
+    const canvas = r.byTag('canvas')
+    const page = canvas.querySelector('.nui-canvas-page') as HTMLElement
+    const frame = page.querySelector('iframe') as HTMLIFrameElement
+    expect(placeOf(page)).toEqual(placeOf(canvas.querySelector('[data-board="cart"]')))
+    expect([frame.style.width, frame.style.height, frame.style.transform]).toEqual(['400px', '800px', 'scale(0.25)'])
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(frame.getAttribute('srcdoc')).toMatch(/default-src 'none'.*frame-src 'none'.*sandbox="allow-scripts"/s)
+    // No pin over it.
+    expect(canvas.querySelectorAll('.nui-canvas-pin')).toHaveLength(0)
+    act(() => void frame.dispatchEvent(new Event('load')))
+    // Nobody but the host's own script in the page tells of a link.
+    await act(async () => window.postMessage({ link: 'forged' }, '*'))
+    await key(canvas, 'Escape')
+    await wait(20)
+    await soon(() => expect(said().slice(1)).toEqual(['ready', 'dismiss']))
+    expect(canvas.querySelector('iframe')).toBeNull()
+  })
+
+  it('is its label in a widget and in a List row', async () => {
+    const canvas = `<Canvas testTag="canvas" label="Checkout, 2 screens" boards={[{ id: 'a', x: 0, y: 0, w: 1, h: 1 }]} />`
+    await show(`
+      const rows = createList({ key: 'id', items: [{ id: 1 }] })
+      defineApp({ catalog: 7, widgets: { w: defineWidget({ title: 'W', icon: 'layers', sizes: ['M'], view: () => <Widget>${canvas}</Widget> }) },
+        pages: { root: () => <Page><List source={rows} templates={[() => ${canvas}]} /></Page> } })`)
+    expect(r.byTag('canvas').textContent).toBe('Checkout, 2 screens')
+    expect(r.byTag('canvas').className).toContain('nui-label-only')
+  })
+})
+
+describe('Compare, Blocks, Pin', () => {
+  it('cuts the two pictures at a line that a tap and the keys move, and the script too', async () => {
+    await show(`
+      const [at, setAt] = createSignal(0.25)
+      defineApp({ catalog: 7, pages: { root: () => <Page><Button testTag="end" text="End" onPress={() => setAt(1)} />
+        <Compare testTag="compare" label="Payment" before={file('a.png')} after={file('b.png')} beforeLabel="Round 3" aspect={0.5} at={at()} pins={[{ x: 0.5, y: 0.5, n: 1 }]} /></Page> } })`)
+    const slider = r.byTag('compare').querySelector('[role="slider"]') as HTMLElement
+    expect(slider.getAttribute('aria-valuetext')).toBe('Round 3 25 %, now 75 %')
+    expect([slider.style.width, slider.style.height]).toEqual(['400px', '800px'])
+    expect(slider.querySelectorAll('img')).toHaveLength(2)
+    expect(slider.querySelector('.nui-compare-over .nui-pin')).toBeNull()
+    await key(slider, 'ArrowRight')
+    expect(slider.getAttribute('aria-valuenow')).toBe('30')
+    vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 800 } as DOMRect)
+    await tap(slider, [200, 10])
+    expect(slider.getAttribute('aria-valuenow')).toBe('50')
+    act(() => r.byTag('end').click())
+    await soon(() => expect(slider.getAttribute('aria-valuenow')).toBe('100'))
+  })
+
+  it('draws both as large when only one of the two has a name', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Compare testTag="side" mode="side" label="A" before={file('a.png')} after={file('b.png')} beforeLabel="Round 3" height={300} aspect={0.5} /></Page> } })`)
+    const frames = [...r.byTag('side').querySelectorAll<HTMLElement>('.nui-compare-frame')]
+    expect(frames.map((f) => f.style.height)).toEqual([frames[0]?.style.height, frames[0]?.style.height])
+    expect([...r.byTag('side').querySelectorAll('figcaption')].map((c) => c.textContent)).toEqual(['Round 3', ''])
+  })
+
+  it('says that a picture cannot be shown, with Try again only when it may help', async () => {
+    let down = true
+    await show(
+      `defineApp({ catalog: 7, pages: { root: () => <Page>
+        <Compare testTag="gone" mode="side" label="A" before={file('gone.png')} />
+        <Compare testTag="down" mode="hold" label="B" after={{ fn: 'test::down' }} /></Page> } })`,
+      {
+        calls: {
+          'test::file': file,
+          'test::down': (p, context) => {
+            if (down) throw new HostError('unavailable', 'no')
+            return file({ ...(p as object), path: 'a.png' }, context)
+          },
+        },
+      },
+    )
+    expect(r.byTag('gone').textContent).toBe("Can't be shown here")
+    const again = r.byTag('down').querySelector('.nui-failure-retry') as HTMLElement
+    down = false
+    act(() => again.click())
+    await soon(() => expect(r.byTag('down').querySelectorAll('img')).toHaveLength(1))
+  })
+
+  it('draws as many blocks as there is room for, and says how many more', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Blocks testTag="few" label="3 of 4" items={[{}, { state: 'past' }, { state: 'doing', w: 2 }, { state: 'nonsense' }]} />
+      <Blocks testTag="many" label="100" items={Array.from({ length: 100 }, () => ({}))} />
+      <Blocks testTag="tiles" size="tile" label="20" items={Array.from({ length: 20 }, () => ({ w: 2 }))} /></Page> } })`)
+    const states = (tag: string) =>
+      [...r.byTag(tag).querySelectorAll('.nui-block')].map((b) => b.getAttribute('data-state'))
+    expect(states('few')).toEqual(['done', 'past', 'doing', 'done'])
+    expect(r.byTag('few').textContent).toBe('')
+    // 41 blocks 6 px wide and 3 apart are 366, and +59 takes the rest.
+    expect(states('many')).toHaveLength(41)
+    expect(r.byTag('many').textContent).toBe('+59')
+    // 6 tiles of 56 px, 4 apart.
+    expect(states('tiles')).toHaveLength(6)
+    expect(r.byTag('tiles').textContent).toBe('+14')
+  })
+
+  it('draws a number from 1 to 999, and none for another', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      {[1, 999, 1000, 0].map((n) => <Pin testTag={'p' + n} n={n} state="waiting" />)}<Pin testTag="done" n={4} state="done" /></Page> } })`)
+    expect(['p1', 'p999', 'p1000', 'p0', 'done'].map((t) => r.byTag(t).textContent)).toEqual(['1', '999', '', '', ''])
+    expect(r.byTag('done').getAttribute('aria-label')).toBe('Note 4, done')
+  })
+})
+
+describe('HtmlView', () => {
+  it('lays a page out at its own width, scales it, and lets a handle change it until page is set again', async () => {
+    await show(`
+      const [page, setPage] = createSignal({ w: 624, h: 800 })
+      defineApp({ catalog: 7, pages: { root: () => <Page><Button testTag="again" text="Again" onPress={() => setPage({ w: 624, h: 800 })} />
+        <HtmlView testTag="page" weight={1} label="Cart" src={file('cart.html')} page={page()} resize={{ min: 320, max: 900, stops: [{ w: 390, h: 844, label: 'Phone' }] }}
+          onFrame={(...a) => told('frame', ...a)} onEnd={(...a) => told('end', ...a)} onReady={() => told('ready')} /><Said /></Page> } })`)
+    const frame = () => r.byTag('page').querySelector('iframe') as HTMLIFrameElement
+    // 400 wide less 44 at each side: half of 624.
+    expect([frame().style.width, frame().style.height, frame().style.transform]).toEqual([
+      '624px',
+      '800px',
+      'scale(0.5)',
+    ])
+    await soon(() => expect(said()[0]).toBe('frame 624 800 0.5'))
+    const handle = r.byTag('page').querySelector('[role="slider"]') as HTMLElement
+    await key(handle, 'PageDown')
+    expect(handle.getAttribute('aria-valuetext')).toBe('Phone')
+    const changes = () => said().filter((s) => /^(end|frame 390)/.test(s))
+    await soon(() => expect(changes().sort()).toEqual(['end 390 844', `frame 390 844 ${600 / 844}`]))
+    act(() => r.byTag('again').click())
+    await soon(() => expect(frame().style.width).toBe('624px'))
+  })
+
+  it('is never narrower nor wider than a page may be, whatever the script allows', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <HtmlView testTag="page" weight={1} label="Cart" src={file('cart.html')} page={{ w: 390 }} resize={{ min: 1, max: 9999 }} onEnd={(w) => told(w)} /><Said /></Page> } })`)
+    await soon(() => expect(r.byTag('page').querySelector('[role="slider"]')).not.toBeNull())
+    for (const name of ['Home', 'End']) await key(r.byTag('page').querySelector('[role="slider"]') as Element, name)
+    await soon(() => expect(said()).toEqual([catalog.limits.minPageWidth, catalog.limits.maxPageWidth].map(String)))
+  })
+
+  it('says why a page cannot be shown', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <HtmlView testTag="page" label="Cart" src={file('a.png')} onError={(m) => told(m)} /><Said /></Page> } })`)
+    await soon(() => expect(said()).toEqual(["unsupported: image/png can't be shown"]))
+    expect(r.byTag('page').textContent).toBe("Can't be shown here")
+  })
+})
+
+describe('files that go out', () => {
+  const OUT = `
+    const does = (tag, ask) => <Button testTag={tag} text={tag} onPress={() => ask().then((v) => told(tag, JSON.stringify(v ?? null)), (e) => told(tag, e.code))} />
+    const two = () => { iii.clipboard.writeFile(file('a.png'), 'image').catch((e) => told('first', e.code)); return iii.clipboard.writeText('Pay') }
+    defineApp({ catalog: 7,
+      widgets: { w: defineWidget({ title: 'W', icon: 'copy', sizes: ['M'], view: () => <Widget>{does('copy', () => iii.clipboard.writeFile(file('a.png'), 'image'))}<Said /></Widget> }) },
+      pages: { root: () => <Page>
+        {does('image', () => iii.clipboard.writeFile(file('a.png'), 'image'))}{does('text', () => iii.clipboard.writeFile(file('cart.html'), 'text'))}
+        {does('wrong', () => iii.clipboard.writeFile(file('cart.html'), 'image'))}{does('gone', () => iii.share({ file: file('gone.png'), filename: 'a.png' }))}
+        {does('save', () => iii.saveFile({ file: file('a.png'), filename: 'Payment.png' }))}{does('two', two)}<Said /></Page> } })`
+
+  it('copies, shares and saves a file of the worker, or says why not', async () => {
+    const write = vi.fn(async () => {})
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { write, writeText } })
+    vi.stubGlobal(
+      'ClipboardItem',
+      class ClipboardItem {
+        constructor(readonly items: Record<string, Blob>) {}
+      },
+    )
+    await show(OUT)
+    for (const tag of ['image', 'text', 'wrong', 'gone', 'save', 'two']) {
+      act(() => r.byTag(tag).click())
+      await soon(() => expect(said().at(-1)).toMatch(new RegExp(tag === 'two' ? '^first' : `^${tag}`)))
+    }
+    expect(said()).toEqual([
+      ...['image null', 'text null', 'wrong unsupported', 'gone not_found'],
+      ...['save {"path":"Downloads/Payment.png"}', 'two null', 'first cancelled'],
+    ])
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls.map(([text]: unknown[]) => String(text).slice(0, 15))).toEqual([
+      '<!doctype html>',
+      'Pay',
+    ])
+  })
+
+  const DOES = `
+    const raw = (method, args) => globalThis.__iiiui_request(method, args)
+    const does = (tag, ask) => <Button testTag={tag} text={tag} onPress={() => ask().then(() => told(tag), (e) => told(tag, e.code))} />
+    const a = { file: file('a.png'), filename: 'a.png' }
+    const bytes = { data: 'aGk=', mime: 'text/plain', filename: 'hi.txt' }`
+  const outcomes = async (tags: string[]) => {
+    for (const [i, tag] of tags.entries()) {
+      act(() => r.byTag(tag).click())
+      await soon(() => expect(said()).toHaveLength(i + 1))
+    }
+    return said()
+  }
+  const refusal = (name: string) => vi.fn(async () => Promise.reject(new DOMException('no', name)))
+
+  it('is forbidden from a widget', async () => {
+    await show(
+      `${DOES}
+      defineApp({ catalog: 7, widgets: { w: defineWidget({ title: 'W', icon: 'copy', sizes: ['M'], view: () => <Widget>
+        {does('copy', () => iii.clipboard.writeFile(a.file, 'image'))}{does('share', () => iii.share(a))}{does('save', () => iii.saveFile(a))}<Said /></Widget> }) },
+        pages: { root: () => <Page /> } })`,
+      { widget: { id: 'w' } },
+    )
+    expect(await outcomes(['copy', 'share', 'save'])).toEqual(['copy forbidden', 'share forbidden', 'save forbidden'])
+  })
+
+  const ANSWERS = `${DOES}
+    defineApp({ catalog: 7, pages: { root: () => <Page>
+      {does('words', () => iii.clipboard.writeText('Pay'))}{does('picture', () => iii.clipboard.writeFile(a.file, 'image'))}
+      {does('html', () => iii.clipboard.writeFile(file('cart.html'), 'text'))}
+      {does('say', () => iii.share({ text: 'Pay' }))}{does('send', () => iii.share(a))}{does('bytes', () => iii.share(bytes))}<Said /></Page> } })`
+  const TAGS = ['words', 'picture', 'html', 'say', 'send', 'bytes']
+  class Item {
+    constructor(readonly items: Record<string, Blob>) {}
+  }
+
+  it.each<[string, object, string]>([
+    ['refuses', { clipboard: 'NotAllowedError', share: 'NotAllowedError' }, 'denied'],
+    ['has none of it', {}, 'unsupported'],
+  ])('is not said to be there when the browser %s', async (_, given, code) => {
+    const { clipboard, share } = given as { clipboard?: string; share?: string }
+    const no = refusal(clipboard ?? '')
+    vi.stubGlobal('ClipboardItem', Item)
+    vi.stubGlobal('navigator', {
+      clipboard: clipboard && { write: no, writeText: no },
+      share: share && refusal(share),
+      canShare: share && (() => true),
+    })
+    await show(ANSWERS)
+    expect(await outcomes(TAGS)).toEqual(TAGS.map((tag) => `${tag} ${code}`))
+  })
+
+  it('is cancelled when the person closes the share sheet, unsupported when it takes no such file', async () => {
+    vi.stubGlobal('navigator', { share: refusal('AbortError'), canShare: () => true })
+    await show(ANSWERS)
+    const tags = ['say', 'send', 'bytes']
+    expect(await outcomes(tags)).toEqual(tags.map((tag) => `${tag} cancelled`))
+    r.unmount()
+    const share = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { share, canShare: () => false })
+    await show(ANSWERS)
+    expect(await outcomes(tags)).toEqual(['say', 'send unsupported', 'bytes unsupported'])
+    expect(share).toHaveBeenCalledTimes(1)
+  })
+
+  /** Requests without the SDK's own checks: what this host answers then. */
+  const rawVm: typeof createInlineVm = (bundle, ...rest) =>
+    createInlineVm(`globalThis.__IIIUI_TEST_RAW__ = true;${bundle}`, ...rest)
+
+  it('is invalid with nothing to share, save or copy, and with bytes that are none; empty words are some', async () => {
+    const share = vi.fn(async (_: ShareData) => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText: async () => {} }, share, canShare: () => true })
+    await show(
+      `${DOES}
+      defineApp({ catalog: 7, pages: { root: () => <Page>
+        {does('share', () => raw(32, {}))}{does('save', () => raw(33, { filename: 'a.png' }))}{does('copy', () => raw(30, {}))}
+        {does('both', () => raw(32, { ...a, data: 'aGk=' }))}{does('nameless', () => raw(33, { file: a.file }))}
+        {does('garbled', () => iii.saveFile({ ...bytes, data: '%' }))}{does('garbled2', () => iii.share({ ...bytes, data: '%' }))}
+        {does('empty', () => iii.share({ text: '' }))}{does('none', () => iii.saveFile({ ...bytes, data: '' }))}<Said /></Page> } })`,
+      { vm: rawVm },
+    )
+    const wrong = ['share', 'save', 'copy', 'both', 'nameless', 'garbled', 'garbled2']
+    expect(await outcomes([...wrong, 'empty', 'none'])).toEqual([
+      ...wrong.map((tag) => `${tag} invalid`),
+      'empty',
+      'none',
+    ])
+    expect(share.mock.calls).toEqual([[{ text: '', title: undefined }]])
+  })
+
+  describe('needs a touch of the last minute', () => {
+    let late = 0
+    beforeEach(() => {
+      late = 0
+      const now = Date.now
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + late)
+      vi.stubGlobal('ClipboardItem', Item)
+      vi.stubGlobal('navigator', {
+        clipboard: { write: async () => {}, writeText: async () => {} },
+        share: async () => {},
+        canShare: () => true,
+      })
+    })
+    const ALL = `const all = async () => { for (const [name, ask] of [['copy', () => iii.clipboard.writeFile(a.file, 'image')], ['share', () => iii.share(a)], ['save', () => iii.saveFile(a)], ['bytes', () => iii.saveFile(bytes)]])
+      await ask().then(() => told(name), (e) => told(name, e.code)) }`
+    const FORBIDDEN = ['copy forbidden', 'share forbidden', 'save forbidden', 'bytes']
+    const FINE = ['copy', 'share', 'save', 'bytes']
+
+    it('long enough to draw it first, and no longer; none for bytes', async () => {
+      let drawn = () => {}
+      const draw = () => new Promise<Json>((done) => (drawn = () => done(null)))
+      await show(
+        `${DOES}
+        ${ALL}
+        defineApp({ catalog: 7, pages: { root: () => <Page><Button testTag="go" text="Go" onPress={() => void iii.call('test::draw').then(all)} /><Said /></Page> } })`,
+        { calls: { 'test::file': file, 'test::draw': draw } },
+      )
+      for (const [ms, says] of [
+        [59_000, FINE],
+        [60_500, FORBIDDEN],
+      ] as const) {
+        const before = said().length
+        act(() => r.byTag('go').click())
+        await r.settle()
+        late += ms
+        drawn()
+        await soon(() => expect(said().slice(before)).toEqual(says))
+      }
+    })
+
+    it('or a yes, an item of a menu, a toast’s button; a no and what the person types are none', async () => {
+      let ask = (_: Json) => {}
+      await show(
+        `${DOES}
+        ${ALL}
+        const asks = {
+          yes: () => iii.ui.confirm({ title: 'Copy?', confirm: 'Yes' }),
+          no: () => iii.ui.confirm({ title: 'Copy?', confirm: 'Yes' }),
+          item: () => iii.ui.actionMenu(null, { actions: [{ label: 'Item' }] }),
+          button: () => iii.ui.toast('Drawn', { action: 'Copy' }),
+        }
+        const Asks = () => {
+          iii.on('test::ask', {}, (what) => void asks[what]().then(all))
+          return <Page><TextField testTag="field" value="" onChange={() => void all()} /><Said /></Page>
+        }
+        defineApp({ catalog: 7, pages: { root: Asks } })`,
+        {
+          observers: {
+            'test::ask': (emit) => {
+              ask = emit
+            },
+          },
+        },
+        ', TextField',
+      )
+      for (const [what, button, says] of [
+        ['no', '.nui-dialog [data-kind="secondary"]', FORBIDDEN],
+        ['yes', '.nui-dialog [data-kind="primary"]', FINE],
+        ['item', '.nui-menu-item', FINE],
+        ['button', '.nui-toast-action', FINE],
+      ] as const) {
+        const before = said().length
+        act(() => ask(what))
+        await soon(() => expect(document.querySelector(button)).not.toBeNull())
+        act(() => (document.querySelector(button) as HTMLElement).click())
+        await soon(() => expect(said().slice(before)).toEqual(says))
+        late += 100_000
+      }
+      const before = said().length
+      const field = r.byTag('field').querySelector('input') as HTMLInputElement
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'Pay')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await soon(() => expect(said().slice(before)).toEqual(FORBIDDEN))
+    })
+  })
+})
+
+describe('what this host does not draw', () => {
+  it('is most of what catalogue 5 added, and Video', () => {
+    const missing = [...typesByName.keys()].filter((name) => !ALL_COMPONENTS[name])
+    expect(missing.sort()).toEqual(
+      [
+        ...['Countdown', 'DataGrid', 'Dial', 'Diff', 'Flow', 'HeatGrid', 'Sentence', 'Slider', 'TimePicker'],
+        ...['Timeline', 'Treemap', 'ValueView', 'Video'],
+      ].sort(),
+    )
+  })
+
+  it('says so in its place, and logs a prop that a type got later', async () => {
+    r = await renderApp(
+      app(
+        `defineApp({ catalog: 7, pages: { root: () => <Page><Slider testTag="slider" label="Rate" value={1} /><ListRow title="Ana" time={0} /></Page> } })`,
+        ', ListRow, Slider',
+      ),
+    )
+    expect(r.byTag('slider').textContent).toBe('Slider: only in the iii app')
+    expect(r.host.logs.map((l) => l.text)).toContain(
+      'ListRow.time is not drawn in the browser preview: the iii app draws it',
+    )
+  })
+})

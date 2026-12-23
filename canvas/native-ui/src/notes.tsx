@@ -1,0 +1,275 @@
+/** A note as a line: its number, its words, what the agent answered; and the place to write one. */
+
+import {
+  type Accessor,
+  Blocks,
+  Button,
+  Chip,
+  Column,
+  Divider,
+  For,
+  IconButton,
+  iii,
+  type JSX,
+  Pin,
+  Row,
+  Scroll,
+  Show,
+  StatusPanel,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { removeNote, tellAgain } from './actions'
+import type { Desk } from './desk'
+import type { Note, OpenRound } from './model/api'
+import {
+  agentName,
+  beginnings,
+  blocksLabel,
+  count,
+  noteTone,
+  noteWhere,
+  noteWord,
+  openBlocks,
+  openLine,
+  pinState,
+} from './model/words'
+
+/** What the agent asks back about a note and, while nobody answered, the way to answer. */
+export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
+  <Show when={props.note.question}>
+    {(question: Accessor<string>) => (
+      <>
+        <Text
+          testTag={`question-${props.note.id}`}
+          role={props.note.state === 'asked' ? 'strong' : 'body'}
+          onPress={props.onPress}
+          selectable={!props.onPress}
+        >
+          {question()}
+        </Text>
+        <Show when={props.note.state === 'asked' && props.onReply}>
+          <Button testTag={`reply-${props.note.id}`} small onPress={() => props.onReply?.()}>
+            Answer it
+          </Button>
+        </Show>
+      </>
+    )}
+  </Show>
+)
+
+export function NoteLine(props: {
+  note: Note
+  /** Under the words: where it points, or how far it is. */
+  under: 'where' | 'state' | 'none'
+  onPress?: () => void
+  onRemove?: () => void
+  onReply?: () => void
+}) {
+  // An answer says by itself that the note is done, unless it asks something too.
+  const under = () =>
+    props.under === 'state' && props.note.answer && props.note.state !== 'asked' ? 'none' : props.under
+  return (
+    <Row gap={12} align="start" padding={[11, 0]} testTag={`note-${props.note.id}`}>
+      <Pin
+        n={props.note.n || undefined}
+        state={pinState(props.note)}
+        hue={props.note.state === 'asked' ? 'amber' : 'none'}
+      />
+      <Column weight={1} gap={2} padding={[2, 0, 0, 0]}>
+        <Text
+          tone={props.note.answer || props.note.question ? 'muted' : 'default'}
+          onPress={props.onPress}
+          maxLines={12}
+        >
+          {props.note.words}
+        </Text>
+        <Show when={props.note.answer}>
+          {(words: Accessor<string>) => (
+            <Text testTag={`answer-${props.note.id}`} onPress={props.onPress} selectable={!props.onPress}>
+              {words()}
+            </Text>
+          )}
+        </Show>
+        <Show when={under() !== 'none'}>
+          <Text role="small" tone={under() === 'state' ? noteTone(props.note) : 'muted'} maxLines={1}>
+            {[under() === 'state' ? noteWord(props.note) : noteWhere(props.note), props.note.by]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+        </Show>
+        <Asks note={props.note} onPress={props.onPress} onReply={props.onReply} />
+      </Column>
+      <IconButton
+        testTag={`remove-${props.note.id}`}
+        icon="x"
+        size={28}
+        label={`Take note ${props.note.n} off`}
+        visible={!!props.onRemove}
+        onPress={() => props.onRemove?.()}
+      />
+    </Row>
+  )
+}
+
+/** Notes one under the other, with a line between two. */
+export const NoteLines = (props: {
+  notes: readonly Note[]
+  children: (note: Note, i: Accessor<number>) => JSX.Element
+}) => (
+  <Column>
+    <For each={props.notes}>
+      {(note, i) => (
+        <>
+          <Show when={i()}>
+            <Divider />
+          </Show>
+          {props.children(note, i)}
+        </>
+      )}
+    </For>
+  </Column>
+)
+
+/** The notes not sent yet: a tap changes one, the cross takes it off. */
+export const Drafts = (props: { of: { id: string; drafts: () => readonly Note[]; change: (note: Note) => void } }) => (
+  <NoteLines notes={props.of.drafts()}>
+    {(note) => (
+      <NoteLine
+        note={note}
+        under="where"
+        onPress={() => props.of.change(note)}
+        onRemove={() => void removeNote(props.of.id, note)}
+      />
+    )}
+  </NoteLines>
+)
+
+/** What should change here, in the person's words; a few beginnings for who would rather tap. */
+export function WriteNote(props: { desk: Desk; compact?: boolean }) {
+  const { desk } = props
+  const spot = () => desk.writing()?.spot
+  const asked = () => desk.writing()?.asked
+  const other = () => desk.boards().find((b) => b.id !== spot()?.board && b.state === 'ready')?.title ?? null
+  const begin = (words: string) => {
+    const now = desk.words().trim()
+    desk.setWords(now ? `${now} ${words}` : words)
+  }
+  const where = () => {
+    const on = desk.board(spot()?.board ?? null)
+    return on ? on.title : 'The whole canvas'
+  }
+  return (
+    <Column gap={10} testTag="writing">
+      <Show when={!props.compact || asked()}>
+        <Column gap={2}>
+          <Text role="strong">{asked() ?? 'What should change here?'}</Text>
+          <Text role="small" tone="muted">
+            {where()}
+          </Text>
+        </Column>
+      </Show>
+      <TextField
+        testTag="words"
+        value={desk.words()}
+        placeholder={asked() ? 'Your answer' : 'What should change here?'}
+        lines={props.compact ? 2 : 3}
+        autofocus
+        onChange={desk.setWords}
+      />
+      <Scroll axis="horizontal" gap={8} testTag="beginnings">
+        <Show when={!asked()}>
+          <For each={beginnings(other())}>
+            {(words) => <Chip testTag={`begin-${words}`} text={words} onPress={() => begin(words)} />}
+          </For>
+        </Show>
+      </Scroll>
+      <Row gap={10}>
+        <Button testTag="cancel" width={128} onPress={desk.cancel}>
+          Cancel
+        </Button>
+        <Button
+          testTag="add"
+          kind="primary"
+          weight={1}
+          keys="mod+enter"
+          enabled={!!desk.words().trim() && iii.env.online}
+          loading={desk.busy()}
+          onPress={() => void desk.save()}
+        >
+          {desk.writing()?.note ? 'Save' : 'Add'}
+        </Button>
+      </Row>
+    </Column>
+  )
+}
+
+/** Notes on their way: read or not, what is being drawn, and what to do when nobody answers. */
+export function UnderWay(props: { desk: Desk; open: OpenRound }) {
+  const { desk } = props
+  const round = () => props.open.round
+  const agent = () => desk.drawing()?.head.agent ?? null
+  const more = () => (desk.drawing()?.drawing ? (desk.drawing()?.waiting?.notes.length ?? 0) : 0)
+  return (
+    <Column gap={6} testTag="under-way">
+      <Show when={round().steps.length}>
+        <Blocks label={blocksLabel(round())} size="tile" height={36} items={openBlocks(round(), desk.boards())} />
+      </Show>
+      <Show when={round().stuck || !agent()}>
+        <StatusPanel
+          testTag="stuck"
+          variant="warn"
+          headline={agent() ? openLine(round()) : 'Nobody hears your notes'}
+          detail={
+            agent()
+              ? `${agentName(agent())} may be stopped or busy with something else.`
+              : 'This canvas has no agent. Give it to one, and it reads them.'
+          }
+          action={
+            <Row gap={8} wrap>
+              <Button
+                testTag="tell-again"
+                small
+                onPress={() =>
+                  void (agent()
+                    ? round().status === 'sent'
+                      ? tellAgain(desk.id, round().round, agentName(agent()))
+                      : iii.chat.open(agent()?.session as string)
+                    : iii.nav.push('agent', { id: desk.id }))
+                }
+              >
+                {agent() ? (round().status === 'sent' ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
+              </Button>
+              <Button
+                testTag="hand"
+                small
+                visible={!!agent()}
+                onPress={() => void iii.nav.push('agent', { id: desk.id })}
+              >
+                Give it to another
+              </Button>
+            </Row>
+          }
+        />
+      </Show>
+      <NoteLines notes={props.open.notes}>
+        {(note) => (
+          <NoteLine
+            note={note}
+            under="state"
+            onPress={() => note.board && desk.goTo([note.board], 40)}
+            onReply={() => desk.reply(note)}
+          />
+        )}
+      </NoteLines>
+      <Show when={round().about && !props.open.notes.length}>
+        <Text tone="muted">{round().about ?? ''}</Text>
+      </Show>
+      <Show when={more()}>
+        <Text role="small" tone="muted" testTag="more-waiting">
+          {`${count(more(), 'more note')} ${more() === 1 ? 'is' : 'are'} next.`}
+        </Text>
+      </Show>
+    </Column>
+  )
+}

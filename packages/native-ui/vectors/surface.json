@@ -1,0 +1,2696 @@
+{
+  "lines": {
+    "body": 20,
+    "strong": 20,
+    "large": 24,
+    "small": 16,
+    "smallStrong": 16,
+    "micro": 14,
+    "heading": 22,
+    "title": 24,
+    "display": 32,
+    "code": 18,
+    "codeSmall": 16,
+    "id": 18,
+    "idSmall": 16
+  },
+  "sets": {
+    "checkout": {
+      "boards": [
+        {
+          "id": "cart",
+          "x": 0,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Cart",
+          "playable": true
+        },
+        {
+          "id": "addr",
+          "x": 470,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Address"
+        },
+        {
+          "id": "pay",
+          "x": 940,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Payment"
+        },
+        {
+          "id": "done",
+          "x": 1410,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Order placed"
+        },
+        {
+          "id": "late",
+          "x": 1960,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "No connection"
+        },
+        {
+          "id": "kept",
+          "x": 2430,
+          "y": 0,
+          "w": 390,
+          "h": 844,
+          "title": "Kept for later"
+        },
+        {
+          "id": "fold",
+          "x": 0,
+          "y": 1140,
+          "w": 851,
+          "h": 882,
+          "title": "Checkout, unfolded"
+        },
+        {
+          "id": "wide",
+          "x": 931,
+          "y": 1140,
+          "w": 1440,
+          "h": 900,
+          "title": "Checkout, computer"
+        }
+      ],
+      "labels": [
+        {
+          "id": "way",
+          "x": 0,
+          "y": 0,
+          "text": "The way through"
+        },
+        {
+          "id": "slow",
+          "x": 1960,
+          "y": 0,
+          "text": "When it is slow"
+        },
+        {
+          "id": "bigger",
+          "x": 0,
+          "y": 1140,
+          "text": "Bigger screens"
+        }
+      ]
+    },
+    "library": {
+      "boards": [
+        {
+          "id": "a",
+          "x": 0,
+          "y": 0,
+          "w": 195,
+          "h": 422
+        },
+        {
+          "id": "b",
+          "x": 230,
+          "y": 0,
+          "w": 195,
+          "h": 422
+        },
+        {
+          "id": "c",
+          "x": 460,
+          "y": 0,
+          "w": 195,
+          "h": 422
+        },
+        {
+          "id": "d",
+          "x": 690,
+          "y": 0,
+          "w": 195,
+          "h": 422
+        },
+        {
+          "id": "e",
+          "x": 920,
+          "y": 0,
+          "w": 195,
+          "h": 422
+        },
+        {
+          "id": "f",
+          "x": 1150,
+          "y": 0,
+          "w": 195,
+          "h": 422
+        }
+      ],
+      "labels": [
+        {
+          "id": "checkout",
+          "x": 0,
+          "y": 422,
+          "text": "Checkout",
+          "detail": "8 screens",
+          "place": "below"
+        },
+        {
+          "id": "tracking",
+          "x": 690,
+          "y": 422,
+          "text": "Order tracking",
+          "detail": "3 screens",
+          "place": "below"
+        }
+      ]
+    },
+    "beside": {
+      "boards": [
+        {
+          "id": "plan",
+          "x": 0,
+          "y": 0,
+          "w": 700,
+          "h": 1500
+        },
+        {
+          "id": "note",
+          "x": 800,
+          "y": 600,
+          "w": 300,
+          "h": 400,
+          "title": "A note"
+        }
+      ],
+      "labels": [
+        {
+          "id": "over",
+          "x": 800,
+          "y": 300,
+          "text": "Beside it"
+        },
+        {
+          "id": "under",
+          "x": 800,
+          "y": 1100,
+          "text": "And under it",
+          "detail": "two lines",
+          "place": "below"
+        }
+      ]
+    },
+    "inside": {
+      "boards": [
+        {
+          "id": "plan",
+          "x": 0,
+          "y": 0,
+          "w": 700,
+          "h": 1500
+        },
+        {
+          "id": "note",
+          "x": 800,
+          "y": 20,
+          "w": 300,
+          "h": 400,
+          "playable": true
+        }
+      ],
+      "labels": [
+        {
+          "id": "big",
+          "x": 800,
+          "y": 60,
+          "text": "Large words",
+          "role": "display"
+        },
+        {
+          "id": "under",
+          "x": 800,
+          "y": 1480,
+          "text": "Under it",
+          "detail": "two lines",
+          "place": "below"
+        },
+        {
+          "id": "small",
+          "x": 0,
+          "y": 1500,
+          "text": "Small words",
+          "role": "small",
+          "place": "below"
+        }
+      ]
+    },
+    "wide": {
+      "boards": [
+        {
+          "id": "plan",
+          "x": 0,
+          "y": 0,
+          "w": 4000,
+          "h": 600
+        }
+      ],
+      "labels": [
+        {
+          "id": "over",
+          "x": 0,
+          "y": 40,
+          "text": "A little in"
+        },
+        {
+          "id": "under",
+          "x": 0,
+          "y": 600,
+          "text": "Right at the end",
+          "place": "below"
+        }
+      ]
+    },
+    "one": {
+      "boards": [
+        {
+          "id": "cart",
+          "x": 100,
+          "y": 200,
+          "w": 390,
+          "h": 844
+        }
+      ],
+      "labels": []
+    },
+    "tiny": {
+      "boards": [
+        {
+          "id": "dot",
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        }
+      ],
+      "labels": []
+    },
+    "words": {
+      "boards": [],
+      "labels": [
+        {
+          "id": "here",
+          "x": 300,
+          "y": 80,
+          "text": "Nothing here yet"
+        }
+      ]
+    },
+    "empty": {
+      "boards": [],
+      "labels": []
+    },
+    "stacked": {
+      "boards": [
+        {
+          "id": "under",
+          "x": 0,
+          "y": 0,
+          "w": 400,
+          "h": 400
+        },
+        {
+          "id": "over",
+          "x": 200,
+          "y": 100,
+          "w": 400,
+          "h": 400
+        },
+        {
+          "id": "planned",
+          "x": 0,
+          "y": 600,
+          "w": 400,
+          "h": 400,
+          "state": "planned"
+        }
+      ],
+      "labels": []
+    },
+    "broken": {
+      "boards": [
+        {
+          "id": "flat",
+          "x": 0,
+          "y": 0,
+          "w": 390,
+          "h": 0
+        },
+        {
+          "id": "far",
+          "x": 1000001,
+          "y": 0,
+          "w": 390,
+          "h": 844
+        },
+        {
+          "id": "nowhere",
+          "x": null,
+          "y": 0,
+          "w": 390,
+          "h": 844
+        },
+        {
+          "id": "cart",
+          "x": 100,
+          "y": 200,
+          "w": 390,
+          "h": 844
+        }
+      ],
+      "labels": [
+        {
+          "id": "lost",
+          "x": "0",
+          "y": 0,
+          "text": "Lost"
+        }
+      ]
+    }
+  },
+  "free": [
+    {
+      "name": "no inset",
+      "box": [1028, 760],
+      "area": [0, 0, 1028, 760]
+    },
+    {
+      "name": "a strip at the bottom",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "area": [0, 0, 1028, 628]
+    },
+    {
+      "name": "all four sides",
+      "box": [1028, 760],
+      "inset": {
+        "top": 48,
+        "end": 320,
+        "bottom": 100,
+        "start": 60
+      },
+      "area": [60, 48, 648, 612]
+    },
+    {
+      "name": "start and end change sides, right to left",
+      "box": [1028, 760],
+      "inset": {
+        "top": 48,
+        "end": 320,
+        "bottom": 100,
+        "start": 60
+      },
+      "rtl": true,
+      "area": [320, 48, 648, 612]
+    },
+    {
+      "name": "less than 48 dp left across: that axis has none",
+      "box": [412, 780],
+      "inset": {
+        "start": 200,
+        "end": 170,
+        "bottom": 90
+      },
+      "area": [0, 0, 412, 690]
+    },
+    {
+      "name": "48 dp left is enough",
+      "box": [412, 780],
+      "inset": {
+        "start": 200,
+        "end": 164
+      },
+      "area": [200, 0, 48, 780]
+    },
+    {
+      "name": "less than 48 dp left down",
+      "box": [412, 780],
+      "inset": {
+        "top": 700,
+        "bottom": 60,
+        "start": 20
+      },
+      "area": [20, 0, 392, 780]
+    },
+    {
+      "name": "a side below 0, or no number, is 0",
+      "box": [412, 780],
+      "inset": {
+        "top": -40,
+        "bottom": null,
+        "start": 24
+      },
+      "area": [24, 0, 388, 780]
+    }
+  ],
+  "drawn": [
+    {
+      "name": "at zoom 1",
+      "box": [1028, 760],
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "board": [100, 200, 390, 844],
+      "pin": [0.5, 0.5],
+      "at": {
+        "board": [100, 200, 390, 844],
+        "pin": [295, 622]
+      },
+      "region": [0, 0, 1028, 760, 1]
+    },
+    {
+      "name": "a third of its size",
+      "box": [1028, 760],
+      "camera": {
+        "x": -173.93,
+        "y": -228.04,
+        "zoom": 0.3245
+      },
+      "board": [470, 0, 390, 844],
+      "pin": [0.5, 0.86],
+      "at": {
+        "board": [208.955285, 73.99898, 126.555, 273.878],
+        "pin": [272.232785, 309.53406]
+      },
+      "region": [-173.93, -228.04, 3167.950693374, 2342.064714946, 0.3245]
+    },
+    {
+      "name": "twice its size, past the left and the top",
+      "box": [412, 780],
+      "camera": {
+        "x": 120,
+        "y": 300,
+        "zoom": 2
+      },
+      "board": [100, 200, 390, 844],
+      "pin": [0, 1],
+      "at": {
+        "board": [-40, -200, 780, 1688],
+        "pin": [-40, 1488]
+      },
+      "region": [120, 300, 206, 390, 2]
+    },
+    {
+      "name": "with a strip and a panel: what region says is the free area",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132,
+        "start": 280
+      },
+      "camera": {
+        "x": -900,
+        "y": 100,
+        "zoom": 0.5
+      },
+      "board": [0, 0, 1440, 900],
+      "pin": [0.25, 0.1],
+      "at": {
+        "board": [450, -50, 720, 450],
+        "pin": [630, -5]
+      },
+      "region": [-340, 100, 1496, 1256, 0.5]
+    },
+    {
+      "name": "a pin past the board is held to its edge",
+      "box": [1028, 760],
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.5
+      },
+      "board": [0, 0, 390, 844],
+      "pin": [1.4, -0.2],
+      "at": {
+        "board": [0, 0, 585, 1266],
+        "pin": [585, 0]
+      },
+      "region": [0, 0, 685.333333333, 506.666666667, 1.5]
+    },
+    {
+      "name": "at the largest zoom",
+      "box": [851, 770],
+      "camera": {
+        "x": 940.5,
+        "y": 610.25,
+        "zoom": 4
+      },
+      "board": [940, 0, 390, 844],
+      "pin": [0.33, 0.75],
+      "at": {
+        "board": [-2, -2441, 1560, 3376],
+        "pin": [512.8, 91]
+      },
+      "region": [940.5, 610.25, 212.75, 192.5, 4]
+    }
+  ],
+  "views": [
+    {
+      "name": "all of a drawing, as a computer opens it",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -173.927492447,
+        "y": -228.036253776,
+        "zoom": 0.324509804
+      }
+    },
+    {
+      "name": "all of it on a phone",
+      "set": "checkout",
+      "box": [412, 780],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -185.934065934,
+        "y": -2195.10989011,
+        "zoom": 0.129078014
+      }
+    },
+    {
+      "name": "all of it on a fold, over the rounds",
+      "set": "checkout",
+      "box": [851, 770],
+      "inset": {
+        "bottom": 132
+      },
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -197.444444444,
+        "y": -279.555555556,
+        "zoom": 0.264705882
+      }
+    },
+    {
+      "name": "all, with no pad",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "all": true,
+        "pad": 0
+      },
+      "to": {
+        "x": -66.845070423,
+        "y": -143.661971831,
+        "zoom": 0.348039216
+      }
+    },
+    {
+      "name": "all, with a wide pad",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "all": true,
+        "pad": 80
+      },
+      "to": {
+        "x": -496.472727273,
+        "y": -482.181818182,
+        "zoom": 0.269607843
+      }
+    },
+    {
+      "name": "all, with a panel at the end",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "end": 320
+      },
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -102.545454545,
+        "y": -710.454545455,
+        "zoom": 0.234042553
+      }
+    },
+    {
+      "name": "the same, right to left: the panel is at the left",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "end": 320
+      },
+      "rtl": true,
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -1469.818181818,
+        "y": -710.454545455,
+        "zoom": 0.234042553
+      }
+    },
+    {
+      "name": "all of a library, with names under the drawings",
+      "set": "library",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -32.93877551,
+        "y": -278.964285714,
+        "zoom": 0.728624535
+      }
+    },
+    {
+      "name": "all, with words in the middle: no room for them at the ends",
+      "set": "beside",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -532.865168539,
+        "y": -50.561797753,
+        "zoom": 0.474666667
+      }
+    },
+    {
+      "name": "all, with words a little in from the ends: room for what they take past them",
+      "set": "inside",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -615.279503106,
+        "y": -84.285714286,
+        "zoom": 0.44109589
+      }
+    },
+    {
+      "name": "the same, with no pad",
+      "set": "inside",
+      "box": [412, 780],
+      "view": {
+        "all": true,
+        "pad": 0
+      },
+      "to": {
+        "x": 0,
+        "y": -260.582524272,
+        "zoom": 0.374545455
+      }
+    },
+    {
+      "name": "the same, in a low box: 48 dp left by the pad and the most a word takes at each end is enough",
+      "set": "inside",
+      "box": [700, 180],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -9804.166666667,
+        "y": -1774.166666667,
+        "zoom": 0.033802817
+      }
+    },
+    {
+      "name": "the same, in a lower one: the pad and the words count as 0",
+      "set": "inside",
+      "box": [700, 179],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -2382.960893855,
+        "y": 0,
+        "zoom": 0.119333333
+      }
+    },
+    {
+      "name": "all of something wide: its words are in the middle with it",
+      "set": "wide",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -97.959183673,
+        "y": -1226.93877551,
+        "zoom": 0.245
+      }
+    },
+    {
+      "name": "all of one board: larger than its size",
+      "set": "one",
+      "box": [1200, 2400],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": 79.693877551,
+        "y": 191.387755102,
+        "zoom": 2.786729858
+      }
+    },
+    {
+      "name": "all of something tiny: no further than limits.maxCanvasZoom",
+      "set": "tiny",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -126.5,
+        "y": -93,
+        "zoom": 4
+      }
+    },
+    {
+      "name": "all of a label alone",
+      "set": "words",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": 171.5,
+        "y": -18.5,
+        "zoom": 4
+      }
+    },
+    {
+      "name": "all of nothing: it waits",
+      "set": "empty",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": null
+    },
+    {
+      "name": "all, past boards that can not be placed",
+      "set": "broken",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -314.292134831,
+        "y": 171.550561798,
+        "zoom": 0.843601896
+      }
+    },
+    {
+      "name": "a pad that leaves less than 48 dp counts as 0",
+      "set": "one",
+      "box": [120, 120],
+      "view": {
+        "all": true,
+        "pad": 40
+      },
+      "to": {
+        "x": -127,
+        "y": 200,
+        "zoom": 0.142180095
+      }
+    },
+    {
+      "name": "one board",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["cart"]
+      },
+      "to": {
+        "x": -433.71884058,
+        "y": -56.266666667,
+        "zoom": 0.817535545
+      }
+    },
+    {
+      "name": "one board, selected, with room for the bar",
+      "set": "checkout",
+      "box": [1028, 760],
+      "selected": ["cart"],
+      "bar": 44,
+      "view": {
+        "boards": ["cart"]
+      },
+      "to": {
+        "x": -489.252365931,
+        "y": -61.23659306,
+        "zoom": 0.751184834
+      }
+    },
+    {
+      "name": "one board while another is selected",
+      "set": "checkout",
+      "box": [1028, 760],
+      "selected": ["pay"],
+      "bar": 44,
+      "view": {
+        "boards": ["cart"]
+      },
+      "to": {
+        "x": -433.71884058,
+        "y": -56.266666667,
+        "zoom": 0.817535545
+      }
+    },
+    {
+      "name": "selected, and nothing in the bar",
+      "set": "checkout",
+      "box": [1028, 760],
+      "selected": ["cart"],
+      "view": {
+        "boards": ["cart"]
+      },
+      "to": {
+        "x": -433.71884058,
+        "y": -56.266666667,
+        "zoom": 0.817535545
+      }
+    },
+    {
+      "name": "one board with no title: no room for one",
+      "set": "one",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["cart"]
+      },
+      "to": {
+        "x": -314.292134831,
+        "y": 171.550561798,
+        "zoom": 0.843601896
+      }
+    },
+    {
+      "name": "two boards, one that is not there",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["late", "gone", "kept"],
+        "pad": 40
+      },
+      "to": {
+        "x": 1730.705167173,
+        "y": -79.525835866,
+        "zoom": 0.779620853
+      }
+    },
+    {
+      "name": "a wide board on a phone",
+      "set": "checkout",
+      "box": [412, 780],
+      "view": {
+        "boards": ["wide"]
+      },
+      "to": {
+        "x": 836.054945055,
+        "y": 3.626373626,
+        "zoom": 0.252777778
+      }
+    },
+    {
+      "name": "no board that is there: it waits",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["gone"]
+      },
+      "to": null
+    },
+    {
+      "name": "a pad so wide that they would be smaller than half of all",
+      "set": "library",
+      "box": [1028, 760],
+      "view": {
+        "boards": ["a", "f"],
+        "pad": 330
+      },
+      "to": {
+        "x": -738.37755102,
+        "y": -832.06122449,
+        "zoom": 0.364312268
+      }
+    },
+    {
+      "name": "a part of the world",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "x": 900,
+        "y": 300,
+        "w": 480,
+        "h": 360
+      },
+      "to": {
+        "x": 880.112359551,
+        "y": 287.865168539,
+        "zoom": 1.977777778
+      }
+    },
+    {
+      "name": "a part of the world, with no pad",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "x": 900,
+        "y": 300,
+        "w": 480,
+        "h": 360,
+        "pad": 0
+      },
+      "to": {
+        "x": 896.526315789,
+        "y": 300,
+        "zoom": 2.111111111
+      }
+    },
+    {
+      "name": "a tiny part: no further than limits.maxCanvasZoom",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "x": 1000,
+        "y": 400,
+        "w": 10,
+        "h": 10
+      },
+      "to": {
+        "x": 876.5,
+        "y": 310,
+        "zoom": 4
+      }
+    },
+    {
+      "name": "a huge part: no smaller than half of all",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "x": -9000,
+        "y": -9000,
+        "w": 20000,
+        "h": 20000
+      },
+      "to": {
+        "x": -2167.854984894,
+        "y": -1341.993957704,
+        "zoom": 0.162254902
+      }
+    },
+    {
+      "name": "a part far from every board: something of them stays in view",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "x": 20000,
+        "y": 0,
+        "w": 1000,
+        "h": 700
+      },
+      "to": {
+        "x": 2771.020408163,
+        "y": -37.755102041,
+        "zoom": 0.98
+      }
+    },
+    {
+      "name": "a step larger",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.5
+      },
+      "view": {
+        "by": 1.35
+      },
+      "to": {
+        "x": 266.518518519,
+        "y": 197.037037037,
+        "zoom": 0.675
+      }
+    },
+    {
+      "name": "a step smaller, around the middle of what is free",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "from": {
+        "x": 400,
+        "y": 200,
+        "zoom": 0.8
+      },
+      "view": {
+        "by": 0.7407407407407407
+      },
+      "to": {
+        "x": 175.125,
+        "y": 62.625,
+        "zoom": 0.592592593
+      }
+    },
+    {
+      "name": "a step past the largest",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 1000,
+        "y": 300,
+        "zoom": 3
+      },
+      "view": {
+        "by": 2
+      },
+      "to": {
+        "x": 1042.833333333,
+        "y": 331.666666667,
+        "zoom": 4
+      }
+    },
+    {
+      "name": "a step past the smallest",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.4
+      },
+      "view": {
+        "by": 0.01
+      },
+      "to": {
+        "x": -1882.854984894,
+        "y": -1391.993957704,
+        "zoom": 0.162254902
+      }
+    },
+    {
+      "name": "nothing",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": null,
+      "to": null
+    },
+    {
+      "name": "no step: 0",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.5
+      },
+      "view": {
+        "by": 0
+      },
+      "to": null
+    },
+    {
+      "name": "a part with no width",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 100
+      },
+      "to": null
+    },
+    {
+      "name": "something else",
+      "set": "checkout",
+      "box": [1028, 760],
+      "view": {
+        "near": "cart"
+      },
+      "to": null
+    }
+  ],
+  "moves": [
+    {
+      "name": "a finger to the right and down",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "drag": [90, 45]
+      },
+      "to": {
+        "x": 150,
+        "y": 75,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "the wheel down and to the right",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [30, 120]
+      },
+      "to": {
+        "x": 350,
+        "y": 350,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "the wheel of a mouse, a notch down",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, 1],
+        "notches": true
+      },
+      "to": {
+        "x": 300,
+        "y": 256.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "the same, where the system counts lines",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, 3],
+        "lines": true
+      },
+      "to": {
+        "x": 300,
+        "y": 256.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "a finger, too far: 48 dp of the boards stay",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "drag": [5000, 5000]
+      },
+      "to": {
+        "x": -606.666666667,
+        "y": -1220,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "the wheel, too far the other way",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [9000, 9000]
+      },
+      "to": {
+        "x": 2740,
+        "y": 1960,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "too far, with a strip: they stay in the free area",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, -9000]
+      },
+      "to": {
+        "x": 300,
+        "y": -966.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "too far, a world smaller than 48 dp: all of it stays",
+      "set": "tiny",
+      "box": [1028, 760],
+      "from": {
+        "x": -100,
+        "y": -100,
+        "zoom": 2
+      },
+      "move": {
+        "drag": [-900, 0]
+      },
+      "to": {
+        "x": 0,
+        "y": -100,
+        "zoom": 2
+      }
+    },
+    {
+      "name": "nothing in the world: nothing holds it",
+      "set": "empty",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "move": {
+        "drag": [-5000, 0]
+      },
+      "to": {
+        "x": 5000,
+        "y": 0,
+        "zoom": 1
+      }
+    },
+    {
+      "name": "Ctrl and the wheel up: larger around the pointer",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, -120],
+        "zoom": true,
+        "at": [700, 200]
+      },
+      "to": {
+        "x": 759.047563669,
+        "y": 281.156446762,
+        "zoom": 0.989232762
+      }
+    },
+    {
+      "name": "Ctrl and the wheel down",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, 96],
+        "zoom": true,
+        "at": [100, 700]
+      },
+      "to": {
+        "x": 218.02921706,
+        "y": -423.795480581,
+        "zoom": 0.402192028
+      }
+    },
+    {
+      "name": "Ctrl and the wheel of a mouse, a notch up",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, -1],
+        "zoom": true,
+        "at": [514, 380],
+        "notches": true
+      },
+      "to": {
+        "x": 500.521390134,
+        "y": 298.245385702,
+        "zoom": 0.783363103
+      }
+    },
+    {
+      "name": "Ctrl and a wheel that counts lines",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, -3],
+        "zoom": true,
+        "at": [514, 380],
+        "lines": true
+      },
+      "to": {
+        "x": 500.521390134,
+        "y": 298.245385702,
+        "zoom": 0.783363103
+      }
+    },
+    {
+      "name": "Ctrl and the wheel, past the largest: the point stays",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 900,
+        "y": 300,
+        "zoom": 3.5
+      },
+      "move": {
+        "wheel": [0, -480],
+        "zoom": true,
+        "at": [200, 600]
+      },
+      "to": {
+        "x": 907.142857143,
+        "y": 321.428571429,
+        "zoom": 4
+      }
+    },
+    {
+      "name": "Ctrl and the wheel, past the smallest",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.2
+      },
+      "move": {
+        "wheel": [0, 4800],
+        "zoom": true,
+        "at": [514, 380]
+      },
+      "to": {
+        "x": -597.854984894,
+        "y": -441.993957704,
+        "zoom": 0.162254902
+      }
+    },
+    {
+      "name": "a trackpad pinch",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "times": 1.2,
+        "at": [300, 300]
+      },
+      "to": {
+        "x": 383.333333333,
+        "y": 233.333333333,
+        "zoom": 0.72
+      }
+    },
+    {
+      "name": "two fingers apart",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "pinch": [[150, 400], [250, 400]],
+        "to": [[100, 400], [300, 400]]
+      },
+      "to": {
+        "x": 466.666666667,
+        "y": 483.333333333,
+        "zoom": 1.2
+      }
+    },
+    {
+      "name": "two fingers together, going up",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "pinch": [[60, 300], [360, 700]],
+        "to": [[120, 260], [300, 500]]
+      },
+      "to": {
+        "x": 66.666666667,
+        "y": -72.222222222,
+        "zoom": 0.36
+      }
+    },
+    {
+      "name": "two fingers that only move",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "pinch": [[100, 300], [200, 300]],
+        "to": [[160, 380], [260, 380]]
+      },
+      "to": {
+        "x": 200,
+        "y": 16.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "two fingers that turn: no larger",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "pinch": [[100, 400], [300, 400]],
+        "to": [[200, 300], [200, 500]]
+      },
+      "to": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "two fingers past the largest: the middle still goes along",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 1000,
+        "y": 300,
+        "zoom": 3
+      },
+      "move": {
+        "pinch": [[180, 400], [220, 400]],
+        "to": [[80, 500], [380, 500]]
+      },
+      "to": {
+        "x": 1009.166666667,
+        "y": 308.333333333,
+        "zoom": 4
+      }
+    }
+  ],
+  "changes": [
+    {
+      "name": "a phone turned",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "now": {
+        "box": [780, 412]
+      },
+      "to": {
+        "x": -6.666666667,
+        "y": 456.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "a panel beside it",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "now": {
+        "box": [708, 760]
+      },
+      "to": {
+        "x": 566.666666667,
+        "y": 150,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "a window made taller, with a strip",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "now": {
+        "box": [1028, 1000],
+        "inset": {
+          "bottom": 132
+        }
+      },
+      "to": {
+        "x": 300,
+        "y": -50,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "so small that the boards would go: held",
+      "set": "one",
+      "box": [1028, 760],
+      "from": {
+        "x": 480,
+        "y": 900,
+        "zoom": 1
+      },
+      "now": {
+        "box": [300, 300]
+      },
+      "to": {
+        "x": 442,
+        "y": 996,
+        "zoom": 1
+      }
+    }
+  ],
+  "arrives": [
+    {
+      "name": "whole in view: it stays",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.5
+      },
+      "board": "addr",
+      "to": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.5
+      }
+    },
+    {
+      "name": "whole, though nearer than 24 dp to the edge: it stays",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 460,
+        "y": -100,
+        "zoom": 0.5
+      },
+      "board": "addr",
+      "to": {
+        "x": 460,
+        "y": -100,
+        "zoom": 0.5
+      }
+    },
+    {
+      "name": "past the right: in, with 24 dp",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 0,
+        "y": -100,
+        "zoom": 0.9
+      },
+      "board": "pay",
+      "to": {
+        "x": 214.444444444,
+        "y": -0.222222222,
+        "zoom": 0.9
+      }
+    },
+    {
+      "name": "past the bottom, over the strip",
+      "set": "checkout",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.5
+      },
+      "board": "fold",
+      "to": {
+        "x": -48,
+        "y": 814,
+        "zoom": 0.5
+      }
+    },
+    {
+      "name": "wider than the view: its middle",
+      "set": "checkout",
+      "box": [412, 780],
+      "from": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.5
+      },
+      "board": "wide",
+      "to": {
+        "x": 1239,
+        "y": 528,
+        "zoom": 0.5
+      }
+    }
+  ],
+  "taps": [
+    {
+      "name": "on a board",
+      "set": "checkout",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.5
+      },
+      "at": [97.5, 211],
+      "press": ["cart", 0.5, 0.5]
+    },
+    {
+      "name": "on the one over another",
+      "set": "stacked",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "at": [300, 200],
+      "press": ["over", 0.25, 0.25]
+    },
+    {
+      "name": "on the part that is not covered",
+      "set": "stacked",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "at": [100, 200],
+      "press": ["under", 0.25, 0.5]
+    },
+    {
+      "name": "on one still to be drawn",
+      "set": "stacked",
+      "camera": {
+        "x": -50,
+        "y": 500,
+        "zoom": 2
+      },
+      "at": [300, 400],
+      "press": ["planned", 0.25, 0.25]
+    },
+    {
+      "name": "between them: a place in the world",
+      "set": "checkout",
+      "camera": {
+        "x": 300,
+        "y": 100,
+        "zoom": 0.5
+      },
+      "at": [65, 100],
+      "press": [null, 430, 300]
+    },
+    {
+      "name": "on nothing, left of the origin",
+      "set": "checkout",
+      "camera": {
+        "x": -200,
+        "y": -300,
+        "zoom": 0.4
+      },
+      "at": [20, 40],
+      "press": [null, -150, -200]
+    }
+  ],
+  "nearest": [
+    {
+      "name": "from Cart",
+      "set": "checkout",
+      "selected": "cart",
+      "left": null,
+      "right": "addr",
+      "up": null,
+      "down": "fold"
+    },
+    {
+      "name": "from Address",
+      "set": "checkout",
+      "selected": "addr",
+      "left": "cart",
+      "right": "pay",
+      "up": null,
+      "down": "fold"
+    },
+    {
+      "name": "from Payment",
+      "set": "checkout",
+      "selected": "pay",
+      "left": "addr",
+      "right": "done",
+      "up": null,
+      "down": "wide"
+    },
+    {
+      "name": "from Order placed",
+      "set": "checkout",
+      "selected": "done",
+      "left": "pay",
+      "right": "late",
+      "up": null,
+      "down": "wide"
+    },
+    {
+      "name": "from No connection",
+      "set": "checkout",
+      "selected": "late",
+      "left": "done",
+      "right": "kept",
+      "up": null,
+      "down": "wide"
+    },
+    {
+      "name": "from Kept for later",
+      "set": "checkout",
+      "selected": "kept",
+      "left": "late",
+      "right": null,
+      "up": null,
+      "down": "wide"
+    },
+    {
+      "name": "from Checkout, unfolded",
+      "set": "checkout",
+      "selected": "fold",
+      "left": null,
+      "right": "wide",
+      "up": "cart",
+      "down": null
+    },
+    {
+      "name": "from Checkout, computer",
+      "set": "checkout",
+      "selected": "wide",
+      "left": "fold",
+      "right": null,
+      "up": "done",
+      "down": null
+    },
+    {
+      "name": "from two: the middle of the rectangle around them",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "left": null,
+      "right": "pay",
+      "up": null,
+      "down": "fold"
+    },
+    {
+      "name": "from the end of a row: it never jumps to another",
+      "set": "library",
+      "selected": "f",
+      "left": "e",
+      "right": null,
+      "up": null,
+      "down": null
+    },
+    {
+      "name": "from nothing: the one nearest to the middle of the view",
+      "set": "checkout",
+      "selected": null,
+      "box": [1028, 760],
+      "camera": {
+        "x": 900,
+        "y": 0,
+        "zoom": 0.6
+      },
+      "left": "done",
+      "right": "done",
+      "up": "done",
+      "down": "done"
+    },
+    {
+      "name": "from one that is not there: as from nothing",
+      "set": "checkout",
+      "selected": "gone",
+      "box": [412, 780],
+      "camera": {
+        "x": 0,
+        "y": 1100,
+        "zoom": 0.4
+      },
+      "left": "fold",
+      "right": "fold",
+      "up": "fold",
+      "down": "fold"
+    },
+    {
+      "name": "the only one",
+      "set": "one",
+      "selected": "cart",
+      "left": null,
+      "right": null,
+      "up": null,
+      "down": null
+    }
+  ],
+  "pictures": [
+    {
+      "name": "a phone at a third, on a phone",
+      "widths": [320, 640, 1280],
+      "board": 390,
+      "zoom": 0.32,
+      "density": 2.625,
+      "need": 327,
+      "asks": 640,
+      "draws": null
+    },
+    {
+      "name": "the same, larger",
+      "widths": [320, 640, 1280],
+      "board": 390,
+      "zoom": 0.8,
+      "density": 2.625,
+      "need": 819,
+      "asks": 1280,
+      "draws": null
+    },
+    {
+      "name": "exactly as wide as needed",
+      "widths": [320, 640, 1280],
+      "board": 320,
+      "zoom": 1,
+      "density": 2,
+      "need": 640,
+      "asks": 640,
+      "draws": null
+    },
+    {
+      "name": "a fraction more is not a pixel more",
+      "widths": [320, 640, 1280],
+      "board": 320.4,
+      "zoom": 1,
+      "density": 2,
+      "need": 640,
+      "asks": 640,
+      "draws": null
+    },
+    {
+      "name": "one pixel more is",
+      "widths": [320, 640, 1280],
+      "board": 320.5,
+      "zoom": 1,
+      "density": 2,
+      "need": 641,
+      "asks": 1280,
+      "draws": null
+    },
+    {
+      "name": "none wide enough: the widest",
+      "widths": [320, 640],
+      "board": 1440,
+      "zoom": 1,
+      "density": 2,
+      "need": 2880,
+      "asks": 640,
+      "draws": null
+    },
+    {
+      "name": "one alone",
+      "widths": [780],
+      "board": 390,
+      "zoom": 0.1,
+      "density": 1,
+      "need": 39,
+      "asks": 780,
+      "draws": null
+    },
+    {
+      "name": "in any order",
+      "widths": [1280, 320, 640],
+      "board": 390,
+      "zoom": 0.5,
+      "density": 2,
+      "need": 390,
+      "asks": 640,
+      "draws": null
+    },
+    {
+      "name": "none",
+      "widths": [],
+      "board": 390,
+      "zoom": 1,
+      "density": 1,
+      "need": 390,
+      "asks": null,
+      "draws": null
+    },
+    {
+      "name": "a smaller one is there: shown until the other comes",
+      "widths": [320, 640, 1280],
+      "board": 390,
+      "zoom": 0.8,
+      "density": 2,
+      "has": [320],
+      "need": 624,
+      "asks": 640,
+      "draws": 320
+    },
+    {
+      "name": "a wide enough one is there: nothing is asked",
+      "widths": [320, 640, 1280],
+      "board": 390,
+      "zoom": 0.32,
+      "density": 1,
+      "has": [1280],
+      "need": 124,
+      "asks": null,
+      "draws": 1280
+    },
+    {
+      "name": "the one is there",
+      "widths": [320, 640, 1280],
+      "board": 390,
+      "zoom": 0.5,
+      "density": 2,
+      "has": [320, 640],
+      "need": 390,
+      "asks": null,
+      "draws": 640
+    },
+    {
+      "name": "the widest is there, and not wide enough",
+      "widths": [320, 640],
+      "board": 1440,
+      "zoom": 1,
+      "density": 2,
+      "has": [640],
+      "need": 2880,
+      "asks": null,
+      "draws": 640
+    },
+    {
+      "name": "two smaller ones: the wider of them",
+      "widths": [320, 640, 1280],
+      "board": 390,
+      "zoom": 1,
+      "density": 3,
+      "has": [640, 320],
+      "need": 1170,
+      "asks": 1280,
+      "draws": 640
+    }
+  ],
+  "bars": [
+    {
+      "name": "under it",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -400,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "size": [180, 44],
+      "plate": [207.5, 534, 180, 44]
+    },
+    {
+      "name": "no room under: over its title",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -400,
+        "y": -600,
+        "zoom": 0.8
+      },
+      "size": [180, 44],
+      "plate": [386, 402, 180, 44]
+    },
+    {
+      "name": "no room under, over the strip",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "inset": {
+        "bottom": 132
+      },
+      "camera": {
+        "x": -400,
+        "y": -400,
+        "zoom": 0.5
+      },
+      "size": [180, 44],
+      "plate": [207.5, 122, 180, 44]
+    },
+    {
+      "name": "over one with no title",
+      "set": "one",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -400,
+        "y": -400,
+        "zoom": 0.8
+      },
+      "size": [180, 44],
+      "plate": [466, 424, 180, 44]
+    },
+    {
+      "name": "over one too small for its title",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -4000,
+        "y": -6500,
+        "zoom": 0.1
+      },
+      "size": [180, 44],
+      "plate": [329.5, 594, 180, 44]
+    },
+    {
+      "name": "no room at either end: at the bottom, over the board",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -200,
+        "y": 100,
+        "zoom": 2
+      },
+      "size": [180, 44],
+      "plate": [700, 704, 180, 44]
+    },
+    {
+      "name": "the same while it plays: none",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -200,
+        "y": 100,
+        "zoom": 2
+      },
+      "size": [180, 44],
+      "playing": true,
+      "plate": null
+    },
+    {
+      "name": "under a board that plays",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -400,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "size": [180, 44],
+      "playing": true,
+      "plate": [207.5, 534, 180, 44]
+    },
+    {
+      "name": "a board half out at the left: moved in",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": 200,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "size": [180, 44],
+      "plate": [12, 534, 180, 44]
+    },
+    {
+      "name": "past the end",
+      "set": "checkout",
+      "board": "addr",
+      "box": [412, 780],
+      "camera": {
+        "x": 200,
+        "y": -200,
+        "zoom": 0.8
+      },
+      "size": [180, 44],
+      "plate": [220, 82, 180, 44]
+    },
+    {
+      "name": "wider than the view: it scrolls inside",
+      "set": "checkout",
+      "board": "cart",
+      "box": [412, 780],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.5
+      },
+      "size": [520, 44],
+      "plate": [12, 534, 388, 44]
+    },
+    {
+      "name": "a board out of view: none",
+      "set": "checkout",
+      "board": "kept",
+      "box": [1028, 760],
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.5
+      },
+      "size": [180, 44],
+      "plate": null
+    }
+  ],
+  "pages": [
+    {
+      "name": "a phone on a computer: its own size",
+      "box": [1440, 900],
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "w": 390,
+      "h": 844,
+      "scale": 1,
+      "at": [525, 28, 390, 844]
+    },
+    {
+      "name": "a computer on a phone",
+      "box": [412, 780],
+      "page": {
+        "w": 1440,
+        "h": 900
+      },
+      "w": 1440,
+      "h": 900,
+      "scale": 0.286111111,
+      "at": [0, 261.25, 412, 257.5]
+    },
+    {
+      "name": "a phone on a low box",
+      "box": [412, 420],
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "w": 390,
+      "h": 844,
+      "scale": 0.497630332,
+      "at": [108.962085308, 0, 194.075829384, 420]
+    },
+    {
+      "name": "an unfolded screen with handles, as the approved picture",
+      "box": [1440, 740],
+      "page": {
+        "w": 851,
+        "h": 882
+      },
+      "resize": true,
+      "w": 851,
+      "h": 882,
+      "scale": 0.839002268,
+      "at": [363.004535147, 0, 713.990929705, 740]
+    },
+    {
+      "name": "a phone with handles, on a fold",
+      "box": [851, 722],
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "resize": true,
+      "w": 390,
+      "h": 844,
+      "scale": 0.855450237,
+      "at": [258.687203791, 0, 333.625592417, 722]
+    },
+    {
+      "name": "no height: as tall as the box is at that scale",
+      "box": [412, 780],
+      "page": {
+        "w": 1440
+      },
+      "w": 1440,
+      "h": 2726.213592233,
+      "scale": 0.286111111,
+      "at": [0, 0, 412, 780]
+    },
+    {
+      "name": "no height, narrower than the box",
+      "box": [1440, 900],
+      "page": {
+        "w": 390
+      },
+      "w": 390,
+      "h": 900,
+      "scale": 1,
+      "at": [525, 0, 390, 900]
+    },
+    {
+      "name": "narrower than limits.minPageWidth",
+      "box": [412, 780],
+      "page": {
+        "w": 100,
+        "h": 500
+      },
+      "w": 240,
+      "h": 500,
+      "scale": 1,
+      "at": [86, 140, 240, 500]
+    },
+    {
+      "name": "wider than limits.maxPageWidth",
+      "box": [1000, 800],
+      "page": {
+        "w": 9000,
+        "h": 2000
+      },
+      "w": 3840,
+      "h": 2000,
+      "scale": 0.260416667,
+      "at": [0, 139.583333333, 1000, 520.833333333]
+    }
+  ],
+  "handles": [
+    {
+      "name": "both sides move: twice as far",
+      "page": {
+        "w": 500
+      },
+      "scale": 1,
+      "out": 40,
+      "resize": {
+        "min": 320,
+        "max": 1600
+      },
+      "end": {
+        "w": 580
+      }
+    },
+    {
+      "name": "at half its size, twice that again",
+      "page": {
+        "w": 500
+      },
+      "scale": 0.5,
+      "out": 40,
+      "resize": {
+        "min": 320,
+        "max": 1600
+      },
+      "end": {
+        "w": 660
+      }
+    },
+    {
+      "name": "inwards",
+      "page": {
+        "w": 500,
+        "h": 700
+      },
+      "scale": 1,
+      "out": -60,
+      "resize": {
+        "min": 320,
+        "max": 1600
+      },
+      "end": {
+        "w": 380,
+        "h": 700
+      }
+    },
+    {
+      "name": "no further in than min",
+      "page": {
+        "w": 500
+      },
+      "scale": 1,
+      "out": -400,
+      "resize": {
+        "min": 320,
+        "max": 1600
+      },
+      "end": {
+        "w": 320
+      }
+    },
+    {
+      "name": "no further out than max",
+      "page": {
+        "w": 1500
+      },
+      "scale": 0.5,
+      "out": 400,
+      "resize": {
+        "min": 320,
+        "max": 1600
+      },
+      "end": {
+        "w": 1600
+      }
+    },
+    {
+      "name": "no further in than limits.minPageWidth",
+      "page": {
+        "w": 300
+      },
+      "scale": 1,
+      "out": -200,
+      "resize": {
+        "min": 10,
+        "max": 1600
+      },
+      "end": {
+        "w": 240
+      }
+    },
+    {
+      "name": "close to a stop: there, with its height",
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "scale": 1,
+      "out": 205,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 820,
+        "h": 1180
+      }
+    },
+    {
+      "name": "24 away from a stop is close",
+      "page": {
+        "w": 414,
+        "h": 844
+      },
+      "scale": 1,
+      "out": 0,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 390,
+        "h": 844
+      }
+    },
+    {
+      "name": "25 away is not",
+      "page": {
+        "w": 415,
+        "h": 844
+      },
+      "scale": 1,
+      "out": 0,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 415,
+        "h": 864
+      }
+    },
+    {
+      "name": "between two: a height in proportion",
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "scale": 1,
+      "out": 107,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 604,
+        "h": 1011
+      }
+    },
+    {
+      "name": "past the last: its height",
+      "page": {
+        "w": 1440,
+        "h": 900
+      },
+      "scale": 1,
+      "out": 60,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 1560,
+        "h": 900
+      }
+    },
+    {
+      "name": "before the first",
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "scale": 1,
+      "out": -30,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 330,
+        "h": 844
+      }
+    },
+    {
+      "name": "stops with no height: the page keeps its own",
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "scale": 1,
+      "out": 100,
+      "resize": {
+        "min": 320,
+        "max": 1600,
+        "stops": [
+          {
+            "w": 600,
+            "label": "Wide"
+          }
+        ]
+      },
+      "end": {
+        "w": 600,
+        "h": 844
+      }
+    },
+    {
+      "name": "a stop outside min and max is not one",
+      "page": {
+        "w": 390,
+        "h": 844
+      },
+      "scale": 1,
+      "out": 100,
+      "resize": {
+        "min": 320,
+        "max": 700,
+        "stops": [
+          {
+            "w": 390,
+            "h": 844,
+            "label": "Phone"
+          },
+          {
+            "w": 820,
+            "h": 1180,
+            "label": "Tablet"
+          },
+          {
+            "w": 1440,
+            "h": 900,
+            "label": "Computer"
+          }
+        ]
+      },
+      "end": {
+        "w": 590,
+        "h": 844
+      }
+    }
+  ]
+}

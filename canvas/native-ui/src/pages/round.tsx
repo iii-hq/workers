@@ -1,0 +1,389 @@
+/** One round, screen by screen, before and after: side by side, with a line to drag, or as the two pages of an open fold. */
+
+import {
+  type Accessor,
+  Button,
+  Chip,
+  Column,
+  Compare,
+  type CompareMode,
+  type ComparePin,
+  createMemo,
+  createSignal,
+  Divider,
+  For,
+  IconButton,
+  iii,
+  type JsonObject,
+  ListRow,
+  Page,
+  Row,
+  Scroll,
+  Segmented,
+  Show,
+  StatusPanel,
+  Text,
+  usePage,
+} from '@iii-dev/native-ui'
+import { bringBack, open } from '../actions'
+import { useDrawing, useRound } from '../drawing'
+import type { Changed, Note } from '../model/api'
+import { fileFor, thumb } from '../model/library'
+import { count, pinState, roundTitle } from '../model/words'
+import { Asks, NoteLine, NoteLines } from '../notes'
+import { toast } from '../store'
+import { isRoomy, isWide, Shot, Waiting } from '../ui'
+import { notesOf, replyOn, told } from './rounds'
+
+/** The screens it changed, beside the comparison. */
+const SIDE = () => (isRoomy() ? 340 : 264)
+
+export function RoundPage(props: { params: JsonObject }) {
+  const id = typeof props.params.id === 'string' ? props.params.id : ''
+  const n = typeof props.params.round === 'number' ? props.params.round : 0
+  const page = usePage()
+  const { drawing } = useDrawing(id)
+  const view = useRound(id, () => n)
+  const [picked, setPicked] = createSignal(typeof props.params.board === 'string' ? props.params.board : null)
+  const [mode, setMode] = createSignal<CompareMode>(isWide() ? 'side' : 'wipe')
+  /** The screens that went back to how they were, from here. */
+  const [undone, setUndone] = createSignal<ReadonlySet<string>>(new Set())
+  const [busy, setBusy] = createSignal(false)
+  const boards = () => view.value()?.boards ?? []
+  const one = () => boards().find((b) => b.board === picked()) ?? boards()[0]
+  const at = () => boards().findIndex((b) => b.board === one()?.board)
+  const after = () => boards()[at() + 1]
+  const notes = () => notesOf(view.value(), one()?.board)
+  const book = () => iii.env.posture === 'book' && !!iii.env.hinge
+  const isNow = () => drawing()?.rounds[0]?.round === n
+  const files = createMemo(() => {
+    const b = one()
+    const width = isWide() ? 520 : 390
+    return {
+      before: b?.before ? fileFor(b.before.files, width) : undefined,
+      after: b?.after ? fileFor(b.after.files, width) : undefined,
+    }
+  })
+  const pins = createMemo(() =>
+    notes().flatMap((note): ComparePin[] =>
+      note.x === null || note.y === null ? [] : [{ x: note.x, y: note.y, n: note.n, state: 'draft', side: 'before' }],
+    ),
+  )
+  /** Takes this screen back to before the round, or to what the round made of it. */
+  const turn = async (b: Changed) => {
+    if (busy()) return
+    const back = !undone().has(b.board)
+    setBusy(true)
+    const made = await bringBack(id, back ? n - 1 : n, [b.board])
+    setBusy(false)
+    if (!made) return
+    setUndone((all) => {
+      const next = new Set(all)
+      if (back) next.add(b.board)
+      else next.delete(b.board)
+      return next
+    })
+    toast(back ? `${b.title} is as it was. Nothing was lost` : `${b.title} is the new one again`)
+  }
+  const turnWord = (b: Changed) => (undone().has(b.board) ? 'Redo' : b.after ? 'Undo' : 'Bring it back')
+  const canTurn = (b: Changed) => b.before !== null && view.value()?.dropped !== true && b.what !== 'moved'
+  const canNow = () => !drawing()?.drawing
+  const noteOn = (b: Changed) => open(id, { board: b.board, note: true })
+  const reply = (note: Note) => replyOn(id, note)
+  const line = () =>
+    [drawing()?.head.title, view.value() ? roundTitle(view.value()?.round as never).toLowerCase() : '']
+      .filter(Boolean)
+      .join(' · ')
+  const compare = (b: Changed, more: { fold?: boolean; tall?: boolean; width?: number } = {}) => {
+    const shape = b.after ?? b.before
+    return (
+      <Show when={b.board} keyed>
+        {(_id) => (
+          <Compare
+            testTag="compare"
+            weight={more.width ? 0 : 1}
+            width={more.width}
+            height={more.width ? -1 : undefined}
+            label={`${b.title}, before and after round ${n}`}
+            before={files().before}
+            after={files().after}
+            beforeLabel={more.fold ? undefined : `Before, round ${n - 1}`}
+            afterLabel={more.fold ? undefined : `${isNow() ? 'Now' : 'After'}, round ${n}`}
+            mode={mode()}
+            fold={more.fold ?? false}
+            radius={more.tall ? 12 : 24}
+            aspect={shape ? shape.w / shape.h : undefined}
+            pins={pins()}
+          />
+        )}
+      </Show>
+    )
+  }
+  /** Side by side, the two stand near each other: as wide as they are at the height there is. */
+  const across = (b: Changed): number => {
+    const shape = b.after ?? b.before
+    const room = (iii.env.width || 1200) - SIDE() - 65
+    if (mode() !== 'side' || !shape) return room
+    const tall = (iii.env.height || 844) - 56 - 56 - 28
+    return Math.min(room, Math.round((2 * tall * shape.w) / shape.h) + 48)
+  }
+  const only = (b: Changed) =>
+    b.what === 'new' ? 'It is new: there is nothing before it.' : b.what === 'gone' ? 'It was taken off.' : null
+  const waiting = () => <Waiting what="this round" error={view.error()} retry={view.retry} />
+  return (
+    <Show
+      when={book() && one()}
+      fallback={
+        <Page
+          title={view.value()?.round.title ?? `Round ${n}`}
+          subtitle={line()}
+          actions={
+            <Segmented
+              testTag="mode"
+              options={['Side by side', 'Wipe']}
+              visible={isWide()}
+              selected={mode() === 'side' ? 0 : 1}
+              onSelect={(i) => setMode(i === 0 ? 'side' : 'wipe')}
+            />
+          }
+        >
+          <Show when={view.value()} fallback={waiting()}>
+            <Show when={view.value()?.dropped}>
+              <StatusPanel
+                testTag="dropped"
+                variant="info"
+                padding={[10, 16]}
+                headline="Its pictures were thrown away"
+                detail="The engine keeps the screens of old rounds for some time, to save room. The words stay."
+              />
+            </Show>
+            <Show
+              when={one()}
+              fallback={
+                <Text testTag="no-change" tone="muted" padding={24}>
+                  {view.value()?.round.summary ?? 'This round changed no screen.'}
+                </Text>
+              }
+            >
+              {(b: Accessor<Changed>) => (
+                <Show
+                  when={isWide()}
+                  fallback={
+                    <>
+                      <Column weight={1} padding={16}>
+                        {compare(b(), { tall: true })}
+                      </Column>
+                      <Divider />
+                      <Column gap={10} padding={16}>
+                        <Which boards={boards()} picked={b().board} onPick={setPicked} />
+                        <Text role="small" tone="muted" visible={only(b()) !== null}>
+                          {only(b()) ?? ''}
+                        </Text>
+                        <Scroll height={notes().length > 1 ? 150 : undefined}>
+                          <Said notes={notes()} onReply={reply} />
+                        </Scroll>
+                        <Row gap={10}>
+                          <Button
+                            testTag="turn"
+                            icon="rotate-ccw"
+                            weight={1}
+                            visible={canTurn(b())}
+                            enabled={canNow()}
+                            loading={busy()}
+                            onPress={() => void turn(b())}
+                          >
+                            {turnWord(b())}
+                          </Button>
+                          <Button
+                            testTag="note"
+                            kind="primary"
+                            weight={1}
+                            visible={b().after !== null}
+                            onPress={() => noteOn(b())}
+                          >
+                            Note on it
+                          </Button>
+                        </Row>
+                      </Column>
+                    </>
+                  }
+                >
+                  <Row weight={1} align="stretch">
+                    <Row weight={1} padding={[28, 32]} justify="center" align="stretch">
+                      {compare(b(), { width: across(b()) })}
+                    </Row>
+                    <Divider vertical />
+                    <Column width={SIDE()}>
+                      <Scroll testTag="boards" weight={1}>
+                        <For each={boards()}>
+                          {(each) => (
+                            <BoardRow
+                              board={each}
+                              notes={notesOf(view.value(), each.board).length}
+                              selected={each.board === b().board}
+                              onPress={() => setPicked(each.board)}
+                            />
+                          )}
+                        </For>
+                        <Column padding={[14, 20]} gap={8}>
+                          <Text role="small" tone="muted" visible={only(b()) !== null}>
+                            {only(b()) ?? ''}
+                          </Text>
+                          <Said notes={notes()} numbered onReply={reply} />
+                          <Text visible={!notes().length && !!view.value()?.round.about} tone="muted">
+                            {view.value()?.round.about ?? ''}
+                          </Text>
+                        </Column>
+                      </Scroll>
+                      <Divider />
+                      <Row gap={10} padding={[16, 20, 20, 20]}>
+                        <Button
+                          testTag="turn"
+                          icon="rotate-ccw"
+                          weight={1}
+                          visible={canTurn(b())}
+                          enabled={canNow()}
+                          loading={busy()}
+                          onPress={() => void turn(b())}
+                        >
+                          {turnWord(b())}
+                        </Button>
+                        <Button
+                          testTag="note"
+                          kind="primary"
+                          weight={1}
+                          visible={b().after !== null}
+                          onPress={() => noteOn(b())}
+                        >
+                          Note on it
+                        </Button>
+                      </Row>
+                    </Column>
+                  </Row>
+                </Show>
+              )}
+            </Show>
+          </Show>
+        </Page>
+      }
+    >
+      {(b: Accessor<Changed>) => (
+        <Page topBar={false}>
+          <Row padding={[8, 0]}>
+            <Row width={iii.env.hinge?.at} padding={[0, 8]} gap={4}>
+              <IconButton testTag="back" icon="chevron-left" label="Back" tone="default" onPress={() => page.pop()} />
+              <Text role="heading">{b().before ? 'Before' : 'It wasn’t there'}</Text>
+            </Row>
+            <Text role="heading" weight={1} padding={[0, 16, 0, (iii.env.hinge?.size ?? 0) + 24]}>
+              {b().after ? (isNow() ? 'Now' : `After round ${n}`) : 'It was taken off'}
+            </Text>
+          </Row>
+          <Column weight={1} padding={[8, 0, 20, 0]}>
+            {compare(b(), { fold: true })}
+          </Column>
+          <Row align="end" padding={[8, 0, 16, 0]}>
+            <Column width={iii.env.hinge?.at} gap={14} padding={[0, 20]}>
+              <Text tone="muted" maxLines={4}>
+                {told(notes())?.words ?? view.value()?.round.about ?? ''}
+              </Text>
+              <Which boards={boards()} picked={b().board} onPick={setPicked} />
+            </Column>
+            <Column weight={1} gap={14} padding={[0, 20, 0, (iii.env.hinge?.size ?? 0) + 24]}>
+              <Column gap={6}>
+                <Text maxLines={4}>{told(notes())?.answer ?? view.value()?.round.summary ?? ''}</Text>
+                <Show when={told(notes())}>
+                  {(note: Accessor<Note>) => <Asks note={note()} onReply={() => reply(note())} />}
+                </Show>
+              </Column>
+              <Row gap={10}>
+                <Button
+                  testTag="turn"
+                  icon="rotate-ccw"
+                  weight={1}
+                  visible={canTurn(b())}
+                  enabled={canNow()}
+                  loading={busy()}
+                  onPress={() => void turn(b())}
+                >
+                  {turnWord(b())}
+                </Button>
+                <Button
+                  testTag="next"
+                  kind="primary"
+                  weight={1}
+                  a11yLabel={after() ? `Next, ${after()?.title}` : undefined}
+                  onPress={() => (after() ? setPicked(after()?.board ?? null) : page.pop())}
+                >
+                  {after() ? 'Next' : 'Done'}
+                </Button>
+              </Row>
+            </Column>
+          </Row>
+        </Page>
+      )}
+    </Show>
+  )
+}
+
+const Which = (props: { boards: readonly Changed[]; picked: string; onPick: (board: string) => void }) => (
+  <Show when={props.boards.length > 1}>
+    <Scroll axis="horizontal" gap={8} testTag="which">
+      <For each={props.boards}>
+        {(b) => (
+          <Chip
+            testTag={`which-${b.board}`}
+            text={b.title}
+            selected={b.board === props.picked}
+            onPress={() => props.onPick(b.board)}
+          />
+        )}
+      </For>
+    </Scroll>
+  </Show>
+)
+
+const Said = (props: { notes: readonly Note[]; numbered?: boolean; onReply: (note: Note) => void }) => (
+  <NoteLines notes={props.notes}>
+    {(note) => (
+      <NoteLine
+        note={props.numbered ? { ...note, state: pinState(note) === 'done' ? 'draft' : note.state } : note}
+        under="none"
+        onReply={() => props.onReply(note)}
+      />
+    )}
+  </NoteLines>
+)
+
+function BoardRow(props: { board: Changed; notes: number; selected: boolean; onPress: () => void }) {
+  const picture = () => {
+    const side = props.board.after ?? props.board.before
+    if (!side) return undefined
+    const [w, h] = side.w > side.h ? [84, Math.round((84 * side.h) / side.w)] : [52, 84]
+    return thumb({ id: props.board.board, title: props.board.title, files: side.files }, w, h)
+  }
+  return (
+    <>
+      <ListRow
+        testTag={`board-${props.board.board}`}
+        title={props.board.title}
+        subtitle={
+          props.notes
+            ? count(props.notes, 'note')
+            : { new: 'New', gone: 'Taken off', moved: 'Moved', changed: 'Changed' }[props.board.what]
+        }
+        selected={props.selected}
+        onPress={props.onPress}
+        leading={
+          <Show when={picture()}>
+            {(p) => (
+              <Column padding={[12, 0]}>
+                <Shot picture={p()} radius={5} />
+              </Column>
+            )}
+          </Show>
+        }
+      />
+      <Divider />
+    </>
+  )
+}

@@ -1,0 +1,553 @@
+/**
+ * An open canvas as the person has it: what is picked, the note being
+ * written, the round looked at, where the surface goes. The phone and the
+ * wide window draw the same desk, so a fold that opens keeps everything.
+ */
+
+import {
+  type Board,
+  type CanvasCursor,
+  type CanvasLabel,
+  type CanvasPin,
+  type CanvasPlaying,
+  type CanvasView,
+  createEffect,
+  createMemo,
+  createSignal,
+  iii,
+  type JsonObject,
+  on,
+  onCleanup,
+} from '@iii-dev/native-ui'
+import { copy, open, type Spot, seen, share } from './actions'
+import { useDrawing, usePast, useRound } from './drawing'
+import { useFind } from './find'
+import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
+import { firstLook } from './model/look'
+import { agentName, noteWhere, pinState } from './model/words'
+import { answer, useNotebook } from './pen'
+import { atHome, keepAtHome, readHome, toast } from './store'
+
+/** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
+export type Stage = 'draft' | 'sent' | 'done' | 'past'
+
+export type Desk = ReturnType<typeof useDesk>
+
+/** A note about a whole screen has its pin at the screen's top end. */
+const CORNER = { x: 0.92, y: 0.04 }
+const WRITING = 'writing'
+/** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
+const STEP = 1_100
+const WATCH = 14_000
+
+export function useDesk(id: string, params: JsonObject) {
+  const { drawing, error, gone, reload } = useDrawing(id)
+  readHome()
+  const [selected, select] = createSignal<string | null>(null)
+  const [aiming, aim] = createSignal(false)
+  const { writing, setWriting, words, setWords, busy, drafts, cancel, ...book } = useNotebook(id, drawing, reload)
+  const [past, setPast] = createSignal<number | null>(null)
+  const [held, hold] = createSignal(false)
+  const [view, setView] = createSignal<CanvasView | null>(null, { equals: false })
+  const [region, setRegion] = createSignal<{ w: number; h: number; zoom: number }>({ w: 0, h: 0, zoom: 1 })
+  const [playing, setPlaying] = createSignal<string | null>(null)
+  const [at, setAt] = createSignal(0)
+  const [text, setText] = createSignal('')
+  /** A round's news put aside here, before the worker says so too. */
+  const [seenHere, setSeenHere] = createSignal(0)
+  const finding = useFind(text, id)
+  const before = usePast(id, past)
+
+  const boards = (): readonly BoardView[] => drawing()?.boards ?? []
+  const board = (of: string | null): BoardView | undefined => boards().find((b) => b.id === of)
+  const picked = () => board(selected())
+  const news = () => {
+    const said = drawing()?.news
+    return said && said.round > seenHere() ? said : null
+  }
+  const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
+  const stage = createMemo<Stage>(() => {
+    if (past() !== null) return 'past'
+    if (underWay()) return 'sent'
+    return news() ? 'done' : 'draft'
+  })
+  const round = useRound(
+    id,
+    () => (stage() === 'done' ? (news()?.round ?? null) : null),
+    () => drawing()?.head.updatedAt,
+  )
+  /** The notes the stage is about. */
+  const notes = createMemo((): readonly Note[] => {
+    const now = stage()
+    if (now === 'past') return []
+    if (now === 'sent') return underWay()?.notes ?? []
+    if (now === 'done') return round.value()?.notes ?? []
+    return drafts()
+  })
+  const last = (): number => drawing()?.rounds[0]?.round ?? 0
+  /** The number the notes being written now will have as a round. */
+  const next = (): number => last() + 1
+  const roundOf = (n: number | null): Round | undefined => drawing()?.rounds.find((r) => r.round === n)
+
+  // ── Being born ────────────────────────────────────────────────────────────
+
+  const firstRound = () => (drawing()?.rounds.length === 1 && !drawing()?.moreRounds ? drawing()?.rounds[0] : undefined)
+  /** Nothing of it is done yet: its screens come one by one, and there is only them to look at. */
+  const born = createMemo(() => !!drawing()?.drawing && firstRound()?.status === 'drawing')
+  const quiet = () => born() && !aiming() && !writing() && !drafts().length
+  /** Its screens in the order they were drawn. */
+  const inOrder = createMemo((): readonly string[] => {
+    const said = (firstRound()?.steps ?? []).map((s) => s.board).filter((of) => board(of))
+    return [...said, ...boards().flatMap((b) => (said.includes(b.id) ? [] : [b.id]))]
+  })
+  /** The first drawing seen again: two steps for each screen, its lines and then its picture. */
+  const [turn, setTurn] = createSignal<number | null>(null)
+  const canWatch = () => firstRound()?.status === 'done' && boards().length > 0 && past() === null
+  const watch = () => {
+    stopNoting()
+    setPlaying(null)
+    select(null)
+    all()
+    setTurn(0)
+  }
+  createEffect(() => {
+    const now = turn()
+    if (now === null) return
+    const steps = boards().length * 2
+    const timer = setTimeout(() => setTurn(now < steps ? now + 1 : null), Math.min(STEP, WATCH / steps))
+    onCleanup(() => clearTimeout(timer))
+  })
+  const again = (b: Board, now: number): Board => {
+    const at = now - inOrder().indexOf(b.id) * 2
+    if (at >= 2) return b
+    const { files: _, ...bare } = b
+    return { ...bare, state: at === 1 ? 'drawing' : 'planned', playable: false }
+  }
+
+  // ── What the surface shows ────────────────────────────────────────────────
+
+  const changed = createMemo(() => new Map((round.value()?.boards ?? []).map((c) => [c.board, c] as const)))
+  const lit = createMemo(() => {
+    const found = finding.found()
+    return found ? new Set(found.canvases.flatMap((c) => c.boards.map((b) => b.board))) : null
+  })
+  const surface = createMemo((): Board[] => {
+    const old = past() === null ? null : before.value()
+    if (old) {
+      const then = new Set(old.boards.map((b) => b.id))
+      return [
+        ...old.boards.map((b) => onSurface(b)),
+        // Not there yet: only where it is now.
+        ...boards()
+          .filter((b) => !then.has(b.id))
+          .map((b) => ({ ...onSurface(b), state: 'planned' as const, playable: false })),
+      ]
+    }
+    const words = lit()
+    const now = turn()
+    if (now !== null) return boards().map((b) => again(onSurface(b), now))
+    return boards().map((b) => {
+      const shown = onSurface(b)
+      if (words && !words.has(b.id)) return { ...shown, state: 'planned' as const }
+      const was = held() ? changed().get(b.id) : undefined
+      return was ? asBefore(shown, was) : shown
+    })
+  })
+  const labels = createMemo(
+    (): CanvasLabel[] =>
+      ((past() === null ? null : before.value()) ?? drawing())?.sections.map((s) => ({
+        id: `section ${s.id}`,
+        x: s.x,
+        y: s.y,
+        text: s.title,
+        role: 'heading' as const,
+        minZoom: 0.08,
+      })) ?? [],
+  )
+  const current = (): Note | undefined => (stage() === 'done' ? notes()[at()] : undefined)
+  const pins = createMemo((): CanvasPin[] => {
+    if (stage() === 'past' || held() || lit() || turn() !== null) return []
+    const now = writing()
+    const all = stage() === 'draft' ? drafts() : [...notes(), ...drafts()]
+    const on = all.flatMap((note): CanvasPin[] =>
+      note.board === null || (now && now.note === note.id)
+        ? []
+        : [
+            {
+              id: note.id,
+              board: note.board,
+              x: note.x ?? CORNER.x,
+              y: note.y ?? CORNER.y,
+              ...(note.n ? { n: note.n } : {}),
+              state: pinState(note),
+              ...(note.state === 'asked' ? { hue: 'amber' as const } : {}),
+              ...(current()?.id === note.id ? { active: true } : {}),
+              a11y: `Note ${note.n}, ${noteWhere(note)}: ${note.words}`,
+            },
+          ],
+    )
+    if (now && now.spot.board !== null) {
+      const mine = drafts().find((note) => note.id === now.note)
+      on.push({
+        id: WRITING,
+        board: now.spot.board,
+        x: now.spot.x ?? CORNER.x,
+        y: now.spot.y ?? CORNER.y,
+        n: mine?.n ?? drafts().length + 1,
+        active: true,
+        a11y: 'The note you are writing',
+      })
+    }
+    return on
+  })
+  /** The agent at work, on the screen it draws. */
+  const cursor = createMemo((): CanvasCursor | null => {
+    const now = turn()
+    if (now === null && (stage() !== 'sent' || !drawing()?.drawing)) return null
+    const on = now === null ? boards().find((b) => b.state === 'drawing') : board(inOrder()[(now - 1) / 2] ?? null)
+    return on ? { board: on.id, label: agentName(drawing()?.head.agent ?? null).slice(0, 40) } : null
+  })
+  const live = createMemo((): CanvasPlaying | null => {
+    const page = board(playing())?.page
+    return page && past() === null ? { board: playing() as string, src: page } : null
+  })
+
+  // ── Where it goes ─────────────────────────────────────────────────────────
+
+  const all = () => setView({ all: true })
+  const goTo = (of: readonly string[], pad = 24) => {
+    if (of.length) setView({ boards: [...of], pad })
+  }
+  /** A screen as wide as the surface, with the place that is written about in its middle. */
+  const closeTo = (of: BoardView, y: number) => {
+    const { w, h } = region()
+    const wide = of.w + 32
+    const tall = w && h ? Math.min(of.h + 48, (wide * h) / w) : of.h + 48
+    const top = Math.max(of.y - 24, Math.min(of.y + y * of.h - tall / 2, of.y + of.h + 24 - tall))
+    setView({ x: of.x - 16, y: top, w: wide, h: tall, pad: 0 })
+  }
+  /** The surface's size before the host says it: the window less the bar and what stands around the surface. */
+  const room = () => {
+    const { w, h } = region()
+    const { width, height, windowClass } = iii.env
+    if (w && h) return { w: w * region().zoom, h: h * region().zoom }
+    if (windowClass !== 'wide') return { w: width || 390, h: (height || 800) - 260 }
+    return { w: (width || 1200) - ((width || 1200) >= 1000 ? 341 : 265), h: (height || 844) - 141 }
+  }
+  const boardsOf = (some: readonly Note[]): string[] => [...new Set(some.flatMap((n) => (n.board ? [n.board] : [])))]
+  /** At first, on a phone: the screens that something is said about, else the first ones. All of it would be too small to read. */
+  const begin = (now: Drawing) => {
+    const wanted = str(params.board)
+    if (wanted && now.boards.some((b) => b.id === wanted)) {
+      select(wanted)
+      goTo([wanted])
+      if (params.note === true) startNote()
+      return
+    }
+    // What is new is gone to as soon as it is known.
+    if (now.news || !now.boards.length) return
+    // Nothing to read yet: all of what is to come.
+    if (born()) return all()
+    const said = boardsOf([...now.drafts, ...(now.drawing?.notes ?? []), ...(now.waiting?.notes ?? [])])
+    setView(
+      firstLook(
+        now.boards,
+        now.boards.filter((b) => said.includes(b.id)),
+        room(),
+        iii.env.windowClass !== 'wide',
+      ),
+    )
+  }
+  createEffect(
+    on(drawing, (now, was) => {
+      if (now && !was) begin(now)
+    }),
+  )
+  // More screens are planned while it is born: all of them are seen.
+  createEffect(
+    on(
+      () => (born() ? boards().length : 0),
+      (now, was) => {
+        if (was && now > was) all()
+      },
+    ),
+  )
+  // A round is done: to the screens it changed, unless the person is in the middle of something.
+  createEffect(
+    on(
+      () => round.value()?.round.round,
+      (done) => {
+        if (done === undefined || writing() || aiming() || playing() || str(params.board)) return
+        setAt(0)
+        const there = [...changed().values()].filter((c) => c.what !== 'gone' && board(c.board)).map((c) => c.board)
+        goTo(there.slice(0, 4), 40)
+      },
+    ),
+  )
+
+  // ── Notes ─────────────────────────────────────────────────────────────────
+
+  /** The next tap on a screen says where. */
+  const startNote = () => {
+    looksGood()
+    setPast(null)
+    setPlaying(null)
+    setText('')
+    aim(true)
+    const on = picked()
+    if (on && iii.env.windowClass !== 'wide') closeTo(on, 0.5)
+  }
+  /** About a whole screen, or a place of it once one is tapped. */
+  const noteOn = (on: BoardView) => {
+    startNote()
+    write({ board: on.id, x: null, y: null })
+  }
+  const write = (spot: Spot) => {
+    const now = writing()
+    setWriting(now ? { ...now, spot } : { spot, note: null, replyTo: null, asked: null })
+    if (spot.board) select(spot.board)
+    const on = board(spot.board)
+    if (on && iii.env.windowClass !== 'wide') closeTo(on, spot.y ?? 0.5)
+  }
+  const change = (note: Note) => {
+    if (note.state !== 'draft') return
+    book.change(note)
+    if (note.board) select(note.board)
+  }
+  /** Answers what the agent asked, at the place of the note it asked about. */
+  const reply = (note: Note) => {
+    answer(id, note)
+    if (note.board) select(note.board)
+  }
+  const stopNoting = () => {
+    aim(false)
+    cancel()
+  }
+  /** Escape: the page that plays, else the pointing. Words that are written stay. */
+  const onEscape = () => {
+    if (playing()) setPlaying(null)
+    else if (words().trim()) aim(false)
+    else stopNoting()
+  }
+  const sendAll = async () => {
+    if (!(await book.sendAll())) return
+    stopNoting()
+    looksGood()
+  }
+
+  // ── The rest ──────────────────────────────────────────────────────────────
+
+  function looksGood(): void {
+    const said = news()
+    if (!said) return
+    setSeenHere(said.round)
+    hold(false)
+    seen(id, said.round)
+  }
+  /** The one after it, with the surface at its screen. */
+  const showNote = (i: number) => {
+    setAt(i)
+    const of = notes()[i]?.board
+    if (of && board(of)) goTo([of], 40)
+  }
+  const seePast = (n: number | null) => {
+    stopNoting()
+    setPlaying(null)
+    setText('')
+    setPast(n)
+  }
+  /** In its place on the surface; a phone has no room for that. */
+  function play(of: string): void {
+    if (!board(of)?.page) return
+    if (iii.env.windowClass !== 'wide') return void playWhole(of)
+    aim(false)
+    select(of)
+    setPlaying(of)
+  }
+  /** On a page of its own, at any width. It comes back with the screen a note is wanted on, or with nothing. */
+  async function playWhole(of: string): Promise<void> {
+    aim(false)
+    setPlaying(null)
+    const on = str(obj(await iii.nav.push('play', { id, board: of, over: true }))?.note)
+    if (!on || !board(on)) return
+    select(on)
+    startNote()
+  }
+  const press = (of: string | null, x: number, y: number) => {
+    if (playing() && playing() !== of) setPlaying(null)
+    if (aiming() && stage() !== 'past') {
+      if (of) write({ board: of, x: round3(x), y: round3(y) })
+      return
+    }
+    if (writing() && of) return write({ board: of, x: round3(x), y: round3(y) })
+    select(of)
+  }
+  const openPin = (pin: string) => {
+    const i = notes().findIndex((n) => n.id === pin)
+    if (stage() === 'done' && i >= 0) return void setAt(i)
+    const draft = drafts().find((n) => n.id === pin)
+    if (draft) change(draft)
+  }
+  const [copying, setCopying] = createSignal<'png' | 'html' | null>(null)
+  const copyAs = async (as: 'png' | 'html', of = picked()) => {
+    if (!of || copying()) return
+    if (of.state !== 'ready') return toast(`${of.title} isn’t drawn yet`, 'info')
+    setCopying(as)
+    await copy(id, of, as)
+    setCopying(null)
+  }
+  /** What can be done with one screen: held on a phone, a right click on a computer. */
+  const menu = async (of: string | null) => {
+    const on = board(of)
+    if (!on || past() !== null || turn() !== null) return
+    if (!aiming() && !writing()) select(on.id)
+    const drawn = on.state === 'ready' && !on.trouble
+    const here = atHome()
+    const isHome = here?.canvas === id && here.board === on.id
+    const items: [label: string, icon: string, act: () => unknown][] = [
+      ...(on.page && drawn ? [['Play', 'circle-play', () => play(on.id)] as [string, string, () => unknown]] : []),
+      ['Write a note', 'message-square-plus', () => noteOn(on)],
+      ...(drawn
+        ? ([
+            ['Copy as PNG', 'image', () => copyAs('png', on)],
+            ...(on.live ? [['Copy as HTML', 'code', () => copyAs('html', on)]] : []),
+            ['Share the picture', 'share-2', () => share(id, on)],
+          ] as [string, string, () => unknown][])
+        : []),
+      isHome
+        ? ['Take it off Home', 'house', () => keepAtHome(null)]
+        : ['Keep it on Home', 'house', () => keepOnHome(on)],
+    ]
+    const choice = await iii.ui.actionMenu(null, {
+      title: on.title,
+      subtitle: `${on.w} × ${on.h}`,
+      actions: items.map(([label, icon]) => ({ label, icon })),
+    })
+    await items[choice]?.[2]()
+  }
+  const keepOnHome = (on: BoardView) => {
+    keepAtHome({ canvas: id, board: on.id, title: on.title })
+    toast(`${on.title} is kept. On Home, add the widget “A screen”`)
+  }
+  const link = (href: string) => {
+    const to = board(playing())?.links.find((l) => l.href === href)?.board
+    if (!to) return toast('That goes to no screen of this canvas', 'info')
+    goTo([to])
+    if (board(to)?.page) play(to)
+    else select(to)
+  }
+  /** Without the words, all the screens are there again. */
+  const findNext = () => {
+    const found = [...(lit() ?? [])]
+    if (!found.length) return
+    const to = found[(found.indexOf(selected() ?? '') + 1) % found.length]
+    select(to)
+    goTo([to])
+  }
+  const openRound = (n: number, of?: string) => {
+    void iii.nav.push('round', { id, round: n, ...(of ? { board: of } : {}) })
+  }
+
+  return {
+    id,
+    drawing,
+    error,
+    gone,
+    reload,
+    stage,
+    boards,
+    board,
+    picked,
+    selected,
+    select,
+    news,
+    underWay,
+    round,
+    drafts,
+    notes,
+    current,
+    at,
+    showNote,
+    last,
+    next,
+    roundOf,
+    past,
+    seePast,
+    pastError: before.error,
+    pastReady: () => before.value() !== null,
+    retryPast: before.retry,
+    held,
+    hold,
+    surface,
+    labels,
+    pins,
+    cursor,
+    live,
+    view,
+    setView,
+    region,
+    setRegion,
+    all,
+    goTo,
+    aiming,
+    aim,
+    startNote,
+    stopNoting,
+    onEscape,
+    writing,
+    write,
+    words,
+    setWords,
+    change,
+    reply,
+    cancel,
+    /** Still pointing once it is kept: the next one is a tap away. */
+    save: book.save,
+    sendAll,
+    busy,
+    looksGood,
+    born,
+    quiet,
+    canWatch,
+    watching: () => turn() !== null,
+    watch,
+    playing,
+    play,
+    playWhole,
+    stopPlaying: () => setPlaying(null),
+    press,
+    openPin,
+    link,
+    copying,
+    copyAs,
+    menu,
+    text,
+    setText,
+    finding,
+    findNext,
+    openRound,
+    openRounds: () => void iii.nav.push('rounds', { id }),
+    openCanvas: () => open(id),
+  }
+}
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000
+
+/** A screen as the surface takes it. */
+function onSurface(b: BoardView): Board {
+  return {
+    id: b.id,
+    x: b.x,
+    y: b.y,
+    w: b.w,
+    h: b.h,
+    title: b.trouble ? `${b.title}, can’t be shown` : b.title,
+    playable: b.live && b.page !== null && b.state === 'ready',
+    state: b.state,
+    files: b.files,
+  }
+}
+
+/** The same screen before the round: its old picture, or only its outline when it wasn't there. */
+const asBefore = (b: Board, was: Changed): Board =>
+  was.before ? { ...b, files: was.before.files, playable: false } : { ...b, state: 'planned', playable: false }

@@ -5,8 +5,18 @@
  */
 
 import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
-import { common, InVerticalScrollContext, InWidgetContext, ItemContext, subscribed, useHost } from './core'
+import {
+  common,
+  InVerticalScrollContext,
+  InWidgetContext,
+  ItemContext,
+  paddingCss,
+  subscribed,
+  useFire,
+  useHost,
+} from './core'
 import { Children, type NodeComponent, type NodeProps } from './node'
+import { type Snap, SnapRow, useSnap } from './snap'
 
 const CROSS: Record<string, CSSProperties['alignItems']> = {
   start: 'flex-start',
@@ -144,8 +154,10 @@ export function RefreshRow(): ReactNode {
 
 function Scroll({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
+  const fire = useFire()
   const scope = useContext(ItemContext)
   const inWidget = useContext(InWidgetContext)
+  const inVertical = useContext(InVerticalScrollContext)
   const [el, setEl] = useState<HTMLDivElement | null>(null)
   const horizontal = p.en('axis') === 'horizontal'
   const refreshes = !horizontal && !scope && subscribed(p, 'refresh')
@@ -155,6 +167,16 @@ function Scroll({ p, parent }: NodeProps): ReactNode {
     host.setLocal(id, 'refreshing', true)
     host.emit(id, 'refresh')
   })
+  const snap = p.en('snap')
+  // Ignored in a widget and in a Scroll inside another on its axis.
+  const snaps = snap !== 'none' && !inWidget && (horizontal || !inVertical)
+  const snapping = useSnap(
+    snaps ? (snap as Snap) : null,
+    horizontal,
+    p.num('at'),
+    paddingCss(p.raw('padding')),
+    (index) => fire(p.node, 'select', [index]),
+  )
   const gap = p.num('gap') || undefined
   // In a widget nothing scrolls: a plain column, cut at the cell's edge.
   if (inWidget && !horizontal) {
@@ -171,16 +193,27 @@ function Scroll({ p, parent }: NodeProps): ReactNode {
     horizontal ? { gap } : {},
   )
   if (horizontal) {
+    const children = <Children node={p.node} slot={0} parent="scrollH" />
+    if (!snaps) return <div {...attrs}>{children}</div>
     return (
-      <div {...attrs}>
-        <Children node={p.node} slot={0} parent="scrollH" />
-      </div>
+      <SnapRow attrs={common(p, parent, 'nui-snap')} gap={gap} snapping={snapping}>
+        {children}
+      </SnapRow>
     )
+  }
+  const both = (node: HTMLDivElement | null) => {
+    setEl(node)
+    snapping.ref(node)
   }
   // The padding goes inside the scrolling content, so it scrolls with it.
   const { padding, ...outer } = attrs.style
   return (
-    <div {...attrs} style={outer} ref={setEl}>
+    <div
+      {...attrs}
+      className={snaps ? `${attrs.className} nui-snaps` : attrs.className}
+      style={{ ...outer, ...snapping.style }}
+      ref={both}
+    >
       {refreshes && refreshing ? <RefreshRow /> : null}
       <div className="nui-scroll-content nui-stretch" style={{ gap, padding }}>
         <InVerticalScrollContext.Provider value={true}>

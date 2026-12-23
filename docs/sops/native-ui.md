@@ -26,6 +26,7 @@ functions (`<ns>::…`).
 | Catalogue 2 (Markdown, Lanes, drag and drop, `listFill`, hues), one page each | `packages/native-ui/examples/catalog2` |
 | Catalogue 5 (time and data: `Countdown`, `Timeline`, `ValueView`, `DataGrid`, …), a page per piece | `packages/native-ui/examples/catalog5`; the rules they share: `catalog.json` › `timeAndData` |
 | Catalogue 6 (`Video`, `HtmlView`, pictures by file and region, held buttons, the Chat, the microphone, …), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog6`; the rules they share: `catalog.json` › `media` |
+| Catalogue 7 (`Canvas`, `Compare`, `Blocks`, `Pin`, an `HtmlView` at a width of its own, files to the clipboard and to other apps), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog7`; the rules they share: `catalog.json` › `surface` |
 | Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
 | Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
@@ -289,8 +290,9 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   `ready`. Raise both only when the bundle uses what that version added
   (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`;
   catalogue 5: the time and data pieces; catalogue 6: media, held buttons,
-  marked rows, `iii.chat`, `iii.mic`); an iii app with an older catalogue
-  then shows "Needs a newer iii app" in the hub
+  marked rows, `iii.chat`, `iii.mic`; catalogue 7: `Canvas`, `Compare`,
+  `Blocks`, `Pin`, `HtmlView.page`, a file to the clipboard); an iii app with
+  an older catalogue then shows "Needs a newer iii app" in the hub
   (from the descriptor) and on opening (from `ready`).
 
 ### Workers in TypeScript or Python
@@ -428,11 +430,13 @@ and send at most one update a second.
 
 ## 8. Files and sound
 
-With catalogue 6 the iii app itself calls two kinds of functions of the
+From catalogue 6 on the iii app itself calls two kinds of functions of the
 worker, that the script only names. Both are plain functions of its
 namespace; register them `internal`, as nobody else should be offered them.
 
-- **A file** (`Image`, `Video`, `HtmlView`, a `Markdown`'s pictures:
+- **A file** (`Image`, `Video`, `HtmlView`, a `Markdown`'s pictures; from
+  catalogue 7 a `Canvas`'s boards and the page that plays, a `Compare`,
+  `iii.clipboard.writeFile`, `iii.share` and `iii.saveFile`:
   `{ fn, payload?, key? }`) is asked for in parts: `payload`'s fields plus
   `offset` and `length` (at most 768 KiB), answered with
   `{ data, size, mime }`: `data` the base64 of at most `length` bytes from
@@ -450,6 +454,10 @@ namespace; register them `internal`, as nobody else should be offered them.
     private things: then nothing is kept.
   - The limits are the app's: 8 MiB for a picture, 100 MiB for a file,
     2,000,000 characters for a page.
+  - A board of a `Canvas` names one picture at several widths, and the app
+    asks for the one it needs, dozens in a row when a surface opens: have
+    them made beforehand, small (WebP), each with its `key`. A surface of
+    large pictures without a `key` is slow every time it is opened.
 - **A page** (`HtmlView`, by `src` or `html`) is somebody else's script, so
   the app shows it in a sealed box: it opens no connection, keeps nothing and
   sees neither the app nor the engine. What it needs has to be in it.
