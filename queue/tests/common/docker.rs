@@ -152,6 +152,29 @@ impl RabbitMqContainer {
         );
     }
 
+    /// Sets the broker's delivery acknowledgement timeout (`consumer_timeout`)
+    /// for channels opened from now on. The broker checks it once a minute.
+    pub fn set_consumer_timeout(&self, timeout: std::time::Duration) {
+        let output = Command::new("docker")
+            .args([
+                "exec",
+                &self.container_id,
+                "rabbitmqctl",
+                "eval",
+                &format!(
+                    "application:set_env(rabbit, consumer_timeout, {}).",
+                    timeout.as_millis()
+                ),
+            ])
+            .output()
+            .expect("run rabbitmqctl in the broker container");
+        assert!(
+            output.status.success(),
+            "rabbitmqctl eval consumer_timeout failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// Caps the default vhost at `max` client connections; the broker
     /// refuses any connection past it.
     pub fn limit_connections(&self, max: u32) {

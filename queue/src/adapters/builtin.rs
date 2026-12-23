@@ -82,8 +82,8 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore, mpsc, oneshot}
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
-use crate::store::{Job, QueueStore, TopicStats};
+use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo, fifo_group_key};
+use crate::store::{GroupedDequeue, Job, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
@@ -163,6 +163,9 @@ struct FunctionDelivery {
     consumer_id: u64,
     queue_name: String,
     job: Job,
+    /// The FIFO group of a grouped FIFO queue's job: no other job of the
+    /// group is handed out while this one is in flight.
+    group: Option<String>,
     backoff_ms: u64,
     _permit: OwnedSemaphorePermit,
     operation: Mutex<()>,
@@ -240,6 +243,16 @@ async fn end_retention(
 }
 
 impl BuiltinAdapter {
+    /// A grouped FIFO delivery settled: its group's next job may go out, so
+    /// wake the queue's consumer, which passed over that job.
+    fn free_group(&self, delivery: &FunctionDelivery) {
+        if delivery.group.is_some() {
+            self.store
+                .ready_signal(&delivery.queue_name)
+                .notify_waiters();
+        }
+    }
+
     pub fn new(store: Arc<dyn QueueStore>, invoker: Arc<dyn Invoker>) -> Self {
         Self {
             store,
@@ -671,16 +684,13 @@ impl QueueAdapter for BuiltinAdapter {
         queue_name: &str,
         prefetch: u32,
     ) -> anyhow::Result<mpsc::Receiver<QueueMessage>> {
-        // The definition only gates consumption here: the builtin consumer is
-        // event-driven, so the (deprecated) `poll_interval_ms` is unused.
-        if !self
-            .function_queue_configs
-            .read()
-            .await
-            .contains_key(queue_name)
-        {
-            anyhow::bail!("function queue '{queue_name}' has not been set up");
-        }
+        // The definition gates consumption and names a grouped FIFO queue's
+        // group field. The builtin consumer is event-driven, so the
+        // (deprecated) `poll_interval_ms` is unused.
+        let group_field = match self.function_queue_configs.read().await.get(queue_name) {
+            Some(config) => config.fifo_group_field().map(str::to_string),
+            None => anyhow::bail!("function queue '{queue_name}' has not been set up"),
+        };
 
         let state = Arc::new(FunctionConsumerState {
             consumer_id: self.consumer_counter.fetch_add(1, Ordering::Relaxed),
@@ -704,6 +714,7 @@ impl QueueAdapter for BuiltinAdapter {
                 task_consumers,
                 task_state,
                 task_queue_name,
+                group_field,
                 tx,
             )
             .await;
@@ -766,6 +777,7 @@ impl QueueAdapter for BuiltinAdapter {
         // `abandon_failed_settlement`.
         delivery.settled.store(true, Ordering::Release);
         self.function_deliveries.lock().await.remove(&delivery_id);
+        self.free_group(&delivery);
         acked.map_err(abandon_failed_settlement)
     }
 
@@ -809,6 +821,7 @@ impl QueueAdapter for BuiltinAdapter {
         // `abandon_failed_settlement`.
         delivery.settled.store(true, Ordering::Release);
         self.function_deliveries.lock().await.remove(&delivery_id);
+        self.free_group(&delivery);
         nacked.map_err(abandon_failed_settlement)
     }
 }
@@ -826,6 +839,11 @@ fn abandon_failed_settlement(err: anyhow::Error) -> anyhow::Error {
 /// example, a journal append failed), so a persistent fault does not spin.
 const STORE_ERROR_RETRY_DELAY: Duration = Duration::from_secs(1);
 
+/// Hands the queue's jobs to the runtime, at most `tx`'s capacity in flight.
+/// For a grouped FIFO queue (`group_field`), a group with a job in flight is
+/// passed over until that job settles: its later jobs keep their place in the
+/// store instead of taking a delivery slot, so they never hold up other groups.
+#[allow(clippy::too_many_arguments)]
 async fn run_function_queue_consumer(
     store: Arc<dyn QueueStore>,
     deliveries: Arc<Mutex<HashMap<u64, Arc<FunctionDelivery>>>>,
@@ -833,6 +851,7 @@ async fn run_function_queue_consumer(
     consumers: Arc<Mutex<Vec<FunctionConsumerHandle>>>,
     state: Arc<FunctionConsumerState>,
     queue_name: String,
+    group_field: Option<String>,
     tx: mpsc::Sender<QueueMessage>,
 ) {
     let outstanding = Arc::new(Semaphore::new(tx.max_capacity()));
@@ -871,15 +890,33 @@ async fn run_function_queue_consumer(
 
         // Do not dequeue a partially restored newest-first batch from a
         // different consumer. Release the registry before waiting on readiness.
-        let dequeued = store.dequeue(&queue_name).await;
+        let dequeued = match &group_field {
+            Some(field) => {
+                // Taken after `notified` is enabled: a job settling from here
+                // on wakes this consumer to look at its group again.
+                let busy = busy_groups(&deliveries, &queue_name).await;
+                store.dequeue_grouped(&queue_name, field, &busy).await
+            }
+            None => store.dequeue(&queue_name).await.map(|job| match job {
+                Some(job) => GroupedDequeue::Job(job),
+                None => GroupedDequeue::Wait(None),
+            }),
+        };
         drop(consumers);
         let job = match dequeued {
-            Ok(Some(job)) => job,
-            Ok(None) => {
+            Ok(GroupedDequeue::Job(job)) => job,
+            Ok(GroupedDequeue::Wait(due_in)) => {
                 drop(permit);
                 tokio::select! {
                     _ = tx.closed() => break,
-                    _ = wait_until_ready(&store, &queue_name, notified) => continue,
+                    _ = async {
+                        match group_field {
+                            // A grouped dequeue already found when its next
+                            // job is due.
+                            Some(_) => park(due_in, notified).await,
+                            None => wait_until_ready(&store, &queue_name, notified).await,
+                        }
+                    } => continue,
                 }
             }
             Err(err) => {
@@ -903,6 +940,9 @@ async fn run_function_queue_consumer(
             }
         };
         let delivery_id = delivery_counter.fetch_add(1, Ordering::Relaxed);
+        let group = group_field
+            .as_deref()
+            .and_then(|field| fifo_group_key(&envelope.data, Some(field)).ok());
         let message = QueueMessage {
             delivery_id,
             function_id: envelope.function_id,
@@ -920,6 +960,7 @@ async fn run_function_queue_consumer(
                 consumer_id: state.consumer_id,
                 queue_name: queue_name.clone(),
                 job,
+                group,
                 backoff_ms: envelope.backoff_ms,
                 _permit: permit,
                 operation: Mutex::new(()),
@@ -1010,6 +1051,22 @@ async fn requeue_function_deliveries(
     Ok(())
 }
 
+/// The groups of `queue_name` with a job in flight.
+async fn busy_groups(
+    deliveries: &Mutex<HashMap<u64, Arc<FunctionDelivery>>>,
+    queue_name: &str,
+) -> HashSet<String> {
+    deliveries
+        .lock()
+        .await
+        .values()
+        .filter(|delivery| {
+            delivery.queue_name == queue_name && !delivery.settled.load(Ordering::Acquire)
+        })
+        .filter_map(|delivery| delivery.group.clone())
+        .collect()
+}
+
 /// Park an idle consumer until its queue may hold a dequeueable job: the
 /// store signals a change (enqueue, retrying nack, requeue, redrive), or the
 /// earliest delayed job — a retry backoff — reaches its due time. With
@@ -1021,7 +1078,12 @@ async fn wait_until_ready(
     queue_name: &str,
     notified: Pin<&mut Notified<'_>>,
 ) {
-    match store.next_ready_delay(queue_name).await {
+    park(store.next_ready_delay(queue_name).await, notified).await;
+}
+
+/// Park until `notified` fires or, with `due_in`, that long has passed.
+async fn park(due_in: Option<Duration>, notified: Pin<&mut Notified<'_>>) {
+    match due_in {
         Some(due_in) => {
             tokio::select! {
                 _ = notified => {}
@@ -1664,6 +1726,135 @@ mod tests {
         adapter.shutdown().await;
     }
 
+    /// A builtin adapter with the grouped FIFO queue "calls" (group field
+    /// `segment`), holding one job per `(id, segment)` in that order.
+    async fn grouped_calls(
+        store: Arc<dyn QueueStore>,
+        jobs: &[(&str, &str)],
+    ) -> (BuiltinAdapter, FunctionQueueConfig) {
+        let adapter = BuiltinAdapter::new(store, Arc::new(FakeInvoker::default()));
+        let config = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("segment".to_string()),
+            ..function_queue_config()
+        };
+        adapter
+            .setup_function_queue("calls", &config)
+            .await
+            .unwrap();
+        for (id, segment) in jobs {
+            adapter
+                .publish_to_function_queue(
+                    "calls",
+                    "dialer::call",
+                    json!({ "segment": segment, "id": id }),
+                    id,
+                    config.max_retries,
+                    config.backoff_ms,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        (adapter, config)
+    }
+
+    async fn recv_call(receiver: &mut mpsc::Receiver<QueueMessage>) -> QueueMessage {
+        tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .expect("a delivery")
+            .expect("an open channel")
+    }
+
+    async fn assert_no_call(receiver: &mut mpsc::Receiver<QueueMessage>, why: &str) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), receiver.recv())
+                .await
+                .is_err(),
+            "{why}"
+        );
+    }
+
+    /// A grouped FIFO queue hands out one job per group at a time. The later
+    /// jobs of a busy group stay in the store and take no delivery slot, so
+    /// another group's job goes out; the busy group's next job follows its
+    /// ACK, or its final NACK to the DLQ.
+    #[tokio::test]
+    async fn grouped_fifo_consumer_passes_over_a_busy_group() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        let (adapter, config) = grouped_calls(
+            store.clone(),
+            &[
+                ("a1", "A"),
+                ("a2", "A"),
+                ("a3", "A"),
+                ("b1", "B"),
+                ("b2", "B"),
+            ],
+        )
+        .await;
+        let mut receiver = adapter.consume_function_queue("calls", 2).await.unwrap();
+
+        let a1 = recv_call(&mut receiver).await;
+        let b1 = recv_call(&mut receiver).await;
+        assert_eq!(a1.data["id"], "a1");
+        assert_eq!(b1.data["id"], "b1");
+        assert_no_call(&mut receiver, "no second job of a busy group goes out").await;
+
+        adapter
+            .ack_function_queue("calls", a1.delivery_id)
+            .await
+            .unwrap();
+        assert_eq!(recv_call(&mut receiver).await.data["id"], "a2");
+        adapter
+            .nack_function_queue(
+                "calls",
+                b1.delivery_id,
+                config.max_retries,
+                config.max_retries,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.topic_stats("calls").await.dlq_depth, 1);
+        assert_eq!(recv_call(&mut receiver).await.data["id"], "b2");
+        assert_no_call(&mut receiver, "a3 waits for a2").await;
+        adapter.shutdown().await;
+    }
+
+    /// A stopped grouped consumer's deliveries go back ahead of the waiting
+    /// jobs, and its groups are not left busy: the replacement hands out A1
+    /// and B1 again, then A2 after A1.
+    #[tokio::test]
+    async fn stopped_grouped_consumer_requeues_in_order_and_frees_its_groups() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        let (adapter, _) =
+            grouped_calls(store.clone(), &[("a1", "A"), ("a2", "A"), ("b1", "B")]).await;
+        let mut receiver = adapter.consume_function_queue("calls", 2).await.unwrap();
+        assert_eq!(recv_call(&mut receiver).await.data["id"], "a1");
+        assert_eq!(recv_call(&mut receiver).await.data["id"], "b1");
+        drop(receiver);
+        wait_until(|| {
+            let store = store.clone();
+            async move { store.topic_stats("calls").await.depth == 3 }
+        })
+        .await;
+
+        let mut replacement = adapter.consume_function_queue("calls", 2).await.unwrap();
+        let a1 = recv_call(&mut replacement).await;
+        assert_eq!(a1.data["id"], "a1");
+        assert_eq!(recv_call(&mut replacement).await.data["id"], "b1");
+        assert_no_call(&mut replacement, "a2 waits for a1").await;
+        adapter
+            .ack_function_queue("calls", a1.delivery_id)
+            .await
+            .unwrap();
+        assert_eq!(recv_call(&mut replacement).await.data["id"], "a2");
+        adapter.shutdown().await;
+    }
+
     #[tokio::test]
     async fn dropping_function_queue_receiver_requeues_unacked_delivery() {
         let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
@@ -1859,6 +2050,15 @@ mod tests {
 
         async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
             self.inner.dequeue(topic).await
+        }
+
+        async fn dequeue_grouped(
+            &self,
+            topic: &str,
+            field: &str,
+            busy: &HashSet<String>,
+        ) -> anyhow::Result<GroupedDequeue> {
+            self.inner.dequeue_grouped(topic, field, busy).await
         }
 
         async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {

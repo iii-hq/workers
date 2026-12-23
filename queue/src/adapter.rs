@@ -9,6 +9,7 @@
 //! Telemetry/tracing spans present on the engine's trait methods are
 //! dropped — the worker emits its own `tracing` events at call sites.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -178,6 +179,36 @@ impl FunctionQueueConfig {
             ));
         }
         Ok(())
+    }
+
+    /// The field that splits this queue into ordered groups: set only for a
+    /// `fifo` queue.
+    pub(crate) fn fifo_group_field(&self) -> Option<&str> {
+        (self.r#type == "fifo")
+            .then_some(self.message_group_field.as_deref())
+            .flatten()
+    }
+}
+
+/// The FIFO group of a job's `data`: the value of its `field`, a non-empty
+/// string or a number.
+pub(crate) fn fifo_group_key(data: &Value, field: Option<&str>) -> Result<String, String> {
+    let field = field.ok_or_else(|| "fifo queue requires message_group_field".to_string())?;
+    if data.get(field).is_none() {
+        return Err(format!("payload is missing message group field '{field}'"));
+    }
+    fifo_group(data, field).map(Cow::into_owned).ok_or_else(|| {
+        format!("message group field '{field}' must be a non-empty string or number")
+    })
+}
+
+/// [`fifo_group_key`] without the reason a job has no group, and without
+/// copying a string group.
+pub(crate) fn fifo_group<'a>(data: &'a Value, field: &str) -> Option<Cow<'a, str>> {
+    match data.get(field)? {
+        Value::String(value) if !value.is_empty() => Some(Cow::Borrowed(value)),
+        Value::Number(value) => Some(Cow::Owned(value.to_string())),
+        _ => None,
     }
 }
 

@@ -26,9 +26,11 @@
 //! on that signal, plus a one-shot timer for the earliest delayed job
 //! ([`QueueStore::next_ready_delay`]) when a retry backoff is pending.
 
-use std::collections::{HashMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,6 +41,8 @@ use serde_json::Value;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
+
+use crate::adapter::fifo_group;
 
 const STORE_FILE_NAME: &str = "queue_store.json";
 const JOURNAL_FILE_NAME: &str = "queue_store.journal";
@@ -65,6 +69,16 @@ pub struct TopicStats {
     pub failed: u64,
 }
 
+/// What [`QueueStore::dequeue_grouped`] found.
+#[derive(Debug)]
+pub enum GroupedDequeue {
+    /// The first ready job outside the busy groups, now in flight.
+    Job(Job),
+    /// No such job is ready. `Some` is how long until the earliest one is due;
+    /// `None` means every waiting job belongs to a busy group, or none waits.
+    Wait(Option<Duration>),
+}
+
 #[async_trait]
 pub trait QueueStore: Send + Sync + 'static {
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String>;
@@ -72,6 +86,16 @@ pub trait QueueStore: Send + Sync + 'static {
     /// move could not be made durable: no job is handed out and the store is
     /// unchanged.
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>>;
+    /// [`Self::dequeue`] for a grouped FIFO queue: passes over the jobs whose
+    /// `field` (in the job's `data`) names a group in `busy`, and they keep
+    /// their place. Costs nothing per waiting job when all of them are in busy
+    /// groups.
+    async fn dequeue_grouped(
+        &self,
+        topic: &str,
+        field: &str,
+        busy: &HashSet<String>,
+    ) -> anyhow::Result<GroupedDequeue>;
     /// Acknowledge an in-flight job. An error means the ACK was not recorded:
     /// the job stays in flight (redelivered after a restart) and the
     /// `delivered` counter is unchanged.
@@ -176,9 +200,84 @@ struct JournalEntry<M> {
     mutation: M,
 }
 
+/// The store's state as its lock holds it: the data, and what is derived from
+/// it in memory only.
+#[derive(Debug, Default)]
+struct Live {
+    data: StoreData,
+    /// Per grouped FIFO queue, its waiting jobs counted per group.
+    groups: HashMap<String, GroupIndex>,
+}
+
+impl Deref for Live {
+    type Target = StoreData;
+
+    fn deref(&self) -> &StoreData {
+        &self.data
+    }
+}
+
+impl DerefMut for Live {
+    fn deref_mut(&mut self) -> &mut StoreData {
+        &mut self.data
+    }
+}
+
+/// A grouped FIFO queue's waiting jobs counted per group, kept in step with
+/// the queue by [`commit`]. A consumer whose groups are all busy learns that
+/// here instead of walking the queue. Built by the queue's first grouped
+/// dequeue, so again after a restart.
+#[derive(Debug)]
+struct GroupIndex {
+    field: String,
+    waiting: HashMap<String, usize>,
+    /// Waiting jobs with no group: no busy group holds them back.
+    ungrouped: usize,
+}
+
+impl GroupIndex {
+    fn build(field: &str, queue: Option<&VecDeque<Job>>) -> Self {
+        let mut index = Self {
+            field: field.to_string(),
+            waiting: HashMap::new(),
+            ungrouped: 0,
+        };
+        for job in queue.into_iter().flatten() {
+            index.count(job, true);
+        }
+        index
+    }
+
+    /// `job` entered the queue (`entered`) or left it.
+    fn count(&mut self, job: &Job, entered: bool) {
+        match job_group(job, &self.field) {
+            Some(group) if entered => *self.waiting.entry(group.into_owned()).or_default() += 1,
+            Some(group) => {
+                if let Some(waiting) = self.waiting.get_mut(group.as_ref()) {
+                    *waiting -= 1;
+                    if *waiting == 0 {
+                        self.waiting.remove(group.as_ref());
+                    }
+                }
+            }
+            None if entered => self.ungrouped += 1,
+            None => self.ungrouped = self.ungrouped.saturating_sub(1),
+        }
+    }
+
+    fn has_job_outside(&self, busy: &HashSet<String>) -> bool {
+        self.ungrouped > 0 || self.waiting.keys().any(|group| !busy.contains(group))
+    }
+}
+
+/// The FIFO group of a function-queue job, from the `data` of its envelope.
+fn job_group<'a>(job: &'a Job, field: &str) -> Option<Cow<'a, str>> {
+    fifo_group(job.payload.get("data")?, field)
+}
+
 #[derive(Debug)]
 struct SharedStore {
-    inner: Mutex<StoreData>,
+    inner: Mutex<Live>,
     file_dir: Option<PathBuf>,
     /// Per-queue wake-up signals (see [`QueueStore::ready_signal`]). Created
     /// on demand by a waiting consumer; an entry no consumer holds any more is
@@ -189,7 +288,10 @@ struct SharedStore {
 impl SharedStore {
     fn new(data: StoreData, file_dir: Option<PathBuf>) -> Self {
         Self {
-            inner: Mutex::new(data),
+            inner: Mutex::new(Live {
+                data,
+                groups: HashMap::new(),
+            }),
             file_dir,
             signals: StdMutex::new(HashMap::new()),
         }
@@ -274,6 +376,15 @@ impl QueueStore for InMemoryStore {
         dequeue(&self.shared, topic).await
     }
 
+    async fn dequeue_grouped(
+        &self,
+        topic: &str,
+        field: &str,
+        busy: &HashSet<String>,
+    ) -> anyhow::Result<GroupedDequeue> {
+        dequeue_grouped(&self.shared, topic, field, busy).await
+    }
+
     async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
         ack(&self.shared, topic, job_id).await
     }
@@ -337,6 +448,15 @@ impl QueueStore for FileStore {
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
         dequeue(&self.shared, topic).await
+    }
+
+    async fn dequeue_grouped(
+        &self,
+        topic: &str,
+        field: &str,
+        busy: &HashSet<String>,
+    ) -> anyhow::Result<GroupedDequeue> {
+        dequeue_grouped(&self.shared, topic, field, busy).await
     }
 
     async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
@@ -437,6 +557,50 @@ async fn dequeue(shared: &SharedStore, topic: &str) -> anyhow::Result<Option<Job
     // stays waiting, exactly as a restart would find it.
     commit(shared, &mut data, &mutation)?;
     Ok(Some(job))
+}
+
+async fn dequeue_grouped(
+    shared: &SharedStore,
+    topic: &str,
+    field: &str,
+    busy: &HashSet<String>,
+) -> anyhow::Result<GroupedDequeue> {
+    let now = now_ms();
+    let mut live = shared.inner.lock().await;
+    let Live { data, groups } = &mut *live;
+    let queue = data.queues.get(topic);
+    if groups.get(topic).is_none_or(|index| index.field != field) {
+        groups.insert(topic.to_string(), GroupIndex::build(field, queue));
+    }
+    if !groups[topic].has_job_outside(busy) {
+        return Ok(GroupedDequeue::Wait(None));
+    }
+    let mut earliest: Option<u64> = None;
+    let job = queue
+        .and_then(|queue| {
+            queue.iter().find(|job| {
+                if job_group(job, field).is_some_and(|group| busy.contains(group.as_ref())) {
+                    return false;
+                }
+                if job.ready_at_ms <= now {
+                    return true;
+                }
+                earliest = Some(earliest.map_or(job.ready_at_ms, |due| due.min(job.ready_at_ms)));
+                false
+            })
+        })
+        .cloned();
+    let Some(job) = job else {
+        return Ok(GroupedDequeue::Wait(
+            earliest.map(|due| Duration::from_millis(due.saturating_sub(now))),
+        ));
+    };
+    let mutation = Mutation::Dequeue {
+        topic: topic.to_string(),
+        job_id: job.id.clone(),
+    };
+    commit(shared, &mut live, &mutation)?;
+    Ok(GroupedDequeue::Job(job))
 }
 
 async fn ack(shared: &SharedStore, topic: &str, job_id: &str) -> anyhow::Result<()> {
@@ -616,12 +780,22 @@ fn dlq_contains(data: &StoreData, topic: &str, job_id: &str) -> bool {
         .is_some_and(|jobs| jobs.iter().any(|job| job.id == job_id))
 }
 
+fn apply(data: &mut StoreData, mutation: &Mutation) {
+    apply_tracked(data, mutation, &mut |_, _, _| {});
+}
+
 /// The only code that changes a [`StoreData`]: the live path and replay share
 /// it. A missing target is not an error, because a failed append can leave a
-/// gap in the journal.
-fn apply(data: &mut StoreData, mutation: &Mutation) {
+/// gap in the journal. `moved` hears of each job that enters a topic's queue
+/// (`true`) or leaves it.
+fn apply_tracked(
+    data: &mut StoreData,
+    mutation: &Mutation,
+    moved: &mut dyn FnMut(&str, &Job, bool),
+) {
     match mutation {
         Mutation::Enqueue { topic, job } => {
+            moved(topic, job, true);
             data.queues
                 .entry(topic.clone())
                 .or_default()
@@ -639,6 +813,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             else {
                 return;
             };
+            moved(topic, &job, false);
             if queue.is_empty() {
                 data.queues.remove(topic);
             }
@@ -656,6 +831,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
         } => {
             remove_inflight(data, topic, &job.id);
             if *retrying {
+                moved(topic, job, true);
                 data.queues
                     .entry(topic.clone())
                     .or_default()
@@ -671,6 +847,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
         }
         Mutation::Requeue { topic, job } => {
             remove_inflight(data, topic, &job.id);
+            moved(topic, job, true);
             data.queues
                 .entry(topic.clone())
                 .or_default()
@@ -682,6 +859,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             for job in &mut jobs {
                 job.attempts = 0;
                 job.ready_at_ms = *ready_at_ms;
+                moved(topic, job, true);
             }
             data.queues.entry(topic.clone()).or_default().extend(jobs);
             sync_depths(data, topic);
@@ -696,6 +874,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             };
             job.attempts = 0;
             job.ready_at_ms = *ready_at_ms;
+            moved(topic, &job, true);
             data.queues.entry(topic.clone()).or_default().push_back(job);
             sync_depths(data, topic);
         }
@@ -723,10 +902,15 @@ fn sync_depths(data: &mut StoreData, topic: &str) {
 /// Journal `mutation`, then apply it. Nothing changes when the append fails, so
 /// the live state never runs ahead of what a restart replays: the error tells
 /// the caller the transition did not happen.
-fn commit(shared: &SharedStore, data: &mut StoreData, mutation: &Mutation) -> anyhow::Result<()> {
-    let revision = data.revision.saturating_add(1);
+fn commit(shared: &SharedStore, live: &mut Live, mutation: &Mutation) -> anyhow::Result<()> {
+    let revision = live.revision.saturating_add(1);
     append_journal(shared, revision, mutation)?;
-    apply(data, mutation);
+    let Live { data, groups } = live;
+    apply_tracked(data, mutation, &mut |topic, job, entered| {
+        if let Some(index) = groups.get_mut(topic) {
+            index.count(job, entered);
+        }
+    });
     data.revision = revision;
     Ok(())
 }
@@ -950,6 +1134,129 @@ mod tests {
         let store = Arc::new(FileStore::open(&dir, 5).await.unwrap());
         test(store).await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn call(segment: &str, n: u32) -> Value {
+        json!({ "data": { "segment": segment, "n": n } })
+    }
+
+    fn busy(groups: &[&str]) -> HashSet<String> {
+        groups.iter().map(|group| group.to_string()).collect()
+    }
+
+    async fn next_grouped(store: &Arc<dyn QueueStore>, busy_groups: &[&str]) -> Option<Value> {
+        match store
+            .dequeue_grouped("calls", "segment", &busy(busy_groups))
+            .await
+            .unwrap()
+        {
+            GroupedDequeue::Job(job) => Some(job.payload),
+            GroupedDequeue::Wait(_) => None,
+        }
+    }
+
+    /// A grouped dequeue passes over busy groups' jobs, which keep their
+    /// place, and keeps its per-group count in step through requeue, the DLQ
+    /// and redrive.
+    #[tokio::test]
+    async fn grouped_dequeue_passes_over_busy_groups() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                store.enqueue("calls", call("A", 1)).await.unwrap();
+                store.enqueue("calls", call("A", 2)).await.unwrap();
+                store.enqueue("calls", call("B", 1)).await.unwrap();
+                store
+                    .enqueue("calls", json!({ "data": { "n": 0 } }))
+                    .await
+                    .unwrap();
+
+                assert_eq!(next_grouped(&store, &[]).await, Some(call("A", 1)));
+                assert_eq!(next_grouped(&store, &["A"]).await, Some(call("B", 1)));
+                // A job with no group is never held back.
+                assert_eq!(
+                    next_grouped(&store, &["A", "B"]).await,
+                    Some(json!({ "data": { "n": 0 } }))
+                );
+                assert!(matches!(
+                    store
+                        .dequeue_grouped("calls", "segment", &busy(&["A", "B"]))
+                        .await
+                        .unwrap(),
+                    GroupedDequeue::Wait(None)
+                ));
+                // Only A2 waits.
+                assert_eq!(next_grouped(&store, &["A"]).await, None);
+
+                store.enqueue("calls", call("B", 2)).await.unwrap();
+                let dequeue_b2 = || async {
+                    match store
+                        .dequeue_grouped("calls", "segment", &busy(&["A"]))
+                        .await
+                        .unwrap()
+                    {
+                        GroupedDequeue::Job(job) => job,
+                        GroupedDequeue::Wait(_) => panic!("B2 is ready"),
+                    }
+                };
+                let b2 = dequeue_b2().await;
+                store.requeue("calls", b2).await.unwrap();
+                let b2 = dequeue_b2().await;
+                store.nack("calls", b2, 1, 0).await.unwrap();
+                assert_eq!(next_grouped(&store, &["A"]).await, None);
+                assert_eq!(store.redrive_dlq("calls").await.unwrap(), 1);
+                assert_eq!(next_grouped(&store, &["A"]).await, Some(call("B", 2)));
+                assert_eq!(next_grouped(&store, &["B"]).await, Some(call("A", 2)));
+                assert_eq!(next_grouped(&store, &[]).await, None);
+                store
+            })
+        })
+        .await;
+    }
+
+    /// After a restart the jobs that were in flight, B1 dequeued past A2
+    /// included, come back first in their dequeue order, and each group keeps
+    /// its own order.
+    #[tokio::test]
+    async fn grouped_dequeue_order_survives_a_restart() {
+        let dir = temp_store_dir();
+        {
+            let store: Arc<dyn QueueStore> = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+            store.enqueue("calls", call("A", 1)).await.unwrap();
+            store.enqueue("calls", call("A", 2)).await.unwrap();
+            store.enqueue("calls", call("B", 1)).await.unwrap();
+            assert_eq!(next_grouped(&store, &[]).await, Some(call("A", 1)));
+            assert_eq!(next_grouped(&store, &["A"]).await, Some(call("B", 1)));
+        }
+        let store: Arc<dyn QueueStore> = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+        assert_eq!(next_grouped(&store, &[]).await, Some(call("A", 1)));
+        assert_eq!(next_grouped(&store, &["A"]).await, Some(call("B", 1)));
+        assert_eq!(next_grouped(&store, &["A", "B"]).await, None);
+        assert_eq!(next_grouped(&store, &["B"]).await, Some(call("A", 2)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With every waiting job in a busy group, a grouped dequeue answers
+    /// without walking the queue, however long it is: a big backlog in a few
+    /// busy groups must not turn each enqueue and each settle into a scan
+    /// under the store lock.
+    #[tokio::test]
+    async fn grouped_dequeue_with_every_group_busy_does_not_walk_the_queue() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        for n in 0..50_000 {
+            store
+                .enqueue("calls", call(if n % 2 == 0 { "A" } else { "B" }, n))
+                .await
+                .unwrap();
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..1_000 {
+            assert_eq!(next_grouped(&store, &["A", "B"]).await, None);
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "1000 dequeues with every group busy took {elapsed:?}: the queue is being walked"
+        );
     }
 
     #[tokio::test]

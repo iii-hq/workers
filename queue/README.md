@@ -190,8 +190,9 @@ queue_configs:
     backoff_ms: 1000
 ```
 
-For FIFO named queues, messages with the same group-field value run in order;
-different groups run concurrently up to `concurrency`.
+For FIFO named queues, messages with the same group-field value run one at a
+time, in order; different groups run concurrently up to `concurrency`. See
+[FIFO named queues](#fifo-named-queues) for what can break that.
 Each job of a named queue calls its function directly, with the queue's
 `timeout_ms`; when omitted, it defaults to 1,800,000 milliseconds (30
 minutes).
@@ -243,6 +244,59 @@ directory, such as `save_interval_ms`, swaps nothing and applies at the next
 restart. Pending in-memory jobs are lost on swap/restart; file-backed jobs
 survive. An unreachable `redis`/`rabbitmq`
 target at boot fails the boot itself (no fallback to `builtin`).
+
+### FIFO named queues
+
+A `fifo` named queue runs the jobs of one group (one value of its
+`message_group_field`) one at a time, in the order they were enqueued.
+Different groups run at the same time, up to `concurrency`.
+
+- **A failed job blocks its group.** It is retried in place: the group waits
+  through the backoff, and no later job of the group runs before it. After
+  `max_retries` the job moves to the DLQ and the group goes on with its next
+  job. A redriven job goes to the back of the queue, behind newer jobs.
+- **On `builtin`, a busy group does not hold up the others.** The jobs waiting
+  behind a group's running job stay in the store, and other groups' jobs go
+  out. **On `rabbitmq` they do hold up the others** (MOT-6249): the worker
+  takes up to `concurrency` messages in queue order, so a group with that many
+  waiting holds up every other group until it drains.
+
+One job per group at a time holds only while each call answers within the
+queue's `timeout_ms` and one queue worker consumes the queue. A second run of a
+job can start while its first run is still going when:
+
+- **A call passes `timeout_ms`.** The job is retried, and nothing stops the
+  first call: it keeps running in its worker (MOT-6250). Set `timeout_ms` well
+  above the longest run.
+- **The engine restarts.** The call in flight has nowhere to answer. The job
+  runs again after `timeout_ms`, or as soon as its function is back with
+  `redeliver_on_engine_restart: true`, and its first run may still be going
+  (MOT-6250).
+- **Two queue workers consume one `rabbitmq` queue.** Each takes messages, so
+  two jobs of one group run at once (MOT-6249). Consume a FIFO queue with one
+  queue worker.
+- **A `rabbitmq` delivery stays unacknowledged past the broker's
+  `consumer_timeout`** (30 minutes by default). The broker closes the channel
+  and puts every unacknowledged delivery on it back, and the worker runs them
+  again (MOT-6251). A delivery stays unacknowledged for the whole run of its
+  job, through a FIFO job's in-place retries, and while a FIFO job waits
+  behind its group. Raise `consumer_timeout` above that, in the broker's
+  configuration or with a `consumer-timeout` policy on the `iii.*` queues
+  (RabbitMQ 3.12 and later). RabbitMQ 4.3 and later have no consumer timeout
+  on classic queues.
+
+A handler that must never run twice at once for a group, such as one phone
+call per segment, guards itself:
+
+1. Put an id in each job's data, such as the call's id.
+2. Before the side effect, take a lease on the group with
+   `state::compare-and-set`: write `{ "job": <id>, "until": <time> }` under the
+   group's key with no `expected` (the key is absent), or with the expired
+   lease you read as `expected`. When the swap fails, another run holds the
+   group: fail the job, and it is retried after its backoff.
+3. Skip a job whose id is already recorded as done, and record the id once the
+   side effect has happened.
+4. Release the lease by writing an expired one the same way.
 
 ### Adapters
 
@@ -477,7 +531,15 @@ enqueue actions through the registered `engine::queue::enqueue` provider.
   iterates every known topic but returns all of them regardless of DLQ
   depth; this worker only returns topics that currently have dead-lettered
   messages. Documented divergence, not a bug to reconcile.
-- **Fifo retry via `nack` can be overtaken by newer arrivals.** A failed
-  fifo message is re-queued via `nack` rather than blocking the consumer
-  in-place (the engine's `FifoWorker` blocks); a message enqueued after
-  the failure can be delivered before the retried one catches up.
+- **A subscriber's `fifo` retry can be overtaken by newer messages.** In the
+  `fifo` mode of a `queue::on-message` subscriber, a failed message goes back
+  behind the messages published after it, on the builtin and `rabbitmq`
+  adapters alike, instead of blocking the consumer in place (the engine's
+  `FifoWorker` blocks). FIFO named queues retry in place and keep their order:
+  see [FIFO named queues](#fifo-named-queues).
+- **FIFO named queues on `rabbitmq`** hold up every group behind a busy one,
+  and split a group between two queue workers (MOT-6249). A call that passes
+  `timeout_ms`, or an engine restart, can start a job again while its first
+  run continues, on any adapter (MOT-6250), and so can a `rabbitmq` delivery
+  held past the broker's `consumer_timeout` (MOT-6251). See
+  [FIFO named queues](#fifo-named-queues).

@@ -824,3 +824,57 @@ async fn a_subscription_survives_a_refused_operations_connection() {
     app.stop().await;
     assert_eq!(fires, 1, "the subscription delivers");
 }
+
+/// RabbitMQ closes the channel of a delivery left unacknowledged past the
+/// broker's `consumer_timeout` (30 minutes by default, checked once a minute)
+/// and requeues every unacknowledged delivery on it. A job that runs longer
+/// than that, or a FIFO job held through its retries, must still run once.
+#[tokio::test]
+#[serial]
+#[ignore = "known gap MOT-6251: a delivery past the broker's consumer_timeout runs again; takes about three minutes"]
+async fn a_job_running_past_the_broker_consumer_timeout_runs_once() {
+    let Some(broker) = docker::start_rabbitmq().await else {
+        return;
+    };
+    broker.set_consumer_timeout(Duration::from_secs(60));
+    let url = broker.amqp_url();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let queue = format!("long-{suffix}");
+    let long = format!("app::long_{suffix}");
+    let Some(app) = instance(
+        &format!("consumer-timeout-{suffix}"),
+        config(&url, Some(&queue)),
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    let runs = Arc::new(AtomicUsize::new(0));
+    {
+        let runs = runs.clone();
+        app.iii.register_function(
+            long.as_str(),
+            RegisterFunction::new_async(move |_payload: Value| {
+                let runs = runs.clone();
+                async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(170)).await;
+                    Ok::<Value, Error>(json!({ "ok": true }))
+                }
+            }),
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    enqueue(&app, &long, &queue).await;
+
+    // Within the first run: the broker gives up on the delivery after 60 to
+    // 120 seconds.
+    let deadline = Instant::now() + Duration::from_secs(160);
+    while runs.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let runs = runs.load(Ordering::SeqCst);
+    app.stop().await;
+    assert_eq!(runs, 1, "the job is not delivered again while it runs");
+}
