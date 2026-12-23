@@ -145,6 +145,18 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         );
     }
     {
+        let (iii_live, cache_live) = (iii.clone(), cache.clone());
+        iii.register_function(
+            surface::TRANSCRIBE_LIVE_ID,
+            RegisterFunction::new_async(move |req: crate::live::TranscribeLiveRequest| {
+                let (iii, cache) = (iii_live.clone(), cache_live.clone());
+                async move { crate::live::transcribe_live(&iii, &cache, req).await }
+            })
+            .description(surface::TRANSCRIBE_LIVE_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+    {
         let (iii_tts, http_tts, cache_tts, voices_tts) =
             (iii.clone(), http.clone(), cache.clone(), voices.clone());
         iii.register_function(

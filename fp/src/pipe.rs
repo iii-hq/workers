@@ -627,6 +627,8 @@ fn forbidden_unprefixed_step(
                 | "a2ui::binding::apply"
                 | "a2ui::stamp-session"
                 | "slack::interactions"
+                // The names that a widget's form offers.
+                | "github::repo::options"
         )
     {
         return Some(
@@ -1778,6 +1780,7 @@ mod tests {
             ("queue::native-ui", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
+            ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),

@@ -4,6 +4,8 @@
 //! rejecting every other unknown field: a typo in an agent's payload is an
 //! error the agent can read and fix, not a silently dropped argument.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +119,8 @@ pub enum GroupChangeReasonV1 {
     Diagnosed,
     Reopened,
     Investigating,
+    /// A person took their last decision back.
+    Undone,
 }
 
 /// What kind of failure a group is, as triage reads it.
@@ -215,6 +219,11 @@ pub struct GroupSummaryV1 {
     pub has_diagnosis: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore_rule: Option<IgnoreRuleV1>,
+    /// What the rule counts from: how many occurrences there were, and which
+    /// version ran, when it was set. `occurrence_count` less the one here is
+    /// how many came since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_baseline: Option<IgnoreBaselineV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regressed_at_ms: Option<i64>,
     /// When the group was last resolved and on which version — what a
@@ -230,6 +239,42 @@ pub struct GroupSummaryV1 {
     pub triage: Option<GroupTriageV1>,
     /// Whether the default list shows it; see [`RelevanceV1::Relevant`].
     pub relevant: bool,
+    /// Where its fix is, once somebody linked one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<GroupLinkV1>,
+    /// The diagnosis in force, in short: only when the request asked for it
+    /// with `with_diagnosis`. The whole of it is in `sentinel::groups::get`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnosis: Option<DiagnosisBriefV1>,
+}
+
+/// The fix of a group: a pull request, an issue, a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLinkV1 {
+    pub url: String,
+    pub title: String,
+    /// When it was linked.
+    pub at_ms: i64,
+}
+
+/// What a list needs of a diagnosis: whether there is a cause, how sure the
+/// agent was, and whether something can be done about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisBriefV1 {
+    pub id: String,
+    pub investigation_id: String,
+    pub created_ms: i64,
+    /// Cut at 400 characters.
+    pub summary: String,
+    pub category: DiagnosisCategoryV1,
+    pub confidence: ConfidenceV1,
+    /// Whether the agent proposed a fix.
+    pub has_fix: bool,
+    /// Groups the agent believes share this cause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -243,12 +288,15 @@ pub struct GroupsListRequestV1 {
     /// Only groups seen since this moment.
     #[serde(default)]
     pub since_ms: Option<i64>,
-    /// Matches the title, the message sample and the function id.
+    /// Matches the title, the message sample, the function id and the worker.
     #[serde(default)]
     pub search: Option<String>,
     /// Absent lists both sides.
     #[serde(default)]
     pub relevance: Option<RelevanceV1>,
+    /// Also return each group's diagnosis in short.
+    #[serde(default)]
+    pub with_diagnosis: bool,
     #[serde(default)]
     pub offset: Option<u32>,
     #[serde(default)]
@@ -290,6 +338,103 @@ impl GroupGetRequestV1 {
     }
 }
 
+/// The groups to choose from, for a widget's settings.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOptionsRequestV1 {
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOptionsResponseV1 {
+    /// `any` first, then the open and silenced groups, the latest first.
+    pub options: Vec<GroupOptionV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOptionV1 {
+    /// A group's id, or `any`: whichever needs a person first.
+    pub value: String,
+    pub label: String,
+    /// The worker it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// When errors came, for one group, some of them or all.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityRequestV1 {
+    /// At most 200. Absent is every group with errors in the range.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    pub group_ids: Option<Vec<String>>,
+    /// Defaults to a day before `to_ms`. Hourly counts are kept for
+    /// `retention.buckets_days`.
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    /// Defaults to now.
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+    /// Also return the moment of each error still on record.
+    #[serde(default)]
+    pub times: bool,
+    /// The IANA timezone `clock` is for. UTC when absent or unknown.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityResponseV1 {
+    /// The viewer's clock, for a reader with no timezone data of its own.
+    pub clock: crate::zone::ClockV1,
+    /// Where the answer begins, on an hour: every group is whole from here.
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// `from_ms` is later than asked: older counts are gone, or the range
+    /// held more than one answer carries. Ask for fewer groups to go back
+    /// further.
+    pub cut: bool,
+    /// Only the groups with errors in the range, the latest first.
+    pub groups: Vec<GroupActivityV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupActivityV1 {
+    pub group_id: String,
+    /// Oldest first, without the hours that had none.
+    pub hours: Vec<HourCountV1>,
+    /// With `times`: the moment of each error on record, oldest first, epoch
+    /// ms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<i64>,
+    /// `times` has fewer than `hours` counted: older errors keep their count
+    /// and not their moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub times_cut: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HourCountV1 {
+    /// The start of the hour, in UTC.
+    pub at_ms: i64,
+    pub count: u64,
+}
+
 /// One recorded instance of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -308,6 +453,9 @@ pub struct OccurrenceSummaryV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_version: Option<String>,
     pub message: String,
+    /// The message is longer: it was cut at `message_max_chars`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub message_cut: bool,
     /// Whether the frozen bundle is still kept for this one.
     pub has_evidence: bool,
     /// Whether the trace was re-read after the ancestors closed.
@@ -351,6 +499,11 @@ pub struct OccurrencesListRequestV1 {
     pub offset: Option<u32>,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Cut each message at this many characters. Left out, each comes whole:
+    /// up to 64 KiB of them, 200 times.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub message_max_chars: Option<u32>,
     /// Injected by the iii engine. Accepted on the wire, absent from the
     /// published schema, and never part of a request's meaning.
     #[serde(default)]
@@ -369,6 +522,9 @@ pub struct OccurrencesListResponseV1 {
 #[serde(deny_unknown_fields)]
 pub struct EvidenceGetRequestV1 {
     pub occurrence_id: String,
+    /// Answer with what the error said too, whole.
+    #[serde(default)]
+    pub with_message: bool,
     /// Injected by the iii engine. Accepted on the wire, absent from the
     /// published schema, and never part of a request's meaning.
     #[serde(default)]
@@ -383,6 +539,9 @@ pub struct EvidenceGetResponseV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<crate::evidence::EvidenceBundleV1>,
     pub pruned: bool,
+    /// What the error said, whole; only when `with_message` asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -390,7 +549,8 @@ pub struct EvidenceGetResponseV1 {
 pub struct ResolveRequestV1 {
     pub group_id: String,
     /// Occurrences on the version that was resolved keep counting without
-    /// reopening the group — the fix is not deployed here yet.
+    /// reopening the group — the fix is not deployed here yet. Refused
+    /// (`invalid_request`) for a group without a `last_version`.
     #[serde(default)]
     pub until_version_change: bool,
     /// Injected by the iii engine. Accepted on the wire, absent from the
@@ -430,6 +590,36 @@ impl GroupActionRequestV1 {
             _caller_worker_id: None,
         }
     }
+}
+
+/// Puts a link to its fix on a group, in place of the one it had. Without
+/// `url` it takes the link off.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLinkRequestV1 {
+    pub group_id: String,
+    /// An http or https address, at most 2000 bytes.
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    pub url: Option<String>,
+    /// What to call it, at most 200 characters. The address when absent.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    pub title: Option<String>,
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLinkResponseV1 {
+    pub group_id: String,
+    /// The link the group has now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<GroupLinkV1>,
 }
 
 /// The state a group was left in, and why.
@@ -498,8 +688,14 @@ pub struct SourcesStatusV1 {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatusV1 {
-    /// Jobs handed to the durable queue and not yet completed.
+    /// Jobs handed to the durable queue and not yet completed: errors that
+    /// were seen and are not on record yet. The queue's own count, once a
+    /// minute, and what was handed over and done since.
     pub queued: u64,
+    /// What waits in this worker before the queue: traces still to be read,
+    /// and jobs the queue did not take, which are handed over again.
+    #[serde(default)]
+    pub tick_backlog: u64,
     pub processed_total: u64,
     pub deduped: u64,
     /// Traces whose root is this worker — the cut that stops the monitor from
@@ -526,8 +722,45 @@ pub struct IngestStatusV1 {
     /// Deliveries refused because the durable dependencies were not claimed
     /// yet. They are redelivered, not lost.
     pub dropped_not_ready: u64,
-    /// Jobs that exhausted their retries.
+    /// Jobs that exhausted their retries since this run began.
     pub dropped_failed: u64,
+    /// Jobs given up, oldest first, because the queue stayed away for longer
+    /// than this worker can hold them. A job is a trace, whatever its errors,
+    /// or an error log: at least this many errors, then.
+    #[serde(default)]
+    pub dropped_unqueued: u64,
+    /// Errors of a trace too big to read whole that were left out: of one
+    /// trace at most 200 are read.
+    #[serde(default)]
+    pub cut_from_traces: u64,
+    /// Everything this run knows it lost: `lost_before_capture`,
+    /// `tick_backlog_dropped`, `dropped_failed`, `dropped_unqueued` and
+    /// `cut_from_traces`. At zero, every error since `reading_since_ms` is on
+    /// record or still waiting (`queued`, `tick_backlog`).
+    #[serde(default)]
+    pub lost_total: u64,
+    /// When this run lost the first of them, epoch ms, and the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_last_ms: Option<i64>,
+    /// Set while the queue does not answer, epoch ms: nothing seen since then
+    /// is on record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_down_since_ms: Option<i64>,
+    /// Errors recorded without their trace, because the day's evidence had
+    /// taken the room it may (`retention.evidence_mb_per_day`).
+    #[serde(default)]
+    pub evidence_left_out: u64,
+    /// Since when this run watches every source that is on, epoch ms. Absent
+    /// while it watches none. What failed before it was not read: only from
+    /// here on does no error mean that there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_since_ms: Option<i64>,
+    /// Since when, epoch ms, the workers are heard that this run took off
+    /// `ignore_services`. What one of them did before it was not recorded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub heard_since_ms: BTreeMap<String, i64>,
     /// Set while the ingest breaker is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<i64>,
@@ -546,6 +779,10 @@ pub struct StoredPassV1 {
     /// failures now. `sentinel::groups::get` says which one, as `same_as`.
     #[serde(default)]
     pub groups_same_as_another: u64,
+    /// New failures wait in the queue until the groups are through, for ten
+    /// minutes at most after a start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failures_wait: bool,
     /// When a pass last ended well. Absent: none has since this worker started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<i64>,
@@ -602,6 +839,8 @@ pub struct StatusResponseV1 {
     pub groups: GroupCountsV1,
     pub investigations: InvestigationCountsV1,
     pub repositories: Vec<RepositoryStatusV1>,
+    /// Workers whose failures are never read, as configured.
+    pub ignore_services: Vec<String>,
     /// Why the stored configuration was refused, when it was. The worker runs
     /// on shipped defaults and stays disabled until a valid value arrives, so
     /// a typo reads as a named field here instead of a silent idle worker.
@@ -695,6 +934,11 @@ pub struct InvestigationSummaryV1 {
     /// The commit the mapped checkout was on when the pass started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_ref: Option<String>,
+    /// Whether the agent had a checkout to read. False with `repository_id`
+    /// set: the harness is too old to hold a session to one folder, and is to
+    /// be updated. Absent on those from before this was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads_code: Option<bool>,
     /// The worker version the investigated occurrence ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub investigated_version: Option<String>,
@@ -712,6 +956,10 @@ pub struct InvestigationSummaryV1 {
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<i64>,
+    /// It is running and stands still: approval-gate holds a call of its agent
+    /// until somebody answers, in the conversation `session_id` names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_person: bool,
 }
 
 // ── the diagnosis an agent records ───────────────────────────────────────
@@ -904,6 +1152,11 @@ pub struct InvestigateRequestV1 {
     /// Defaults to the most recent occurrence that still has evidence.
     #[serde(default)]
     pub occurrence_id: Option<String>,
+    /// Something the person asking already knows or suspects, at most 2000
+    /// bytes. The agent reads it as unverified. Ignored when `existing`.
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    pub hypothesis: Option<String>,
     /// Injected by the iii engine. Accepted on the wire, absent from the
     /// published schema, and never part of a request's meaning.
     #[serde(default)]
@@ -963,8 +1216,16 @@ pub struct GroupTransitionV1 {
     pub reason: Option<GroupChangeReasonV1>,
     /// A role rather than a person: `ingest`, `agent`, `investigation` or
     /// `console`. The console hands this worker no user identity, and a
-    /// worker uuid here would read as one.
+    /// worker uuid here would read as one. `agent` is who recorded a
+    /// diagnosis, and who asked for a decision.
     pub actor: String,
+    /// The chat of the agent that asked for this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in: Option<String>,
+    /// A person approved that very call of the agent's. Without it they had
+    /// said they need not be asked, or it was not theirs to approve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved_by_person: bool,
     pub at_ms: i64,
 }
 
@@ -1036,6 +1297,66 @@ pub struct InvestigationGetResponseV1 {
     pub investigation: InvestigationSummaryV1,
     /// Newest first.
     pub diagnoses: Vec<DiagnosisRecordV1>,
+    /// What the agent noted while it worked, oldest first. Its own words, and
+    /// nothing anybody checked.
+    pub notes: Vec<InvestigationNoteV1>,
+}
+
+/// One line an investigating agent left for whoever is waiting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationNoteV1 {
+    pub at_ms: i64,
+    pub text: String,
+}
+
+/// Like the diagnosis, it names no investigation: that comes from the
+/// invocation's baggage.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisNoteRequestV1 {
+    /// One short sentence, at most 300 characters.
+    #[schemars(length(min = 1, max = 300))]
+    pub text: String,
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisNoteResponseV1 {
+    /// How many more notes this investigation takes.
+    pub left: u32,
+}
+
+/// The models a person can start an investigation with.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationModelsRequestV1 {
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationModelsResponseV1 {
+    /// The one the latest investigation ran on first, then by name.
+    pub models: Vec<InvestigationModelV1>,
+}
+
+/// `model` and `provider` are what `sentinel::investigate` takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationModelV1 {
+    pub model: String,
+    pub provider: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -1095,6 +1416,8 @@ pub enum InvestigationChangedOpV1 {
     /// A diagnosis was recorded in it.
     Recorded,
     Finished,
+    /// The agent left a note.
+    Noted,
 }
 
 /// The harness doorbell. Only a wake-up: the truth is re-read from

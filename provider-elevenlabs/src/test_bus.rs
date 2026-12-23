@@ -1,0 +1,113 @@
+//! A local engine: it answers what the router and the state keep for this
+//! provider, and is the other end of its streams.
+
+use std::sync::{Arc, Mutex};
+
+use futures::{SinkExt, StreamExt};
+use iii_sdk::{IIIClient, InitOptions, register_worker};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::accept_hdr_async;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+pub struct Bus {
+    /// Where the service is, and its key.
+    pub api_url: Mutex<String>,
+    pub key: Mutex<Option<&'static str>>,
+    /// What a stream that is read from here holds.
+    pub sound: Vec<u8>,
+    /// Functions that were called.
+    asked: Mutex<Vec<String>>,
+    /// Messages of the stream that is written here.
+    pub words: Mutex<Vec<Value>>,
+    pub words_ended: tokio::sync::Notify,
+}
+
+impl Bus {
+    pub async fn start(api_url: &str, sound: Vec<u8>) -> (Arc<Self>, IIIClient) {
+        let bus = Arc::new(Self {
+            api_url: Mutex::new(api_url.into()),
+            key: Mutex::new(Some("test-key")),
+            sound,
+            asked: Mutex::default(),
+            words: Mutex::default(),
+            words_ended: tokio::sync::Notify::new(),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let all = bus.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(all.clone().serve(tcp));
+            }
+        });
+        (bus, register_worker(&url, InitOptions::default()))
+    }
+
+    pub fn asked(&self, function_id: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|id| *id == function_id).count()
+    }
+
+    async fn serve(self: Arc<Self>, tcp: TcpStream) {
+        let mut path = String::new();
+        #[allow(clippy::result_large_err)]
+        let shake = |request: &Request, response: Response| {
+            path = request.uri().path().to_string();
+            Ok(response)
+        };
+        let Ok(mut ws) = accept_hdr_async(tcp, shake).await else {
+            return;
+        };
+        match path.as_str() {
+            "/ws/channels/words" => {
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let message = serde_json::from_str(&text).unwrap();
+                    self.words.lock().unwrap().push(message);
+                }
+                self.words_ended.notify_one();
+            }
+            "/ws/channels/sound" => {
+                let _ = ws.send(Message::binary(self.sound.clone())).await;
+                let _ = ws.close(None).await;
+                while let Some(Ok(_)) = ws.next().await {}
+            }
+            _ => self.answer(ws).await,
+        }
+    }
+
+    async fn answer(&self, mut ws: WebSocketStream<TcpStream>) {
+        let hello = json!({ "type": "workerregistered", "worker_id": "test" });
+        let _ = ws.send(Message::text(hello.to_string())).await;
+        while let Some(Ok(message)) = ws.next().await {
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] != "invokefunction" || !frame["invocation_id"].is_string() {
+                continue;
+            }
+            let id = frame["function_id"].as_str().unwrap();
+            self.asked.lock().unwrap().push(id.to_string());
+            let result = match id {
+                "state::get" => json!("token"),
+                "router::provider::resolve" => json!({
+                    "configured": true,
+                    "source": "config",
+                    "api_url": *self.api_url.lock().unwrap(),
+                    "credential": self.key.lock().unwrap().map(|key| json!({ "type": "api_key", "key": key })),
+                }),
+                other => panic!("{other} is not here"),
+            };
+            let answer = json!({
+                "type": "invocationresult",
+                "invocation_id": frame["invocation_id"],
+                "function_id": id,
+                "result": result,
+            });
+            let _ = ws.send(Message::text(answer.to_string())).await;
+        }
+    }
+}

@@ -5,9 +5,18 @@ use crate::{InvestigateManyRequestV1, InvestigateManyResponseV1};
 use sha2::{Digest, Sha256};
 
 impl<D: Db> Investigations<D> {
+    /// [`Self::investigate_many_for`] a person.
     pub async fn investigate_many(
         &self,
+        request: InvestigateManyRequestV1,
+    ) -> Result<Outcome<InvestigateManyResponseV1>, SentinelError> {
+        self.investigate_many_for(request, None).await
+    }
+
+    pub async fn investigate_many_for(
+        &self,
         mut request: InvestigateManyRequestV1,
+        asker: Option<Agent>,
     ) -> Result<Outcome<InvestigateManyResponseV1>, SentinelError> {
         if !(2..=5).contains(&request.group_ids.len())
             || request
@@ -18,7 +27,10 @@ impl<D: Db> Investigations<D> {
             || request.profile_id.len() > 128
             || request.request_id.trim().is_empty()
             || request.request_id.len() > 128
-            || request.hypothesis.as_ref().is_some_and(|s| s.len() > 2000)
+            || request
+                .hypothesis
+                .as_ref()
+                .is_some_and(|s| s.len() > MAX_HYPOTHESIS_BYTES)
         {
             return Err(SentinelError::invalid(
                 "select 2..5 distinct issues; bounded profile/request id required; hypothesis <= 2000 UTF-8 bytes",
@@ -167,13 +179,14 @@ impl<D: Db> Investigations<D> {
             ));
         }
         let mut statements = vec![Statement::new(
-            "INSERT INTO sentinel_investigations (id, group_id, occurrence_id, session_id, mode, model, provider, status, created_ms) VALUES (?, ?, '', ?, 'assisted', ?, ?, 'running', ?)",
+            "INSERT INTO sentinel_investigations (id, group_id, occurrence_id, session_id, mode, model, provider, status, requested_by, created_ms) VALUES (?, ?, '', ?, 'assisted', ?, ?, 'running', ?, ?)",
             vec![
                 json!(investigation_id),
                 json!(request.group_ids[0]),
                 json!(session_id),
                 json!(model),
                 json!(provider),
+                json!(asker.as_ref().map(Agent::mark)),
                 json!(ids::now_ms()),
             ],
         )];
@@ -181,7 +194,10 @@ impl<D: Db> Investigations<D> {
             statements.push(Statement::new("INSERT INTO sentinel_investigation_members (investigation_id, group_id, evidence, active) VALUES (?, ?, ?, 1)", vec![json!(investigation_id),json!(group_id),json!(packet)]));
         }
         statements.push(Statement::new("INSERT INTO sentinel_joint_requests (request_id, investigation_id, signature, profile_id, payload) VALUES (?, ?, ?, ?, ?)", vec![json!(request.request_id),json!(investigation_id),json!(signature),json!(request.profile_id),json!(serde_json::to_string(&payload).unwrap())]));
-        if let Err(error) = self.store.db().transaction(&statements).await {
+        let admitted = self.admit(asker.as_ref()).await?;
+        let reserved = self.store.db().transaction(&statements).await;
+        drop(admitted);
+        if let Err(error) = reserved {
             if crate::store::is_conflict(&error) {
                 if let Some(existing) = self.joint_request(&request.request_id, &signature).await? {
                     return Ok(Outcome::quiet(existing));
@@ -206,6 +222,7 @@ impl<D: Db> Investigations<D> {
                 vec![json!(sent.turn_id)],
             )
             .await?;
+        self.ended_meanwhile(&investigation_id, &session_id).await?;
         let events = request
             .group_ids
             .iter()

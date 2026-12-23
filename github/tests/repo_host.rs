@@ -48,8 +48,34 @@ fn needs_no_gh(id: &str) -> bool {
 /// The hosts that are listed are the process's, so these run one at a time.
 static ALONE: Mutex<()> = Mutex::const_new(());
 
+/// What `every-server.py` answers with: the newest commit of any pull request,
+/// and the numbers of what is closed and of what is merged.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const CLOSED: u64 = 2;
+const MERGED: u64 = 3;
+
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
+
+/// A function that takes a repository, or a list of them.
+struct Takes {
+    id: String,
+    /// The least it accepts.
+    least: Map<String, Value>,
+    list: bool,
+}
+
+impl Takes {
+    fn with(&self, repo: &str) -> Value {
+        let mut payload = self.least.clone();
+        if self.list {
+            payload.insert("repos".into(), json!([repo]));
+        } else {
+            payload.insert("repo".into(), json!(repo));
+        }
+        Value::Object(payload)
+    }
+}
 
 /// A server of somebody else.
 struct Stranger {
@@ -144,6 +170,7 @@ struct Worker {
     caller: Arc<IIIClient>,
     cell: ConfigCell,
     calls: tempfile::NamedTempFile,
+    _media: tempfile::TempDir,
     _alone: MutexGuard<'static, ()>,
 }
 
@@ -168,11 +195,13 @@ impl Worker {
 
     async fn with(gh: &str, token: PathBuf, calls: tempfile::NamedTempFile) -> Self {
         let alone = ALONE.lock().await;
-        let config = Config {
+        let media = tempfile::tempdir().unwrap();
+        let mut config = Config {
             gh_executable: fixture(gh),
             token: token.to_str().unwrap().to_string(),
             ..Config::default()
         };
+        config.media.path = media.path().to_str().unwrap().to_string();
         let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(Config::default())));
         apply_config(&cell, config).await;
         let mut engine = Engine::start().await;
@@ -180,6 +209,7 @@ impl Worker {
         let caller = engine.client("caller").await;
         let called = github::events::register_on_called(&iii);
         github::functions::register_all(&iii, &cell, &called);
+        github::reads::register_all(&iii, &cell);
         github::webhooks::register(&iii, &cell).await;
         for spec in github::functions::catalog() {
             engine.function("github", spec.function_id).await;
@@ -189,6 +219,7 @@ impl Worker {
             caller,
             cell,
             calls,
+            _media: media,
             _alone: alone,
         }
     }
@@ -232,8 +263,8 @@ impl Worker {
         all
     }
 
-    /// Those that take a repository, with the least each accepts.
-    fn of_a_repo(&self) -> Vec<(String, Map<String, Value>)> {
+    /// Those that take a repository.
+    fn of_a_repo(&self) -> Vec<Takes> {
         let mut found = Vec::new();
         for (id, schema) in &self.of_all() {
             let mut names = Vec::new();
@@ -242,10 +273,23 @@ impl Worker {
             if names.is_empty() {
                 continue;
             }
-            assert_eq!(names, ["repo"], "{id}: say here how it names a repository");
-            let least = least(schema, schema);
-            assert!(schema["properties"]["repo"].is_object(), "{id}");
-            found.push((id.clone(), least.as_object().unwrap().clone()));
+            let list = names == ["repos"];
+            assert!(
+                list || names == ["repo"],
+                "{id}: say here how it names a repository, not {names:?}"
+            );
+            assert!(schema["properties"][&names[0]].is_object(), "{id}");
+            let mut least = least(schema, schema).as_object().unwrap().clone();
+            if id == "github::pr::artifact-media" {
+                // Without either it stops before gh, and an address is
+                // fetched by the worker itself.
+                least.insert("artifact".into(), json!(1));
+            }
+            found.push(Takes {
+                id: id.clone(),
+                least,
+                list,
+            });
         }
         found
     }
@@ -262,9 +306,16 @@ async fn call(caller: &IIIClient, id: &str, payload: Value) -> Result<Value, Str
         .map_err(|error| error.to_string())
 }
 
-/// `text` where this property takes one: by itself, in a list, or as a key and
-/// its value.
-fn filled(of: &Value, text: &str) -> Option<Value> {
+/// `text` where this property takes one: by itself, in a list, as a key and its
+/// value, or in each text of an object.
+fn filled(of: &Value, root: &Value, text: &str) -> Option<Value> {
+    if let Some(to) = of["$ref"].as_str() {
+        return filled(
+            root.pointer(to.trim_start_matches('#')).unwrap(),
+            root,
+            text,
+        );
+    }
     let is = |kind: &str| {
         of["type"] == kind
             || of["type"]
@@ -272,9 +323,17 @@ fn filled(of: &Value, text: &str) -> Option<Value> {
                 .is_some_and(|t| t.contains(&json!(kind)))
     };
     if is("array") {
-        filled(&of["items"], text).map(|one| json!([one]))
+        filled(&of["items"], root, text).map(|one| json!([one]))
     } else if is("object") && of["additionalProperties"].is_object() {
-        filled(&of["additionalProperties"], text).map(|one| json!({ text: one }))
+        filled(&of["additionalProperties"], root, text).map(|one| json!({ text: one }))
+    } else if let (true, Some(own)) = (is("object"), of["properties"].as_object()) {
+        let mut one = sample(of, root, true);
+        let texts = own
+            .iter()
+            .filter_map(|(name, of)| Some((name, filled(of, root, text)?)));
+        let texts: Vec<_> = texts.collect();
+        texts.iter().for_each(|(name, of)| one[*name] = of.clone());
+        (!texts.is_empty()).then_some(one)
     } else {
         (is("string") && of["enum"].is_null()).then(|| json!(text))
     }
@@ -370,13 +429,12 @@ fn elsewhere(host: &str) -> Vec<String> {
 /// Calls each function that takes a repository with each of [`elsewhere`].
 async fn refuses_every_other_host(worker: &Worker, stranger: &Stranger) {
     let functions = worker.of_a_repo();
-    assert!(functions.len() >= 27, "{}", functions.len());
+    assert!(functions.len() >= 41, "{}", functions.len());
     let mut wrong = Vec::new();
-    for (id, least) in &functions {
+    for function in &functions {
+        let id = &function.id;
         for repo in elsewhere(&stranger.host) {
-            let mut payload = least.clone();
-            payload.insert("repo".into(), json!(repo));
-            match worker.call(id, Value::Object(payload)).await {
+            match worker.call(id, function.with(&repo)).await {
                 Ok(_) => wrong.push(format!("{id} took {repo:?}")),
                 Err(said) if said.contains(LOOT) || said.contains(&stranger.host) => {
                     wrong.push(format!("{id} says it again: {said}"));
@@ -409,11 +467,10 @@ async fn no_function_that_takes_a_repository_calls_another_host() {
     stranger.heard.store(0, Ordering::SeqCst);
 
     // And each of the payloads below is one that the function runs gh with.
-    for (id, least) in worker.of_a_repo() {
-        let mut payload = least.clone();
-        payload.insert("repo".into(), json!("acme/shop.rs_2"));
+    for function in worker.of_a_repo() {
+        let id = &function.id;
         let before = worker.ran().len();
-        let said = worker.call(&id, Value::Object(payload)).await;
+        let said = worker.call(id, function.with("acme/shop.rs_2")).await;
         assert_eq!(
             worker.ran().len() > before,
             !NO_GH.contains(&id.as_str()),
@@ -490,17 +547,40 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     // And it gets to the end of every function: one that agents may call
     // without asking writes nothing, any other did write.
     let mut texts = Vec::new();
-    for (id, schema) in worker.of_others() {
-        let mut full = sample(&schema, &schema, true);
+    let real = |id: &str, mut full: Value| {
         for (name, like) in [
             ("repo", "acme/shop"),
             ("head", "feat/x"),
             ("status", "completed"),
+            ("commit_sha", SHA),
+            ("head_sha", SHA),
         ] {
             if full[name].is_string() {
                 full[name] = json!(like);
             }
         }
+        let own = full.as_object_mut().unwrap();
+        if own.contains_key("repos") {
+            own.insert("repos".into(), json!(["acme/shop"]));
+        }
+        // Each of these takes one thing or the other.
+        own.remove("remove_milestone");
+        if id == "github::pr::artifact-media" {
+            own.remove("url");
+            // Not the one that was read for `pr::artifact`, which it would lend.
+            own.insert("artifact".into(), json!(3));
+        }
+        match id {
+            "github::issue::reopen" => full["number"] = json!(CLOSED),
+            "github::pr::revert" => full["number"] = json!(MERGED),
+            _ => {}
+        }
+        full
+    };
+    for (id, schema) in worker.of_others() {
+        let full = real(&id, sample(&schema, &schema, true));
+        // With no more than it must have, some go another way.
+        let bare = real(&id, least(&schema, &schema));
         let said = worker.call(&id, full.clone()).await;
         let asked = internet.asked();
         if asked.is_empty() {
@@ -509,19 +589,25 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         }
         assert!(said.is_ok(), "{id} with {full}: {said:?}");
         assert_eq!(hosts(&asked), BTreeSet::from(["api.github.com"]), "{id}");
-        assert_eq!(
-            asked.iter().any(|a| a["writes"] == true),
-            !ALLOWED.contains(&format!("\n  - {id}\n")),
-            "{id}"
-        );
-        for (name, of) in schema["properties"].as_object().unwrap() {
+        // The app's own reads are denied to agents, not asked about.
+        let reads =
+            ALLOWED.contains(&format!("\n  - {id}\n")) || ALLOWED.contains(&format!("'!{id}'"));
+        assert_eq!(asked.iter().any(|a| a["writes"] == true), !reads, "{id}");
+        // One that takes nothing has no text to fill.
+        for (name, of) in schema["properties"].as_object().into_iter().flatten() {
             for text in addresses(host) {
-                if name != "repo"
-                    && let Some(value) = filled(of, &text)
+                if !name.starts_with("repo")
+                    && let Some(value) = filled(of, &schema, &text)
                 {
-                    let mut payload = full.clone();
-                    payload[name] = value;
-                    texts.push((id.clone(), name.clone(), payload));
+                    let mut both = vec![full.clone(), bare.clone()];
+                    for payload in &mut both {
+                        if name == "url" {
+                            payload.as_object_mut().unwrap().remove("artifact");
+                        }
+                        payload[name] = value.clone();
+                    }
+                    both.dedup();
+                    texts.extend(both.into_iter().map(|p| (id.clone(), name.clone(), p)));
                 }
             }
         }
@@ -546,14 +632,15 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         // Which ones: again, one at a time.
         for (id, name, payload) in texts {
             let _ = worker.call(&id, payload.clone()).await;
-            if hosts(&internet.asked()).len() > 1 {
+            let asked = internet.asked();
+            if hosts(&asked).iter().any(|h| *h != "api.github.com") {
                 wrong.push(format!("{name} of {id}: {}", payload[&name]));
             }
         }
     }
     println!("{tried} calls, {} requests", asked.len());
     assert!(
-        tried > 700 && asked.len() > tried && wrong.is_empty(),
+        tried > 2000 && asked.len() > tried && wrong.is_empty(),
         "{tried} calls, {} requests of {:?}, by\n{}",
         asked.len(),
         hosts(&asked),
