@@ -10,16 +10,16 @@ import type { JsonValue } from '@iii-dev/native-ui'
 
 export const WORDS = {
   /** The last word of a setting about a secret, and not of the secret: `TOKEN_TTL`. */
-  LAST: 'addr address alg algorithm arn at audience backend branch bucket class column cost count days dir domain driver enabled endpoint engine env expires expiry field file format header host hostname hours id ids image interval issuer label length level limit locale max method min minutes mode model name path port prefix provider queue realm ref region required rounds samesite scope scopes seconds secure size stage store strategy table tag timeout ttl type uri url user username version zone',
+  LAST: 'addr address alg algorithm arn at audience backend branch bucket class column cost count days dir domain driver enabled endpoint engine env expires expiry field file format header host hostname hours id ids image interval issuer label length level limit locale max method min minutes mode model name path port prefix provider queue realm ref region required rounds samesite scope scopes seconds secure size source stage store strategy table tag timeout ttl type uri url user username var version zone',
   /** Anywhere in a name. */
   SECRET:
     'accesskey apikey authtoken cred credential credentials creds dsn masterauth otp pass passcode passphrase passwd password passwords pat pepper pin privatekey pw pwd requirepass salt secret secretkey secrets token',
   /** What a word ends with, written as one: `mypassword`. */
   ENDS: 'password passwd secret token apikey passphrase',
   /** What a key is of. */
-  KEYS: 'access account admin api app auth client deploy encryption license master private secret service shared signing storage webhook',
+  KEYS: 'access account admin api app auth client cookie deploy encryption jwt license master private secret service shared signing storage webhook',
   /** It may be one. */
-  PERHAPS: 'auth authorization cookie hook jwt key license login seed session tokens webhook',
+  PERHAPS: 'auth authorization cookie hook jwt key license login seed session webhook',
   /** A value everybody has. */
   COMMON:
     'aes-256-gcm apple argon2 argon2id auth0 auto basic bcrypt bearer bytes cognito cookie cookies database db debug default dev development digest disabled ed25519 eddsa enabled error es256 es384 es512 facebook false file files github gitlab google hs256 hs384 hs512 include info inherit integer jwks jwt kafka keycloak lax local localhost md5 memcached memory microsoft mongodb mysql nil no none null number oauth oauth2 off oidc ok okta omit on optional pbkdf2 postgres postgresql prod production rabbitmq read redis required rs256 rs384 rs512 s3 same-origin saml scrypt session sha1 sha256 sha384 sha512 smtp sqlite stage staging str strict string test testing text trace true undefined unknown warn write yes ~',

@@ -119,6 +119,9 @@ describe('a name', () => {
     ['limits.apiKeys', 20],
     ['token.ttl', '15m'],
     ['hotkeys.save', 'ctrl-s'],
+    ['apiKeySource', 'none-yet'],
+    ['api_key_env_var', 'SHOP_KEY'],
+    ['authHeader', 'x-api-key'],
     ['trace', '0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b'],
     ['apiKey.header', 'X-Api-Key'],
     ['API_KEY_ID', 'key-2'],
@@ -152,7 +155,10 @@ describe('a name', () => {
     expect(isHidden('password', 12)).toBe(false)
     expect(isHidden('token.length', 482_913_377)).toBe(false)
   })
-  it('says more than its last word', () => expect(says('tokenKey')).toBe('perhaps'))
+  it('says more than its last word', () => {
+    expect(says('tokenKey')).toBe('perhaps')
+    expect(['cookieKey.old', 'jwtKeys', 'tokens'].map(says)).toEqual(['secret', 'secret', 'secret'])
+  })
 })
 describe('a place or an id', () => {
   const PIECE = ['7f3k', '9x2m'].join('')
