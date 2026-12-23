@@ -263,12 +263,17 @@ priv fn talk(
 ) -> Option<End>
     needs { std.sys.Host }
 {
+    let due: u64 = 0
     loop {
-        save(mut w, mut link, writer)
-        give_up(mut w, mut link)
-        reload_again(mut w, mut link)
-        refresh_page(mut w, mut link, found)
         if asked.is_set() { return .Some(End.Stopped) }
+        // Not for each message that was read with others. But a save must not wait for all of them.
+        if !link.has_more() || std.sys.Clock.now() >= due {
+            save(mut w, mut link, writer)
+            give_up(mut w, mut link)
+            reload_again(mut w, mut link)
+            refresh_page(mut w, mut link, found)
+            due = after(TURN_MS)
+        }
         match link.next(turn_ms(w)) {
             .Call(invoke) if invoke.function_id == claims.CLAIM => begin_claim(mut w, mut link, move invoke),
             .Call(invoke) if invoke.function_id == specs.ON_CONFIG_CHANGE => begin_reload(mut w, mut link, move invoke),

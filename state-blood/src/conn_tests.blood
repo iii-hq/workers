@@ -11,7 +11,10 @@ test "talks to an engine" {
             let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
             defer conn.Conn.close(move c, 1_000)
             assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
+            // The greeting comes in one piece.
+            assert c.has_more()
             assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
+            assert !c.has_more()
             // The end of the wait is not the end of the connection.
             assert c.next_event(soon(1))? is .None
             c.send_ping(5_000)?
@@ -119,11 +122,13 @@ test "a message that stops halfway ends the connection" {
         scope {
             let engine = fork { act_as_engine(listener, false) }
             defer engine.join_ok()
-            // Enough for the upgrade, the pong and the first part.
-            provide { std.sys.Random = FewRandoms(3) } {
+            // Enough for the upgrade and the first masks.
+            provide { std.sys.Random = FewRandoms(2) } {
                 let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
                 defer conn.Conn.close(move c, 1_000)
                 assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
+                // One call gives 256 masks. The pong took one, and one stays, for the first part.
+                for _ in 0..254 { c.send_ping(5_000)? }
                 assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), 5_000)) is .Err(_)
                 assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
                 assert (try c.next_event(soon(5_000))) is .Err(_)
@@ -351,6 +356,34 @@ test "a message over 16 MiB leaves in parts of 1 MiB" {
 
 test "an empty message is one frame" {
     assert framed(b"") == [0x81, 0x80, 0, 7, 8, 9]
+}
+
+test "a mask is new, but not each one asks the system" {
+    provide { std.sys.Random = CountedRandoms(4) } {
+        let stock: Vec<u8> = []
+        let seen: Vec<u32> = []
+        for _ in 0..1_000 {
+            let m = take_mask(mut stock)?
+            seen.push(m[0].to_u32() | m[1].to_u32() << 8 | m[2].to_u32() << 16 | m[3].to_u32() << 24)
+        }
+        seen.sort()
+        for i in 1..seen.len() { assert seen[i - 1] < seen[i] }
+    }
+}
+
+/// Bytes that make another number of each four, as long as nobody asks more often than this.
+priv layer CountedRandoms(times: u32): std.sys.Random {
+    let used: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let call = used.fetch_add(1, .AcqRel)
+        if call >= times { fail std.os.Errno { code: std.os.EINVAL } }
+        let out: Vec<u8> = []
+        for i in 0..n {
+            let number = call * 65_536 + (i / 4).to_u32()
+            out.push((number >> ((i % 4) * 8).to_u32() & 0xff).to_u8())
+        }
+        out
+    }
 }
 
 /// The frames that send_parts writes for a text, one after the other.

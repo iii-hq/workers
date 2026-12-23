@@ -9,6 +9,8 @@ pub linear struct Conn {
     priv pending: Vec<http.WsEvent>
     /// Why nothing more can go in or out. next_event hands over the pending events first.
     priv fault: Option<str>
+    /// Random bytes for the masks that are to come.
+    priv masks: Vec<u8>
 }
 
 /// The connection cannot go on; all that is left is to close it.
@@ -62,7 +64,7 @@ pub fn Conn.open_with_roots(url: str, headers: [(str, str)], timeout_ms: u64, ro
             _ => ?
         }
     }
-    let c = Conn { sock: move sock, client: move client, pending: [], fault: .None }
+    let c = Conn { sock: move sock, client: move client, pending: [], fault: .None, masks: [] }
     errdefer Conn.abort(move c)
     c.flush(deadline)?
     while c.client.phase() is .Handshaking && c.fault is .None {
@@ -113,6 +115,9 @@ pub fn Conn.close(move c: Conn, timeout_ms: u64)
     let Conn { sock, .. } = move c
     sock.close_before(if clean { deadline } else { 0 })
 }
+
+/// Whether an event is here already. Then next_event does not wait.
+pub fn Conn.has_more(c: Conn) -> bool { !c.pending.is_empty() }
 
 /// Adds the frame that starts at this byte of the text and returns where the next one starts. A
 /// part may end inside a character.
@@ -207,15 +212,26 @@ priv fn Conn.write(mut c: Conn, data: [u8], deadline: u64)
     fail ConnError { why }
 }
 
+/// How many random bytes to get at once. Each time is a call to the system.
+priv const STOCK_BYTES: u64 = 1_024
+
 /// A fresh mask for one frame. Without it a message can stop halfway, as in write.
 priv fn Conn.mask(mut c: Conn) -> [u8; 4] needs { std.sys.Random } fails { ConnError } {
-    let raw = try { random(4)? } catch {
+    try { take_mask(mut c.masks)? } catch {
         e => {
             c.fault = .Some(e.why.clone())
             fail e
         },
     }
-    [raw[0], raw[1], raw[2], raw[3]]
+}
+
+priv fn take_mask(mut stock: Vec<u8>) -> [u8; 4] needs { std.sys.Random } fails { ConnError } {
+    if stock.is_empty() { stock = random(STOCK_BYTES)? }
+    let at = stock.len() - 4
+    let mask = [stock[at], stock[at + 1], stock[at + 2], stock[at + 3]]
+    // No byte is for two masks.
+    stock.truncate(at)
+    mask
 }
 
 priv fn Conn.must_be_open(c: Conn) fails { ConnError } {

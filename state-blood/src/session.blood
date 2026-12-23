@@ -183,6 +183,12 @@ pub fn Session.call_and_wait(mut s: Session, function_id: str, data: state_blood
     }
 }
 
+/// Whether next has something at once, without a wait.
+pub fn Session.has_more(s: Session) -> bool {
+    if !s.early.is_empty() { return true }
+    if s.link is .Some(link) { link.conn.has_more() } else { false }
+}
+
 /// When connect may try again, as a clock reading.
 pub fn Session.retry_at(s: Session) -> u64 { s.retry_at }
 

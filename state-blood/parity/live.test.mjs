@@ -1934,3 +1934,21 @@ test('says why the live settings stop', () =>
     await waitFor(() => /cannot observe configuration::on-updated: FORBIDDEN: not you/.test(worker.logs), 5000)
     assert.match(worker.logs, /the engine warns about observing configuration::on-updated: no such path/)
   }))
+
+test('goes on saving while many calls wait', async () => {
+  const dataDir = join(tempDir(), 'data')
+  mkdirSync(dataDir)
+  const keys = Object.fromEntries(Array.from({ length: 300_000 }, (_, i) => ['k' + i, i]))
+  writeFileSync(join(dataDir, 'large.bin'), scopeFile(JSON.stringify(keys)))
+  await withFakeEngine(async (_, link) => {
+    // The worker reads all of these at once, and each list takes long.
+    link.ws._socket.cork()
+    invoke(link, 'i0', 'state::set', { scope: 's', key: 'k', value: 1 })
+    for (let i = 1; i <= 25; i++) invoke(link, 'i' + i, 'state::list_keys', { scope: 'large' })
+    link.ws._socket.uncork()
+    await waitFor(() => existsSync(join(dataDir, 's.bin')), 10000)
+    const before = link.replies().length
+    await replyTo(link, 'i25', 20000)
+    assert.ok(before < 20, before + ' replies came before the save')
+  }, { dataDir, saveMs: 100 })
+})
