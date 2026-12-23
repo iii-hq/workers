@@ -370,9 +370,8 @@ it is: `queue::publish`, `queue::waiting` and what puts back, changes or throws
 away messages. It goes by the connection the call came through and what that one
 has registered, not by a name, which a step can change.
 
-A connection that has just come may still get its functions, so the first of these
-calls on it waits until it has been there for 60 ms. How long that takes depends on
-the engine:
+A connection may still be getting its functions when it calls, so the first of
+these calls on it waits for 60 ms. How long that takes depends on the engine:
 
 - One that is slow to answer may be as slow with the functions, and the wait grows
   with it: 0.2 s when an answer takes 10 ms, 2.3 s when it takes 250 ms.
