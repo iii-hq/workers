@@ -64,7 +64,7 @@ fn understand(error: &Error) -> Refusal {
     if code == "function_not_found" {
         return refuse(
             codes::OFFLINE,
-            "pictures need the browser worker, 1.0 or newer: add it to this engine",
+            "pictures need the browser worker: add it to this engine, or update it",
         );
     }
     let said = message

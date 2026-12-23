@@ -25,9 +25,9 @@ const ON_CHANGE_TITLE: &str = "A canvas changed";
 const ON_NOTES_TITLE: &str = "Notes were sent";
 const ON_CHANGE_ABOUT: &str = "One call each time something of a canvas changes. Observe it and filter on \
      input.canvas_id or input.what; canvas::get says how the canvas is now. Private: only the canvas worker calls it.";
-const ON_NOTES_ABOUT: &str = "One call when a person sends notes on a canvas, and once more when the round before them \
-     ends. `read` is the call that reads them. Observe it and filter on input.canvas_id. Private: only the canvas worker \
-     calls it.";
+const ON_NOTES_ABOUT: &str = "One call when a person sends notes on a canvas. While its agent draws a round, the call \
+     comes when that one ends. `read` is the call that reads them. Observe it and filter on input.canvas_id. Private: \
+     only the canvas worker calls it.";
 
 /// Something of a canvas changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -291,6 +291,7 @@ impl Canvas<'_> {
         });
         if over {
             self.close_round(None)?;
+            self.tell_what_waits();
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 {
-  "description": "One call when a person sends notes on a canvas, and once more when the round before them ends. `read` is the call that reads them. Observe it and filter on input.canvas_id. Private: only the canvas worker calls it.",
+  "description": "One call when a person sends notes on a canvas. While its agent draws a round, the call comes when that one ends. `read` is the call that reads them. Observe it and filter on input.canvas_id. Private: only the canvas worker calls it.",
   "function_id": "canvas::on-notes",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

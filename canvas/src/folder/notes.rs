@@ -150,13 +150,15 @@ impl Canvas<'_> {
         let count = self.round(n)?.notes.len();
         self.changed(What::Notes);
         self.settle()?;
-        self.tell_of_notes(n, count);
+        // Who draws a round isn't interrupted: it hears when that one ends.
+        if again.is_some() || self.drawing().is_none() {
+            self.tell_of_notes(n, count);
+        }
         Ok((n, count))
     }
 
-    /// Says that notes wait. Said again when the round before them ends: who
-    /// was drawing it may not have heard.
-    pub(super) fn tell_of_notes(&mut self, round: u32, count: usize) {
+    /// Says that notes wait.
+    fn tell_of_notes(&mut self, round: u32, count: usize) {
         self.events.push(Event::Notes {
             canvas_id: self.id.clone(),
             title: self.file.title.clone(),
@@ -369,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn notes_sent_while_it_draws_are_told_again_when_it_ends() {
+    fn notes_sent_while_it_draws_are_told_when_it_ends() {
         let box_ = canvas();
         box_.draw("cart", "<p>1");
         box_.finish();
@@ -381,7 +383,19 @@ mod tests {
         send("Bigger");
         let first = box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
         assert_eq!(first.status, Status::Drawing);
+        box_.heard();
         assert_eq!(send("Bolder"), (3, 1));
+        let told = |event: &Event| {
+            matches!(
+                event,
+                Event::Notes {
+                    round: 3,
+                    count: 1,
+                    ..
+                }
+            )
+        };
+        assert!(!box_.heard().iter().any(told), "it isn't interrupted");
         let next = box_
             .with(|canvas| canvas.read_notes(None, None))
             .unwrap_err();
@@ -395,23 +409,41 @@ mod tests {
         box_.with(|canvas| canvas.answer(&id, "Done", false))
             .unwrap();
         box_.with(|canvas| canvas.finish(None)).unwrap();
-        let told = box_.heard();
-        assert!(
-            matches!(
-                told.last(),
-                Some(Event::Notes {
-                    round: 3,
-                    count: 1,
-                    ..
-                })
-            ),
-            "{told:?}"
-        );
+        assert_eq!(box_.heard().iter().filter(|event| told(event)).count(), 1);
         assert_eq!(
             box_.with(|canvas| canvas.read_notes(None, None)).unwrap().n,
             3
         );
         let again = box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
         assert_eq!(again.n, 3, "read once more, it is the same");
+    }
+
+    /// What is drawn in a conversation has no end that anybody says.
+    #[test]
+    fn notes_dont_wait_for_an_end_nobody_says() {
+        let box_ = canvas();
+        box_.draw("cart", "<p>1");
+        let send = || {
+            box_.with(|canvas| canvas.add_note(note("cart", "Bigger")))
+                .unwrap();
+            box_.with(|canvas| canvas.send_notes(None)).unwrap();
+        };
+        let told = || {
+            let heard = box_.heard();
+            let notes = heard
+                .iter()
+                .filter(|event| matches!(event, Event::Notes { .. }));
+            notes.count()
+        };
+        send();
+        assert_eq!(told(), 0, "it may be drawing");
+        box_.store.pass(59_000);
+        box_.store.settle_all().unwrap();
+        assert_eq!(told(), 0);
+        box_.store.pass(2_000);
+        box_.store.settle_all().unwrap();
+        assert_eq!(told(), 1);
+        box_.store.settle_all().unwrap();
+        assert_eq!(told(), 0, "once");
     }
 }

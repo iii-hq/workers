@@ -52,7 +52,10 @@ impl Canvas<'_> {
     /// Makes a round equal to an old one, or takes only some screens from it.
     pub fn bring_back(&mut self, n: u32, only: Option<Vec<String>>, by: Option<By>) -> Res<Round> {
         let scene = self.scene_after(n)?;
-        self.end_quiet_round()?;
+        if self.drawing().is_some() {
+            self.end_quiet_round()?;
+            self.tell_what_waits();
+        }
         let was = self.scene();
         let mut chosen: Vec<&Shown> = scene
             .boards
