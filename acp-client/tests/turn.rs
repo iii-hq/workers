@@ -1029,7 +1029,8 @@ async fn the_agents_name_for_the_session_reaches_the_harness() {
         title("After it"),
         title("While closed"),
     ];
-    eventually("the third name", || async { named(&s) == three }).await;
+    // The resumed agent then gives its first prompt's names again.
+    eventually("the third name", || async { named(&s).starts_with(&three) }).await;
 }
 
 // Prevents: the note in front of the person's words, which Codex would name
