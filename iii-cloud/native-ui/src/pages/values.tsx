@@ -55,7 +55,7 @@ import { type Ask, cloud, envPath, toast, useReads, useWorld, valuesAsk, type Wo
 import { EnvFrame } from '../ui/envframe'
 import { About, GiveIt, Story, sendIt, sourceOf, useDraft, type Worth, WorthHead, worthText } from '../ui/give'
 import { SIDE } from '../ui/loglines'
-import { How, huesOf, low, room } from '../ui/parts'
+import { EnvTag, How, huesOf, low, room } from '../ui/parts'
 import { Wall } from '../ui/plates'
 
 const NOTHING: ReadonlyMap<string, Reads> = new Map()
@@ -581,8 +581,21 @@ function Beside(props: {
         detail={
           <Show when={onTop() && worth()}>
             {(w) => (
-              <Page testTag="worth" title={w().row.name} subtitle={`${w().env.project} ${w().env.name}`}>
+              <Page
+                testTag="worth"
+                title={w().plate.secret || w().row.secret ? 'A secret' : 'A value'}
+                subtitle={w().env.project}
+              >
                 <Scroll weight={1} gap={20} padding={[12, 16, 24, 16]}>
+                  {/* Whole, on as many lines as it takes: a bar would cut it. */}
+                  <Column gap={8}>
+                    <Text role="code" size={18} maxLines={4} testTag="worth-name">
+                      {w().row.name}
+                    </Text>
+                    <Row>
+                      <EnvTag env={w().env} />
+                    </Row>
+                  </Column>
                   <Says of={w()} />
                   <GiveIt of={w()} draft={draft} envs={beside()} world={props.world} />
                   <Story of={w()} />

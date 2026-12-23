@@ -31,7 +31,7 @@ import { DAY, many, why } from '../model/words'
 import { trafficAsk, useRead, useWorld, type World, weekAsk } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { DayAxis, DayMarks, RequestsChart, usePlaceOf } from '../ui/moment'
-import { Choice, Footed, Heading, How, room, Small } from '../ui/parts'
+import { Choice, Deed, Deeds, Footed, Heading, How, room, Small, share } from '../ui/parts'
 
 export function SpeedPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -81,7 +81,7 @@ function Hundred(props: {
     <Show when={props.onPick} fallback={<Bars100 />}>
       <Row gap={6}>
         {/* The chart writes over its bars: what each line is stands beside it, under the line. */}
-        <Column width={40} height={props.height}>
+        <Column width={room() === 'desk' ? 40 : 72} height={props.height}>
           <Spacer size={(props.height * (props.top - edges().length)) / props.top} />
           <For each={edges()}>
             {(edge) => (
@@ -244,26 +244,30 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
   const Foot = () => (
     <>
       <Divider />
-      <Row gap={8} padding={[10, 16]} testTag="foot">
-        <Button
-          testTag="see-hour"
-          kind="outline"
-          weight={1}
-          onPress={() => void iii.nav.push('env', { id: props.env().id, at: (hour()?.to ?? 0) - 1 })}
-        >
-          See that hour
-        </Button>
-        <Button
-          testTag="hour-log"
-          kind="primary"
-          weight={1}
-          onPress={() =>
-            void iii.nav.push('logs', { id: props.env().id, from: hour()?.from ?? 0, to: hour()?.to ?? 0 })
-          }
-        >
-          Its log
-        </Button>
-      </Row>
+      <Deeds padding={[10, 16]} testTag="foot">
+        <Deed>
+          <Button
+            testTag="see-hour"
+            kind="outline"
+            weight={share()}
+            onPress={() => void iii.nav.push('env', { id: props.env().id, at: (hour()?.to ?? 0) - 1 })}
+          >
+            See that hour
+          </Button>
+        </Deed>
+        <Deed>
+          <Button
+            testTag="hour-log"
+            kind="primary"
+            weight={share()}
+            onPress={() =>
+              void iii.nav.push('logs', { id: props.env().id, from: hour()?.from ?? 0, to: hour()?.to ?? 0 })
+            }
+          >
+            Its log
+          </Button>
+        </Deed>
+      </Deeds>
     </>
   )
   return (

@@ -184,7 +184,7 @@ function MomentOf(props: { place: Place; named?: boolean }) {
           </Show>
           <Show when={!empty()} fallback={<Never place={p} />}>
             <Column gap={6}>
-              <Row align="center" gap={12} justify="spaceBetween">
+              <Row align="center" gap={12} justify="spaceBetween" wrap={room() === 'phone'}>
                 <MomentLine at={p.at()} every={p.bars().every} onNow={() => p.setAt(null)} />
                 <HoursPick place={p} />
               </Row>

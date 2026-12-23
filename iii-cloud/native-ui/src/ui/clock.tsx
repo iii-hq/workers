@@ -41,12 +41,12 @@ export interface Span {
   to: number
 }
 
-/** Something at its place along the span. */
+/** Something at its place along the span, as tall as it is: stretched, it would take all the height a page has left on Android. */
 export function AtMoment(props: { at: number | null; span: Span; children: JSX.Element }) {
   const f = () => (props.at === null ? null : fraction(props.at, props.span.from, props.span.to))
   return (
     <Show when={f() !== null}>
-      <Row width={-1} align="stretch">
+      <Row width={-1} align="start">
         {along([
           <Spacer weight={Math.max(0.0001, f() ?? 0)} />,
           props.children,

@@ -9,6 +9,7 @@ import {
   createMemo,
   createSignal,
   type Hue,
+  type JSX,
   Page,
   Row,
   Scroll,
@@ -202,20 +203,30 @@ export function Lane(props: {
     return i === null ? props.bars : slice(props.bars, startOf(props.bars, i), startOf(props.bars, i + 1))
   }
   const failed = () => failedText(told())
-  /** Where it is, its version and what it had: on the line of the name, or under it. */
-  const Rest = () => (
+  const Name = () => (
     <>
-      <EnvTag env={props.env} />
-      <Text role="codeSmall" tone="muted" maxLines={1}>
-        {props.env.current ? `#${props.env.current.number}` : ''}
-      </Text>
+      <StateMark state={props.state} />
       <Text
-        role="small"
-        tone={failed() ? 'danger' : counted() ? 'muted' : toneOf(props.state)}
+        role={props.chosen ? 'strong' : 'body'}
         maxLines={1}
-        weight={1}
-        align="end"
+        onPress={props.onOpen}
+        testTag={`name:${props.env.id}`}
       >
+        {props.env.project}
+      </Text>
+    </>
+  )
+  /** Its version, and at the end of the line what it had: in larger text that goes under it, whole. */
+  const Rest = (of: { children?: JSX.Element }) => (
+    <Row gap={8} align="center" justify="spaceBetween" wrap>
+      <Row gap={8} align="center">
+        {of.children}
+        <EnvTag env={props.env} />
+        <Text role="codeSmall" tone="muted" maxLines={1}>
+          {props.env.current ? `#${props.env.current.number}` : ''}
+        </Text>
+      </Row>
+      <Text role="small" tone={failed() ? 'danger' : counted() ? 'muted' : toneOf(props.state)} maxLines={2}>
         {failed() ??
           (counted()
             ? grouped(sum(told().requests))
@@ -223,28 +234,22 @@ export function Lane(props: {
               ? 'visits not counted'
               : props.brief)}
       </Text>
-    </>
+    </Row>
   )
   return (
     <Column gap={4} testTag={`lane:${props.env.id}`}>
-      <Row gap={8} align="center">
-        <StateMark state={props.state} />
-        <Text
-          role={props.chosen ? 'strong' : 'body'}
-          maxLines={1}
-          onPress={props.onOpen}
-          testTag={`name:${props.env.id}`}
-        >
-          {props.env.project}
-        </Text>
-        <Show when={!isLong(props.env)}>
-          <Rest />
-        </Show>
-      </Row>
-      <Show when={isLong(props.env)}>
+      <Show
+        when={isLong(props.env)}
+        fallback={
+          <Rest>
+            <Name />
+          </Rest>
+        }
+      >
         <Row gap={8} align="center">
-          <Rest />
+          <Name />
         </Row>
+        <Rest />
       </Show>
       <Show when={counted()}>
         <DayBars
@@ -266,13 +271,13 @@ function Then(props: { env: Env; said: string; at: number | null; served: Deploy
   return (
     <Row gap={10} align="center" padding={[12, 16]} testTag="then">
       <Column weight={1} gap={2}>
-        <Row gap={6} align="center">
+        <Row gap={6} align="center" wrap>
           <Text role="strong" maxLines={1} onPress={props.onOpen} testTag="then-open">
             {props.env.project}
           </Text>
           <EnvTag env={props.env} />
         </Row>
-        <Small maxLines={2} testTag="then-said">
+        <Small maxLines={4} testTag="then-said">
           {props.said}
         </Small>
       </Column>

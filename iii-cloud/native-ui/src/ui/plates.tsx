@@ -16,7 +16,7 @@ import {
 import type { Env } from '../model/api'
 import { litBy, type Row as Named, type Picked, type Plate, runsOf, type Section } from '../model/plates'
 import { and, many } from '../model/words'
-import { Each, EnvTag, room } from './parts'
+import { Each, EnvTag, room, ShortTag } from './parts'
 import { Release } from './release'
 
 /** Where names stand beside their plates. */
@@ -80,7 +80,7 @@ function PlateOf(props: {
       when={props.selected || (!props.faded && (there() || kind() === 'missing' || kind() === 'bare'))}
       // Nothing is there and nothing is wrong: words, without a plate.
       fallback={
-        <Text {...own} role="small" tone={props.faded ? 'dim' : 'muted'} maxLines={1} padding={[(tall() - 18) / 2, 11]}>
+        <Text {...own} role="small" tone={props.faded ? 'dim' : 'muted'} maxLines={2} padding={[(tall() - 18) / 2, 11]}>
           {words(p())}
         </Text>
       }
@@ -88,11 +88,11 @@ function PlateOf(props: {
       <Card
         {...own}
         height={tall()}
-        padding={[0, 10]}
+        padding={[0, props.brief ? 6 : 10]}
         tone={kind() === 'missing' || kind() === 'filled' || p().late ? 'attention' : 'default'}
         selected={props.selected}
       >
-        <Row gap={6} align="center" height={tall() - 2}>
+        <Row gap={props.brief ? 4 : 6} align="center" height={tall() - 2}>
           <Show when={waits()}>
             <Release state="coming" />
           </Show>
@@ -144,6 +144,7 @@ export function Wall(props: {
 }) {
   const wide = () => room() !== 'phone'
   const brief = () => !wide() && props.heads.length > 2
+  const Tag = (of: { env: Env; onPress?: () => void }) => (brief() ? <ShortTag {...of} /> : <EnvTag {...of} />)
   const nameOf = (e: Env) => (props.across ? e.project : e.name)
   /** As wide as so many columns and what is between them; the last of a row takes what is left. */
   const across = (from: number, n: number): number | null => {
@@ -165,7 +166,7 @@ export function Wall(props: {
             >
               <Show
                 when={props.across}
-                fallback={<EnvTag env={e} onPress={props.titleOf ? undefined : () => props.onHead(e)} />}
+                fallback={<Tag env={e} onPress={props.titleOf ? undefined : () => props.onHead(e)} />}
               >
                 <StatusDot hue={props.hue(e.projectId)} />
                 <Text role="smallStrong" maxLines={1}>
@@ -204,9 +205,8 @@ export function Wall(props: {
                     <Text
                       role="code"
                       tone={faded() ? 'dim' : 'default'}
-                      maxLines={1}
-                      overflow="middle"
-                      weight={wide() ? undefined : 1}
+                      maxLines={wide() ? 1 : 2}
+                      overflow={wide() ? 'middle' : 'end'}
                     >
                       {row().name}
                     </Text>
@@ -245,7 +245,8 @@ export function Wall(props: {
                     when={wide()}
                     fallback={
                       <Column gap={GAP} testTag={`value:${row().name}`}>
-                        <Row gap={12} align="center">
+                        {/* In larger text who reads it goes under its name, and the name stays whole. */}
+                        <Row gap={6} align="center" justify="spaceBetween" wrap>
                           <Names />
                         </Row>
                         <Plates />

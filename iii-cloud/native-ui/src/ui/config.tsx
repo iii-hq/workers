@@ -53,7 +53,7 @@ import { and, DAY, MINUTE, many, notFromHere, Refusal, why } from '../model/word
 import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
 import { along } from './along'
 import { HoldOr } from './give'
-import { Each, Heading, low } from './parts'
+import { Each, Heading, low, room } from './parts'
 import { Release, type ReleaseState } from './release'
 import { useSoon } from './soon'
 
@@ -208,7 +208,7 @@ export function ConfigView(props: {
 
   const Versions = () => (
     <Column gap={10} testTag="versions">
-      <Row gap={8} align="center">
+      <Row gap={8} align="center" wrap={room() === 'phone'}>
         <Show
           when={view()}
           fallback={
@@ -226,7 +226,13 @@ export function ConfigView(props: {
               <Text role="small" tone="muted" testTag="in-view">
                 {`Version ${v().number}${who(v()) ? `, ${who(v())}` : ''}`}
               </Text>
-              <Timestamp at={v().at} style="dateTime" role="codeSmall" tone="muted" weight={1} />
+              <Timestamp
+                at={v().at}
+                style="dateTime"
+                role="codeSmall"
+                tone="muted"
+                weight={room() === 'phone' ? undefined : 1}
+              />
               <Text role="small" tone={v().status === 'failed' ? 'danger' : 'muted'} testTag="is">
                 {word(v())}
               </Text>

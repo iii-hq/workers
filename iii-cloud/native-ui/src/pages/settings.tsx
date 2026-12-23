@@ -573,7 +573,7 @@ function One(props: { of: Of; d: Domain; own: string | null }) {
                 >
                   {([what, text]) => (
                     <Row gap={8} align="center">
-                      <Small width={40}>{what}</Small>
+                      <Small width={room() === 'desk' ? 40 : 66}>{what}</Small>
                       <Text role="code" weight={1} maxLines={4} selectable>
                         {text}
                       </Text>

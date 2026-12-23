@@ -196,11 +196,11 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
   )
   const Head = () => (
     <Column gap={6}>
-      <Row gap={8} align="center" testTag="way">
+      <Row gap={8} align="center" wrap={room() === 'phone'} testTag="way">
         <EnvTag env={from()} />
         <Icon name="arrow-right" size={16} tone="muted" />
         <EnvTag env={to()} />
-        <Text role="small" tone="muted" maxLines={1} weight={1}>
+        <Text role="small" tone="muted" maxLines={2} weight={room() === 'phone' ? undefined : 1}>
           {servesText(to())}
         </Text>
       </Row>
@@ -350,6 +350,8 @@ function servesText(e: Env): string {
 
 // ── The stems ───────────────────────────────────────────────────────────────
 
+/** A stem of a phone: `#213` in twice the text, as a number that is cut is another one. */
+const WHOLE = 56
 const shortName = (e: Env): string => (e.production && /^production$/i.test(e.name) ? 'prod' : e.name)
 
 function Stems(props: {
@@ -369,7 +371,9 @@ function Stems(props: {
   const { from, to } = props.way
   const envs = (): Env[] => [...(props.before ? [props.before] : []), props.way.from, props.way.to]
   const cell = () =>
-    room() === 'phone' ? 50 : Math.floor((props.wide - Math.max(210, Math.min(340, props.wide * 0.42))) / envs().length)
+    room() === 'phone'
+      ? WHOLE
+      : Math.floor((props.wide - Math.max(210, Math.min(340, props.wide * 0.42))) / envs().length)
   const across = () => (room() === 'phone' ? 1 : bricksIn(h(), cell() - 14))
   const side = () => (across() > 1 ? 'start' : 'center')
   /** The last row stands for all that is older: every stem goes on in it. */
@@ -402,7 +406,7 @@ function Stems(props: {
           fallback={
             <>
               <Named />
-              <Text role="codeSmall" maxLines={1} overflow="clip">
+              <Text role="codeSmall" maxLines={1}>
                 {version()}
               </Text>
             </>
@@ -601,6 +605,10 @@ function Send(props: {
   const first = () => lacks().length > 0 && mayChange(props.world, to())
   const yes = () => asksYes(props.review)
   const number = () => many(props.taken, 'commit')
+  const phone = () => room() === 'phone'
+  /** How many go is said by the button, and on a phone, where larger text would cut that off it, under it. */
+  const sends = () =>
+    phone() && !opened() && !first() && (byPull(props.way) ? props.world.can(FN.promote) && !failed() : canWrite())
   const says = () => {
     const o = opened()
     if (o) return `It is open. ${to().name} changes when somebody merges it, on GitHub.`
@@ -649,7 +657,7 @@ function Send(props: {
                           )
                         }
                       >
-                        {`Hold to send ${number()} to ${to().name}`}
+                        {phone() ? `Hold to send to ${shortName(to())}` : `Hold to send ${number()} to ${to().name}`}
                       </HoldButton>
                     )}
                   </Show>
@@ -678,7 +686,7 @@ function Send(props: {
                     loading={isBusy(upKey(props.way, upTo()))}
                     onPress={() => void takeUp(props.way, props.commits, upTo())}
                   >
-                    {`Open a pull request with ${number()}`}
+                    {phone() ? 'Open a pull request' : `Open a pull request with ${number()}`}
                   </Button>
                 </Show>
               </Show>
@@ -698,8 +706,8 @@ function Send(props: {
           )}
         </Show>
       </Row>
-      <Small align="center" maxLines={3} testTag="send-says">
-        {says().replace(/^./, (x) => x.toUpperCase())}
+      <Small align="center" maxLines={4} testTag="send-says">
+        {`${sends() ? `It takes ${number()}. ` : ''}${says().replace(/^./, (x) => x.toUpperCase())}`}
       </Small>
     </Column>
   )

@@ -180,7 +180,7 @@ export function Approve(props: { of: Waiting }) {
           <Row gap={16} align="start" testTag="brick:tried">
             {solid()}
             <Column weight={1} gap={2} padding={[2, 0, 10, 0]}>
-              <Row gap={5} align="center">
+              <Row gap={5} align="center" wrap>
                 <Text role="strong">{`In ${t().name} since`}</Text>
                 <Timestamp at={t().current?.finishedAt ?? null} style="dateTime" role="strong" />
               </Row>

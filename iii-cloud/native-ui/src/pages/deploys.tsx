@@ -207,7 +207,7 @@ function Known(props: { env: Env }) {
               <Text maxLines={2} onPress={() => openDeploy(props.env, d.id)}>
                 {`#${d.number}, ${titleOf(d)}`}
               </Text>
-              <Row gap={4} align="center">
+              <Row gap={4} align="center" wrap>
                 <Small maxLines={1}>
                   {d.current ? 'Serves since' : isGoing(d) ? 'On its way since' : 'Newest, from'}
                 </Small>
