@@ -68,7 +68,7 @@ import type { Deployment, Env } from '../model/api'
 import { oneLine } from '../model/text'
 import { fraction } from '../model/versions'
 import { called, grouped, HOUR, why } from '../model/words'
-import { FN, feedAsk, now, useRead, type World } from '../store'
+import { FN, feedAsk, now, useCanWrite, useRead, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
@@ -544,7 +544,8 @@ export function Acts(props: {
   trouble?: string | null
 }) {
   const h = () => props.of
-  const undo = createMemo(() => (h().mine ? undoOf(h(), props.all) : null))
+  const can = useCanWrite()
+  const undo = createMemo(() => (can() && h().mine ? undoOf(h(), props.all) : null))
   const counts = () => props.env.production && (h().reach === 'production' || deploysOf(h()) > 0)
   return (
     <Column gap={10} testTag="acts">

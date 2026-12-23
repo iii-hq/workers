@@ -443,6 +443,13 @@ describe('undo', () => {
     await host.tick(100)
     expect(JSON.stringify(w.cloud.writes)).toContain('dep-cour-prod-58')
   })
+  it('has no button where the worker can’t write', async () => {
+    const w = withHands(worker(mended()), () => [watching()])
+    w.without.add('iii-cloud::api::write')
+    await open('agent', { id: watching().id as string }, w)
+    expect(there('acts')).toBe(true)
+    expect([there('undo'), there('undo-means')]).toEqual([false, false])
+  })
   it('says when it goes back to the trouble', async () => {
     await agent(hand({ acts: [act({})] }), {}, mended(false))
     expect(read(host, 'undo-means')).toEqual(['Undo puts #57 back, the one it broke with.'])

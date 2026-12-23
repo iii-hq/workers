@@ -121,6 +121,16 @@ describe('on a desk', () => {
     ])
   })
 
+  it('starts one that is stopped, only where the worker can write', async () => {
+    const w = await open(worker(world()), wide)
+    await host.press('start:cour-stg')
+    expect(JSON.stringify(w.cloud.writes)).toContain('cour-stg/machines/start')
+    host.dispose()
+    await open(worker(world(), { without: new Set(['iii-cloud::api::write']) }), wide)
+    expect(tagged(host, 'start:')).toEqual([])
+    expect(there('does:cour-stg')).toBe(true)
+  })
+
   it('groups them by project and by environment', async () => {
     await open(worker(world()), wide)
     await host.select('order', 1)
