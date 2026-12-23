@@ -10,8 +10,8 @@
 //! That closes what passes a call on, and nothing more. A connection chooses its name and what it hosts, so any code
 //! that runs passes for a screen: a program on this machine, a worker somebody installed, a guest of
 //! `sandbox-code-runner`, a script in the web page. The same code can call `iii-cloud::deploy`. More checks of names
-//! or of functions would stop none of it: only a key that lives in the person's device would. So it is never silent
-//! instead (`production.rs`).
+//! or of functions would stop none of it: only a key that lives in the person's device would. So every open
+//! screen is told at once (`production.rs`).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

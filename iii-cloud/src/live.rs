@@ -63,6 +63,9 @@ pub struct Live {
     /// How the environment was when it started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Baseline>,
+    /// The deployment that served when it last changed a value or restarted something.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub served: Option<String>,
     /// The person stopped it. What it could do is over, also when the harness did not stop its turn.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub withdrawn: bool,
@@ -80,7 +83,7 @@ pub struct Live {
     /// What was answered to its last question.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answered: Option<Answered>,
-    /// Whether the problem is gone, once what the agent changed serves.
+    /// Whether the problem was seen again, once what the agent changed serves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<Verify>,
 }

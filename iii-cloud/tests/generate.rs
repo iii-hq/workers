@@ -197,11 +197,12 @@ async fn a_name_that_is_set_stays_unless_the_person_says_replace() {
     w.row("SESSION_KEY", "secret", "set", Some("2026-12-01T00:00:00Z"));
     w.row("PORT", "variable", "set", None);
     w.row("EMPTY", "variable", "empty_default", None);
-    let e = w.generate("SESSION_KEY").await.unwrap_err();
-    assert_eq!(
-        (e.code.as_str(), e.message.as_str()),
-        ("ALREADY_SET", "SESSION_KEY already has a value.")
-    );
+    // PORT has only its compose file's default: the app reads that one now.
+    for name in ["SESSION_KEY", "PORT"] {
+        let e = w.generate(name).await.unwrap_err();
+        assert_eq!(e.code, "ALREADY_SET");
+        assert_eq!(e.message, format!("{name} already has a value."));
+    }
     let no = SecretGenerate {
         replace: Some(false),
         ..request("SESSION_KEY")
@@ -218,8 +219,12 @@ async fn a_name_that_is_set_stays_unless_the_person_says_replace() {
     };
     generate(&w.h.ctx, yes).await.unwrap();
     assert_eq!(w.values()[0].1.len(), 32);
-    // Only the compose file's default: nobody gave it a value.
-    w.generate("PORT").await.unwrap();
+    let over = SecretGenerate {
+        replace: Some(true),
+        ..request("PORT")
+    };
+    generate(&w.h.ctx, over).await.unwrap();
+    // One without a value has nothing to lose.
     w.generate("EMPTY").await.unwrap();
 }
 

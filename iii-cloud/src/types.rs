@@ -1336,7 +1336,7 @@ pub struct HandoffBrief {
     /// What you did in the environment, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acts: Vec<crate::power::Acted>,
-    /// Whether the problem is gone, once what you changed serves.
+    /// Whether the problem was seen again, once what you changed serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<crate::verify::Verify>,
     /// The team and the environment this hand-off is of: the ids the `iii-cloud::api` paths take.

@@ -51,6 +51,8 @@ pub struct Line {
 
 /// What iii cloud answers for courier.
 pub struct Cloud {
+    /// When a variable that is set is read.
+    pub applies: &'static str,
     pub env: Value,
     pub staging: Value,
     pub project: Value,
@@ -153,10 +155,10 @@ impl Cloud {
             ["deployments", _, "events"] => {
                 ResponseTemplate::new(200).set_body_raw("", "text/event-stream")
             }
-            ["health"] => ok(self.health.clone()),
+            ["health"] => ok(self.now(&self.health, "checked_at")),
             ["machines"] => ok(self.machines.clone()),
             ["machines", "usage"] => ok(self.usage.clone()),
-            ["traffic"] => ok(self.traffic.clone()),
+            ["traffic"] => ok(self.now(&self.traffic, "as_of")),
             ["variables"] => ok(json!({"variables": self.variables})),
             ["plan"] => ok(
                 json!({"can_deploy": true, "fingerprint": "fp-1", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
@@ -203,8 +205,12 @@ impl Cloud {
                         query("q").is_none_or(|t| !self.blind && l.message.contains(&t))
                     })
                     .filter(|(l, ..)| {
-                        query("level").as_deref() != Some("warn")
-                            || matches!(l.level, "warn" | "error")
+                        let least: &[&str] = match query("level").as_deref() {
+                            Some("error") => &["error"],
+                            Some("warn") => &["warn", "error"],
+                            _ => return true,
+                        };
+                        least.contains(&l.level)
                     })
                     .collect();
                 lines.sort_by_key(|(l, ..)| std::cmp::Reverse(l.at));
@@ -242,6 +248,15 @@ impl Cloud {
             _ => ResponseTemplate::new(404)
                 .set_body_json(json!({"code": "NOT_FOUND", "message": "no"})),
         }
+    }
+
+    /// It read this just now, unless `of` says when.
+    fn now(&self, of: &Value, key: &str) -> Value {
+        let mut of = of.clone();
+        if of.get(key).is_none() {
+            of[key] = json!(text_of(Utc::now() + self.ahead));
+        }
+        of
     }
 
     /// A deployment iii cloud makes now: queued, of this commit.
@@ -321,7 +336,8 @@ impl Cloud {
             ("PUT", ["variables", name]) => {
                 self.variables.retain(|v| v["name"] != *name);
                 self.variables.push(json!({"name": name, "type": body["type"], "value": body["value"], "status": "set"}));
-                ResponseTemplate::new(200).set_body_json(json!({"name": name}))
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"name": name, "applies": self.applies}))
             }
             ("PATCH", [""]) => ResponseTemplate::new(200).set_body_json(self.env.clone()),
             _ => ResponseTemplate::new(404)
@@ -457,7 +473,21 @@ pub fn recent(path: &Path) -> RecentProject {
     }
 }
 
+/// Each setup has a cloud, repositories and their `git`: many at once are more files than a process may open at first.
+fn more_files() {
+    #[cfg(unix)]
+    // SAFETY: both read or write the one struct they are given.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < 8192 {
+            limit.rlim_cur = limit.rlim_max.min(8192);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 pub async fn setup() -> Setup {
+    more_files();
     let server = MockServer::start().await;
     let shop = repo();
     let h = connected(&server, "worker-compose.yaml").await;
@@ -474,6 +504,7 @@ pub async fn setup() -> Setup {
         message: format!("no connection in the pool after {seconds} s"),
     };
     let cloud = Arc::new(Mutex::new(Cloud {
+        applies: "after_restart:web",
         env: env(COURIER, "production", true, "main"),
         staging: env(STAGING, "staging", false, "iii-cloud/staging"),
         project: json!({"id": COURIER_PROJECT, "name": "courier", "endpoint_slug": "courier",
@@ -488,7 +519,7 @@ pub async fn setup() -> Setup {
         machines: json!({"status": "running", "current_deployment_id": V2,
             "engine": {"status": "ready", "version": "0.27.0", "restarted_at": null},
             "groups": [{"name": "web", "workers": ["orders"]}, {"name": "iii", "workers": [], "platform": true}]}),
-        traffic: json!({"period": "1h", "step_seconds": 300, "since": text_of(at(60)), "as_of": text_of(at(1)),
+        traffic: json!({"period": "1h", "step_seconds": 300, "since": text_of(at(60)),
             "buckets": [{"start": text_of(at(50)), "requests": 100, "errors": 0}, {"start": text_of(at(25)), "requests": 90, "errors": 30}]}),
         usage: json!({"step_seconds": 300, "since": text_of(at(2880)), "groups": [
             {"name": "web", "points": [{"at": text_of(at(20)), "cpu_millicores": 90, "replica_cpu_millicores": 90, "replica_memory_bytes": 104857600, "replicas": 1}]},
@@ -553,10 +584,7 @@ pub async fn setup() -> Setup {
         )
         .mount(&server)
         .await;
-    h.fake.on("engine::workers::info", |r| {
-        let name = r["name"].as_str().unwrap();
-        Ok(connection("w", name, &handlers(name)))
-    });
+    each_is_a_screen(&h.fake);
     use_project(
         &h.ctx,
         UseRequest {
@@ -753,6 +781,14 @@ pub fn handlers(name: &str) -> Vec<String> {
             ]
         }
     }
+}
+
+/// Each connection hosts what the screen of its name does.
+pub fn each_is_a_screen(fake: &super::Fake) {
+    fake.on("engine::workers::info", |r| {
+        let name = r["name"].as_str().unwrap();
+        Ok(connection("w", name, &handlers(name)))
+    });
 }
 
 /// The engine's answer about a connection that hosts these.

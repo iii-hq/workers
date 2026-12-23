@@ -1500,9 +1500,11 @@ async fn a_slow_plan_read_takes_its_time_from_the_calls_deadline() {
     let begun = std::time::Instant::now();
     let c = check(&h.ctx, run_req()).await.unwrap();
     // The run says who it waits on 0.6 s after it starts (about 2.8 s in), after the
-    // deadline: the call ends at the deadline with the run still going.
+    // deadline (2.4 s): the call ends at the deadline with the run still going, so it says
+    // nothing of that yet. A wait of its own after the read would hear it, or end at 4.6 s:
+    // the limit leaves room for a slow machine.
     assert!(
-        begun.elapsed() < std::time::Duration::from_millis(2650),
+        begun.elapsed() < std::time::Duration::from_millis(4000),
         "{:?}",
         begun.elapsed()
     );

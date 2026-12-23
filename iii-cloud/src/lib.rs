@@ -50,6 +50,7 @@ pub mod run;
 pub mod said;
 pub mod screen;
 pub mod secret;
+pub(crate) mod seen;
 pub mod settings;
 pub mod snapshot;
 pub mod sse;
