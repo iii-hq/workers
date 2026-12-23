@@ -7,7 +7,7 @@
 
 import { type Level, list, num, obj, str, time } from './api'
 import { clean, oneLine } from './text'
-import { DAY, grouped, lasting, MINUTE, many, SECOND } from './words'
+import { and, DAY, grouped, lasting, MINUTE, many, SECOND } from './words'
 
 export { clean, oneLine }
 
@@ -21,6 +21,8 @@ export interface Hole {
   distinct: number
   min: number | null
   max: number | null
+  /** What was never there before the version: the words are old, what they are about is new. */
+  fresh: readonly { value: string; count: number }[]
 }
 export type SaidState = 'new' | 'more' | 'same' | 'gone' | 'unknown'
 export interface LogText {
@@ -43,27 +45,34 @@ export interface Sentence {
   count: number
   first: number | null
   last: number | null
-  buckets: readonly number[]
+  /** null: not every line of then was read, and none was found. */
+  buckets: readonly (number | null)[]
   state: SaidState
   sample: LogText | null
   before: number | null
   /** How often it was said before, over the same length of time. */
-  beforeBuckets: readonly number[]
+  beforeBuckets: readonly (number | null)[]
 }
 export interface Compared {
   deployment: string
   number: number | null
   live: number | null
-  /** Why nobody can say what is new. */
+  /** Why nobody can say what is new, and why not of all of it. */
   unknown: string | null
+  partly: string | null
 }
-/** Where reading stopped: nothing before that time was read. */
+/** What wasn't read, and why. */
 export interface Capped {
+  /** Every line since then was; null: what is missing is all over the time told. */
   at: number | null
   message: string
 }
 export interface SaidLog {
   read: number
+  /** How many there are, where iii cloud says it. */
+  total: number | null
+  /** Which were read to the last one: what went wrong, and the rest. */
+  whole: { problems: boolean; others: boolean }
   capped: Capped | null
   compared: Compared | null
   sentences: readonly Sentence[]
@@ -91,6 +100,13 @@ const readCapped = (raw: unknown): Capped | null => {
   return o ? { at: time(o.at), message: str(o.message) ?? 'Not all of it was read.' } : null
 }
 
+const perhaps = (v: unknown): number | null => (v === null ? null : count(v))
+const valuesOf = (raw: unknown): { value: string; count: number }[] =>
+  list(raw).flatMap((v) => {
+    const one = obj(v)
+    return typeof one?.value === 'string' ? [{ value: oneLine(one.value, 120), count: count(one.count) }] : []
+  })
+
 function readSentence(entry: unknown): Sentence | null {
   const g = obj(entry)
   const [id, say] = [str(g?.id), str(g?.say)]
@@ -105,13 +121,11 @@ function readSentence(entry: unknown): Sentence | null {
       const x = obj(h)
       return {
         kind: (KINDS.has(String(x?.kind)) ? x?.kind : 'text') as HoleKind,
-        values: list(x?.values).flatMap((v) => {
-          const one = obj(v)
-          return typeof one?.value === 'string' ? [{ value: oneLine(one.value, 120), count: count(one.count) }] : []
-        }),
+        values: valuesOf(x?.values),
         distinct: count(x?.distinct),
         min: num(x?.min),
         max: num(x?.max),
+        fresh: valuesOf(x?.new),
       }
     }),
     who: whoOf(g.worker, g.source),
@@ -120,14 +134,14 @@ function readSentence(entry: unknown): Sentence | null {
     count: count(g.count),
     first: time(g.first),
     last: time(g.last),
-    buckets: list(g.buckets).map(count),
+    buckets: list(g.buckets).map(perhaps),
     state: STATES.has(String(g.state)) ? (g.state as SaidState) : 'unknown',
     sample:
       sample && at !== null
         ? { at, text: str(sample.text) ?? '', body: str(sample.body), trace: str(sample.trace_id) }
         : null,
     before: num(before?.count),
-    beforeBuckets: list(before?.buckets).map(count),
+    beforeBuckets: list(before?.buckets).map(perhaps),
   }
 }
 
@@ -137,12 +151,24 @@ export function readSaidLog(raw: unknown, sentences?: readonly Sentence[]): Said
   if (!o || !Array.isArray(o.groups)) return null
   const c = obj(o.compared)
   const deployment = str(c?.deployment_id)
-  const rest = obj(o.rest)
+  const [rest, whole] = [obj(o.rest), obj(o.whole)]
+  // One that doesn't say it read everything alike: all of it, or not.
+  const all = obj(o.capped) === null
   return {
     read: count(o.read),
+    total: num(o.total),
+    whole: whole
+      ? { problems: whole.problems === true, others: whole.others === true }
+      : { problems: all, others: all },
     capped: readCapped(o.capped),
     compared: deployment
-      ? { deployment, number: num(c?.number), live: time(c?.live_at), unknown: str(c?.unknown) }
+      ? {
+          deployment,
+          number: num(c?.number),
+          live: time(c?.live_at),
+          unknown: str(c?.unknown),
+          partly: str(c?.partly),
+        }
       : null,
     sentences: sentences ?? readSome(o.groups),
     rest: rest ? { sentences: count(rest.groups), lines: count(rest.lines) } : null,
@@ -294,6 +320,16 @@ export const bareText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
 /** `6 times`, `once`. */
 export const timesText = (n: number): string => (n === 1 ? 'once' : `${grouped(n)} times`)
 
+/** Whether a sentence may have been said more often than it was found. */
+export const atLeast = (log: Pick<SaidLog, 'whole'>, s: Pick<Sentence, 'level'>): boolean =>
+  !(wrong(s.level) ? log.whole.problems : log.whole.others)
+/** `at least 312 times`. */
+export const saidText = (log: Pick<SaidLog, 'whole'> | null, s: Pick<Sentence, 'level' | 'count'>): string =>
+  `${log && atLeast(log, s) ? 'at least ' : ''}${timesText(s.count)}`
+/** `redis-2 and redis-3`: what a sentence never named before the version; null: nothing. */
+export const freshText = (s: Pick<Sentence, 'holes'>): string | null =>
+  and(s.holes.flatMap((h) => h.fresh.map((v) => v.value.slice(0, 40)))) || null
+
 /** Whether a line says this sentence: its own words, in their order, from its beginning. */
 export function says(s: Pick<Sentence, 'say'>, text: string): boolean {
   const line = oneLine(text, 4096)
@@ -321,14 +357,14 @@ export const nth = (n: number): string =>
  */
 export function timeText(
   s: Sentence,
-  log: { from: number; to: number; capped: Capped | null },
+  log: Pick<SaidLog, 'whole'> & { from: number; to: number },
   at: number,
 ): string | null {
   const n = s.buckets.length
-  if (!n || log.capped || at < log.from || at >= log.to) return null
+  if (!n || atLeast(log, s) || at < log.from || at >= log.to) return null
   const i = Math.floor((at - log.from) / ((log.to - log.from) / n))
   if (s.buckets[i] !== 1) return null
-  const time = `the ${nth(s.buckets.slice(0, i + 1).reduce((a, x) => a + x, 0))} time`
+  const time = `the ${nth(s.buckets.slice(0, i + 1).reduce<number>((a, x) => a + (x ?? 0), 0))} time`
   return s.state === 'new' ? time : `${time} in ${lasting(log.to - log.from)}`
 }
 
@@ -340,22 +376,32 @@ export const nameOf = (c: Compared | null): string => (c?.number ? `#${c.number}
 export function headline(log: SaidLog, shown: readonly Sentence[] = log.sentences, all = true): string {
   const said = shown.filter((s) => s.state !== 'gone')
   const lines = all ? log.read : said.reduce((a, s) => a + s.count, 0)
+  const part = !(log.whole.problems && log.whole.others)
   const things = said.length + (all ? (log.rest?.sentences ?? 0) : 0)
   if (!lines && !things) return 'It said nothing'
   if (!things) return `${many(lines, 'line')}, nothing to read in ${lines === 1 ? 'it' : 'them'}`
-  return `${many(lines, 'line')} ${lines === 1 ? 'says' : 'say'} ${many(things, 'thing')}`
+  const told = all
+    ? part
+      ? `${grouped(lines)} of ${log.total ? grouped(log.total) : 'its'} lines`
+      : many(lines, 'line')
+    : `${said.some((s) => atLeast(log, s)) ? 'At least ' : ''}${many(lines, 'line')}`
+  return `${told} ${lines === 1 && !part ? 'says' : 'say'} ${many(things, 'thing')}`
 }
 
+/** Said before, with something in it that never was. */
+const isNamed = (s: Sentence): boolean => (s.state === 'same' || s.state === 'more') && freshText(s) !== null
 /** `8 are new since #57, 1 is gone`; null: there is nothing to compare with, and `whyUnknown` says so. */
 export function newsLine(log: SaidLog, shown: readonly Sentence[] = log.sentences): string | null {
   const c = log.compared
   if (!c || c.unknown) return null
   const n = (state: SaidState) => shown.filter((s) => s.state === state).length
   const [fresh, more, gone] = [n('new'), n('more'), n('gone')]
+  const named = shown.filter(isNamed).length
   const parts = [
     fresh
       ? `${grouped(fresh)} ${fresh === 1 ? 'is' : 'are'} new since ${nameOf(c)}`
-      : `Nothing is new since ${nameOf(c)}`,
+      : `${n('unknown') ? 'Nothing new was found' : 'Nothing is new'} since ${nameOf(c)}`,
+    ...(named ? [`${grouped(named)} ${named === 1 ? 'names' : 'name'} something new`] : []),
     ...(more ? [`${grouped(more)} said more often`] : []),
     ...(gone ? [`${grouped(gone)} ${gone === 1 ? 'is' : 'are'} gone`] : []),
   ]
@@ -368,7 +414,7 @@ export function whyUnknown(log: SaidLog): string | null {
 }
 
 export interface Section {
-  id: 'new' | 'wrong' | 'more' | 'same' | 'gone'
+  id: 'new' | 'named' | 'wrong' | 'more' | 'same' | 'gone'
   title: string
   sentences: readonly Sentence[]
 }
@@ -384,11 +430,12 @@ const byCause = (a: Sentence, b: Sentence): number =>
 /** What is new, what is said more, what stopped and what was there before; with nothing to compare, what went wrong first. */
 export function sections(shown: readonly Sentence[], compared: Compared | null = null): Section[] {
   const name = nameOf(compared)
-  const of = (...states: SaidState[]) => shown.filter((s) => states.includes(s.state)).sort(byWeight)
+  const of = (state: SaidState) => shown.filter((s) => s.state === state && !isNamed(s)).sort(byWeight)
   const rest = of('unknown')
   const bad = rest.filter((s) => wrong(s.level))
   const all: Section[] = [
     { id: 'new', title: `NEW SINCE ${name}`, sentences: of('new').sort(byCause) },
+    { id: 'named', title: `ABOUT SOMETHING NEW SINCE ${name}`, sentences: shown.filter(isNamed).sort(byWeight) },
     { id: 'wrong', title: 'WHAT WENT WRONG', sentences: bad },
     { id: 'more', title: `MORE OFTEN SINCE ${name}`, sentences: of('more') },
     // The gone are few and say what a version took away: before the long list of what stays.

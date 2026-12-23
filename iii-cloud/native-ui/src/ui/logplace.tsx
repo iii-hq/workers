@@ -11,6 +11,7 @@ import {
   KEPT,
   nameOf,
   type Sentence,
+  saidText,
   says,
   sections,
   type Voice,
@@ -20,7 +21,7 @@ import {
 import type { LogLine } from '../model/logs-lines'
 import { between, isLive, type Quiet, saidAsk, type Told, useQuiet, type Window } from '../model/logs-read'
 import { sameList } from '../model/same'
-import { isMissing, LEVEL, many } from '../model/words'
+import { isMissing, LEVEL } from '../model/words'
 import { again, deploymentsAsk, groupsAsk, type Kept, now, useRead, type World } from '../store'
 
 export type View = 'said' | 'lines' | 'lanes' | 'both'
@@ -105,7 +106,10 @@ export function useLogPlace(
   const all = useRead<Told>(() =>
     wanted() ? saidAsk(env(), window(), { search: search(), version: version() }) : null,
   )
-  const cut = createMemo(() => all().value !== null && all().value?.capped !== null)
+  const cut = createMemo(() => {
+    const whole = all().value?.whole
+    return !!whole && !(whole.problems && (whole.others || filter().problems))
+  })
   const narrow = useRead<Told>(() => {
     const f = filter()
     const worker = f.worker === null || !names().includes(f.worker) ? null : f.worker
@@ -173,9 +177,7 @@ export function problemFrom(p: LogPlace, sentences: readonly Sentence[]): Proble
   const c = log?.compared ?? null
   const fresh = sentences.every((s) => s.state === 'new')
   const live = fresh && c?.live && c.live > span.from ? c.live : span.from
-  const quoted = sentences
-    .slice(0, 3)
-    .map((s) => `${s.who} (${LEVEL[s.level]}, ${many(s.count, 'time')}): “${bareText(s)}”`)
+  const quoted = sentences.slice(0, 3).map((s) => `${s.who} (${LEVEL[s.level]}, ${saidText(log, s)}): “${bareText(s)}”`)
   const more = sentences.length - quoted.length
   const who = new Set(sentences.map((s) => s.worker))
   return {

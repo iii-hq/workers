@@ -2,10 +2,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   ALL,
+  atLeast,
   bareText,
   chosen,
   clean,
   drawnText,
+  freshText,
   type Hole,
   headline,
   holeText,
@@ -15,6 +17,7 @@ import {
   readSaidLog,
   type SaidLog,
   type Sentence,
+  saidText,
   sayParts,
   says,
   sayText,
@@ -22,6 +25,7 @@ import {
   sections,
   sinceLive,
   thenAndNow,
+  timeText,
   took,
   voices,
   whyUnknown,
@@ -36,7 +40,15 @@ const ask = (hours: number, env = 'cour-prod'): Json => ({
 })
 const log = (more: Json = {}): SaidLog => readSaidLog({ ...answerSaid(ask(3)), ...more }) as SaidLog
 const of = (l: SaidLog, id: string): Sentence => l.sentences.find((s) => s.id === id) as Sentence
-const hole = (h: Partial<Hole>): Hole => ({ kind: 'text', values: [], distinct: 2, min: null, max: null, ...h })
+const hole = (h: Partial<Hole>): Hole => ({
+  kind: 'text',
+  values: [],
+  distinct: 2,
+  min: null,
+  max: null,
+  fresh: [],
+  ...h,
+})
 
 describe('strangers’ text', () => {
   it('loses what would change how the screen reads, and nothing else', () => {
@@ -66,6 +78,7 @@ describe('an answer', () => {
       number: 57,
       live: at(0, 13, 53, 56),
       unknown: null,
+      partly: null,
     })
     expect(l.sentences).toHaveLength(18)
     expect(of(l, 'left')).toMatchObject({ who: 'iii', worker: null, level: 'warn', state: 'new', count: 6, before: 0 })
@@ -87,13 +100,81 @@ describe('an answer', () => {
       compared: { deployment_id: 'd' },
     })
     expect(l.sentences[0]).toMatchObject({ first: at(0, 14, 10, 11) + 400, state: 'unknown', level: 'info' })
-    expect(newsLine(l)).toBe('Nothing is new since this version')
+    // One that nobody can place may be new.
+    expect(newsLine(l)).toBe('Nothing new was found since this version')
   })
   it('of a sentence’s lines keeps their body and their request', () => {
     const page = readSaidLines(answerLines({ ...ask(3), group: 'oom' }))
     expect(page?.lines).toHaveLength(6)
     expect(page?.lines[0].body).toContain('History.keep')
     expect(readSaidLines(answerLines({ ...ask(3), group: 'route503' }))?.lines[0].trace).toMatch(/^[0-9a-f]{32}$/)
+  })
+})
+
+describe('an answer that isn’t whole', () => {
+  const groups = answerSaid(ask(3)).groups as Json[]
+  const one = (id: string, more: Json = {}) => ({ ...groups.find((g) => g.id === id), ...more })
+  const part = (more: Json = {}) =>
+    log({
+      read: 40_000,
+      total: 412_000,
+      whole: { problems: true, others: false },
+      capped: { at: null, reason: 'lines', message: 'Every warning and error was read.' },
+      groups: [
+        one('pos503'),
+        one('kept', { count: 312, state: 'unknown', buckets: [3, null, ...Array(22).fill(0)], before: undefined }),
+      ],
+      ...more,
+    })
+  it('counts what went wrong, and says of the rest that it is at least so much', () => {
+    const l = part()
+    const [bad, kept] = l.sentences
+    expect([atLeast(l, bad), atLeast(l, kept)]).toEqual([false, true])
+    expect(saidText(l, bad)).toMatch(/^\d+ times$/)
+    expect(saidText(l, kept)).toBe('at least 312 times')
+    expect(headline(l)).toBe('40,000 of 412,000 lines say 2 things')
+    expect(headline(l, [bad], false)).toMatch(/^\d+ lines say 1 thing$/)
+    expect(headline(l, [kept], false)).toBe('At least 312 lines say 1 thing')
+    expect(headline(part({ total: null }))).toBe('40,000 of its lines say 2 things')
+    // Not read is not none.
+    expect(kept.buckets.slice(0, 3)).toEqual([3, null, 0])
+    expect(l.capped?.at).toBeNull()
+  })
+  it('never says which time it was of what wasn’t counted to the last', () => {
+    const l = { ...part(), from: NOW - 3 * HOUR, to: NOW }
+    const buckets = [1, ...Array(23).fill(0)]
+    const at = NOW - 3 * HOUR + 1000
+    expect(timeText({ ...l.sentences[1], buckets }, l, at)).toBeNull()
+    expect(timeText({ ...l.sentences[0], buckets }, l, at)).toMatch(/^the first time/)
+  })
+  it('from a worker that doesn’t say what it read is whole, or isn’t', () => {
+    expect(log().whole).toEqual({ problems: true, others: true })
+    expect(log({ capped: { at: iso(NOW), message: 'x' } }).whole).toEqual({ problems: false, others: false })
+  })
+})
+
+describe('old words about something new', () => {
+  const groups = answerSaid(ask(3)).groups as Json[]
+  const old = groups.find((g) => g.id === 'health') as Json
+  const hosts = (...values: string[]) => ({
+    ...old,
+    say: 'no answer from host={0}',
+    level: 'error',
+    state: 'same',
+    holes: [{ kind: 'text', values: [], distinct: 3, new: values.map((value) => ({ value, count: 3 })) }],
+  })
+  it('stand by themselves, right after what is new', () => {
+    const l = log({ groups: [...groups, { ...hosts('redis-2', 'redis-3'), id: 'host' }] })
+    const [first, second] = sections(l.sentences, l.compared)
+    expect([first.id, second.id, second.title]).toEqual(['new', 'named', 'ABOUT SOMETHING NEW SINCE #57'])
+    expect(second.sentences.map((s) => [s.id, freshText(s)])).toEqual([['host', 'redis-2 and redis-3']])
+    expect(sections(l.sentences, l.compared).filter((s) => s.sentences.some((x) => x.id === 'host'))).toHaveLength(1)
+    expect(newsLine(l)).toContain(', 1 names something new')
+  })
+  it('are as before where nothing in them is', () => {
+    const l = log({ groups: [hosts()] })
+    expect(sections(l.sentences, l.compared).map((s) => s.id)).toEqual(['same'])
+    expect(freshText(l.sentences[0])).toBeNull()
   })
 })
 
@@ -106,7 +187,7 @@ describe('a sentence', () => {
     expect(sayText(of(l, 'left'))).toBe('tracker left, exit code 134, out of memory. Starting it again')
     expect(sayText({ say: 'a {0} b {7}', holes: [] })).toBe('a … b …')
     // Held together where the words run from right to left, and copied as it was said.
-    const places = [{ kind: 'number' as const, values: [], distinct: 2, min: 3, max: 4 }]
+    const places = [hole({ kind: 'number', min: 3, max: 4 })]
     expect(drawnText({ say: 'خطأ {0} مرات', holes: places })).toBe('خطأ \u2066‹3 to 4›\u2069 مرات')
     expect(sayText({ say: 'خطأ {0} مرات', holes: places })).toBe('خطأ ‹3 to 4› مرات')
     expect(drawnText({ say: 'failed {0} times', holes: places })).toBe('failed ‹3 to 4› times')
