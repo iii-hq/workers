@@ -58,6 +58,8 @@ const TYPE_SCRIPT: &str = "export LC_ALL=C.UTF-8; exec 3<\"$1/text\" || exit 1; 
          IFS= read -r combo <&3; exec xdotool key --clearmodifiers \"$combo\" 2>/dev/null; \
      fi; \
      exec xdotool type --clearmodifiers --file - <&3";
+/// The longest a new size may take.
+const RESIZE_MS: u64 = 5_000;
 /// Where [`TYPE_SCRIPT`]'s folders are made.
 const TYPE_DIR: &str = "/tmp/.iii-computer.";
 
@@ -283,17 +285,24 @@ impl IiiSandboxHost {
     /// Run a `sh -lc` line, for the few cases that need a pipe (screenshot) or
     /// shell control flow (bootstrap). Never interpolates caller-supplied text.
     async fn exec_sh(&self, script: &str) -> Result<ExecOut, String> {
+        self.exec_sh_within(script, self.command_timeout_ms).await
+    }
+
+    async fn exec_sh_within(&self, script: &str, timeout_ms: u64) -> Result<ExecOut, String> {
         self.exec(json!({
             "sandbox_id": self.sandbox_id,
             "cmd": "sh",
             "args": ["-lc", script],
             "env": { "DISPLAY": DISPLAY },
-            "timeout_ms": self.command_timeout_ms,
+            "timeout_ms": timeout_ms,
         }))
         .await
     }
 
     async fn exec(&self, payload: Value) -> Result<ExecOut, String> {
+        let within = payload["timeout_ms"]
+            .as_u64()
+            .unwrap_or(self.command_timeout_ms);
         let v = self
             .iii
             .call(
@@ -302,7 +311,7 @@ impl IiiSandboxHost {
                     payload,
                     action: None,
                     // Give the bus a margin over the daemon's own exec deadline.
-                    timeout_ms: Some(self.command_timeout_ms + 5_000),
+                    timeout_ms: Some(within + 5_000),
                 }
                 .namespace(SANDBOX_NAMESPACE),
             )
@@ -438,7 +447,9 @@ impl Driver for IiiSandboxHost {
     }
 
     async fn resize(&self, screen: Screen) -> Result<(), String> {
-        self.exec_sh(&format!("{}set_mode", set_mode(screen)))
+        // Everybody waits for it: it takes milliseconds, or something is wrong.
+        let within = self.command_timeout_ms.min(RESIZE_MS);
+        self.exec_sh_within(&format!("{}set_mode", set_mode(screen)), within)
             .await
             .map(|_| ())
             .map_err(|e| format!("the desktop kept its size: {e}"))

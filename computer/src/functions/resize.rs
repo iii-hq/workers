@@ -331,8 +331,8 @@ mod tests {
         let own = s.desktop.own_size(&s);
         assert_eq!((own.width, own.height), OWN, "and remembered");
         d.fail_resize.store(false, SeqCst);
+        until("another try, with nobody at the wheel", || size(&s) == OWN).await;
         wheel(&s, "desk", 30).await;
-        until("the next hold", || size(&s) == OWN).await;
 
         // One that failed half way goes back too.
         d.fail_resize.store(true, SeqCst);
@@ -341,6 +341,34 @@ mod tests {
         d.sizes.lock().unwrap().clear();
         wheel(&s, "desk", 0).await;
         assert_eq!(*d.sizes.lock().unwrap(), [OWN]);
+    }
+
+    /// Whoever takes it while it is tried again has the size they ask for.
+    #[tokio::test]
+    async fn trying_again_ends_with_the_next_shape() {
+        let (s, d) = resizable();
+        wheel(&s, "phone", 30).await;
+        handle(&s, phone("phone")).await.unwrap();
+        d.fail_resize.store(true, SeqCst);
+        wheel(&s, "phone", 0).await;
+        wheel(&s, "phone", 30).await;
+        d.fail_resize.store(false, SeqCst);
+        handle(&s, phone("phone")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(size(&s), PHONE);
+        wheel(&s, "phone", 0).await;
+        assert_eq!(size(&s), OWN);
+    }
+
+    /// The hold ended after it was asked for, and before the shape was noted.
+    #[tokio::test]
+    async fn a_shape_for_nobody_is_not_made() {
+        let (s, d) = resizable();
+        let _act = s.desktop.act_lock.lock().await;
+        let to = Some(shaped(402, 520).unwrap());
+        assert!(s.desktop.reshape(&s, "phone", to).await.is_err());
+        assert!(d.sizes.lock().unwrap().is_empty());
+        assert_eq!(s.desktop.own_size(&s), s.screen());
     }
 
     /// Nothing lands where it was not aimed: the size is known before the first

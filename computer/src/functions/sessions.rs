@@ -238,7 +238,11 @@ pub async fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error
     }
     session.touch();
     Ok(HoldOutput {
-        hold: session.held().map(|hold| hold.told(Some(&holder))),
+        hold: session
+            .held()
+            // One that is being given back is nobody's to go on with.
+            .filter(|hold| !(hold.leaving && hold.holder == holder))
+            .map(|hold| hold.told(Some(&holder))),
     })
 }
 

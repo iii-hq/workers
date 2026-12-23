@@ -514,12 +514,34 @@ describe('the keys', () => {
       await open('sideways', { session: 'c2' }, acme(), { storage, ...(env ? { env } : {}) })
       expect(visible(host, 'key-esc')).toBe(false)
       expect(visible(host, 'leave') && visible(host, 'controls')).toBe(true)
+      // Its word has no room there: its icon does, and a screen reader says it.
+      expect(visible(host, 'give-back')).toBe(true)
+      expect(host.prop('give-back', 'a11yLabel')).toBe('Give it back')
       await host.press('controls')
       expect(visible(host, 'key-esc') && visible(host, 'give-back')).toBe(true)
       host.dispose()
     }
     await open('wheel', { session: 'c2' }, acme(), { storage })
     expect(shown()).toBe(false)
+  })
+
+  it('share the line where their words stay whole, and are pushed along it on a narrow phone', async () => {
+    for (const [width, type] of [
+      [402, 'Row'],
+      [390, 'Row'],
+      [375, 'Scroll'],
+      [360, 'Scroll'],
+    ] as const) {
+      await open('wheel', { session: 'c2' }, acme(), { env: { width, height: 800 } })
+      expect([width, host.find('keys').type]).toEqual([width, type])
+      host.dispose()
+    }
+    await open('wheel', { session: 'c2' })
+  })
+
+  it('kept as nothing that is a key are the first ones again', async () => {
+    await open('wheel', { session: 'c2' }, acme(), { storage: { keys: ['ctrl shift', 7] } })
+    expect(visible(host, 'key-esc')).toBe(true)
   })
 
   it('start away on a short screen, until the person wants them', async () => {

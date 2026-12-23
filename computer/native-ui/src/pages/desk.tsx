@@ -339,14 +339,14 @@ function Middle(props: {
                 when={!narrow()}
                 fallback={
                   <>
-                    <KeyRow of={props.of} enabled={wheel.mine()} />
+                    <KeyRow of={props.of} enabled={wheel.mine()} width={width()} />
                     <ChordRow of={props.of} enabled={wheel.mine()} />
                   </>
                 }
               >
                 <Row gap={GAP}>
                   <Column width={360}>
-                    <KeyRow of={props.of} enabled={wheel.mine()} />
+                    <KeyRow of={props.of} enabled={wheel.mine()} width={360} />
                   </Column>
                   <Column weight={1}>
                     <ChordRow of={props.of} enabled={wheel.mine()} />

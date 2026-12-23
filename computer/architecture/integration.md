@@ -93,8 +93,10 @@ of somebody else's works or waits (`busy`).
 
 **After the screen changed its size**, an agent's coordinates from an older
 screenshot fail with `screen_changed`: take a new one. A sandbox that a person
-drove from a phone has its own size again before `hold` is gone, so the pixels
-an agent knew still fit.
+drove from a phone has its own size again before `hold` is gone when they give
+it back, so the pixels an agent knew still fit. When the hold runs out, as with a
+phone that vanished, the size comes back right after; one that doesn't come back
+is tried again until it does.
 
 ## Observable functions
 

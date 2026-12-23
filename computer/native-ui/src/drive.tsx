@@ -27,7 +27,7 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { askWheel, giveBack, push } from './actions'
-import { controls, fits, keys, known, showControls } from './device'
+import { box, controls, fits, keys, known, showControls } from './device'
 import { driveWire, FN, type Session, why } from './model/api'
 import { type Chord, faceOf, iconOf, isCap, keysOf, markOf, saidOf, tagOf } from './model/keys'
 import { isSandbox, readable, running } from './model/words'
@@ -282,18 +282,26 @@ export const Key = (props: { of: Session; chord: Chord; enabled: boolean; width?
   </Show>
 )
 
-/** This many share the width of a phone; more of them are a line one pushes. */
-const IN_LINE = 8
+/** What the iii app's own small button, its icon button and the gap between two take. */
+const [AROUND_FACE, LETTER, ICON_KEY, KEY_GAP] = [20, 7.2, 36, 6]
+/** They share the line as long as the longest word on them stays whole; more of them are a line one pushes. */
+function shareLine(caps: readonly Chord[], width: number): boolean {
+  const words = caps.filter((chord) => !iconOf(chord))
+  const widest = Math.max(0, ...words.map((chord) => (markOf(chord) ? 0 : faceOf(chord).length * LETTER)))
+  const icons = (caps.length - words.length) * ICON_KEY
+  return words.length * (AROUND_FACE + widest) + icons + (caps.length - 1) * KEY_GAP <= width
+}
 
-/** The single keys. */
-export const KeyRow = (props: { of: Session; enabled: boolean }) => {
+/** The single keys. `width`: the room they have, when it isn't the phone's. */
+export const KeyRow = (props: { of: Session; enabled: boolean; width?: number }) => {
   const caps = createMemo(() => keys().filter(isCap))
+  const shared = createMemo(() => shareLine(caps(), props.width ?? box().width - 2 * 16))
   return (
     <Show when={caps().length}>
       <Show
-        when={caps().length > IN_LINE}
+        when={!shared()}
         fallback={
-          <Row gap={6} align="center" testTag="keys">
+          <Row gap={KEY_GAP} align="center" testTag="keys">
             <For each={caps()}>
               {(chord) => (
                 <Key of={props.of} chord={chord} enabled={props.enabled} weight={iconOf(chord) ? undefined : 1} />
@@ -303,8 +311,12 @@ export const KeyRow = (props: { of: Session; enabled: boolean }) => {
         }
       >
         <Scroll axis="horizontal" testTag="keys">
-          <Row gap={6} align="center">
-            <For each={caps()}>{(chord) => <Key of={props.of} chord={chord} enabled={props.enabled} />}</For>
+          <Row gap={KEY_GAP} align="center">
+            <For each={caps()}>
+              {(chord) => (
+                <Key of={props.of} chord={chord} enabled={props.enabled} width={markOf(chord) ? 44 : undefined} />
+              )}
+            </For>
           </Row>
         </Scroll>
       </Show>

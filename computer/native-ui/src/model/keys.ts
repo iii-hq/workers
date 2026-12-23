@@ -89,9 +89,9 @@ export function chordOf(text: string): Chord | null {
   return parts.length <= 4 && parts.every((part) => PART.test(part)) ? parts.join('+') : null
 }
 
-/** What a device kept, without what is none. Null when it kept nothing. */
+/** What a device kept, without what is none. Null when it kept nothing, or nothing that is a key. */
 export function readKeys(kept: unknown): Chord[] | null {
   if (!Array.isArray(kept)) return null
   const good = kept.filter((k): k is string => typeof k === 'string' && chordOf(k) === k)
-  return [...new Set(good)].slice(0, MOST)
+  return good.length || !kept.length ? [...new Set(good)].slice(0, MOST) : null
 }

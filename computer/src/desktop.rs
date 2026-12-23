@@ -3,7 +3,7 @@
 //! it goes one at a time, and a person at its wheel has it from all of them.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
@@ -139,6 +139,11 @@ pub fn at(place: Place) -> Result<Arc<Desktop>, String> {
     Ok(desktop)
 }
 
+/// How long a size that did not come back waits to be tried again, and the most
+/// it waits: twice as long each time.
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1_000 });
+const AGAIN_AT_MOST: Duration = Duration::from_secs(60);
+
 /// The size a person gave the desktop, until they give it back.
 struct Reshaped {
     /// Who did.
@@ -158,6 +163,8 @@ pub struct Desktop {
     /// How often the wheel was taken.
     taken: AtomicU64,
     reshaped: StdMutex<Option<Reshaped>>,
+    /// Its size did not come back, and somebody tries it again.
+    trying: AtomicBool,
     sessions: StdMutex<Vec<Weak<Session>>>,
 }
 
@@ -298,11 +305,16 @@ impl Desktop {
         let own = self.own_size(session);
         let to = to.unwrap_or(own);
         // Noted before: one that fails half way goes back too.
-        *lock(&self.reshaped) = Some(Reshaped {
+        let before = lock(&self.reshaped).replace(Reshaped {
             holder: holder.to_string(),
             own,
             session: Arc::downgrade(session),
         });
+        // A hold that ended before it was noted found nothing to put back.
+        if !self.held().is_some_and(|hold| hold.holder == holder) {
+            *lock(&self.reshaped) = before;
+            return Err("the wheel was given back meanwhile".to_string());
+        }
         if to != session.screen() {
             session.resize(to).await?;
         }
@@ -319,11 +331,31 @@ impl Desktop {
             .map_or_else(|| session.screen(), |reshaped| reshaped.own)
     }
 
-    /// Its own size again, unless whoever gave it another one still has the
-    /// wheel and is not leaving.
-    async fn put_back(&self) {
-        if lock(&self.reshaped).is_none() {
+    /// Its own size again. One that doesn't come back is tried again until it
+    /// does: an agent has no way to ask for it.
+    async fn put_back(self: &Arc<Self>) {
+        if self.is_back().await || self.trying.swap(true, Ordering::SeqCst) {
             return;
+        }
+        let desktop = self.clone();
+        tokio::spawn(async move {
+            let mut wait = AGAIN;
+            loop {
+                tokio::time::sleep(wait).await;
+                if desktop.is_back().await {
+                    break;
+                }
+                wait = (wait * 2).min(AGAIN_AT_MOST);
+            }
+            desktop.trying.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Gives it its own size, unless whoever gave it another one still has the
+    /// wheel and is not leaving. Whether nothing is left to do.
+    async fn is_back(&self) -> bool {
+        if lock(&self.reshaped).is_none() {
+            return true;
         }
         let _act = self.act_lock.lock().await;
         let Some((own, session)) = lock(&self.reshaped).as_ref().and_then(|reshaped| {
@@ -331,16 +363,16 @@ impl Desktop {
             let stays = self.held().is_some_and(theirs);
             (!stays).then(|| (reshaped.own, reshaped.session.upgrade()))
         }) else {
-            return;
+            return true;
         };
         if let Some(session) = session
             && let Err(error) = session.resize(own).await
         {
-            // The next time the wheel changes hands tries again.
             tracing::warn!(session = %session.id, %error, "the desktop did not get its size back");
-            return;
+            return false;
         }
         *lock(&self.reshaped) = None;
+        true
     }
 }
 

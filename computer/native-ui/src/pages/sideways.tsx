@@ -135,11 +135,14 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
       </Show>
     </>
   )
-  const back = () => (
+  /** `small`: with the keys away there is room for its icon alone. */
+  const back = (small = false) => (
     <Button
       testTag="give-back"
       kind="primary"
-      width={-1}
+      width={small ? 44 : -1}
+      icon={small ? 'log-out' : undefined}
+      a11yLabel={wheel.end()}
       loading={busy()}
       onPress={() =>
         void once(async () => {
@@ -148,7 +151,7 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
         })
       }
     >
-      {wheel.end()}
+      {small ? undefined : wheel.end()}
     </Button>
   )
   return (
@@ -165,6 +168,7 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
               {zoomButton()}
               {keyboardButton()}
               <ControlsButton />
+              <Show when={!controls()}>{back(true)}</Show>
             </Row>
             <Driven of={props.of} mine={on()} view={view} weight={1} />
             <Column gap={8} padding={12} visible={controls() || typing() || wheel.lost()}>
@@ -228,6 +232,7 @@ export function Sideways(props: { of: Session; over?: number; inPage?: boolean }
                 {keyboardButton()}
                 <Spacer weight={1} />
                 <ControlsButton />
+                {back(true)}
               </Column>
             }
           >
