@@ -68,6 +68,10 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
+  # The same from Voice's page: a check that asks the service, and a voice that
+  # says its sentence, may be paid by the person.
+  - '!voice::choices::check'
+  - '!voice::voices::sample'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -130,6 +134,16 @@ rules:
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # iii::durable::publish under the queue worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says. The other
+  # queue::* functions have no rule, as engine::queue::* and iii::queue::* have
+  # none: they ask.
+  - '!queue::publish'
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # settings offer.
+  - '!queue::native-ui'
+  - '!queue::options'
   # judge-typesafe's and judge-openai's own secrets::on-changed observers (drop
   # a rotated key).
   - '!judge-typesafe::on-secret-change'
@@ -423,7 +437,7 @@ rules:
   - '!security-scan::on-schedule'
   # sentinel: observer and queue targets only. The console drives grouping
   # through the read surface. Of this worker's own functions, an investigation
-  # may call the four below; everything else it may call is in
+  # may call the five below; everything else it may call is in
   # `INVESTIGATION_ALLOW` (sentinel/src/functions.rs).
   - '!sentinel::ingest'
   - '!sentinel::on-trace-activity'
@@ -432,10 +446,12 @@ rules:
   - '!sentinel::on-schedule'
   - '!sentinel::on-config-change'
   - '!sentinel::ui-content'
+  - '!sentinel::native-ui'
   - 'sentinel::evidence::get'
   - 'sentinel::trace::get'
   - 'sentinel::logs::list'
   - 'sentinel::diagnosis::record'
+  - 'sentinel::diagnosis::note'
   - '!context::on-config-change'
   - '!approval::on-config-change'
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
@@ -542,6 +558,10 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
   - '!tunnel::on-config-change'
   # openwiki: internal observer targets. cron::refresh-due is the per-wiki
   # cron::on-tick target; on-turn-started/completed observe
@@ -609,6 +629,11 @@ rules:
   - router::models::budget
   - router::models::supports
   - router::provider::list
+  # Who writes what the person says and who reads aloud, and what is missing:
+  # reads, with no key. Choosing, bringing and removing are asked.
+  - voice::choices::list
+  - voice::voices::list
+  - voice::doctor
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:
@@ -857,6 +882,19 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind its native UI; that UI's writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.

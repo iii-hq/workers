@@ -23,7 +23,7 @@
 //!   change later rather than a migration.
 
 /// The schema version this build expects.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 pub const META_TABLE: &str =
     "CREATE TABLE IF NOT EXISTS sentinel_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
@@ -37,7 +37,45 @@ pub const WHOLE_VALUES_SINCE_KEY: &str = "whole_values_since_ms";
 
 /// Statements for one version, applied in order inside a single transaction.
 pub fn migrations() -> Vec<(u32, Vec<&'static str>)> {
-    vec![(1, v1()), (2, v2()), (3, v3())]
+    vec![(1, v1()), (2, v2()), (3, v3()), (4, v4())]
+}
+
+/// v4 keeps what the app shows next to a group: how to take the last decision
+/// back, where its fix is, what the agent noted on the way, and whether it had
+/// the code to read.
+///
+/// `sentinel_undo` holds one row per group, the columns the last decision
+/// replaced, and names the move it wrote: an undo is only good while that is
+/// still the group's newest move.
+fn v4() -> Vec<&'static str> {
+    vec![
+        r#"CREATE TABLE IF NOT EXISTS sentinel_undo (
+  group_id      TEXT PRIMARY KEY REFERENCES sentinel_groups(id),
+  transition_id TEXT NOT NULL,
+  diagnosis_id  TEXT,
+  -- JSON of `sentinel_groups` columns, as they were.
+  restores      TEXT NOT NULL
+)"#,
+        r#"CREATE TABLE IF NOT EXISTS sentinel_links (
+  group_id    TEXT PRIMARY KEY REFERENCES sentinel_groups(id),
+  url         TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  created_ms  BIGINT NOT NULL
+)"#,
+        r#"CREATE TABLE IF NOT EXISTS sentinel_notes (
+  id                TEXT PRIMARY KEY,
+  investigation_id  TEXT NOT NULL REFERENCES sentinel_investigations(id),
+  text              TEXT NOT NULL,
+  at_ms             BIGINT NOT NULL
+)"#,
+        "CREATE INDEX IF NOT EXISTS sentinel_notes_investigation ON sentinel_notes (investigation_id, id)",
+        // A table and not a column: `ADD COLUMN` can't run twice. An
+        // investigation from before it was kept has no row.
+        r#"CREATE TABLE IF NOT EXISTS sentinel_investigation_code (
+  investigation_id  TEXT PRIMARY KEY REFERENCES sentinel_investigations(id),
+  reads_code        INTEGER NOT NULL
+)"#,
+    ]
 }
 
 /// v2 records **why a group is where it is**, instead of leaving a reader to

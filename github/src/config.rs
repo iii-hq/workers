@@ -19,6 +19,8 @@ use serde_json::Value;
 pub struct Config {
     /// Persistent PR webhook monitoring. Disabled by default; activation requires restart.
     pub webhooks: crate::webhooks::WebhookConfig,
+    /// Where the pictures and videos of pull requests are kept once read.
+    pub media: MediaConfig,
     /// Path to the `gh` binary. Empty = resolve `gh` on PATH.
     pub gh_executable: String,
     /// GitHub token set as GH_TOKEN on every child gh process: a
@@ -42,10 +44,32 @@ pub struct Config {
     pub max_output_bytes: usize,
 }
 
+/// The disk cache of `github::pr::artifact-media`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct MediaConfig {
+    /// A folder of its own: the worker keeps it readable by its user alone and
+    /// deletes files in it.
+    pub path: String,
+    /// The most it holds, in MB (200 at most). The files read longest ago
+    /// leave first.
+    pub max_mb: u64,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            path: "./data/github-media".into(),
+            max_mb: crate::reads::media::KEPT_MB,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             webhooks: Default::default(),
+            media: Default::default(),
             gh_executable: String::new(),
             token: String::new(),
             allowed_hosts: Vec::new(),

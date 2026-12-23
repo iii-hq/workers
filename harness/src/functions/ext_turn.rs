@@ -656,6 +656,7 @@ pub async fn send(
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
+                voice: None,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -846,6 +847,7 @@ pub(crate) async fn delegate(
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
             turn_opts: Some(opts),
+            voice: None,
             queued_at: AgentMessage::now_ms(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -891,6 +893,7 @@ async fn queue_notification(
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;

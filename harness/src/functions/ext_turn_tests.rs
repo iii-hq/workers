@@ -868,6 +868,37 @@ async fn compact_goes_to_a_foreign_harness_that_takes_it() {
     );
 }
 
+// Prevents: what a microphone heard run as a shell command or a slash command
+// in the terminal of the harness that runs the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_aloud_are_no_command_of_a_foreign_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let say = |text: &str| {
+        request(json!({ "session_id": "s1", "message": text, "options": { "voice": {} } }))
+    };
+    for text in [
+        "/compact",
+        " !rm -rf build",
+        "# remember this",
+        "& deploy it",
+    ] {
+        let error = handle(&stack.deps, say(text)).await.unwrap_err();
+        assert_eq!(
+            error.rejected_code().as_deref(),
+            Some("spoken_command"),
+            "{text}"
+        );
+    }
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+
+    handle(&stack.deps, say("Slash compact, please."))
+        .await
+        .unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_harness_that_differs_is_a_mismatch() {
     let stack = Stack::new().await.with_fake_worker().await;

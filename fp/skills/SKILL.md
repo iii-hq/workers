@@ -40,13 +40,13 @@ for small values).
   per-step dispatch policy, so `fp::pipe` is not agent-callable without
   approval by default; the pure transforms are (see iii-permissions.yaml).
 - Refused as steps: `shell::*`/`coder::*`, observer control
-  (`engine::observers::dispose`; observe through `harness::observe`), nested pipes, `fp::batch` as a step (a batch is not a pipe step),
+  (`engine::observers::dispose`; observe through `harness::observe`), `engine::workers::register`, nested pipes, `fp::batch` as a step (a batch is not a pipe step),
   and the agent-policy hard-denied classes (session writes/`approval::*`,
   credentials via `configuration::*`/`oauth::*`/`secrets::*` (but
   `secrets::list`/`get`/`status`/`detect`), model spend via
   `router::*`/`provider::*` (but `router::models::list`/`get`/`budget`/`supports`
   and `router::provider::list` are allowed), turn control via `harness::*`/`run::*`, bus
-  internals, event hooks (`*::on-*`, `*::on_*`), terminals and console UI, and every
+  internals (with `queue::publish` and what changes a queue), event hooks (`*::on-*`, `*::on_*`), `voice::choices::set`/`remove`/`check`, `voice::voices::sample`, `voice::models::download`/`remove`, terminals and console UI, and every
   other call the agent policy denies) — call those directly. So is `workflow::start`, which needs the
   caller stamp a direct call gets; `workflow::status`/`stop` are allowed. Session reads (`session::get-attachment`,
   `session::read-attachment`, `session::messages-tail`, …), `state::*` and the kanban planning writes

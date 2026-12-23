@@ -1270,6 +1270,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             keyed: false,
             inherits_prompt,
             budget_ledger: None,
+            voice: None,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1310,6 +1311,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         keyed: false,
         inherits_prompt: true,
         budget_ledger: None,
+        voice: None,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3412,6 +3414,7 @@ async fn deliver_on_ledger(
             keyed: false,
             inherits_prompt: false,
             budget_ledger: Some(id),
+            voice: None,
         },
     )
     .await
@@ -6057,21 +6060,47 @@ mod after_a_stop {
     /// its key: the client heard nothing and sends it again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_sent_again_after_that_is_known() {
-        let stack = running().await;
-        stop(&stack).await;
-        let first = person_says(&stack, "What is left?").await;
-        let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
-        let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
-        step(&stack, FIRST).await;
-        let again = person_says(&stack, "What is left?").await;
-        assert_eq!(again.deduplicated, Some(true));
-        assert_eq!(again.turn_id, first.turn_id);
-        assert_eq!(started(&stack).len(), 1);
-        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
-        // As the send itself would have noted it.
-        let kept = stack.data.lock().unwrap().state[&key].clone();
-        for field in ["session_id", "turn_id", "entry_id", "person"] {
-            assert_eq!(kept[field], noted[field], "{field}");
+        // Typed, and said aloud to a side chat, that waits or is at rest: that
+        // one gets its turn too, but answers no card.
+        for (voice, waits) in [(false, true), (true, true), (true, false)] {
+            let voice = voice.then(|| json!({}));
+            let stack = running().await;
+            if voice.is_some() {
+                let of = crate::side_chat::SIDE_CHAT_OF;
+                let side_chat = json!({of: "main", "title_manual": true});
+                stack.data.lock().unwrap().metadata = side_chat;
+            }
+            if waits {
+                stop(&stack).await;
+            } else {
+                stack.reset("s", TurnStatus::Completed).await;
+            }
+            let says = async || {
+                let text = "What is left?";
+                let mut req = request("s", text, Some(text), None);
+                let spoken = voice.clone().map(|v| serde_json::from_value(v).unwrap());
+                req.options.get_or_insert_default().voice = spoken;
+                Box::pin(handle_call(&stack.deps, req)).await.unwrap()
+            };
+            let first = says().await;
+            let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+            let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
+            if waits {
+                step(&stack, FIRST).await;
+            }
+            let again = says().await;
+            assert_eq!(again.deduplicated, Some(true));
+            assert_eq!(again.turn_id, first.turn_id);
+            assert_eq!(started(&stack).len(), 1);
+            let said = transcript(&stack);
+            assert_eq!(said.last().unwrap(), "What is left?");
+            assert_eq!(said.len(), 1 + usize::from(waits));
+            // As the send itself would have noted it.
+            let kept = stack.data.lock().unwrap().state[&key].clone();
+            for field in ["session_id", "turn_id", "entry_id", "person"] {
+                assert_eq!(kept[field], noted[field], "{field}");
+            }
+            assert_eq!(kept["person"].as_bool(), voice.is_none().then_some(true));
         }
     }
 
@@ -6311,6 +6340,7 @@ mod sent_again_after_a_crash {
                 keyed: true,
                 inherits_prompt: true,
                 budget_ledger: None,
+                voice: None,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

@@ -285,7 +285,8 @@ pub(crate) async fn stop_one_at(
         let continues = record.continues;
         // A Stop already abandoned this turn's end-of-turn compaction (D158):
         // that stopped the compaction only, and the messages queued during
-        // it keep their continuation (the turn it seeds runs).
+        // it keep their continuation. The turn it seeds finds this stop, when
+        // it is one more, and starts stopped.
         // Neither does this stop reach a message a person sent after it.
         if continues && (record.compaction_stopped || record.written_since(asked_at)) {
             crate::session_status::spawn_project(deps, record);

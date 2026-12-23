@@ -1139,6 +1139,7 @@ async fn seed_child(
             keyed: false,
             inherits_prompt: false,
             budget_ledger: None,
+            voice: None,
         },
     )
     .await;

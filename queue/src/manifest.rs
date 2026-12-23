@@ -5,10 +5,14 @@ use serde::Serialize;
 use crate::config::QueueConfig;
 use crate::functions::{
     DEFINE_QUEUE_FN_ID, DISCARD_MESSAGE_FN_ID, DLQ_MESSAGES_FN_ID, DLQ_TOPICS_FN_ID,
-    ENQUEUE_FUNCTION_FN_ID, LIST_TOPICS_FN_ID, PUBLISH_FN_ID, REDRIVE_FN_ID, REDRIVE_MESSAGE_FN_ID,
-    TOPIC_STATS_FN_ID,
+    ENQUEUE_FUNCTION_FN_ID, LIST_TOPICS_FN_ID, PUBLISH_FN_ID, QUEUE_DEAD_FN_ID,
+    QUEUE_DISCARD_FN_ID, QUEUE_DISCARD_MESSAGES_FN_ID, QUEUE_FIND_FN_ID, QUEUE_PUBLISH_FN_ID,
+    QUEUE_REDRIVE_FN_ID, QUEUE_REDRIVE_MESSAGE_FN_ID, QUEUE_REDRIVE_MESSAGES_FN_ID,
+    QUEUE_REPLACE_FN_ID, QUEUE_STATS_FN_ID, QUEUE_TOPICS_FN_ID, QUEUE_WAITING_FN_ID, REDRIVE_FN_ID,
+    REDRIVE_MESSAGE_FN_ID, TOPIC_STATS_FN_ID,
 };
 use crate::on_message::ON_MESSAGE_FN;
+use crate::overview::{OPTIONS_FN_ID, OVERVIEW_FN_ID};
 
 #[derive(Debug, Serialize)]
 pub struct ModuleManifest {
@@ -28,19 +32,35 @@ pub fn build_manifest() -> ModuleManifest {
         description: "Durable queue worker for iii.".to_string(),
         default_config: QueueConfig::packaged_default().to_json(),
         config_schema: QueueConfig::json_schema(),
-        functions: vec![
-            DEFINE_QUEUE_FN_ID.to_string(),
-            ENQUEUE_FUNCTION_FN_ID.to_string(),
-            PUBLISH_FN_ID.to_string(),
-            REDRIVE_FN_ID.to_string(),
-            REDRIVE_MESSAGE_FN_ID.to_string(),
-            DISCARD_MESSAGE_FN_ID.to_string(),
-            LIST_TOPICS_FN_ID.to_string(),
-            TOPIC_STATS_FN_ID.to_string(),
-            DLQ_TOPICS_FN_ID.to_string(),
-            DLQ_MESSAGES_FN_ID.to_string(),
-            ON_MESSAGE_FN.to_string(),
-        ],
+        functions: [
+            DEFINE_QUEUE_FN_ID,
+            ENQUEUE_FUNCTION_FN_ID,
+            PUBLISH_FN_ID,
+            REDRIVE_FN_ID,
+            REDRIVE_MESSAGE_FN_ID,
+            DISCARD_MESSAGE_FN_ID,
+            LIST_TOPICS_FN_ID,
+            TOPIC_STATS_FN_ID,
+            DLQ_TOPICS_FN_ID,
+            DLQ_MESSAGES_FN_ID,
+            OVERVIEW_FN_ID,
+            OPTIONS_FN_ID,
+            QUEUE_TOPICS_FN_ID,
+            QUEUE_STATS_FN_ID,
+            QUEUE_DEAD_FN_ID,
+            QUEUE_FIND_FN_ID,
+            QUEUE_WAITING_FN_ID,
+            QUEUE_REDRIVE_FN_ID,
+            QUEUE_REDRIVE_MESSAGE_FN_ID,
+            QUEUE_REDRIVE_MESSAGES_FN_ID,
+            QUEUE_REPLACE_FN_ID,
+            QUEUE_DISCARD_FN_ID,
+            QUEUE_DISCARD_MESSAGES_FN_ID,
+            QUEUE_PUBLISH_FN_ID,
+            ON_MESSAGE_FN,
+        ]
+        .map(str::to_string)
+        .to_vec(),
         supported_targets: vec![option_env!("TARGET").unwrap_or("unknown").to_string()],
     }
 }
@@ -54,7 +74,7 @@ mod tests {
         let value = serde_json::to_value(build_manifest()).unwrap();
         assert_eq!(value["name"], "queue");
         let functions = value["functions"].as_array().unwrap();
-        assert_eq!(functions.len(), 11);
+        assert_eq!(functions.len(), 25);
         assert!(functions.iter().any(|id| id == DEFINE_QUEUE_FN_ID));
         assert!(functions.iter().any(|id| id == ON_MESSAGE_FN));
         assert!(functions.iter().any(|id| id == ENQUEUE_FUNCTION_FN_ID));

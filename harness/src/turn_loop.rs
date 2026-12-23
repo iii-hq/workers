@@ -718,7 +718,7 @@ async fn generate_step(
     .await;
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
-    // rows again (its delete failed); the append and the fired-observer note are idempotent.
+    // rows again (its delete failed); the append and the notes are idempotent.
     if note_delivered(&mut record, &drained) {
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
@@ -1112,6 +1112,10 @@ async fn generate_step(
         &policy,
         &entries,
     );
+    // A side chat spoken aloud, and one asked for its conclusions.
+    let voice_notice = crate::side_chat::voice::notice(&record, &entries, &window);
+    let voice_cut = crate::side_chat::voice::cut_notice(&record, payload.step, &entries);
+    let summary_notice = crate::side_chat::summary::notice(&record, payload.step, &entries);
     // A compaction that summarized the todo call away: tell the open list once.
     // A path read from the compaction record may hold the todo result
     // before it: the list is read, and the log checked only when it would
@@ -1156,6 +1160,12 @@ async fn generate_step(
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (crate::side_chat::voice::VOICE_NOTICE_KIND, voice_notice),
+        (crate::side_chat::voice::VOICE_CUT_NOTICE_KIND, voice_cut),
+        (
+            crate::side_chat::summary::SUMMARY_NOTICE_KIND,
+            summary_notice,
+        ),
         (crate::todo::NOTICE_KIND, todo_notice),
     ]
     .into_iter()
@@ -3690,7 +3700,8 @@ async fn drain_rows(
         // The retry of a dropped message whose send nobody confirmed is what
         // gets it an answer: its key stays unknown.
         if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
-            let person = row.written_at.is_some();
+            // A card takes a tap, never a voice.
+            let person = row.written_at.is_some() && row.voice.is_none();
             let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
             crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
         }
@@ -3712,10 +3723,11 @@ async fn drain_rows(
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
-/// ([`crate::bindings::note_fired_observer`]) and when a person last wrote.
-/// True when something was new.
+/// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
+/// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     note_written(record, rows)
+        | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -9151,8 +9163,33 @@ mod tests {
             channel: None,
             written_at: None,
             turn_opts: None,
+            voice: None,
             queued_at: 0,
         }
+    }
+
+    #[test]
+    fn a_queued_message_said_aloud_marks_the_turn_that_takes_it() {
+        use crate::side_chat::voice::{SpokenMessage, VOICE_KEY};
+        let mut record = crate::types::turn::tests::record();
+        let typed = queued(AgentMessage::user_text("And the last one?"));
+        assert!(!super::note_delivered(
+            &mut record,
+            std::slice::from_ref(&typed)
+        ));
+        let spoken = crate::state::QueuedMessage {
+            entry_id: "e_said".into(),
+            voice: Some(SpokenMessage {
+                heard: Some("The wait doubles".into()),
+                ..SpokenMessage::default()
+            }),
+            ..typed
+        };
+        assert!(super::note_delivered(&mut record, &[spoken]));
+        assert_eq!(
+            record.options.metadata.unwrap()[VOICE_KEY],
+            serde_json::json!({ "entry_id": "e_said", "heard": "The wait doubles" })
+        );
     }
 
     fn custom_notice(text: &str) -> AgentMessage {

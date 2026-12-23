@@ -84,6 +84,7 @@ pub struct NeedsYouEvent {
 pub const ON_TURN_STARTED_FN: &str = "harness::on-turn-started";
 pub const ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 pub const ON_MESSAGE_QUEUED_FN: &str = "harness::on-message-queued";
+pub const ON_MESSAGE_RETURNED_FN: &str = "harness::on-message-returned";
 pub const ON_OBSERVERS_CHANGED_FN: &str = "harness::on-observers-changed";
 pub const ON_READY_FN: &str = "harness::on-ready";
 pub const ON_COMPACTION_FN: &str = "harness::on-compaction";
@@ -162,6 +163,16 @@ pub struct MessageQueuedEvent {
     pub session_id: String,
     pub entry_id: String,
     pub queued_at: i64,
+    pub timestamp: i64,
+}
+
+/// `harness::on-message-returned`: words said aloud left the queue unread:
+/// something began to wait for the person's tap before the agent got to them.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MessageReturnedEvent {
+    pub session_id: String,
+    /// The transcript entry the message would have become.
+    pub entry_id: String,
     pub timestamp: i64,
 }
 
@@ -393,6 +404,15 @@ impl TurnEvents {
              and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<MessageQueuedEvent>(),
         );
+        let returned = event_registration(
+            "Words said aloud (harness::send with options.voice.returnable) left a session's \
+             queue unread, because something began to wait for the person's tap before the agent \
+             got to them. The agent never sees them. For UIs and infrastructure only (filter on \
+             input.session_id): agents cannot observe it.",
+            schema_value::<MessageReturnedEvent>(),
+        );
+        let title = serde_json::json!({ "title": "Words said aloud were given back" });
+        iii.register_function(ON_MESSAGE_RETURNED_FN, returned.metadata(title));
         register_event(
             iii,
             ON_OBSERVERS_CHANGED_FN,
@@ -438,7 +458,7 @@ impl TurnEvents {
         );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
-             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-observers-changed / on-session-tree-deletion / on-compaction / \
+             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
              projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
@@ -478,6 +498,19 @@ impl TurnEvents {
             "timestamp": now_ms(),
         });
         self.emit(ON_MESSAGE_QUEUED_FN, payload).await;
+    }
+
+    pub async fn emit_returned(&self, session_id: &str, entry_id: &str) {
+        tracing::info!(session_id, entry_id, "words given back");
+        if !self.iii.is_observed(ON_MESSAGE_RETURNED_FN) {
+            return;
+        }
+        let payload = serde_json::json!({
+            "session_id": session_id,
+            "entry_id": entry_id,
+            "timestamp": now_ms(),
+        });
+        self.emit(ON_MESSAGE_RETURNED_FN, payload).await;
     }
 
     /// Doorbell only — a session's observer set or fires count changed;
@@ -884,6 +917,7 @@ mod tests {
             ON_TURN_STARTED_FN,
             ON_TURN_COMPLETED_FN,
             ON_MESSAGE_QUEUED_FN,
+            ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
             ON_COMPACTION_FN,
         ] {

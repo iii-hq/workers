@@ -142,6 +142,12 @@ pub struct SendOptions {
     /// start sub-agents, and on `/compact`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel: Option<bool>,
+    /// The message was said aloud and its reply will be read aloud. In a side
+    /// chat a notice asks for a short reply that names file and line;
+    /// anywhere else it changes nothing. Such a message never answers a
+    /// question of the agent: that takes a tap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -497,12 +503,14 @@ fn from_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool 
     !automated
         && written
         && req.idempotency_key.is_some()
-        && compact_command(&req.message).is_none()
+        && command_of(req).is_none()
 }
 
-/// The text of a person's message, `None` when it has none (attachments only).
+/// The text of a person's message that may answer a card, `None` when it has
+/// none (attachments only) or was said aloud (`options.voice`): a card takes a
+/// tap, never a voice.
 fn person_text(person: bool, req: &SendRequest) -> Option<String> {
-    let text = person.then(|| message_text(&req.message))?;
+    let text = (person && !spoken(req)).then(|| message_text(&req.message))?;
     (!text.is_empty()).then_some(text)
 }
 
@@ -581,6 +589,18 @@ async fn handle_with_delivery_lock(
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
+        if spoken(&req)
+            && message_text(&req.message).starts_with(crate::delegation::COMMAND_PREFIXES)
+        {
+            return Err(HarnessError::rejected(
+                "spoken_command",
+                format!(
+                    "Words said aloud are never a command, and {} would read these as one.",
+                    target.name
+                ),
+                serde_json::json!({ "harness": target.harness }),
+            ));
+        }
         if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
@@ -590,7 +610,7 @@ async fn handle_with_delivery_lock(
         }
         return super::ext_turn::send(deps, req, target, stored).await;
     }
-    if let Some(command) = compact_command(&req.message) {
+    if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
     let out = start_with_delivery_lock(
@@ -644,6 +664,17 @@ fn compact_command(message: &MessageInput) -> Option<crate::compaction::Command>
         MessageInput::Text(text) => crate::compaction::parse(text),
         MessageInput::Message(message) => crate::compaction::parse_message(message),
     }
+}
+
+/// The message was said aloud (`options.voice`).
+fn spoken(req: &SendRequest) -> bool {
+    req.options.as_ref().is_some_and(|o| o.voice.is_some())
+}
+
+/// The command a send is. Words said aloud are none: nobody says a command on
+/// purpose, and a television might.
+fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
+    compact_command(&req.message).filter(|_| !spoken(req))
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
@@ -915,6 +946,14 @@ async fn start_with_delivery_lock(
     )? {
         return Ok(outcome);
     }
+    let voice = req
+        .options
+        .as_ref()
+        .and_then(|o| o.voice.clone())
+        .filter(|_| side_chat.is_some());
+    if let Some(session_id) = req.session_id.as_deref() {
+        crate::side_chat::voice::refuse_waiting(deps, session_id, voice.as_ref())?;
+    }
     if prev.is_none()
         && existing_metadata
             .as_ref()
@@ -1044,6 +1083,10 @@ async fn start_with_delivery_lock(
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
+    }
+    if let Some(voice) = &voice {
+        let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
+        crate::side_chat::voice::mark(&mut options, voice, entry_id.as_deref());
     }
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
@@ -1338,6 +1381,7 @@ async fn start_with_delivery_lock(
                     .as_ref()
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
+                voice: voice.as_ref(),
             },
         )
         .await,
@@ -1347,7 +1391,7 @@ async fn start_with_delivery_lock(
     // a person's message: the transcript row itself cannot say (any origin
     // marks a row as no person's for memory, search and handoff).
     if let Some(key) = &req.idempotency_key {
-        let person = written_at.is_some();
+        let person = written_at.is_some() && voice.is_none();
         let rec = IdemRecord::of(&session_id, &outcome.turn_id, &entry, &message, person);
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
@@ -1456,6 +1500,7 @@ pub async fn inject(
             keyed: false,
             inherits_prompt: true,
             budget_ledger: None,
+            voice: None,
         },
     )
     .await
@@ -1785,7 +1830,9 @@ async fn try_enqueue(
         return Ok(None);
     };
     check_hold(&existing, options)?;
-    if existing.status != TurnStatus::Running {
+    if existing.status != TurnStatus::Running
+        && !crate::side_chat::voice::parks(d.voice, existing.status)
+    {
         return Ok(None);
     }
     if let Some(send) = d.entry_id.and_then(|id| existing.took(id)) {
@@ -1817,6 +1864,7 @@ async fn try_enqueue(
         channel: Some(d.channel),
         written_at: None,
         turn_opts: None,
+        voice: d.voice.cloned(),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1835,6 +1883,20 @@ async fn try_enqueue(
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
+    // It began to wait while the row was written: whoever announced it may
+    // have looked at the queue before.
+    if crate::side_chat::voice::refuse_waiting(deps, session_id, d.voice).is_err() {
+        crate::side_chat::voice::give_back(deps, session_id).await;
+        let outcome = StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: existing.turn_id,
+            merged: true,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        };
+        return Ok(Some((outcome, entry_id)));
+    }
 
     let recheck = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     let merged = |turn_id: String| StartOutcome {
@@ -2039,6 +2101,8 @@ pub(crate) struct Delivery<'a> {
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
+    /// The person said it aloud, in a side chat.
+    pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
 }
 
 impl Delivery<'_> {
@@ -2050,7 +2114,7 @@ impl Delivery<'_> {
             turn_id,
             entry_id,
             self.message,
-            self.written_at.is_some(),
+            self.written_at.is_some() && self.voice.is_none(),
         ))
     }
 }
@@ -3074,6 +3138,7 @@ async fn seed_or_merge(
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
+                        | crate::side_chat::voice::adopt(&mut r.options, &options)
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3482,6 +3547,8 @@ mod tests {
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
             serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
             serde_json::json!({"session_id": "s", "message": "/compact", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "Builds: Isolate",
+                "idempotency_key": "msg-1", "options": {"voice": {}}}),
             serde_json::json!({"session_id": "s", "message": "   ", "idempotency_key": "msg-1"}),
             serde_json::json!({"session_id": "s", "idempotency_key": "msg-1",
                 "message": {"role": "custom", "custom_type": "note",
@@ -4291,6 +4358,7 @@ mod tests {
                 channel: None,
                 written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: 0,
             }
         }
@@ -4312,6 +4380,7 @@ mod tests {
                 channel: None,
                 written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: at,
             }
         }
@@ -4354,6 +4423,7 @@ mod tests {
             channel: Some(DeliveryChannel::Direct),
             written_at: None,
             turn_opts: None,
+            voice: None,
             queued_at: 4242,
         };
         let before = (
@@ -5392,6 +5462,25 @@ mod tests {
         }))
         .unwrap();
         assert!(compact_command(&command.message).is_some());
+    }
+
+    /// Words said aloud never compact a conversation, whatever they are.
+    #[test]
+    fn a_command_said_aloud_is_plain_words() {
+        let send = |options: Value| -> SendRequest {
+            serde_json::from_value(json!({
+                "session_id": "s_1", "message": "/compact keep the ids", "options": options,
+                "idempotency_key": "msg-1"
+            }))
+            .unwrap()
+        };
+        assert!(command_of(&send(json!({}))).is_some());
+        assert!(command_of(&send(json!({ "voice": {} }))).is_none());
+        assert!(command_of(&send(json!({ "voice": { "heard": "" } }))).is_none());
+        // A person's words all the same, but no answer to a card.
+        let spoken = send(json!({ "voice": {} }));
+        assert!(is_person(None, &spoken) && !is_person(None, &send(json!({}))));
+        assert_eq!(person_text(true, &spoken), None);
     }
 
     /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`
