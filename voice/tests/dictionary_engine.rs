@@ -2,7 +2,7 @@
 use std::process::Command;
 
 #[test]
-fn pronunciation_requires_the_configured_worker() {
+fn pronunciation_hints_and_replacements_require_the_configured_worker() {
     let Some(engine) = std::env::var_os("III_ENGINE_BIN") else {
         assert!(
             std::env::var("CI").as_deref() != Ok("true"),

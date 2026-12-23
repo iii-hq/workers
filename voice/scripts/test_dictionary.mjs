@@ -75,6 +75,61 @@ function serve(socket, id, handler) {
   }));
 }
 
+// One second of 16 kHz mono PCM. Stop closes the sentence.
+function tone() {
+  const pcm = Buffer.alloc(32000);
+  for (let i = 0; i < 16000; i++) {
+    pcm.writeInt16LE(Math.round(8000 * Math.sin(2 * Math.PI * 440 * i / 16000)), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF");
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return { pcm, wav: Buffer.concat([header, pcm]) };
+}
+
+async function checkTranscripts(caller, prompts, events, trusted) {
+  const { pcm, wav } = tone();
+  const expected = trusted ? "iii" : "triple i";
+  const hint = trusted ? "iii" : null;
+  function checkText(result) {
+    assert.equal(result.text, expected);
+    assert.deepEqual(result.segments.map((s) => s.text), [expected]);
+  }
+
+  const file = await call(caller, "voice::transcribe", {
+    audio_base64: wav.toString("base64"), language: "en",
+  });
+  assert.deepEqual(prompts, [hint]);
+  checkText(file);
+
+  const { session_id, live_words } = await call(caller, "voice::dictation::start", {
+    output_function_id: "reader::transcript", language: "en",
+  });
+  assert.equal(live_words, false);
+  for (let seq = 0; seq < 10; seq++) {
+    const chunk = pcm.subarray(seq * 3200, (seq + 1) * 3200);
+    await call(caller, "voice::dictation::push", {
+      session_id, seq, pcm16_base64: chunk.toString("base64"),
+    });
+  }
+  const stopped = await call(caller, "voice::dictation::stop", { session_id, cleanup: false });
+  assert.deepEqual(prompts, [hint, hint]);
+  checkText(stopped);
+  const finals = () => events.filter((e) => e.session_id === session_id && e.kind === "final");
+  await until("dictation final", () => finals().length > 0);
+  assert.deepEqual(finals().map((e) => e.text), [expected]);
+}
+
 async function run(owner) {
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -94,7 +149,10 @@ async function run(owner) {
   try {
     await writeFile(join(cwd, "engine.yaml"),
       `workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: ${port}\n`);
-    await writeFile(join(cwd, "voice.yaml"), "tts: {backend: router}\ndictionary: {worker: words}\n");
+    await writeFile(join(cwd, "voice.yaml"), `tts: {backend: router}
+stt: {backend: router, live_words: false, cleanup: {enabled: false}}
+dictionary: {worker: words}
+`);
     start(engineBin, "--no-update-check", "--config", "engine.yaml").stdout.resume();
     const worker = await connect(url);
     sockets.push(worker);
@@ -102,14 +160,24 @@ async function run(owner) {
     let lists = 0;
     serve(worker, "dictionary::list", () => {
       lists++;
-      return { entries: [{ word: "iii", languages: ["en"], say: { respell: "triple eye" } }] };
+      return { entries: [{ word: "iii", replaces: ["triple i"], languages: ["en"], say: { respell: "triple eye" } }] };
     });
     serve(worker, "router::speak", ({ text }) => ({
       provider: "test", model: "echo", audio_base64: Buffer.from(text).toString("base64"),
     }));
+    const prompts = [];
+    serve(worker, "router::transcribe", ({ prompt }) => {
+      prompts.push(prompt ?? null);
+      return { provider: "test", model: "listener", text: "triple i" };
+    });
     const caller = await connect(url);
     sockets.push(caller);
     await register(caller, "reader");
+    const events = [];
+    serve(caller, "reader::transcript", (event) => {
+      events.push(event);
+      return {};
+    });
     await until("dictionary registration", async () => {
       const info = await call(caller, "engine::workers::info", { name: owner, namespace: "default" });
       return info.functions.some((f) => f.function_id === "dictionary::list" && f.worker_name === owner);
@@ -139,6 +207,7 @@ async function run(owner) {
       assert.equal(spoken, "iii");
       return true;
     });
+    await checkTranscripts(caller, prompts, events, owner === "words");
     if (owner === "words") {
       assert.ok(lists > 0);
       for (const language of ["de", undefined]) {
