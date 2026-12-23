@@ -56,6 +56,15 @@ pub struct Key {
 }
 
 impl Key {
+    /// A key as the API answered it. Without an id it is no answer, not an empty key.
+    fn identified(value: &Value) -> Result<Self, String> {
+        let key = Self::from_api(value);
+        if key.id.is_empty() {
+            return Err("api_error: the API answered without a key id".to_string());
+        }
+        Ok(key)
+    }
+
     fn from_api(value: &Value) -> Self {
         let text = |field: &str| {
             value
@@ -201,13 +210,17 @@ pub async fn list(api: &Api, input: ListInput) -> Result<ListOutput, String> {
         request = request.query("all", "true");
     }
     let (body, _) = secrets::withhold(api.send(request).await?.body);
-    let keys = body
-        .get("keys")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(Key::from_api)
-        .collect();
+    // Read as an empty list, a broken answer would pass for proof that no key exists.
+    let Some(keys) = body.get("keys").and_then(Value::as_array) else {
+        return Err(
+            "api_error: the API answered without a list of keys; there may still be some"
+                .to_string(),
+        );
+    };
+    let keys = keys
+        .iter()
+        .map(Key::identified)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(ListOutput { keys })
 }
 
@@ -222,7 +235,7 @@ fn key_id(value: &str) -> Result<String, String> {
 pub async fn get(api: &Api, input: KeyInput) -> Result<Key, String> {
     let path = api.tailnet_path(&format!("/keys/{}", key_id(&input.key_id)?));
     let (body, _) = secrets::withhold(api.send(Request::get(path)).await?.body);
-    Ok(Key::from_api(&body))
+    Key::identified(&body)
 }
 
 /// A new key's value, held only until it is stored: it never prints.
@@ -237,12 +250,7 @@ impl std::fmt::Debug for KeyValue {
 /// The new key and its value, taken out of the API's answer.
 fn take_value(answer: Value) -> Result<(Key, KeyValue), String> {
     let (clean, withheld) = secrets::withhold(answer);
-    let key = Key::from_api(&clean);
-    if key.id.is_empty() {
-        return Err(format!(
-            "api_error: the API answered without a key id; {MAY_EXIST}"
-        ));
-    }
+    let key = Key::identified(&clean).map_err(|error| format!("{error}; {MAY_EXIST}"))?;
     match withheld.into_iter().find(|taken| taken.path == "/key") {
         Some(taken) => Ok((key, KeyValue(taken.value))),
         None => Err(format!(

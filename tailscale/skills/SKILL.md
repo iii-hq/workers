@@ -67,10 +67,6 @@ unless `serve::reset` is called with `confirm=true`.
 - The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
   edit the tailnet policy file.
 - Tag and route changes can cut devices off, the person's own included.
-- No function returns a key: `keys::create` returns `secret://NAME`. When its
-  error says a key may have been created, check `keys::list` with `all` before retrying.
-- `keys::delete` does not remove the devices an auth key already added; use
-  `devices::delete` for those.
 
 ## Functions
 
@@ -117,4 +113,4 @@ Tailnet (admin API):
 
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
-- `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — auth keys and OAuth clients; a new value is stored, never returned.
+- `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — list, read, create or revoke auth keys and OAuth clients.

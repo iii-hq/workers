@@ -421,6 +421,43 @@ async fn listing_and_get_never_show_a_value() {
 }
 
 #[tokio::test]
+async fn an_answer_without_keys_is_an_error_not_an_empty_list() {
+    for body in [
+        None,
+        Some(json!({})),
+        Some(json!({ "keys": null })),
+        Some(json!({ "keys": [{}] })),
+    ] {
+        let w = world(hook_token(), |_| {}).await;
+        let answer = match &body {
+            Some(body) => ResponseTemplate::new(200).set_body_json(body),
+            None => ResponseTemplate::new(200),
+        };
+        Mock::given(method("GET"))
+            .respond_with(answer)
+            .mount(&w.server)
+            .await;
+        let listed = keys::list(&w.api, ListInput { all: true }).await;
+        let error = listed.unwrap_err();
+        assert!(error.starts_with("api_error:"), "{body:?}: {error}");
+        let error = keys::get(&w.api, key_id("k1")).await.unwrap_err();
+        assert!(error.starts_with("api_error:"), "{body:?}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn no_keys_is_an_empty_list() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "keys": [] })))
+        .mount(&w.server)
+        .await;
+    let listed = keys::list(&w.api, ListInput { all: true }).await.unwrap();
+    assert!(listed.keys.is_empty());
+}
+
+#[tokio::test]
 async fn delete_names_the_key() {
     let w = world(hook_token(), |_| {}).await;
     Mock::given(method("DELETE"))
