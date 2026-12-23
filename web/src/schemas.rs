@@ -239,7 +239,8 @@ pub struct FetchResponse {
     /// `max_bytes`: its warnings are emptied, or it is left out, to fit.
     pub reader: Option<serde_json::Value>,
     /// Why web fell back to its own fetch. Contains `error` and `message`.
-    /// The code is `not_running` when the configured reader is missing,
+    /// The code is `invalid_page_reader` for an invalid name,
+    /// `not_running` when the configured reader is missing,
     /// `timeout` or `failed` when it did not answer usably, or the reader's
     /// own failure code.
     pub reader_error: Option<serde_json::Value>,

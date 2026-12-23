@@ -4,7 +4,8 @@
 //! no body that follows redirects, without the DOM options, with no headers
 //! beyond content negotiation, no credentials in the address, and time
 //! enough to ask a reader, see [`reader_timeout`]) `web::fetch` first
-//! checks the link against its own address guard, then asks
+//! checks the link and any destinations reported in the reply against its
+//! address guard. It asks
 //! `<page_reader>::web::fetch` with the request's `url`, `format`, `method`
 //! and content-negotiation `headers`, the resolved `max_bytes`, the caller's
 //! `offset` if any, `fresh: true` on a first window when asked, and the reader's share of `timeout_ms`. The
@@ -25,7 +26,7 @@
 //! (or that caller's caller) is the reader, is never forwarded.
 
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use iii_helpers::observability::{get_baggage_entry, run_with_baggage};
@@ -219,14 +220,23 @@ pub async fn read(
     cfg: &WebConfig,
     origin: &Origin,
 ) -> Outcome {
-    let Some(worker) = cfg.page_reader.as_deref() else {
-        return STOCK;
-    };
-    // The reader's own requests, and any made in its work, are fetched as
-    // they are, so it never reaches itself through web::fetch.
-    if !applies(p) || origin.involves(worker) {
+    if cfg.page_reader.is_none() || !applies(p) || origin.from_reader {
         return STOCK;
     }
+    let timeout_ms = resolve_timeout(p, cfg);
+    let Some(share) = reader_timeout(timeout_ms) else {
+        return STOCK;
+    };
+    let worker = match cfg.reader_name() {
+        Ok(Some(name)) if !origin.involves(name) => name,
+        Ok(_) => return STOCK,
+        Err(message) => {
+            return Outcome::Stock {
+                timeout_ms: None,
+                reader_error: Some(reader_error("invalid_page_reader", message)),
+            };
+        }
+    };
     let started = Instant::now();
     // The address guard runs here first, so a link web::fetch would refuse
     // never reaches the reader and fails exactly as it would without one.
@@ -234,12 +244,6 @@ pub async fn read(
         Ok(t) => t,
         Err(e) => return Outcome::Answer(error("invalid_url", e)),
     };
-    // Too little time for a reader even before the address check: the plain
-    // fetch, exactly as without one, which checks the address itself.
-    let timeout_ms = resolve_timeout(p, cfg);
-    if reader_timeout(timeout_ms).is_none() {
-        return STOCK;
-    }
     let policy = SsrfPolicy {
         allow_loopback: cfg.allow_loopback,
     };
@@ -252,12 +256,10 @@ pub async fn read(
     // Too little time to ask a reader: the plain fetch, exactly as without one.
     // The share is the caller's `timeout_ms` less the reserve, and the
     // address check comes out of it.
-    let Some(reader_ms) = reader_timeout(timeout_ms)
-        .map(|share| share.saturating_sub(checked))
-        .filter(|ms| *ms >= MIN_READER_MS + READER_SLACK_MS)
-    else {
+    let reader_ms = share.saturating_sub(checked);
+    if reader_ms < MIN_READER_MS + READER_SLACK_MS {
         return STOCK;
-    };
+    }
     let max_bytes = resolve_max_bytes(p, cfg);
     // What a reader is given, and nothing else of the caller's: an option a
     // caller adds never reaches the reader.
@@ -301,7 +303,15 @@ pub async fn read(
             reached(&id);
             passed = reply.get("pass").and_then(Value::as_bool) == Some(true);
             let said = said_why(&reply);
-            let answer = accept(reply, max_bytes);
+            let left = Duration::from_millis(timeout_ms.saturating_sub(ANSWER_SLACK_MS))
+                .saturating_sub(started.elapsed());
+            let Ok(answer) = tokio::time::timeout(left, accept(reply, max_bytes, &policy)).await
+            else {
+                return Outcome::Answer(error(
+                    "timeout",
+                    "Timed out checking page reader destinations.",
+                ));
+            };
             // A reply that is neither an answer nor a pass is a failure.
             let why = (answer.is_none() && !passed).then(|| {
                 said.unwrap_or_else(|| {
@@ -469,18 +479,18 @@ struct Failure {
 
 /// Turn a reader's reply into the envelope returned to the caller, or `None`
 /// to fetch as usual (a pass, or a reply that is not an envelope).
-pub fn accept(reply: Value, max_bytes: u64) -> Option<Value> {
+async fn accept(reply: Value, max_bytes: u64, policy: &SsrfPolicy) -> Option<Value> {
     if reply.get("pass").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     match reply.get("ok").and_then(Value::as_bool) {
         Some(true) => match serde_json::from_value::<Success>(reply) {
-            Ok(s) => success(s, max_bytes).or_else(|| {
-                tracing::warn!(
-                    "page reader success has a status outside 100..600; fetching as usual"
-                );
-                None
-            }),
+            Ok(s) if !(100..600).contains(&s.status) => malformed(&"invalid status"),
+            Ok(s) if !s.allowed_destinations(policy).await => Some(error(
+                "blocked_host",
+                "The page reader reported a destination Web could not verify.",
+            )),
+            Ok(s) => Some(success(s, max_bytes)),
             Err(e) => malformed(&e),
         },
         Some(false) => match serde_json::from_value::<Failure>(reply) {
@@ -495,10 +505,30 @@ pub fn accept(reply: Value, max_bytes: u64) -> Option<Value> {
     }
 }
 
-fn success(s: Success, max_bytes: u64) -> Option<Value> {
-    if !(100..600).contains(&s.status) {
-        return None;
+impl Success {
+    // Check the full report, even a final URL without a chain. Never turn
+    // an unchecked suffix into an apparently safe, truncated redirect list.
+    async fn allowed_destinations(&self, policy: &SsrfPolicy) -> bool {
+        let chain = self.redirect_chain.as_deref().unwrap_or_default();
+        if chain.len() > MAX_CHAIN {
+            return false;
+        }
+        for url in chain.iter().chain(&self.final_url) {
+            if url.chars().nth(2048).is_some() {
+                return false;
+            }
+            let Ok(target) = parse_target(url) else {
+                return false;
+            };
+            if check_target(&target, policy).await.is_err() {
+                return false;
+            }
+        }
+        true
     }
+}
+
+fn success(s: Success, max_bytes: u64) -> Value {
     // The body first, held to `max_bytes` as without an account, so a reader
     // that fills it keeps its `next_offset`; what the reader says of its read
     // takes what the body leaves.
@@ -547,13 +577,12 @@ fn success(s: Success, max_bytes: u64) -> Option<Value> {
         out["reader"] = read;
     }
     if let Some(chain) = s.redirect_chain.filter(|c| !c.is_empty()) {
-        let chain: Vec<String> = chain.iter().take(MAX_CHAIN).map(|u| short_url(u)).collect();
         out["redirect_chain"] = json!(chain);
         if let Some(url) = s.final_url {
-            out["final_url"] = json!(short_url(&url));
+            out["final_url"] = json!(url);
         }
     }
-    Some(out)
+    out
 }
 
 /// The most redirects a reader may report.
@@ -644,10 +673,6 @@ fn reader_error(code: &str, message: &str) -> Value {
 
 fn short(text: &str) -> String {
     text.chars().take(MAX_FIELD_CHARS).collect()
-}
-
-fn short_url(url: &str) -> String {
-    url.chars().take(2048).collect()
 }
 
 /// Only `timeout` (still reading: call again) is passed on. Any other
@@ -798,35 +823,44 @@ mod tests {
         assert!(!Origin::default().involves("example-reader"));
     }
 
-    #[test]
-    fn a_pass_or_a_shapeless_reply_fetches_as_usual() {
-        assert_eq!(accept(json!({ "pass": true }), 100), None);
-        assert_eq!(accept(json!("text"), 100), None);
-        assert_eq!(accept(json!({ "body": "x" }), 100), None);
-        assert_eq!(accept(json!({ "ok": true, "status": 200 }), 100), None);
-        assert_eq!(
-            accept(json!({ "ok": true, "status": 999, "body": "x" }), 100),
-            None
-        );
-        assert_eq!(accept(json!({ "ok": false, "error": "nope" }), 100), None);
-        // Only `timeout` (still reading) is passed on; any other failure
-        // leaves the link to the stock fetch.
-        assert_eq!(
-            accept(json!({ "ok": false, "error": "transport_error" }), 100),
-            None
-        );
-        // Fields of the wrong type make the reply unusable, not half-passed on.
-        assert_eq!(
-            accept(
-                json!({ "ok": true, "status": 200, "body": "x", "redirect_chain": "nope" }),
-                100
-            ),
-            None
-        );
+    const LOCAL: SsrfPolicy = SsrfPolicy {
+        allow_loopback: true,
+    };
+
+    #[tokio::test]
+    async fn reader_reports_respect_the_loopback_policy() {
+        let reply = json!({
+            "ok": true, "status": 200, "body": "read",
+            "redirect_chain": ["http://localhost/start"], "final_url": "http://[::1]/end"
+        });
+        let allowed = accept(reply.clone(), 100, &LOCAL).await.unwrap();
+        assert_eq!(allowed["final_url"], "http://[::1]/end");
+        let restricted = SsrfPolicy {
+            allow_loopback: false,
+        };
+        let refused = accept(reply, 100, &restricted).await.unwrap();
+        assert_eq!(refused["error"], "blocked_host");
+        assert!(refused.get("body").is_none());
     }
 
-    #[test]
-    fn a_success_keeps_envelope_keys_and_drops_the_rest() {
+    #[tokio::test]
+    async fn a_pass_or_a_shapeless_reply_fetches_as_usual() {
+        for reply in [
+            json!({ "pass": true }),
+            json!("text"),
+            json!({ "body": "x" }),
+            json!({ "ok": true, "status": 200 }),
+            json!({ "ok": true, "status": 999, "body": "x" }),
+            json!({ "ok": false, "error": "nope" }),
+            json!({ "ok": false, "error": "transport_error" }),
+            json!({ "ok": true, "status": 200, "body": "x", "redirect_chain": "nope" }),
+        ] {
+            assert_eq!(accept(reply.clone(), 100, &LOCAL).await, None, "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_success_keeps_envelope_keys_and_drops_the_rest() {
         let out = accept(
             json!({
                 "ok": true, "status": 200, "body": "# Title", "content_type": "application/pdf",
@@ -834,7 +868,9 @@ mod tests {
                 "links": { "internal": [] }, "media": {}, "headers": { "x-made-up": "1" }
             }),
             100,
+            &LOCAL,
         )
+        .await
         .unwrap();
         assert_eq!(out["body"], "# Title");
         assert_eq!(out["status_text"], "OK");
@@ -850,24 +886,28 @@ mod tests {
             json!({
                 "ok": true, "status": 200, "body": "x", "transformed": "pdf",
                 "content_type": "Text/Markdown; charset=utf-8", "status_text": "x".repeat(1000),
-                "redirect_chain": vec!["https://a.test/"; 100], "final_url": "https://b.test/"
+                "redirect_chain": vec!["http://[::1]/a"; 20], "final_url": "http://[::1]/b"
             }),
             100,
+            &LOCAL,
         )
+        .await
         .unwrap();
         assert!(odd.get("transformed").is_none());
         assert_eq!(odd["content_type"], "text/markdown");
         assert_eq!(odd["status_text"].as_str().unwrap().len(), 256);
         assert_eq!(odd["redirect_chain"].as_array().unwrap().len(), 20);
-        assert_eq!(odd["final_url"], "https://b.test/");
+        assert_eq!(odd["final_url"], "http://[::1]/b");
     }
 
-    #[test]
-    fn a_long_body_is_held_to_max_bytes_on_a_char_boundary_note_and_all() {
+    #[tokio::test]
+    async fn a_long_body_is_held_to_max_bytes_on_a_char_boundary_note_and_all() {
         let out = accept(
             json!({ "ok": true, "status": 200, "body": "aé".repeat(100) }),
             100,
+            &LOCAL,
         )
+        .await
         .unwrap();
         let body = out["body"].as_str().unwrap();
         assert!(body.starts_with("aéa"));
@@ -878,17 +918,21 @@ mod tests {
         let more = accept(
             json!({ "ok": true, "status": 200, "body": "part", "next_offset": 4 }),
             100,
+            &LOCAL,
         )
+        .await
         .unwrap();
         assert_eq!(more["bytes_truncated"], true);
     }
 
-    #[test]
-    fn still_reading_is_passed_on() {
+    #[tokio::test]
+    async fn still_reading_is_passed_on() {
         let out = accept(
             json!({ "ok": false, "error": "timeout", "message": "still reading" }),
             1,
+            &LOCAL,
         )
+        .await
         .unwrap();
         assert_eq!(
             out,

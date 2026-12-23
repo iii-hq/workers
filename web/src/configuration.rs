@@ -136,7 +136,7 @@ pub fn register_config_observer(iii: &Arc<IIIClient>, state: SharedState) -> con
                 match fetch_config(&engine).await {
                     Ok(cfg) => {
                         let inject = cfg.inject_guidance;
-                        let reader = cfg.page_reader.clone().unwrap_or_else(|| "none".into());
+                        let reader = cfg.reader_label().to_owned();
                         apply_config(&state, cfg).await;
                         apply_guidance(&engine, &state.guidance, inject);
                         tracing::info!(inject_guidance = inject, page_reader = %reader, "web configuration reloaded");

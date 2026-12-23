@@ -79,8 +79,33 @@ impl WebConfig {
     pub fn from_json(v: &serde_json::Value) -> Result<WebConfig, String> {
         let mut cfg: WebConfig =
             serde_json::from_value(v.clone()).map_err(|e| format!("invalid web config: {e}"))?;
-        cfg.page_reader = normalize_page_reader(cfg.page_reader);
+        cfg.page_reader = cfg
+            .page_reader
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        // Keep a bad name through seed registration and reload. Dropping it
+        // here would silently turn a typo into an intentionally empty setting.
+        if let Err(reason) = cfg.reader_name() {
+            tracing::warn!(reason, "invalid page reader setting");
+        }
         Ok(cfg)
+    }
+
+    /// Only a valid worker name can become a function id.
+    pub fn reader_name(&self) -> Result<Option<&str>, &'static str> {
+        match self.page_reader.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(name) if valid_worker_name(name) && name != "web" => Ok(Some(name)),
+            Some(_) => Err("Set page_reader to a plain worker name other than web, or clear it."),
+        }
+    }
+
+    pub fn reader_label(&self) -> &str {
+        match self.reader_name() {
+            Ok(Some(name)) => name,
+            Ok(None) => "none",
+            Err(_) => "<invalid>",
+        }
     }
 
     pub fn to_json(&self) -> serde_json::Value {
@@ -90,25 +115,6 @@ impl WebConfig {
     pub fn into_shared(self) -> SharedConfig {
         Arc::new(ArcSwap::from_pointee(self))
     }
-}
-
-/// An empty `page_reader` (a cleared form field) means none. Anything else
-/// must be a plain worker name other than `web`, so `web` can only reach
-/// `<name>::web::fetch`. A name that is not is dropped with a warning, never
-/// the rest of the entry: a bad reader name must not reset the other limits.
-fn normalize_page_reader(value: Option<String>) -> Option<String> {
-    let name = value?.trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    if !valid_worker_name(&name) || name == "web" {
-        tracing::warn!(
-            page_reader = %name,
-            "page_reader must be a plain worker name other than `web`; reading pages without one"
-        );
-        return None;
-    }
-    Some(name)
 }
 
 fn valid_worker_name(name: &str) -> bool {
@@ -150,7 +156,8 @@ mod tests {
                 &serde_json::json!({ "page_reader": bad, "allow_loopback": false }),
             )
             .unwrap();
-            assert_eq!(cfg.page_reader, None, "{bad} must be dropped");
+            assert!(cfg.reader_name().is_err());
+            assert_eq!(cfg.reader_label(), "<invalid>");
             assert!(!cfg.allow_loopback, "the rest of the entry stays");
         }
     }

@@ -225,7 +225,11 @@ on every request. This keeps the fetch in Web and sends the header to the
 site. A result marked `page_reader: true` reports the reader's view of the
 page, including its status and any redirect chain.
 
-To enable a trusted reader, set its worker name in Web's configuration.
+Use a plain worker name other than `web`, up to 128 characters. Start with
+an ASCII letter or digit and use only those characters plus dots, underscores
+or hyphens. An empty setting disables the reader. An invalid name preserves
+the other settings and adds `reader_error.error: "invalid_page_reader"` to
+otherwise eligible reads. Web fetches these itself without calling a reader.
 
 ```yaml
 web:
@@ -275,6 +279,13 @@ same offset. Restart at 0 if the mark changes or the operator replaces
 the reader. The mark identifies a reader response but cannot distinguish
 two different readers.
 
+Before returning a reader's success, Web checks each reported redirect and
+the final URL against its address policy, even a final URL given on its own.
+An invalid or blocked destination, more than 20 redirects or any reported URL
+over 2,048 characters yields `blocked_host` without the body or a fallback
+fetch. These checks use the remaining request time and may return `timeout`.
+They validate the report. They cannot establish where the reader connected.
+
 The reader answers with one of:
 
 - a success envelope: `ok: true`, `status`, `body` (the text, as Markdown
@@ -284,8 +295,8 @@ The reader answers with one of:
   fetch sets them). A field of another type makes the reply unusable; other keys
   are dropped, response headers included (`headers` is `{}`, since the
   reader's answer is not the site's). `content_type` is cut to the bare
-  media type, short fields to 256 characters, `redirect_chain` to 20
-  entries, and `body` to `max_bytes`, never less than its first whole
+  media type, short fields to 256 characters, and `body` to `max_bytes`,
+  never less than its first whole
   character; `response_format` is `text`, and `web` adds `page_reader: true`.
   A `reader` object says what the reader read, and is passed on under
   `reader` with only these fields, each of its type: `kind`, `site`,

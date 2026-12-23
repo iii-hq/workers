@@ -341,6 +341,75 @@ async fn raw_requests_never_reach_the_reader() {
 }
 
 #[tokio::test]
+async fn an_invalid_reader_name_survives_seeding_but_never_becomes_a_call() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("invalid name reached the engine"));
+    let url = format!("{}/page", server.uri());
+    let seed = WebConfig::from_json(&json!({
+        "page_reader": "bad::name", "max_response_bytes": 7
+    }))
+    .unwrap();
+    let cfg = WebConfig::from_json(&seed.to_json()).unwrap();
+    assert_eq!(cfg.max_response_bytes, 7);
+    let page = fetch(json!({"url":url, "format":"text"}), &cfg, &reader).await;
+    assert_eq!(page["ok"], true, "{page}");
+    assert_eq!(
+        page["reader_error"]["error"], "invalid_page_reader",
+        "{page}"
+    );
+    let message = page["reader_error"]["message"].as_str().unwrap();
+    assert!(message.contains("page_reader"));
+    assert!(!message.contains("bad::name"));
+    for request in [
+        json!({"url":url}),
+        json!({"url":url, "format":"text", "timeout_ms":2000}),
+        json!({"url":url, "format":"text", "headers":{"cache-control":"no-cache"}}),
+    ] {
+        let out = fetch(request, &cfg, &reader).await;
+        assert_eq!(out["ok"], true, "{out}");
+        assert!(out.get("reader_error").is_none(), "{out}");
+    }
+    assert!(reader.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_reported_destination_withholds_the_body_without_a_second_fetch() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let blocked = format!("http://[{}]/", std::net::Ipv6Addr::UNSPECIFIED);
+    for fields in [
+        json!({"redirect_chain":[url, blocked, url], "final_url":url}),
+        json!({"redirect_chain":[url], "final_url":blocked}),
+        json!({"final_url":blocked}),
+        json!({"redirect_chain":["invalid"]}),
+        json!({"redirect_chain":vec![url.clone(); 21]}),
+        json!({"redirect_chain":[url], "final_url":format!("{url}{}", "a".repeat(2048))}),
+    ] {
+        let reader = Reader::answering(move || {
+            let mut reply = fields.clone();
+            reply["ok"] = json!(true);
+            reply["status"] = json!(200);
+            reply["body"] = json!("withhold");
+            Ok(reply)
+        });
+        let out = fetch(json!({"url":url, "format":"text"}), &with_reader(), &reader).await;
+        assert_eq!(out["error"], "blocked_host", "{out}");
+        assert_eq!(out["ok"], false);
+        for key in [
+            "body",
+            "reader",
+            "redirect_chain",
+            "final_url",
+            "page_reader",
+        ] {
+            assert!(out.get(key).is_none(), "{out}");
+        }
+        assert!(!out.to_string().contains(&blocked));
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_blocked_address_never_reaches_the_reader() {
     let reader = Reader::answering(|| panic!("blocked links are not forwarded"));
     let out = fetch(
