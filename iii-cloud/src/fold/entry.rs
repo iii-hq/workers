@@ -769,10 +769,11 @@ pub fn tells_why(line: &str) -> bool {
 fn shape<'a>(text: &str, bare: &'a str, traced: bool, go: bool) -> Shape<'a> {
     let b = bare.as_bytes();
     let indented = text.starts_with([' ', '\t']);
-    if matches!(b[0] | 0x20, b'c' | b's' | b'n' | b'p' | b'-' | b'{') || b[0] == b'[' {
-        if let Some(cause) = cause(bare, indented, traced) {
-            return Shape::Cause(cause);
-        }
+    // `[` is `{` here.
+    if matches!(b[0] | 0x20, b'c' | b's' | b'n' | b'p' | b'-' | b'{')
+        && let Some(cause) = cause(bare, indented, traced)
+    {
+        return Shape::Cause(cause);
     }
     // The cheap question first: most lines begin with a letter that begins none of these.
     let special = match b[0] {
