@@ -991,6 +991,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
         fix: None,
         next: None,
         leave: Leave::default(),
+        went_up: None,
     }
 }
 
@@ -1103,6 +1104,9 @@ pub(crate) async fn say(
         x.agent.problem_ids.clone_from(&h.agent.problem_ids);
         x.agent.intent = intent;
         x.leave.said = true;
+        if let Some(up) = &mut x.went_up {
+            up.more |= intent == Intent::Fix;
+        }
         if let Some(c) = context {
             x.agent.context = Some(kept_context(c.clone()));
         }
@@ -2551,6 +2555,14 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             Err(()) => return Poll::Continue,
         }
     }
+    // What it made is live: whatever its old commit lacks by now is nobody's to do.
+    let ended = phase == AgentPhase::Done || waiting_for.is_some();
+    let unheard =
+        handoff.person_check.is_some() && handoff.person_check != handoff.person_check_told;
+    let rests = waiting_for.is_none() && !continuing && !local.idle_checked;
+    let look = fixing(&handoff) && !confirm_pending && (unheard || rests);
+    let over = ended && crate::kept::went_up(ctx, id, &session, look).await;
+    local.idle_checked |= over;
     // The agent ended its turn with no active observer, and the person's own check left something of the
     // agent's: it hears it now (the Done branch judges only the hand-off's own checks).
     let mut person_sent = false;
@@ -2558,6 +2570,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if phase == AgentPhase::Done
         && waiting_for.is_none()
         && !confirm_pending
+        && !over
         && fixing(&handoff)
         && let Some(check_id) = handoff
             .person_check
@@ -2590,7 +2603,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             .person_check
             .clone()
             .filter(|c| handoff.person_check_told.as_deref() != Some(c.as_str()))
-            .filter(|_| fixing(&handoff))
+            .filter(|_| fixing(&handoff) && !over)
         {
             // None: its run still goes; the failure reaches the agent when the run ends.
             // The active observer is on that very run or check: it notifies the agent itself.
@@ -2660,7 +2673,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if fixing(&handoff) {
+        } else if fixing(&handoff) && !over {
             // The person said no to sending the fix: what is next is theirs to say, and the agent
             // hears nothing from here until they do.
             let held_back = handoff.fix.as_ref().is_some_and(|fix| {

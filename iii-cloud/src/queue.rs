@@ -19,7 +19,7 @@ const AGAIN_SECONDS: u64 = 30;
 /// How long what became of one that left is told.
 const TOLD_MS: i64 = 14 * 24 * 3_600_000;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 

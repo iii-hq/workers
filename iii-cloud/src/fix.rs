@@ -567,12 +567,14 @@ async fn join(
         });
         return Ok(to.map_or(Joined::None, Joined::Chat));
     }
-    let same = is_about(
-        request,
-        h.kind,
-        &about_of(&h),
-        h.fix.as_ref().and_then(|f| f.worker.as_ref()),
-    );
+    // One that went up is over: asked for again, it is another fix.
+    let same = h.went_up.is_none()
+        && is_about(
+            request,
+            h.kind,
+            &about_of(&h),
+            h.fix.as_ref().and_then(|f| f.worker.as_ref()),
+        );
     let ready = h.agent.state == AgentPhase::Done
         && check.is_some_and(|c| c.ready)
         && Path::new(&h.workspace_path).exists();
@@ -1283,8 +1285,13 @@ async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &R
     }
 }
 
-/// What the person last wrote in the chat after the agent was told to ask.
-async fn said_since(ctx: &Ctx, h: &Handoff, session: &str, since: i64) -> Option<String> {
+/// What the person last wrote in the chat after `since`.
+pub(crate) async fn said_since(
+    ctx: &Ctx,
+    h: &Handoff,
+    session: &str,
+    since: i64,
+) -> Option<String> {
     let tail = ctx
         .plat
         .call(
@@ -1637,6 +1644,11 @@ pub(crate) fn check_of<'a>(
     fix: &Fix,
 ) -> Option<&'a Check> {
     let newest = own_checks(s, h).next()?;
+    // What went up is what was ready, whatever was checked after it.
+    if let Some(up) = &h.went_up {
+        let of = own_checks(s, h).find(|c| c.ready && c.commit == up.commit);
+        return of.or(Some(newest));
+    }
     let opened = h.agent.state == AgentPhase::Working
         && fix.ready_in_turn
         && fix.pull.as_ref().is_some_and(|p| p.commit == newest.commit);

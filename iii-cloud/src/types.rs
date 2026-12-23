@@ -1420,6 +1420,19 @@ pub struct Handoff {
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,
+    /// What it made is on the environment's branch: it is over, until the person asks it for more.
+    #[serde(default)]
+    pub went_up: Option<WentUp>,
+}
+
+/// The commit of a hand-off that went live, and when the worker learned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WentUp {
+    pub commit: String,
+    pub at_ms: i64,
+    /// The person asked it for more since then, on the page.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// Where a fix was asked for, as this machine recorded it: never what an agent or a call's

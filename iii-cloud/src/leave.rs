@@ -87,6 +87,9 @@ pub(crate) fn pressed_again(ctx: &Ctx, id: &str, press: Leave) {
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
             again(&mut h.leave, press);
+            if let Some(up) = &mut h.went_up {
+                up.more = true;
+            }
         }
     });
 }

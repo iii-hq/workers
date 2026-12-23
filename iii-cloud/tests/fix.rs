@@ -3021,7 +3021,8 @@ case "$1 $2" in
   h=$(head_of "$3")
   [ "$(flag --match-head-commit "$@")" = "$h" ] || { echo "the head changed" >&2; exit 1; }
   tree=$(git -C "$O" merge-tree --write-tree main "$h") || { echo "not mergeable" >&2; exit 1; }
-  m=$(git -C "$O" -c user.name=t -c user.email=t@e.t commit-tree "$tree" -p main -m "Squash $3")
+  second=; case " $* " in *" --merge "*) second="-p $h" ;; esac
+  m=$(git -C "$O" -c user.name=t -c user.email=t@e.t commit-tree "$tree" -p main $second -m "Merge $3")
   git -C "$O" update-ref refs/heads/main "$m"
   echo "$h" > "$D/$3.at"; echo "$m" > "$D/$3.merge" ;;
 esac
@@ -3716,6 +3717,130 @@ async fn outside_production_the_ready_one_goes_up_by_its_own_commit() {
     w.puts_up(&second).await.unwrap();
     assert_eq!(staging(&w), done.commit);
     assert!(!w.asked_gh().contains("pr create"));
+}
+
+/// #41 is ready and its agent has not said its last words yet; `method` is how pull requests are merged.
+async fn ready_before_the_turn_ends(method: &str) -> (World, String, HandoffPushed) {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let mut config = (*w.h.ctx.config().await).clone();
+    config.merge_method = serde_json::from_value(json!(method)).unwrap();
+    *w.h.ctx.cfg.write().await = Arc::new(config);
+    let id = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.write("worker-compose.yaml", APP);
+    let done = w.sends_as("Fix the first").await;
+    (w, id, done)
+}
+
+/// D-129: the person deployed it while its agent still wrote its last words. The branch of the
+/// environment moved by that very deploy, and the agent was told to merge it and go on.
+#[tokio::test]
+async fn a_fix_that_is_live_asks_nothing_more_of_anybody() {
+    for method in ["squash", "merge"] {
+        let (w, id, _) = ready_before_the_turn_ends(method).await;
+        w.puts_up(&id).await.unwrap();
+        let checks = |w: &World| w.h.ctx.store.read(|s| s.checks.len());
+        let before = checks(&w);
+        w.rests().await;
+        w.no_more_than(2).await;
+        assert_eq!(checks(&w), before, "{method}: it was checked again");
+        let fix = w.fix(&id).await;
+        assert_eq!((fix.state, fix.why), (FixState::Ready, None), "{method}");
+
+        // "Check again" on the page says what the old commit lacks by now: nobody's to do.
+        w.shows();
+        let checked = iii_cloud::check::check(&w.h.ctx, Default::default()).await;
+        let codes: Vec<String> = checked
+            .unwrap()
+            .problems
+            .into_iter()
+            .map(|p| p.code)
+            .collect();
+        assert!(codes.contains(&"BASE_NOT_IN_HISTORY".into()), "{codes:?}");
+        w.no_more_than(2).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Ready, "{method}");
+    }
+}
+
+/// The same when it was merged on GitHub, where the worker sees no deploy.
+#[tokio::test]
+async fn a_fix_merged_on_github_asks_nothing_more_of_its_agent() {
+    for method in ["--squash", "--merge"] {
+        let (w, id, done) = ready_before_the_turn_ends("squash").await;
+        let merge = [
+            "pr",
+            "merge",
+            "41",
+            method,
+            "--match-head-commit",
+            &done.commit,
+        ];
+        let merged = Command::new(w.h.dir.path().join("gh")).args(merge).status();
+        assert!(merged.unwrap().success());
+        w.rests().await;
+        w.no_more_than(2).await;
+        assert_eq!(w.fix(&id).await.state, FixState::Ready, "{method}");
+    }
+}
+
+/// The one that takes another along is over with it: neither agent nor person hears of the two again.
+#[tokio::test]
+async fn fixes_that_go_live_together_ask_nothing_more() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.write("two", "Fix the second");
+    w.sends_as("Fix the second").await;
+    w.until("ready", |f| {
+        f.handoff_id == second && f.carries == [first.clone()]
+    })
+    .await;
+    w.puts_up(&second).await.unwrap();
+    w.rests().await;
+    w.no_more_than(4).await;
+    assert_eq!(w.fix(&second).await.state, FixState::Ready);
+    assert_eq!(w.fix(&first).await.goes_with, Some(second));
+}
+
+/// Words of the person's are work again, once the agent did something about them.
+#[tokio::test]
+async fn a_live_fix_the_person_asks_more_of_is_followed_again() {
+    let (w, id, _) = ready_before_the_turn_ends("squash").await;
+    w.puts_up(&id).await.unwrap();
+    w.rests().await;
+    let turn = |said: &str| {
+        let mut agent = w.agent.lock().unwrap();
+        (agent.said, agent.status) = (Some(said.into()), "running".into());
+    };
+    turn("Thanks! What was it?");
+    w.until("at work", |f| f.state == FixState::Working).await;
+    w.rests().await;
+    w.no_more_than(2).await;
+
+    turn("Make the port configurable too.");
+    w.until("at work", |f| f.state == FixState::Working).await;
+    w.write("port", "8080");
+    w.stops();
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    assert!(told.contains("BASE_NOT_IN_HISTORY"), "{told}");
+}
+
+/// Its errors went on after it went live: asked for again, it is another fix, in the same chat.
+#[tokio::test]
+async fn a_fix_that_went_live_is_not_the_answer_to_another_press() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.ask(errors(&w, "api")).await.id;
+    w.may_go_on(2).await;
+    w.write("worker-compose.yaml", APP);
+    w.finishes("one", "Fix the first").await;
+    assert_eq!(
+        w.ask(errors(&w, "api")).await.id,
+        id,
+        "it waits for the person"
+    );
+    w.puts_up(&id).await.unwrap();
+    let again = w.ask(errors(&w, "api")).await;
+    assert!(again.id != id && again.delivered, "{again:?}");
 }
 
 /// Merged on GitHub, it waits for nobody: the next one starts from there, on the branch there was.

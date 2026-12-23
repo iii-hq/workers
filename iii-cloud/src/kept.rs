@@ -14,6 +14,7 @@ use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::fix::{check_of, is_ready, nothing_changed};
 use crate::project::{is_ancestor, merging, selection_follows, was_merged};
+use crate::queue::now_ms;
 use crate::store::State;
 use crate::tool::git;
 use crate::types::*;
@@ -36,7 +37,8 @@ pub(crate) fn check<'a>(s: &'a State, h: &Handoff) -> Option<&'a Check> {
 /// None: there is none, or it went up already.
 pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
     let (mut h, check) = ctx.store.read(|s| {
-        let h = s.handoffs.iter().find(|h| h.environment_id == env)?;
+        let of = |h: &&Handoff| h.environment_id == env && h.went_up.is_none();
+        let h = s.handoffs.iter().find(of)?;
         let check = check_of(s, h, h.fix.as_ref()?)?;
         let mut deploys = s.deploys.iter();
         let up = deploys.any(|d| d.check_id.as_deref() == Some(check.id.as_str()));
@@ -142,10 +144,9 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
             .find(|d| d.check_id.as_deref() == Some(check_id))
             .map(|d| d.commit.sha.clone())
             .or(merged.map(|m| m.target.clone()))?;
-        let commit = s.find_check(check_id)?.commit.clone();
+        let checked = s.find_check(check_id)?.clone();
         let of = |h: &&Handoff| h.environment_id == env;
         let kept: Vec<Handoff> = s.ready_fixes.iter().filter(of).cloned().collect();
-        kept.first()?;
         let own = |h: &&Handoff| h.check_id.as_deref() == Some(check_id);
         let of_kept = kept.iter().find(own).map(|h| h.id.clone());
         let mut top = s.handoffs.iter().filter(of);
@@ -153,16 +154,16 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
         // Up with what is not a fix, it is up by itself: nobody follows that one here.
         let of_top = of_top.filter(|h| h.fix.is_some());
         let with = of_kept.clone().or(of_top.map(|h| h.id.clone()));
-        Some((landed, commit, kept, of_kept.is_some(), with))
+        Some((landed, checked, kept, of_kept.is_some(), with))
     });
-    let Some((landed, commit, kept, of_kept, with)) = found else {
+    let Some((landed, checked, kept, of_kept, with)) = found else {
         return;
     };
     let mut up = vec![];
     for h in kept {
         let theirs = ctx.store.read(|s| check(s, &h).map(|c| c.commit.clone()));
         if let Some(theirs) = theirs
-            && is_ancestor(&folder(&h), &theirs, &commit)
+            && is_ancestor(&folder(&h), &theirs, &checked.commit)
                 .await
                 .unwrap_or(false)
         {
@@ -176,6 +177,7 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
                 fix.up.get_or_insert(with);
             }
         }
+        is_over(s, &checked, now_ms());
         let top = s.handoffs.iter_mut().find(|h| h.environment_id == env)?;
         if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
             fix.landed = Some(landed);
@@ -185,6 +187,97 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
     if let Some(agent) = agent {
         crate::handoff::emit(ctx, &agent);
     }
+}
+
+/// The hand-off whose work this check is of. One that changed nothing has none.
+fn made(h: &Handoff, s: &State, check: &Check) -> bool {
+    let mut own = s.check.iter().chain(&s.checks);
+    h.environment_id == check.environment_id
+        && !check.commits.is_empty()
+        && own.any(|c| c.handoff_id.as_ref() == Some(&h.id) && c.commit == check.commit)
+}
+
+/// The commit of this check is on the environment's branch: the hand-off that made it is over.
+fn is_over(s: &mut State, check: &Check, at_ms: i64) {
+    let of = s.handoffs.iter().find(|h| made(h, s, check));
+    let Some(id) = of.map(|h| h.id.clone()) else {
+        return;
+    };
+    let commit = check.commit.clone();
+    if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+        let more = false;
+        h.went_up = Some(WentUp {
+            commit,
+            at_ms,
+            more,
+        });
+    }
+}
+
+/// Whether the hand-off's work is live, so that nothing is asked for it any more: not of its agent, nor
+/// of the person. `look`: its turn ended, so what was merged outside of this worker is looked for, and
+/// what the person asked for since then is work again.
+pub(crate) async fn went_up(ctx: &Ctx, id: &str, session: &str, look: bool) -> bool {
+    let read = || {
+        ctx.store.read(|s| {
+            let h = s.handoffs.iter().find(|h| h.id == id)?;
+            let mut own = crate::handoff::own_checks(s, h).filter(|c| c.ready);
+            Some((h.clone(), own.find(|c| made(h, s, c)).cloned()))
+        })
+    };
+    let Some((mut h, ready)) = read() else {
+        return false;
+    };
+    if h.went_up.is_none()
+        && let Some(check) = ready.filter(|_| look)
+        && is_merged(ctx, &h, &check).await
+    {
+        let at = chrono::DateTime::parse_from_rfc3339(&check.checked_at);
+        let at = at.map_or_else(|_| now_ms(), |at| at.timestamp_millis());
+        ctx.store.update(|s| is_over(s, &check, at));
+        h.went_up = read().and_then(|(h, _)| h.went_up);
+    }
+    let Some(up) = &h.went_up else { return false };
+    if !look || !has_more(ctx, &h, up, session).await {
+        return true;
+    }
+    ctx.store.update(|s| {
+        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+            h.went_up = None;
+        }
+    });
+    false
+}
+
+/// Merged by whoever it was: its commit is in the environment's branch, or it is the head of a pull
+/// request that was squashed or rebased.
+async fn is_merged(ctx: &Ctx, h: &Handoff, check: &Check) -> bool {
+    let Some(env) = &h.env else { return false };
+    let dir = folder(h);
+    let _ = git(&dir, &["fetch", "--quiet", "origin", &env.branch]).await;
+    let there = format!("refs/remotes/origin/{}", env.branch);
+    if is_ancestor(&dir, &check.commit, &there)
+        .await
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let gh_bin = ctx.config().await.gh_bin.clone();
+    env.production && was_merged(&gh_bin, &dir, &h.branch, &check.commit).await
+}
+
+/// The person asked for more after it went live, and the worktree has work for it.
+async fn has_more(ctx: &Ctx, h: &Handoff, up: &WentUp, session: &str) -> bool {
+    let dir = Path::new(&h.workspace_path);
+    let same = git(dir, &["rev-parse", "HEAD"])
+        .await
+        .is_ok_and(|head| head.trim() == up.commit);
+    let changed = !same
+        || crate::snapshot::dirty_paths(ctx, dir)
+            .await
+            .is_some_and(|paths| !paths.is_empty());
+    let said = crate::fix::said_since(ctx, h, session, up.at_ms);
+    changed && (up.more || said.await.is_some())
 }
 
 /// What a fix that began over another one was checked on is not what the environment has now.

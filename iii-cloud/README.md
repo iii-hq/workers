@@ -204,6 +204,10 @@ request of the next one shows the commits of both and says `Includes #41.`. In `
 
 The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
 
+A fix is over once its commit is on the environment's branch, whoever merged it and however: what that commit lacks from
+then on is asked of nobody, and another press on the same thing is another fix. What the person asks for in its chat after
+that is work again, from the moment its worktree has changes for it.
+
 It is the same on the page. "Fix with your agent" on a deployment, or on what is live, goes into the queue, and so do
 words in the page's chat that say to fix a deployment that failed, which go with their fix, and `deploy_fix` with no
 `target`, which is of the project in use. The check's hand-offs, "Do it for me" and the pull request work on the
