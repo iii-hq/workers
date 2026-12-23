@@ -613,6 +613,7 @@ async fn make(
         home: (request.kind != HandoffKind::Import).then(|| sel.home.clone()),
         moment,
         before: evidence.as_ref().map(crate::verify::Baseline::of),
+        showed: evidence.iter().map(crate::verify::kept).collect(),
         evidence,
         started_by: crate::history::person(ctx),
         started_on: request.device.kept(),
@@ -2962,7 +2963,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             }
         }
     }
-    // Its turn is over, and what it changed serves: it is done once the problem stayed gone.
+    // Its turn is over, and what it changed serves: it is done once the first watch is over.
     if phase == AgentPhase::Done
         && ctx.store.read(|s| {
             s.handoffs
@@ -2971,7 +2972,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         })
     {
         phase = AgentPhase::Waiting;
-        waiting_for = Some("the problem to stay gone".to_string());
+        waiting_for = Some("the watch for the problem to end".to_string());
     }
     agent.state = phase;
     agent.steps = local.steps;
@@ -4152,7 +4153,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         handoff_id: h.id.clone(),
         reach: crate::power::Reach::of(h),
         acts: h.live.acts.clone(),
-        verify: h.live.verify.clone().map(crate::verify::Verify::for_agent),
+        verify: h.live.verified().map(crate::verify::Verify::for_agent),
         team_id: h.team_id.clone(),
         environment_id: h.environment_id.clone(),
         checked_at: check.map(|c| c.checked_at.clone()),

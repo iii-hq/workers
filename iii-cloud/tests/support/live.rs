@@ -197,7 +197,7 @@ impl Cloud {
                 let mut lines: Vec<(Line, &str, &str)> = mine
                     .chain(own)
                     .filter(|(_, by, _)| query("deployment_id").is_none_or(|d| d == *by))
-                    .filter(|(l, ..)| self.behind.is_zero() || l.at + self.behind <= Utc::now())
+                    .filter(|(l, ..)| l.at + self.behind <= Utc::now() + self.ahead)
                     .filter(|(l, ..)| from.is_none_or(|f| told(l) >= f))
                     .filter(|(l, ..)| to.is_none_or(|t| told(l) < t))
                     .filter(|(l, ..)| query("worker").is_none_or(|w| w == l.worker))

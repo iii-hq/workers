@@ -1210,15 +1210,22 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "from": {
+            "description": "The time the two numbers are of: iii cloud keeps an hour of a queue.",
+            "type": "string"
+          },
           "name": {
             "description": "The function it calls.",
             "type": "string"
           },
           "out": {
-            "description": "Messages that went through, and tries that failed, since the change.",
+            "description": "Messages that went through, and tries that failed.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "to": {
+            "type": "string"
           },
           "waiting": {
             "description": "Messages that wait now, also to be tried again.",
@@ -1229,8 +1236,10 @@
         },
         "required": [
           "failed",
+          "from",
           "name",
           "out",
+          "to",
           "waiting"
         ],
         "type": "object"
