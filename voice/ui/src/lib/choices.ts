@@ -19,8 +19,17 @@ export type Need =
   | { kind: 'worker'; worker: string; name: string; brings: string[]; installed?: true; says: string }
   | { kind: 'key'; provider: string; key_name?: string; url?: string; allow?: string[]; says: string }
   | { kind: 'address'; says: string }
-  | { kind: 'download'; size_bytes: number; parts: { id: string; name: string; size_bytes: number }[]; says: string }
+  | { kind: 'download'; size_bytes: number; parts: Part[]; says: string }
   | { kind: 'program'; program: string; says: string }
+
+/** One of the things a download brings, with its license when it has one of its own. */
+export interface Part {
+  id: string
+  name: string
+  size_bytes: number
+  license?: string
+  source?: string
+}
 
 export interface Choice {
   /** Opaque: only ever sent back. */
@@ -109,6 +118,10 @@ export interface VoiceEntry {
   chosen?: boolean
   installed?: boolean
   size_bytes?: number
+  /** What choosing it downloads now, with the program that reads when that is missing too. */
+  download_bytes?: number
+  /** Why it cannot read here, when no download changes that. */
+  needs_program?: string
   sample?: { url?: string; spends?: boolean; says?: string }
 }
 
@@ -117,6 +130,8 @@ export interface VoicesPage {
   next_cursor?: string
   /** The service has more than it lists: a search finds them. */
   more?: boolean
+  /** The program that comes with the first voice of Piper. */
+  program?: Part
 }
 
 export type ChoiceEvent = {
@@ -250,6 +265,10 @@ export const typed = (draft: Draft) => ({
 export const megabytes = (bytes: number) =>
   bytes < 1_000_000_000 ? `${Math.ceil(bytes / 1_000_000)} MB` : `${(bytes / 1_000_000_000).toFixed(1)} GB`
 
+/** Another voice than the option's own that was picked, one whose files are on the engine or can come to it. */
+export const otherVoice = (option: Choice, draft: Draft, picked: VoiceEntry | undefined): VoiceEntry | undefined =>
+  picked && picked.id === draft.voice && picked.id !== option.voice?.id && picked.installed !== undefined ? picked : undefined
+
 /** What an option takes, in a word or two, before it is opened. */
 export function takes(option: Choice): string | null {
   const need = option.needs[0]
@@ -267,8 +286,9 @@ export function takes(option: Choice): string | null {
   }
 }
 
-/** The bytes a yes stands for: the option's own, and those of its live words. */
-export function downloadSize(option: Choice, live: LiveSource | undefined): number {
+/** The bytes a yes stands for: the option's own, or of another voice of it that was picked, and those of its live words. */
+export function downloadSize(option: Choice, live: LiveSource | undefined, voice?: VoiceEntry): number {
+  if (voice) return voice.download_bytes ?? 0
   const need = option.needs.find((entry) => entry.kind === 'download')
   const liveBytes = live && !live.ready && live.id !== option.id ? (live.download_bytes ?? 0) : 0
   return (need?.kind === 'download' ? need.size_bytes : 0) + liveBytes
@@ -327,7 +347,8 @@ function languageName(code: string): string {
 }
 
 function voiceDescription(voice: VoiceEntry): string {
-  return [voice.about, voice.gender, voice.languages?.map(languageName).join(', ')].filter(Boolean).join(' · ')
+  const comes = voice.needs_program ? 'Needs a program' : voice.download_bytes ? `Download ${megabytes(voice.download_bytes)}` : undefined
+  return [voice.about, voice.gender, voice.languages?.map(languageName).join(', '), comes].filter(Boolean).join(' · ')
 }
 
 /** The person's own voices, then the service's. */

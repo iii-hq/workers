@@ -220,7 +220,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
           {!canChoose ? <Fact label="Transcription model" hint={modelHint(plan.transcription)}>{plan.transcription.name}</Fact> : null}
           <Fact label="Live dictation model" hint={modelHint(plan.live)}>{plan.live.name}</Fact>
           <Fact label="Read aloud" hint={plan.piper ? modelHint(plan.piper) : 'Your read-aloud settings stay as they are.'}>
-            {plan.piper?.name ?? (plan.keepsReadAloud ? 'Keeps your current voice' : plan.piperAvailable ? 'No Piper voice for this language' : 'Piper is unavailable on the worker')}
+            {plan.piper?.name ?? (plan.keepsReadAloud ? 'Keeps your current voice' : plan.piperAvailable ? 'No Piper voice for this language' : 'Piper is not on the engine: see Who reads aloud')}
           </Fact>
         </Facts>
       </> : null}

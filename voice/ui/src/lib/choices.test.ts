@@ -9,6 +9,7 @@ import {
   keyOf,
   liveSourcesOf,
   megabytes,
+  otherVoice,
   problemMessage,
   setRequest,
   takes,
@@ -45,6 +46,26 @@ describe('the choice of who listens and who reads', () => {
     expect(downloadSize(accurate, { ...live, ready: true })).toBe(600)
     expect(downloadSize(light, live)).toBe(44)
     expect(downloadSize(service, undefined)).toBe(0)
+  })
+
+  it('asks for the size of the voice that was picked, with its program', () => {
+    const piper: Choice = {
+      ...accurate, id: 'engine:piper', name: 'Piper', live_from: undefined, voice: { id: 'amy', name: 'Amy' }, voices: 'list',
+      needs: [{ kind: 'download', size_bytes: 90, parts: [], says: '' }],
+    }
+    const faber = { id: 'faber', name: 'Faber', installed: false, size_bytes: 63, download_bytes: 89 }
+    const here = { id: 'cadu', name: 'Cadu', installed: true, size_bytes: 63 }
+    const size = (id: string, picked?: typeof faber | typeof here) =>
+      downloadSize(piper, undefined, otherVoice(piper, { live: '', voice: id }, picked))
+    expect(size('amy')).toBe(90)
+    expect(size('faber', faber)).toBe(89)
+    expect(size('cadu', here)).toBe(0)
+    // Back to its own, whatever was picked before.
+    expect(size('amy', faber)).toBe(90)
+    // A voice of a service has no files.
+    expect(otherVoice(service, { live: '', voice: 'milo' }, { id: 'milo', name: 'Milo' })).toBeUndefined()
+    expect(voiceGroups([faber, { ...here, needs_program: 'Install it.' }], 'Piper')[0].options.map((it) => it.description))
+      .toEqual(['Download 1 MB', 'Needs a program'])
   })
 
   it('offers the sources of an option, and no other', () => {

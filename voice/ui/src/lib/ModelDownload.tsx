@@ -38,7 +38,7 @@ export function ModelDownload({
             <ShadcnButton variant="secondary" size="sm" disabled={disabled} onClick={onDownload}
               aria-label={`Download ${model.name}`}>
               <Download />
-              Download {formatBytes(model.size_bytes)}
+              Download {formatBytes(model.size_bytes + (model.program_bytes ?? 0))}
             </ShadcnButton>
           ) : null}
         </span>

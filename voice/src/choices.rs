@@ -490,19 +490,24 @@ impl Facts {
     }
 }
 
+/// The program that comes with the first of Piper's voices, when one has to.
+pub fn program_part(program: &Program) -> Option<Part> {
+    let build = piper_program::build().filter(|_| *program == Program::Comes)?;
+    Some(Part {
+        id: piper_program::PART.to_string(),
+        name: piper_program::NAME.to_string(),
+        size_bytes: build.size_bytes,
+        license: Some(build.license.to_string()),
+        source: Some(build.source.to_string()),
+    })
+}
+
 /// What still comes for `spec`: the program it needs, the model, the graphics
 /// card's program, or nothing.
 pub fn parts(facts: &Facts, spec: &ModelSpec) -> Vec<Part> {
     let mut parts = Vec::new();
-    if let Lack::Download(size_bytes) = facts.piper.lacks(spec) {
-        let build = piper_program::build();
-        parts.push(Part {
-            id: piper_program::PART.to_string(),
-            name: piper_program::NAME.to_string(),
-            size_bytes,
-            license: build.map(|it| it.license.to_string()),
-            source: build.map(|it| it.source.to_string()),
-        });
+    if let Lack::Download(_) = facts.piper.lacks(spec) {
+        parts.extend(program_part(&facts.piper));
     }
     if !facts.installed.contains(spec.id) {
         parts.push(Part {
@@ -530,8 +535,16 @@ fn total(parts: &[Part]) -> u64 {
 
 fn download(parts: Vec<Part>) -> Need {
     let size_bytes = total(&parts);
+    let program = parts.iter().find(|part| part.id == piper_program::PART);
+    let license = program.and_then(|part| part.license.as_deref());
+    let with = license.map_or_else(String::new, |license| {
+        format!(", with the program that Piper's voices need ({license})")
+    });
     Need::Download {
-        says: format!("Downloads {} to the engine.", memory::said(size_bytes)),
+        says: format!(
+            "Downloads {} to the engine{with}.",
+            memory::said(size_bytes)
+        ),
         size_bytes,
         parts,
     }

@@ -133,6 +133,8 @@ export interface ModelInfo {
   source?: string
   size_bytes: number
   installed: boolean
+  /** What a download brings besides: the program that reads with a Piper voice, when the engine has none. */
+  program_bytes?: number
 }
 
 export interface ModelsListResponse {

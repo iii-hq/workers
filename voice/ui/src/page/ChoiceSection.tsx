@@ -27,6 +27,7 @@ import {
   type Need,
   noteAdded,
   optionOf,
+  otherVoice,
   problemMessage,
   secretExists,
   setRequest,
@@ -34,9 +35,11 @@ import {
   type SideChoices,
   takes,
   typed,
+  type VoiceEntry,
   voicesSample,
 } from '../lib/choices'
 import { patchConfig, setPath } from '../lib/config'
+import { PartLicense } from '../lib/PartLicense'
 import { useBrowserPlayback } from '../lib/playback'
 import { VoicePicker } from '../lib/VoicePicker'
 import { OptionSelect } from '../ui/option-select'
@@ -134,6 +137,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
+  const [picked, setPicked] = useState<VoiceEntry>()
   const alive = useRef(true)
   const { state: playing, play } = useBrowserPlayback()
   useEffect(() => {
@@ -161,12 +165,15 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
 
   const offered = side === 'listening' ? liveSourcesOf(data, option) : []
   const live = offered.find((source) => source.id === draft.live)
-  const size = downloadSize(option, live)
+  const voice = otherVoice(option, draft, picked)
+  const size = downloadSize(option, live, voice)
   // What the button cannot settle by itself: a worker, a key, a program, an address.
-  const blocking = option.needs.filter((need) => need.kind !== 'download' && !(need.kind === 'address' && draft.address?.trim()))
+  const blocking = option.needs.filter((need) => need.kind !== 'download' && !(need.kind === 'address' && draft.address?.trim())
+    // The program that is missing may be the one of the voice it has now.
+    && !(need.kind === 'program' && voice && !voice.needs_program))
   const getting = data.getting?.option === option.id ? data.getting : undefined
   const typedReady = !option.types_model || Boolean(draft.address?.trim() && draft.model?.trim())
-  const canSet = blocking.length === 0 && typedReady && (isChanged(data, option, draft) || !option.ready)
+  const canSet = blocking.length === 0 && !voice?.needs_program && typedReady && (isChanged(data, option, draft) || !option.ready)
   const check = (spend?: true) => run('check', async () => {
     const answer = await choicesCheck(host.iii, {
       for: side, option: option.id, ...(spend ? { spend } : {}),
@@ -205,11 +212,14 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
         ) : null}
         {option.types_model ? <AddressFields host={host} side={side} option={option} draft={draft} report={report}
           disabled={busy !== null} onChange={change} /> : null}
-        {side === 'reading' && option.voices === 'list' && blocking.length === 0 ? (
-          <Fact label="Voice" hint="Your own voices come first.">
+        {side === 'reading' && option.voices === 'list' && blocking.every((need) => need.kind === 'program') ? (
+          <Fact label="Voice" hint={option.kind === 'service' ? 'Your own voices come first.' : undefined}>
             <VoicePicker iii={host.iii} option={option.id} service={option.name} model={draft.model}
               value={draft.voice ?? ''} name={option.voice?.name} disabled={busy !== null}
-              onChange={(voice) => change({ voice })} />
+              onChange={(voice, _, entry) => {
+                setPicked(entry)
+                change({ voice })
+              }} />
           </Fact>
         ) : null}
         {side === 'reading' && option.voices === 'type' && blocking.length === 0 ? (
@@ -246,7 +256,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
         {option.memory_note ? <p className="voice-row-hint voice-warn">{option.memory_note}</p> : null}
         {getting ? <Progress getting={getting} name={option.name} busy={busy !== null}
           onCancel={() => void run('cancel', () => choicesCancel(host.iii, side))} /> : null}
-        {!getting && option.needs.map((need, index) => (
+        {!getting && (voice ? blocking : option.needs).map((need, index) => (
           <NeedStep key={need.kind} host={host} need={need} service={option.name} first={index === 0} busy={busy}
             onConfigureRouter={onConfigureRouter}
             onAdd={(worker) => void run('worker', () => addWorker(host.iii, worker, () => alive.current))}
@@ -336,6 +346,7 @@ function NeedStep({ host, need, service, first, busy, onAdd, onKey, onConfigureR
   const says = (
     <>
       <p className="voice-row-hint">{need.says}</p>
+      {need.kind === 'download' ? need.parts.map((part) => <PartLicense key={part.id} part={part} />) : null}
       {first && need.kind === 'key' && need.url ? (
         <p className="voice-row-hint">
           <a className="voice-link" href={need.url} target="_blank" rel="noreferrer">Make a key at {service}</a>

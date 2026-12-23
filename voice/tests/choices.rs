@@ -1933,6 +1933,11 @@ mod piper {
         let listed = world.voice(AMY).await;
         assert_eq!(listed["download_bytes"], program + voice);
         assert_eq!(listed["size_bytes"], voice);
+        let says = piper["needs"][0]["says"].as_str().unwrap();
+        assert!(says.contains("90 MB") && says.contains("GPL-3.0"), "{says}");
+        let request = serde_json::from_value(json!({ "option": PIPER })).unwrap();
+        let page = voices::list(&world.state, request).await.unwrap();
+        assert_eq!(&serde_json::to_value(page.program).unwrap(), part);
         let model = world.model(AMY).await;
         assert_eq!(model["program_bytes"], program);
         assert_eq!(model["download_size"], "90 MB");

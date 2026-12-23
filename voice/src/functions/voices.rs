@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::choices::{Sound, facts, with_address};
 use super::{AppState, speak};
 use crate::address::{ID as ADDRESS, OPENAI_VOICES, Server};
-use crate::choices::{self, Named, Pick, Wish};
+use crate::choices::{self, Named, Part, Pick, Wish};
 use crate::config::WorkerConfig;
 use crate::language_choice::{self, closeness, primary};
 use crate::memory;
@@ -58,6 +58,10 @@ pub struct ListResponse {
     /// of them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// Piper: the program that comes with the first voice, in the
+    /// `download_bytes` of each. Absent when there is one, or none can come.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<Part>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
@@ -147,6 +151,7 @@ pub async fn list(state: &AppState, req: ListRequest) -> Result<ListResponse, St
         .filter(|m| !m.is_empty());
 
     let mut more = false;
+    let mut program = None;
     let mut voices = match &pick {
         Pick::Service(provider) => {
             let wanted = Some(search).filter(|text| !text.is_empty());
@@ -167,7 +172,11 @@ pub async fn list(state: &AppState, req: ListRequest) -> Result<ListResponse, St
             }
             OPENAI_VOICES.iter().map(|id| of_openai(id)).collect()
         }
-        Pick::Engine(what) if what == choices::PIPER => piper(&cfg),
+        Pick::Engine(what) if what == choices::PIPER => {
+            let found = Program::of(&cfg);
+            program = choices::program_part(&found);
+            piper(&cfg, &found)
+        }
         Pick::Engine(what) if what == choices::HOST => {
             let voices = state.desk.host_voices().await;
             voices.into_iter().map(of_the_computer).collect()
@@ -193,6 +202,7 @@ pub async fn list(state: &AppState, req: ListRequest) -> Result<ListResponse, St
         next_cursor: (next < total && !voices.is_empty()).then(|| next.to_string()),
         voices,
         more,
+        program,
     })
 }
 
@@ -255,9 +265,8 @@ fn of_the_computer(voice: crate::host_voices::HostVoice) -> VoiceEntry {
     }
 }
 
-fn piper(cfg: &WorkerConfig) -> Vec<VoiceEntry> {
+fn piper(cfg: &WorkerConfig, program: &Program) -> Vec<VoiceEntry> {
     let dir = cfg.models_path();
-    let program = Program::of(cfg);
     models::catalog()
         .iter()
         .filter(|spec| spec.kind == ModelKind::PiperOnnx)
