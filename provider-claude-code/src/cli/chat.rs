@@ -26,24 +26,37 @@ impl Worker {
         timeout_ms: u64,
     ) -> anyhow::Result<Value> {
         #[cfg(test)]
-        if let Some(calls) = self
-            .calls
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_mut()
         {
-            calls.push((function_id.to_string(), payload.clone()));
-            let reply = self
-                .replies
+            // A block of its own: the lock is not held while the answer waits.
+            let answer = (self
+                .calls
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .get(function_id)
-                .cloned();
-            let answer = reply.map_or_else(|| serde_json::json!({}), |r| r(&payload));
-            if let Some(error) = answer.get("__error").and_then(|e| e.as_str()) {
-                return Err(anyhow::anyhow!("{function_id}: {error}"));
+                .as_mut())
+            .map(|calls| {
+                calls.push((function_id.to_string(), payload.clone()));
+                let reply = self
+                    .replies
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(function_id)
+                    .cloned();
+                reply.map_or_else(|| serde_json::json!({}), |r| r(&payload))
+            });
+            if let Some(answer) = answer {
+                if let Some(ms) = answer.get("__wait_ms").and_then(Value::as_u64) {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    if let Some(calls) =
+                        (self.calls.lock().unwrap_or_else(|p| p.into_inner())).as_mut()
+                    {
+                        calls.push((format!("{function_id}#answered"), payload.clone()));
+                    }
+                }
+                if let Some(error) = answer.get("__error").and_then(|e| e.as_str()) {
+                    return Err(anyhow::anyhow!("{function_id}: {error}"));
+                }
+                return Ok(answer);
             }
-            return Ok(answer);
         }
         self.iii
             .call(CallRequest {

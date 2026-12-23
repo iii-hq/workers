@@ -13,6 +13,7 @@ use iii_sdk::{InitOptions, register_worker};
 
 use computer::config::WorkerConfig;
 use computer::events::{self, IiiEventSink};
+use computer::journal::Journal;
 use computer::session::Sessions;
 use computer::{configuration, functions, manifest};
 
@@ -53,8 +54,16 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { computer::typed::disable_trace_payloads() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -134,30 +143,49 @@ async fn main() -> Result<()> {
         iii.clone(),
     ))));
 
-    let frames = computer::frames::register(&iii);
+    let frames = computer::frames::FrameNotifier::new((*iii).clone());
 
-    let sessions = Sessions::new(shared.clone(), emitter, frames, iii.clone());
+    let data_dir = iii_worker_paths::resolve_path(&shared.load().data_dir);
+    let journal = Journal::new(
+        shared.clone(),
+        emitter.clone(),
+        Some(data_dir.join("journal")),
+    );
+
+    let sessions = Sessions::new(
+        shared.clone(),
+        emitter,
+        frames.clone(),
+        journal.clone(),
+        iii.clone(),
+    );
 
     // Durable sessions: reconnect anything persisted on a previous run BEFORE
     // the functions go live, so a start arriving at boot cannot take an id a
     // restored desktop already owns.
     sessions.restore().await;
 
-    functions::register_all(&iii, &sessions);
+    computer::frames::register(&iii, &frames);
+    functions::register_all(&iii, &sessions, &shared);
 
-    configuration::observe_config_changes(&iii, shared.clone());
+    configuration::observe_config_changes(&iii, shared.clone(), journal.clone());
 
     // Injectable console UI — after the computer::* functions so the console
     // can attribute the assets.
     computer::ui::register(&iii);
+    // The native app for the iii app; the handle lives as long as the worker.
+    let _native_ui = computer::native_ui::register(&iii);
 
     // Idle sweep: stop sessions nobody has touched for idle_stop_ms.
     let sweep_sessions = sessions.clone();
     let sweep = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
-        loop {
+        for minute in 0u64.. {
             tick.tick().await;
             sweep_sessions.sweep_idle().await;
+            if minute % 60 == 0 {
+                journal.tidy();
+            }
         }
     });
 
