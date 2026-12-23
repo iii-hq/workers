@@ -26,7 +26,7 @@ pnpm --filter @iii-dev/native-ui-docs test
   page's theme. They start as they near the screen.
 - **What the web host doesn't draw** (`WEB_MISSING` in `src/lib/catalog.ts`: most of what catalogue 5 added, and
   Video): the examples of catalogues 5 and 6 show their source and a line saying the iii app draws them, with no live
-  preview (HtmlView's has one), and those types' cards on the overview are static thumbnails (`NATIVE_ONLY` in
+  preview (HtmlView's has one, and those `DRAWN` in `src/lib/examples.ts` names), and those types' cards on the overview are static thumbnails (`NATIVE_ONLY` in
   `thumbs/app.tsx`).
 - **Files**: the fake `docs::shots::file` answers with `public/shots`, which the build fills with the pages of `shots/`
   and the pictures of the SDK's `examples/catalog7`.

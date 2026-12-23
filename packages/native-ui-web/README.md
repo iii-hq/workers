@@ -59,10 +59,13 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   stops it (the watchdog), unless the tab is hidden.
 - **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 7, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
-  to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView and nothing
-  else: another of their types is a box with its name ("Slider: only in the iii app"), and what they added to an older
-  type (a ListRow's `time`, an Image's `file`) is logged once and not drawn. Look at the log before a picture of the
-  preview goes anywhere. It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,
+  to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, an Image's
+  `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys` and a held button
+  (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii app"), and
+  what else they added to an older type (a ListRow's `time`, an Image's `region`) is logged once and not drawn. Look
+  at the log before a picture of the preview goes anywhere. A Button's `keys` are drawn as on the desktop app: with a
+  mouse and `windowClass: 'wide'`, or with `env: { platform: 'macos' }`, which also writes them as a Mac does (⇧C).
+  It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,
   never thrown; a List's and a DataGrid's rows come by `listSplice`), resolves `$item` bindings per List row,
   and sends events and item events only when the node's `events` mask has them. A TextField's text follows the
   handshake: the person's edits count up, a script write lands only at the host's count and not while an IME

@@ -2,7 +2,7 @@
 
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { Json } from '../host/catalog'
-import { canRetry, dataUrl, type FileUse, fileId, isFile, type ReadFile } from '../host/files'
+import { asPng, canRetry, dataUrl, type FileUse, fileId, isFile, type ReadFile } from '../host/files'
 import { Icon, useHost } from './core'
 
 export type Size = [w: number, h: number]
@@ -28,12 +28,14 @@ export function useBox(el: HTMLElement | null): Size {
 export interface Shown<T> {
   /** What came last: it stays until what the prop names now is there. */
   value: T | null
+  /** Whether `value` is an earlier file's, with this one still to come. */
+  stale: boolean
   error: { code: string; message: string } | null
   retry: () => void
 }
 
 /** The file a prop names, read as `use` and turned into what is drawn. Null when the prop has none. */
-export function useFile<T>(file: Json, use: FileUse, turn: (read: ReadFile) => T): Shown<T> {
+export function useFile<T>(file: Json, use: FileUse, turn: (read: ReadFile) => T | Promise<T>): Shown<T> {
   const host = useHost()
   const given = isFile(file) ? file : null
   const id = given ? fileId(given) : null
@@ -66,12 +68,26 @@ export function useFile<T>(file: Json, use: FileUse, turn: (read: ReadFile) => T
   }, [host, id, use, tries])
   const retry = useCallback(() => setTries((n) => n + 1), [])
   return useMemo(
-    () => ({ value: id ? state.value : null, error: state.id === id ? state.error : null, retry }),
+    () => ({
+      value: id ? state.value : null,
+      stale: state.id !== id,
+      error: state.id === id ? state.error : null,
+      retry,
+    }),
     [state, id, retry],
   )
 }
 
 export const usePicture = (file: Json): Shown<string> => useFile(file, 'picture', dataUrl)
+
+/** An Image's: a GIF is its first frame. */
+export const useImage = (file: Json): Shown<string> => useFile(file, 'image', still)
+
+async function still(read: ReadFile): Promise<string> {
+  if (read.mime !== 'image/gif') return dataUrl(read)
+  const png = await asPng(new Blob([read.bytes], { type: read.mime }))
+  return dataUrl({ bytes: new Uint8Array(await png.arrayBuffer()), mime: png.type })
+}
 
 /** media.failure: a muted line in the box, with Try again where asking once more may help. */
 export function Failure({ code, retry }: { code: string; retry: () => void }): ReactNode {
