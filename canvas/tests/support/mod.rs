@@ -18,6 +18,7 @@ use iii_canvas::folder::watched::Talk;
 use iii_canvas::functions::{Book, answer, every};
 use iii_canvas::page::fetch::Fetch;
 use iii_canvas::pictures::{Browser, Render, Rendered, UNMEASURED};
+use iii_canvas::ready::{Ready, State};
 use iii_canvas::worker::{Keeper, Others, Worker};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -38,6 +39,9 @@ pub struct Around {
     /// The folder of the conversation `s-held`.
     pub folder: Mutex<Option<PathBuf>>,
     pub fetched: Mutex<Vec<String>>,
+    /// What the browser says of itself, asked again and again. The last one stays.
+    pub coming: Mutex<Vec<Ready>>,
+    pub installs: Mutex<usize>,
     /// Conversations that hear, by canvas.
     pub heard: Mutex<Vec<(String, String)>>,
     pub left: Mutex<Vec<String>>,
@@ -110,6 +114,23 @@ impl Browser for Fake {
             measured,
             errors: Vec::new(),
         })
+    }
+
+    async fn readiness(&self) -> Ready {
+        let mut coming = self.0.coming.lock().unwrap();
+        if coming.len() > 1 {
+            return coming.remove(0);
+        }
+        let last = coming.first().cloned();
+        last.unwrap_or(Ready {
+            state: State::Ready,
+            ..Ready::default()
+        })
+    }
+
+    async fn install(&self) -> Res<()> {
+        *self.0.installs.lock().unwrap() += 1;
+        Ok(())
     }
 }
 

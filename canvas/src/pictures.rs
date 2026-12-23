@@ -19,6 +19,7 @@ use crate::folder::fonts::on;
 use crate::folder::names::Rel;
 use crate::folder::{MAX_FILE, Store};
 use crate::page::version::{Source, Version};
+use crate::ready::{Ready, is_want};
 
 /// What `browser::render-html` is asked.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,6 +115,10 @@ pub const UNMEASURED: &str = "measure_failed";
 #[async_trait::async_trait]
 pub trait Browser: Send + Sync + 'static {
     async fn render(&self, page: Render) -> Res<Rendered>;
+    /// Whether it can.
+    async fn readiness(&self) -> Ready;
+    /// Begins to bring what it lacks.
+    async fn install(&self) -> Res<()>;
 }
 
 /// Renders asked for at once: the browser does two, and a queue there costs
@@ -149,6 +154,25 @@ impl Pictures {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub async fn readiness(&self) -> Ready {
+        self.browser.readiness().await
+    }
+
+    pub async fn install(&self) -> Res<()> {
+        self.browser.install().await
+    }
+
+    /// The last picture failed for want of a browser.
+    pub fn wants_browser(&self) -> bool {
+        self.trouble().is_some_and(|refusal| is_want(&refusal))
+    }
+
+    /// Forgets that there was no browser. Whether anybody was told so.
+    pub fn forget_want(&self) -> bool {
+        let mut trouble = self.trouble.lock().unwrap_or_else(PoisonError::into_inner);
+        trouble.take_if(|refusal| is_want(refusal)).is_some()
     }
 
     pub async fn render(&self, page: Render) -> Res<Rendered> {

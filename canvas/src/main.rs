@@ -91,6 +91,10 @@ async fn run(cli: Cli) -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("declaring the canvas settings")?;
+    configuration::forget_unknown(&iii)
+        .await
+        .map_err(anyhow::Error::msg)
+        .context("dropping what another worker left in the settings")?;
     let settings = configuration::fetch(&iii)
         .await
         .map_err(anyhow::Error::msg)

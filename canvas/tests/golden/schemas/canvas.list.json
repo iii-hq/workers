@@ -401,7 +401,7 @@
         "description": "Why there are no pictures of the screens now.",
         "properties": {
           "code": {
-            "description": "`chromium_missing`: `browser::chromium::install` brings it.",
+            "description": "`chromium_missing`: canvas::pictures brings it.",
             "type": "string"
           },
           "why": {

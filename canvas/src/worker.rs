@@ -1,6 +1,7 @@
 //! What every function works with.
 
 use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use tokio::sync::broadcast;
@@ -37,6 +38,8 @@ pub struct Worker {
     fonts: Fonts,
     /// Canvases whose fonts are being brought.
     bringing: Mutex<HashSet<String>>,
+    /// An install of the browser is being followed.
+    pub following: AtomicBool,
     events: broadcast::Sender<Event>,
 }
 
@@ -56,6 +59,7 @@ impl Worker {
             settings: RwLock::new(settings),
             fonts: Fonts::new(others.fetch),
             bringing: Mutex::default(),
+            following: AtomicBool::new(false),
             events,
         }))
     }

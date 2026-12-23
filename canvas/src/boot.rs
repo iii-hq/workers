@@ -59,6 +59,10 @@ fn keep_up(worker: &Arc<Worker>) {
             if let Err(refusal) = looking.off_thread(|store| store.settle_all()).await {
                 tracing::warn!("open rounds weren't looked at: {refusal}");
             }
+            // Somebody may have added the browser worker, or installed Chrome.
+            if looking.pictures.wants_browser() {
+                looking.readiness().await;
+            }
         }
     });
     let mut watch = Watch::new(worker.clone());
