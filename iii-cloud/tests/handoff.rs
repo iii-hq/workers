@@ -446,6 +446,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
             handoff_id: Some(b.id[..8].to_string()),
             working_on: vec![],
             note: Some("starting".into()),
+            measure: None,
         },
     )
     .await
@@ -1674,6 +1675,7 @@ async fn the_agent_says_what_it_works_on_and_it_clears_when_the_problems_go() {
         handoff_id: None,
         working_on: names.iter().map(|n| n.to_string()).collect(),
         note: note.map(str::to_owned),
+        measure: None,
     };
     assert_eq!(
         progress(&h.ctx, say(&["p1"], None)).await.unwrap_err().code,
@@ -5398,6 +5400,7 @@ async fn a_question_after_a_fix_reads_only_and_the_worker_changes_nothing_until_
             handoff_id: Some(created.id.clone()),
             working_on: vec![],
             note: Some("editing".into()),
+            measure: None,
         },
     )
     .await;

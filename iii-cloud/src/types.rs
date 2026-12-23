@@ -746,6 +746,24 @@ pub struct HandoffStopRequest {
     pub id: String,
 }
 
+/// `iii-cloud::handoffs` input.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffsRequest {
+    /// Only this project's: its cloud project's id, or its name.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Only the ones going (`true`), or only the ones that ended (`false`).
+    #[serde(default)]
+    pub open: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Handoffs {
+    /// Newest first.
+    pub handoffs: Vec<crate::history::HandoffRow>,
+}
+
 /// `iii-cloud::agent::feed` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1038,10 +1056,14 @@ pub struct HandoffProgressRequest {
     /// marker (default: the selected environment's open one).
     #[serde(default)]
     pub handoff_id: Option<String>,
-    /// Problem ids, or codes (a code stands for every open problem of that code).
+    /// Problem ids, or codes (a code stands for every open problem of that code). Empty when it is about none.
+    #[serde(default)]
     pub working_on: Vec<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// What you measured, as numbers: the person sees the line, and each choice. It replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<crate::measure::Measure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -24,6 +24,7 @@ pub mod handoff;
 pub mod history;
 pub mod live;
 pub mod local;
+pub mod measure;
 pub mod minichat;
 pub mod moment;
 pub mod place;

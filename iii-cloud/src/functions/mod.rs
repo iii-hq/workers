@@ -48,6 +48,7 @@ pub const CHECK_CANCEL_ID: &str = "iii-cloud::check::cancel";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
 pub const HANDOFF_BIND_ID: &str = "iii-cloud::handoff::bind";
+pub const HANDOFFS_ID: &str = "iii-cloud::handoffs";
 pub const HANDOFF_REACH_ID: &str = "iii-cloud::handoff::reach";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
 pub const HANDOFF_BRIEF_ID: &str = "iii-cloud::handoff::brief";
@@ -100,10 +101,11 @@ pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one env
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.";
+pub const HANDOFFS_DESC: &str = "Every hand-off this worker has, of every project and environment, newest first: what it is about, its state and question, how far it may go, what it did (`acts`), what it changed in the code, what it measured and how it ended. `project`: a cloud project's id or name; `open`: only the ones going, or only the ended. It only reads what the worker keeps.";
 pub const HANDOFF_REACH_DESC: &str = "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.";
 pub const HANDOFF_BIND_DESC: &str = "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. ALREADY_BOUND when the hand-off has another chat. Agents never call it.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
-pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
+pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends. `measure`: what you measured, as numbers (at most 8 series of 240 points): the person sees it drawn. With `choices` labelled like the options of your open `harness::ask`, picking one answers it.";
 pub const HANDOFF_BRIEF_DESC: &str = "Your brief, and only it: where to work, the base, the compose file, the problems (id, code, owner, severity, title, detail, file, line, fix) split into yours and the person's, the deploy failure when there is one, the next step, and run_failure ({stage, code, message, log_tail}) when your hand-off's latest local run failed. handoff_id is the id or the 8 characters of the marker line.";
 pub const HANDOFF_WORKTREE_DESC: &str = "Your hand-off's own worktree: {path, branch, base, created, merged_from, conflict}. Work only there, never in the person's folder. A hand-off that points at the person's folder gets one now (from the environment's branch, the person's branch merged in) and works there from then on; the page's selection does not change. handoff_id defaults to the selected environment's open hand-off.";
 pub const AGENT_FEED_DESC: &str = "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.";
@@ -192,6 +194,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<HandoffStopRequest, HandoffStopResponse>(HANDOFF_STOP_ID, HANDOFF_STOP_DESC),
         spec::<HandoffBindRequest, AgentSent>(HANDOFF_BIND_ID, HANDOFF_BIND_DESC),
         spec::<HandoffReachRequest, HandoffReachResponse>(HANDOFF_REACH_ID, HANDOFF_REACH_DESC),
+        spec::<HandoffsRequest, Handoffs>(HANDOFFS_ID, HANDOFFS_DESC),
         spec::<HandoffProgressRequest, HandoffProgressResponse>(
             HANDOFF_PROGRESS_ID,
             HANDOFF_PROGRESS_DESC,
@@ -581,6 +584,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HANDOFF_REACH_DESC,
         false,
         |c, r: HandoffReachRequest| async move { crate::power::reach(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        HANDOFFS_ID,
+        HANDOFFS_DESC,
+        false,
+        |c, r: HandoffsRequest| async move { crate::history::handoffs(&c, r).await },
     );
     register(
         iii,

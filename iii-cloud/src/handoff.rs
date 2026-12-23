@@ -999,6 +999,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         .store
         .read(|s| Some(s.worktree_base.get(&handoff.workspace_path)?.1.clone()));
     // One open hand-off per environment: a new one replaces it.
+    crate::history::keep_changed(ctx, |h| h.environment_id == handoff.environment_id).await;
     ctx.store.update(|s| {
         crate::history::put_away(s, &handoff.environment_id);
         s.handoffs.push(handoff.clone());
@@ -1931,15 +1932,18 @@ pub async fn progress(
     ctx: &Arc<Ctx>,
     request: HandoffProgressRequest,
 ) -> Res<HandoffProgressResponse> {
+    let caller = crate::power::Caller::now();
     let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
     let secrets = env_values(ctx);
+    let measure = request.measure.map(|m| m.checked(&secrets)).transpose()?;
+    let measured = measure.is_some();
     let note = request
         .note
         .as_deref()
         .map(|n| n.chars().filter(|c| !c.is_control()).collect::<String>())
         .map(|n| cut(crate::run::redact(n.trim(), &secrets).as_str(), CURRENT_MAX))
         .filter(|n| !n.is_empty());
-    let (resolved, agent) = ctx
+    let (resolved, agent, id) = ctx
         .store
         .update(|s| {
             let resolved = resolve_working_on(s, &sel.env.id, &request.working_on);
@@ -1951,15 +1955,25 @@ pub async fn progress(
                         && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
                 }
             })?;
+            // What the person picks an answer from is told by its own agent only.
+            if measured && h.live.chat.is_some() && caller.is_another(h) {
+                return Some(Err(crate::power::not_yours()));
+            }
             if h.agent.intent != Intent::Fix {
                 return Some(Err(not_authorized()));
             }
             h.agent.working_on = resolved.clone();
             h.agent.note = note.clone();
-            Some(Ok((resolved, h.agent.clone())))
+            if measured {
+                h.live.measure = measure;
+            }
+            Some(Ok((resolved, h.agent.clone(), h.id.clone())))
         })
         .ok_or_else(|| CloudError::invalid("no open hand-off for the selected environment"))??;
     emit(ctx, &agent);
+    if measured {
+        crate::history::tell(ctx, &id);
+    }
     Ok(HandoffProgressResponse {
         working_on: resolved,
         note,

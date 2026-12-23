@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::history::Changed;
+use crate::measure::Measure;
 use crate::moment::{Evidence, Moment};
 use crate::place::{Home, Place};
 use crate::power::{Acted, Reach};
@@ -50,6 +51,9 @@ pub struct Live {
     /// What it changed in the code, when that was last read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<Changed>,
+    /// The newest measurement it told the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measure: Option<Measure>,
 }
 
 impl Live {

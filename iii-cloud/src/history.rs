@@ -2,13 +2,16 @@
 //! place of (`State::past_handoffs`). One row each, the same in `iii-cloud::handoffs` and in its events.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ctx::Ctx;
+use crate::error::Res;
+use crate::measure::Measure;
 use crate::moment::clean;
-use crate::power::{Acted, Reach};
+use crate::power::{ActOutcome, Acted, Caller, Reach};
 use crate::store::State;
 use crate::types::*;
 
@@ -43,6 +46,22 @@ pub struct HandoffRow {
     /// What it did, oldest first.
     pub acts: Vec<Acted>,
     pub changed: Option<Changed>,
+    /// What it measured last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<Measure>,
+    /// How it ended. Absent while it goes.
+    #[serde(default)]
+    pub result: Option<HandoffResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffResult {
+    /// It changed something, and nobody said yet that it helped.
+    Changed,
+    ChangedNothing,
+    /// The person stopped it, or another took its place, before it was done.
+    Stopped,
 }
 
 /// What it changed in the code, as git has it.
@@ -154,6 +173,91 @@ pub fn row(h: &Handoff) -> HandoffRow {
         reach: Reach::of(h),
         acts: h.live.acts.clone(),
         changed: h.live.changed.clone(),
+        measure: h.live.measure.clone(),
+        result: result(h),
+    }
+}
+
+fn result(h: &Handoff) -> Option<HandoffResult> {
+    match h.agent.state {
+        AgentPhase::Stopped => Some(HandoffResult::Stopped),
+        AgentPhase::Done => {
+            let wrote = h
+                .live
+                .changed
+                .as_ref()
+                .is_some_and(|c| c.file_count > 0 || c.pull_request.is_some());
+            let acted = h
+                .live
+                .acts
+                .iter()
+                .any(|a| !matches!(a.outcome, ActOutcome::NotSent | ActOutcome::Failed));
+            Some(match wrote || acted {
+                true => HandoffResult::Changed,
+                false => HandoffResult::ChangedNothing,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `iii-cloud::handoffs`: every hand-off this worker has, whatever its environment, newest first. Nothing is asked of
+/// iii cloud.
+pub async fn handoffs(ctx: &Arc<Ctx>, request: HandoffsRequest) -> Res<Handoffs> {
+    keep_changed(ctx, |h| {
+        !matches!(h.agent.state, AgentPhase::Stopped) || h.live.changed.is_none()
+    })
+    .await;
+    let caller = Caller::now();
+    let project = request.project.as_deref().map(str::trim);
+    let mut rows: Vec<HandoffRow> = ctx.store.read(|s| {
+        let blind = |h: &Handoff| matches!(caller, Caller::Agent(_)) && caller.is_another(h);
+        s.handoffs
+            .iter()
+            .map(|h| HandoffRow {
+                // An agent reads what others did, and gets no id it could act there with.
+                id: if blind(h) {
+                    String::new()
+                } else {
+                    h.id.clone()
+                },
+                ..row(h)
+            })
+            .chain(s.past_handoffs.iter().cloned())
+            .filter(|r| request.open.is_none_or(|open| r.open == open))
+            .filter(|r| {
+                project.is_none_or(|p| {
+                    r.cloud_project_id.as_deref() == Some(p)
+                        || r.project
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(p))
+                })
+            })
+            .collect()
+    });
+    rows.sort_by_key(|r| std::cmp::Reverse(crate::moment::time(&r.started_at)));
+    Ok(Handoffs { handoffs: rows })
+}
+
+/// Read again what these changed in the code, and keep it: their rows outlive their copies.
+pub(crate) async fn keep_changed(ctx: &Ctx, which: impl Fn(&Handoff) -> bool) {
+    let of: Vec<Handoff> = ctx
+        .store
+        .read(|s| s.handoffs.iter().filter(|h| which(h)).cloned().collect());
+    for h in of {
+        let Some(mut now) = changed(&h).await else {
+            continue;
+        };
+        ctx.store.update(|s| {
+            let Some(kept) = s.handoffs.iter_mut().find(|x| x.id == h.id) else {
+                return;
+            };
+            // A pull request opened while git was read.
+            if let Some(c) = &kept.live.changed {
+                now.pull_request.clone_from(&c.pull_request);
+            }
+            kept.live.changed = Some(now);
+        });
     }
 }
 
@@ -189,6 +293,11 @@ pub fn put_away(s: &mut State, environment_id: &str) {
                 _ => AgentPhase::Stopped,
             },
             question: None,
+            measure: None,
+            result: match h.agent.state {
+                AgentPhase::Done => result(h),
+                _ => Some(HandoffResult::Stopped),
+            },
             ..row(h)
         })
         .collect();
@@ -200,7 +309,7 @@ pub fn put_away(s: &mut State, environment_id: &str) {
 }
 
 /// What a hand-off's branch changed since the commit its copy started from. None when git can't say.
-pub(crate) async fn changed(h: &Handoff) -> Option<Changed> {
+async fn changed(h: &Handoff) -> Option<Changed> {
     let base = h.live.base.as_deref()?;
     if h.workspace_path.is_empty() || h.branch.is_empty() || !Path::new(&h.workspace_path).is_dir()
     {

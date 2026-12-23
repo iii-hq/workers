@@ -120,6 +120,11 @@ impl Caller {
             session => Self::Agent(session.as_str().map(str::to_owned)),
         }
     }
+
+    /// An agent's call, from another chat than the one this hand-off was given to.
+    pub(crate) fn is_another(&self, h: &Handoff) -> bool {
+        matches!(self, Self::Agent(session) if session.is_none() || *session != h.live.chat)
+    }
 }
 
 /// The functions that give an agent its work, its words or its power. The permissions deny them to agents; the
@@ -314,10 +319,7 @@ pub(crate) fn ask_the_person(why: impl std::fmt::Display) -> CloudError {
 /// it answers.
 fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller) -> Res<()> {
     // Its own chat, whoever knows its id: another agent, or this chat's own sub-agent, has none of its power.
-    if h.live.reach.is_some()
-        && let Caller::Agent(session) = caller
-        && (session.is_none() || *session != h.live.chat)
-    {
+    if h.live.reach.is_some() && caller.is_another(h) {
         return Err(not_yours());
     }
     if h.kind != HandoffKind::Auto && h.live.reach.is_none() {
@@ -335,7 +337,7 @@ fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller) -> Res<()> {
     Ok(())
 }
 
-fn not_yours() -> CloudError {
+pub(crate) fn not_yours() -> CloudError {
     CloudError::new(
         "NOT_YOUR_HANDOFF",
         "This hand-off is another chat's: only the agent the person gave it to can act with it.",

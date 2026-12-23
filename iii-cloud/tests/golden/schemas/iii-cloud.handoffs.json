@@ -1,0 +1,603 @@
+{
+  "description": "Every hand-off this worker has, of every project and environment, newest first: what it is about, its state and question, how far it may go, what it did (`acts`), what it changed in the code, what it measured and how it ended. `project`: a cloud project's id or name; `open`: only the ones going, or only the ended. It only reads what the worker keeps.",
+  "function_id": "iii-cloud::handoffs",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::handoffs` input.",
+    "properties": {
+      "open": {
+        "default": null,
+        "description": "Only the ones going (`true`), or only the ones that ended (`false`).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "project": {
+        "default": null,
+        "description": "Only this project's: its cloud project's id, or its name.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "HandoffsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Act": {
+        "description": "What an agent can do to an environment.",
+        "enum": [
+          "deploy",
+          "rollback",
+          "retry",
+          "cancel",
+          "restart",
+          "set"
+        ],
+        "type": "string"
+      },
+      "ActOutcome": {
+        "oneOf": [
+          {
+            "enum": [
+              "done",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Being prepared or sent now.",
+            "enum": [
+              "sending"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud has it, and it is on its way.",
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nothing was changed.",
+            "enum": [
+              "not_sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It was sent and the answer was lost, or the worker stopped in the middle: it may have happened.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Acted": {
+        "description": "One thing an agent did, kept with its hand-off.",
+        "properties": {
+          "action": {
+            "$ref": "#/definitions/Act"
+          },
+          "at": {
+            "type": "string"
+          },
+          "deployment_id": {
+            "description": "The deployment it made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "description": "What happened, when the outcome alone does not say it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/definitions/ActOutcome"
+          },
+          "production": {
+            "default": false,
+            "description": "The environment was production then.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "A deployment's id, the commit a deploy is of, a group, `engine`, or a variable's name.",
+            "type": "string"
+          },
+          "undo": {
+            "description": "The deployment to go back to: what served when it was done.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "A variable's new value. Never a secret's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "was": {
+            "description": "A variable's value before.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "The agent's own sentence.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "at",
+          "id",
+          "outcome",
+          "target"
+        ],
+        "type": "object"
+      },
+      "AgentPhase": {
+        "oneOf": [
+          {
+            "enum": [
+              "starting",
+              "working",
+              "waiting_for_you",
+              "stalled",
+              "done",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The turn ended while the agent is observing (an active observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Changed": {
+        "description": "What it changed in the code, as git has it.",
+        "properties": {
+          "added": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "branch": {
+            "default": "",
+            "type": "string"
+          },
+          "file_count": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "files": {
+            "default": [],
+            "description": "At most 40; `file_count` is all of them.",
+            "items": {
+              "$ref": "#/definitions/ChangedFile"
+            },
+            "type": "array"
+          },
+          "pull_request": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChangedPr"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "removed": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChangedFile": {
+        "properties": {
+          "added": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "path": {
+            "default": "",
+            "type": "string"
+          },
+          "removed": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChangedPr": {
+        "properties": {
+          "number": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "url": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "HandoffKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "ready",
+              "deploy_fix",
+              "pull_request"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The project is not in iii cloud yet.",
+            "enum": [
+              "import"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The whole way: import (the person's click), readiness, the local run, and the deploy of a non-production environment.",
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person asks about the environment (`intent` ask or investigate): the agent explains and changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed.",
+            "enum": [
+              "live_fix"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "HandoffResult": {
+        "oneOf": [
+          {
+            "enum": [
+              "changed_nothing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It changed something, and nobody said yet that it helped.",
+            "enum": [
+              "changed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person stopped it, or another took its place, before it was done.",
+            "enum": [
+              "stopped"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "HandoffRow": {
+        "properties": {
+          "acts": {
+            "description": "What it did, oldest first.",
+            "items": {
+              "$ref": "#/definitions/Acted"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Changed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cloud_project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/HandoffKind"
+          },
+          "last_activity_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "measure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Measure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it measured last."
+          },
+          "open": {
+            "description": "Its agent is not done and was not stopped.",
+            "type": "boolean"
+          },
+          "production": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "description": "What it asks the person.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reach": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Reach"
+              }
+            ],
+            "description": "How far it goes now."
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HandoffResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How it ended. Absent while it goes."
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/AgentPhase"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "title": {
+            "description": "What it is about, in a few words. Part of it may be a log line: show it as text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acts",
+          "environment_id",
+          "id",
+          "kind",
+          "open",
+          "production",
+          "reach",
+          "started_at",
+          "state",
+          "team_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "Measure": {
+        "additionalProperties": false,
+        "description": "`iii-cloud::handoff::progress`'s `measure`. Its words are the agent's: show them as text.",
+        "properties": {
+          "choices": {
+            "description": "The same measurement under each choice. While you ask the person with `harness::ask`, give each choice the label of its option: picking one is the answer.",
+            "items": {
+              "$ref": "#/definitions/MeasureChoice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "The value it should stay under, or reach.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "series": {
+            "description": "At most 8, of at most 240 points each.",
+            "items": {
+              "$ref": "#/definitions/MeasureSeries"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unit": {
+            "description": "What the numbers are of (`ms`, `orders a second`).",
+            "type": "string"
+          },
+          "x": {
+            "description": "A label for each point.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "series",
+          "title",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "MeasureChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "series"
+        ],
+        "type": "object"
+      },
+      "MeasureSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "points"
+        ],
+        "type": "object"
+      },
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "handoffs": {
+        "description": "Newest first.",
+        "items": {
+          "$ref": "#/definitions/HandoffRow"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "handoffs"
+    ],
+    "title": "Handoffs",
+    "type": "object"
+  }
+}
