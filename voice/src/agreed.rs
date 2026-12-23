@@ -64,8 +64,9 @@ async fn may_have(
 }
 
 /// `cfg` for one call that does `side`, once its person said yes to who gets
-/// the sound or the text. It names them: a model without a provider is found
-/// by the router, which may find another one the next time.
+/// the sound or the text. It names them beside the model: the router looks for
+/// somebody else to serve a model without a provider, and one whose provider
+/// it does not know.
 pub async fn held(
     iii: &IIIClient,
     cfg: Arc<WorkerConfig>,
@@ -94,19 +95,22 @@ pub async fn held(
             false => Err(Problem::not_agreed(side, service)),
         };
     }
-    if let Some((provider, _)) = model.split_once("::") {
-        may_have(iii, side, agreed, provider).await?;
-        return Ok(cfg);
-    }
-    let models = router::models(iii, modality).await.unwrap_or_default();
-    let owner = owner_of(model, &models).ok_or_else(|| Problem::nobody_can_tell(side))?;
-    may_have(iii, side, agreed, &owner.provider).await?;
-    let named = format!("{}::{}", owner.provider, bare(&owner.provider, &owner.id));
+    let (provider, named) = match model.split_once("::") {
+        Some((provider, _)) => (provider.to_string(), model.to_string()),
+        None => {
+            let models = router::models(iii, modality).await.unwrap_or_default();
+            let owner = owner_of(model, &models).ok_or_else(|| Problem::nobody_can_tell(side))?;
+            let id = bare(&owner.provider, &owner.id);
+            (owner.provider.clone(), format!("{}::{id}", owner.provider))
+        }
+    };
+    may_have(iii, side, agreed, &provider).await?;
     let mut cfg = WorkerConfig::clone(&cfg);
-    match side {
-        Side::Listening => cfg.stt.router.model = named,
-        Side::Reading => cfg.tts.router.model = named,
-    }
+    let (sent, only) = match side {
+        Side::Listening => (&mut cfg.stt.router.model, &mut cfg.stt.router.only),
+        Side::Reading => (&mut cfg.tts.router.model, &mut cfg.tts.router.only),
+    };
+    (*sent, *only) = (named, Some(provider));
     Ok(Arc::new(cfg))
 }
 

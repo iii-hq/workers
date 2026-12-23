@@ -669,22 +669,37 @@ async fn the_service_hears_which_language_is_spoken() {
         "engine::channels::create",
         json!({ "reader": end("read"), "writer": end("write") }),
     );
-    let (words, _heard) = tokio::sync::mpsc::unbounded_channel();
-    let language = Some("pt-BR".to_string());
-    let sessions = &world.state.sessions;
-    let session = sessions
-        .open(Output::Reader(words), language)
-        .await
-        .unwrap();
-    for seq in 1..=20 {
-        let sound = (0..1600).map(|i| 0.1 * (i as f32 * 0.09).sin()).collect();
-        sessions.feed(&session, seq, sound).await.unwrap();
+    let sound: Vec<u8> = (0..32_000)
+        .map(|i| 0.1 * (i as f32 * 0.09).sin())
+        .flat_map(|s| ((s * 32_767.0) as i16).to_le_bytes())
+        .collect();
+    let sound = base64::engine::general_purpose::STANDARD.encode(sound);
+    let asked = |function_id: &str| world.bus.asked(function_id);
+    // Without a yes in the call the router gets what it always did.
+    for (times, agreed, provider) in [
+        (1, Value::Null, Value::Null),
+        (2, json!(["elevenlabs"]), json!("elevenlabs")),
+    ] {
+        let start =
+            json!({ "output_function_id": "app::words", "language": "pt-BR", "agreed": agreed });
+        let start = serde_json::from_value(start).unwrap();
+        let id = dictation::start(&world.state, start)
+            .await
+            .unwrap()
+            .session_id;
+        let push = json!({ "session_id": id, "seq": 1, "pcm16_base64": sound });
+        let push = serde_json::from_value(push).unwrap();
+        dictation::push(&world.state, push).await.unwrap();
+        soon("a live sentence", || {
+            asked("router::transcribe_live").len() == times
+        })
+        .await;
+        let live = asked("router::transcribe_live").pop().unwrap();
+        assert_eq!(live["language"], "pt");
+        assert_eq!(live["model"], "elevenlabs::scribe_v3");
+        assert_eq!(live["provider"], provider);
+        let _ = world.state.sessions.stop(&id, false, "stopped").await;
     }
-    let asked = || world.bus.asked("router::transcribe_live");
-    soon("a live sentence", || !asked().is_empty()).await;
-    let asked = asked().remove(0);
-    assert_eq!(asked["language"], "pt");
-    assert_eq!(asked["model"], "elevenlabs::scribe_v3");
 }
 
 #[tokio::test]
@@ -1380,6 +1395,22 @@ async fn nothing_goes_to_a_service_the_person_did_not_say_yes_to() {
     // Whoever does not know the field is served as before.
     assert_eq!(who(with_yes(&world, None).await), [None, None, None]);
     assert_eq!(sent(), [2, 2]);
+    // The router serves a model whose provider it does not know from anybody
+    // who has one of that name: the yes goes along.
+    let named = SENDS.map(|function_id| {
+        let asked = world.bus.asked(function_id);
+        asked
+            .iter()
+            .map(|it| it["provider"].clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        named,
+        [
+            [json!("elevenlabs"), Value::Null],
+            [json!("acme"), Value::Null]
+        ]
+    );
 
     // One at an address of the engine's own machine may send it on.
     world.bus.answer(
@@ -1417,7 +1448,11 @@ async fn a_model_without_a_provider_goes_to_the_one_there_was_a_yes_to() {
     assert_eq!(asked[0]["model"], "elevenlabs::scribe_v3");
     // The sound, and nothing of the conversation.
     let given: Vec<_> = asked[0].as_object().unwrap().keys().collect();
-    assert_eq!(given, ["audio_base64", "language", "mime", "model"]);
+    assert_eq!(
+        given,
+        ["audio_base64", "language", "mime", "model", "provider"]
+    );
+    assert_eq!(asked[0]["provider"], "elevenlabs");
     // Nobody has it: no yes can be to that.
     world
         .bus
@@ -1580,6 +1615,11 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     let (phone, step) = ([Some("ide-1"); 2], [Some("fp"); 2]);
     let (opened, ended) = ([step[0], phone[0]], [phone[0], step[0]]);
     let sent = || world.bus.asked("router::complete").len();
+    // Whom the last call named, and whether only one of the engine will do.
+    let named = || {
+        let asked = world.bus.asked("router::complete").pop().unwrap();
+        (asked["provider"].clone(), asked["local_only"].clone())
+    };
 
     provider("remote");
     let list = world.list().await;
@@ -1613,12 +1653,15 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     }
     assert_eq!(sent(), 0);
     // Nor do the names of the conversation go to anybody.
-    let named = || world.bus.given("Inventory-Sync");
-    assert_eq!(named(), Vec::<String>::new());
+    let names = || world.bus.given("Inventory-Sync");
+    assert_eq!(names(), Vec::<String>::new());
     // A yes, and somebody who does not know the field.
-    for stop in [
-        json!({ "agreed": ["demoai"], "hints": ["Inventory-Sync"] }),
-        json!({}),
+    for (stop, to) in [
+        (
+            json!({ "agreed": ["demoai"], "hints": ["Inventory-Sync"] }),
+            json!("demoai"),
+        ),
+        (json!({}), Value::Null),
     ] {
         let wrote = dictates(&world, phone, json!({}), stop).await;
         assert_eq!(
@@ -1626,9 +1669,10 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
             (&json!(TIDY), &json!(SAID))
         );
         assert_eq!(wrote["cleanup_problem"], Value::Null);
+        assert_eq!(named(), (to, Value::Null));
     }
     assert_eq!(sent(), 2);
-    assert_eq!(named(), ["router::complete"]);
+    assert_eq!(names(), ["router::complete"]);
 
     // A step has a yes to the pipe alone, whatever it says.
     let yes = json!({ "cleanup": true, "agreed": ["demoai"] });
@@ -1649,10 +1693,33 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     for (who, stop) in [(step, json!({})), (phone, json!({ "agreed": [] }))] {
         let wrote = dictates(&world, who, json!({}), stop).await;
         assert_eq!(wrote["text"], TIDY);
+        // Its address may change before the router calls it.
+        assert_eq!(named(), (json!("demoai"), json!(true)));
     }
-    assert_eq!(sent(), 4);
+    let yes = json!({ "agreed": ["demoai"] });
+    dictates(&world, phone, json!({}), yes).await;
+    assert_eq!(named(), (json!("demoai"), Value::Null));
+    assert_eq!(sent(), 5);
     let list = world.list().await;
     assert_eq!(list["listening"]["cleanup"]["provider"]["local"], true);
+
+    // A setting whose provider the router does not know, by a wrong letter or
+    // because it is gone: it would find somebody else by the model alone.
+    provider("remote");
+    for (setting, of) in [
+        ("DemoAI::small-1", "DemoAI"),
+        ("carol::tidy-9", "carol"),
+        ("demoai::", "demoai"),
+    ] {
+        let mut settings = world.state.cfg.read().await.to_json();
+        settings["stt"]["cleanup"]["model"] = json!(setting);
+        world.wrote(settings).await;
+        let list = world.list().await;
+        assert_eq!(list["listening"]["cleanup"]["provider"]["id"], of);
+        let yes = json!({ "agreed": [of] });
+        dictates(&world, phone, json!({}), yes).await;
+        assert_eq!(named(), (json!(of), Value::Null), "{setting}");
+    }
 }
 
 #[tokio::test]

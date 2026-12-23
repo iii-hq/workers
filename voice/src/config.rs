@@ -244,6 +244,11 @@ pub struct RouterSttConfig {
     /// Language hint (BCP-47) sent with each request. Empty means detect.
     #[serde(default)]
     pub language: String,
+
+    /// Never a setting: who alone may get what a call brings, as
+    /// [`crate::agreed::held`] found it.
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -446,6 +451,10 @@ pub struct RouterTtsConfig {
     /// Audio container to ask for: `mp3` (default), `wav`, `pcm16`, `opus`.
     #[serde(default = "default_router_format")]
     pub format: String,
+
+    /// As [`RouterSttConfig::only`].
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 fn default_router_format() -> String {
@@ -459,6 +468,7 @@ impl Default for RouterTtsConfig {
             voice: String::new(),
             voice_name: String::new(),
             format: default_router_format(),
+            only: None,
         }
     }
 }

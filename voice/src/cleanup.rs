@@ -136,18 +136,49 @@ pub struct Leave {
 const BY_A_STEP: &str = "the text of a dictation that a step opened, or that the engine cannot \
                          tell from one, goes to no model outside the engine";
 
+/// Who tidies, as `router::complete` takes it.
+struct Asked {
+    model: String,
+    /// Beside the model: without it the router gives a model whose provider it
+    /// does not know to its default one.
+    provider: Option<String>,
+    /// Allowed only because it runs on the engine's own machine: the router
+    /// looks again when it calls.
+    local_only: bool,
+}
+
+impl Asked {
+    fn put_in(&self, payload: &mut Value) {
+        if let Some(provider) = &self.provider {
+            payload["provider"] = json!(provider);
+        }
+        if self.local_only {
+            payload["local_only"] = json!(true);
+        }
+    }
+}
+
 impl Leave {
-    /// The model that may tidy, named so that the router finds no other.
-    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<String, String> {
+    /// The model that may tidy, and nobody else in its place.
+    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
         if !self.by_a_step && !self.agreed.is_told() {
-            return resolve_model(iii, pinned).await;
+            return Ok(Asked {
+                model: resolve_model(iii, pinned).await?,
+                provider: None,
+                local_only: false,
+            });
         }
         let listed = router::providers(iii).await.unwrap_or_default();
         let tidier = Tidier::among(iii, &listed, pinned)
             .await
             .ok_or(NOBODY_TIDIES)?;
+        let there_was_a_yes = !self.by_a_step && self.agreed.to(&tidier.id);
         if tidier.local {
-            return Ok(tidier.model());
+            return Ok(Asked {
+                model: tidier.model(),
+                provider: Some(tidier.id),
+                local_only: !there_was_a_yes,
+            });
         }
         if self.by_a_step {
             return Err(BY_A_STEP.into());
@@ -158,14 +189,18 @@ impl Leave {
                 tidier.model
             ));
         }
-        if !self.agreed.to(&tidier.id) {
+        if !there_was_a_yes {
             let service = Service {
                 name: tidier.name,
                 ..Service::of(&tidier.id)
             };
             return Err(Problem::not_agreed_to_tidy(service).into());
         }
-        Ok(tidier.model())
+        Ok(Asked {
+            model: tidier.model(),
+            provider: Some(tidier.id),
+            local_only: false,
+        })
     }
 }
 
@@ -192,24 +227,26 @@ pub async fn polish(
     }
     let budget = std::time::Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let model = leave.model(iii, &cfg.stt.cleanup.model).await?;
+    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
+    let mut payload = json!({
+        "model": asked.model,
+        "system_prompt": with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
+        "messages": [{
+            "role": "user",
+            "content": [{ "type": "text", "text": raw }],
+            "timestamp": crate::session::now_ms(),
+        }],
+        "thinking_level": "off",
+        "max_output_tokens": max_output_tokens(raw),
+    });
+    asked.put_in(&mut payload);
     let reply = iii
         .call(CallRequest {
             function_id: "router::complete".into(),
-            payload: json!({
-                "model": model,
-                "system_prompt": with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
-                "messages": [{
-                    "role": "user",
-                    "content": [{ "type": "text", "text": raw }],
-                    "timestamp": crate::session::now_ms(),
-                }],
-                "thinking_level": "off",
-                "max_output_tokens": max_output_tokens(raw),
-            }),
+            payload,
             action: None,
             timeout_ms: Some(remaining.as_millis() as u64),
         })
@@ -225,7 +262,7 @@ pub async fn polish(
     })?;
     let model = match (message["provider"].as_str(), message["model"].as_str()) {
         (Some(provider), Some(model)) if !provider.is_empty() => format!("{provider}::{model}"),
-        _ => model,
+        _ => asked.model,
     };
     Ok(Polished { text, model })
 }
