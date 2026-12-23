@@ -23,7 +23,17 @@ import { copy, open, type Spot, seen, share } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
-import { doneLook, firstLook, inView, mapCovers, nameZoom, type Region, restsAt, type Size } from './model/look'
+import {
+  doneLook,
+  firstLook,
+  inView,
+  mapCovers,
+  nameZoom,
+  type Region,
+  restsAt,
+  type Size,
+  ZOOM_ROOM,
+} from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { answer, type Unfinished, useNotebook } from './pen'
 import { atHome, keep, keepAtHome, kept, readHome, toast } from './store'
@@ -280,7 +290,7 @@ export function useDesk(id: string, params: JsonObject) {
     const { width, height, windowClass } = iii.env
     if (w && h) return { w: w * region().zoom, h: h * region().zoom }
     if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
-    return { w: (width || 1200) - ((width || 1200) >= 1000 ? 341 : 265), h: (height || 844) - 141 }
+    return { w: (width || 1200) - ((width || 1200) >= 1000 ? 341 : 265), h: (height || 844) - 141 - ZOOM_ROOM.bottom }
   }
   const boardsOf = (some: readonly Note[]): string[] => [...new Set(some.flatMap((n) => (n.board ? [n.board] : [])))]
   const compact = () => iii.env.windowClass !== 'wide'

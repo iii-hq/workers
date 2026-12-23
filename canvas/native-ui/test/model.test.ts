@@ -179,6 +179,17 @@ describe('the table', () => {
           expect((whole.x + whole.w - x) * zoom, `${id}, by ${by}`).toBeGreaterThan(text.length * 7)
       }
   })
+  it('keeps the name of a group clear of the outline around the first canvas under it', () => {
+    const { labels, places } = tableOf(
+      groupsOf(listing().canvases, 'project', { clock: null, now: NOW, hues: new Map() }),
+      box,
+      given,
+    )
+    const top = Math.min(...[...places.values()].map((at) => at.y))
+    const heads = labels.filter((l) => l.id.startsWith('head '))
+    // The outline is 9 dp around, the words end 6 dp over their place, and a canvas is gone to at its size or larger.
+    expect(top - Math.min(...heads.map((l) => l.y)) + 6).toBeGreaterThan(12)
+  })
   it('is empty with no canvas', () => {
     expect(tableOf([], box, given).boards).toEqual([])
   })

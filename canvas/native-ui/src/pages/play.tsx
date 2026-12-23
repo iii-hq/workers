@@ -334,21 +334,21 @@ function Widths(props: {
 }) {
   const w = () => props.frame?.w ?? props.shown.w
   const own = () => stopAt(props.drawn.w) < 0
-  /** A width that has no name of its own is one only while it is there. */
-  const options = () => [
-    ...(own() ? ['As drawn'] : []),
-    ...STOPS.map((s) => s.label),
-    ...(selected() < 0 ? ['By hand'] : []),
-  ]
+  /** The width at which the person said that it is theirs to change, with the handles. */
+  const [hand, setHand] = createSignal<number | null>(null)
+  const options = () => [...(own() ? ['As drawn'] : []), ...STOPS.map((s) => s.label), 'By hand']
   const selected = () => {
+    const last = options().length - 1
+    if (hand() === w()) return last
     if (own() && w() === props.drawn.w) return 0
     const stop = stopAt(w())
-    return stop < 0 ? -1 : stop + (own() ? 1 : 0)
+    return stop < 0 ? last : stop + (own() ? 1 : 0)
   }
   const choose = (i: number) => {
+    setHand(i === options().length - 1 ? w() : null)
     const stop = STOPS[i - (own() ? 1 : 0)]
     if (stop) props.onSize({ w: stop.w, h: stop.h })
-    else if (i === 0) props.onSize(null)
+    else if (own() && i === 0) props.onSize(null)
   }
   const side = () => (isRoomy() ? 160 : 96)
   return (
@@ -363,7 +363,7 @@ function Widths(props: {
           width={isRoomy() ? 420 : undefined}
           weight={isRoomy() ? 0 : 1}
           options={options()}
-          selected={selected() < 0 ? options().length - 1 : selected()}
+          selected={selected()}
           onSelect={choose}
         />
         <Text testTag="scale" role="small" tone="muted" width={side()} align="end" maxLines={1}>

@@ -414,7 +414,15 @@ describe('two screens with one title', () => {
     await open(repair())
     expect(surface().boards.filter((b) => (b as { title?: string }).title === 'Booked')).toHaveLength(2)
   })
-  it('in the words of a round and under a note too', () => {
+  it('are told apart under a note too', async () => {
+    const canvas = repair()
+    canvas.drafts = [{ id: 'd1', n: 1, state: 'draft', board: 'ready-computer', words: 'Larger.' }]
+    host = await app(only(canvas), { env: FOLD })
+    await host.mount('canvas', { id: 'repair' } as never)
+    await host.tick(300)
+    expect(words(host)).toContain('Ready, computer')
+  })
+  it('by what they are for, then by their order', () => {
     const b = (id: string, title: string, w: number) => ({ id, title, w })
     const names = (all: { title: string; w: number }[]) => toldApart(all).map((one) => one.name)
     expect(names([b('a', 'Ready', 390), b('b', 'Ready', 1440), b('c', 'Ready', 820), b('d', 'Pay', 390)])).toEqual([
@@ -474,28 +482,85 @@ describe('before and now, on a phone', () => {
     await host.mount('rounds', { id: canvas.id } as never)
     await host.tick(300)
   }
-  it('shows a screen whole, so that what changed is seen wherever it is, with the notes at their places', async () => {
+  /** What is drawn of it: its size in dp of the page, and where the note is in the frame, 0..1. */
+  const seen = (screen: { w: number; h: number }, note: number) => {
+    const [x, y, w, h] = compare('region') as number[]
+    const shape = (screen.w * w) / (screen.h * h)
+    const tall = Math.min(compare('height') as number, 358 / shape)
+    return { x, y, w: tall * shape, h: tall, scale: (tall * shape) / (screen.w * w), at: (note - y) / h }
+  }
+  it('begins from near, at the place of the first note, with the notes at theirs', async () => {
     const canvas = repair('done')
     canvas.rounds[2].notes[0].y = 0.8
     canvas.rounds[2].notes[1] = { ...canvas.rounds[2].notes[1], board: 'day-phone', x: 0.9, y: 0.1 }
     await rounds(canvas)
+    const near = seen({ w: 390, h: 844 }, 0.8)
+    expect(near.w).toBeCloseTo(358, 0)
+    expect(near.h).toBe(460)
+    expect(near.at).toBeGreaterThan(0.3)
+    expect(near.at).toBeLessThan(0.8)
+    // Whole, it is contained: a host that doesn't know the region draws it so.
     expect(compare('fit') ?? 'contain').toBe('contain')
-    const [tall, shape] = [compare('height') as number, compare('aspect') as number]
-    expect(shape).toBeCloseTo(390 / 844)
-    expect(tall * shape).toBeLessThanOrEqual(358)
-    expect(tall).toBeLessThan(600)
+    expect(compare('aspect')).toBeCloseTo(390 / 844)
     // Each on the side of the line where it is seen.
     expect(compare('pins')).toMatchObject([
       { x: 0.24, y: 0.8, n: 1, side: 'before' },
       { x: 0.9, y: 0.1, n: 2, side: 'after' },
     ])
   })
-  it('is no taller than a screen of a computer is there', async () => {
+  it('shows it whole when that is asked, and from near again; another screen begins anew', async () => {
+    await rounds(repair('done'))
+    expect(text('near')).toBe('Whole screen')
+    await host.press('near')
+    expect(compare('region') ?? null).toBe(null)
+    expect(text('near')).toBe('Close up')
+    await host.press('near')
+    expect(compare('region')).toMatchObject([0, 0, 1, expect.any(Number)])
+    await host.press('near')
+    await host.press('pick-book-computer')
+    expect(text('near')).toBe('Whole screen')
+  })
+  it('without a place, begins whole', async () => {
+    const canvas = repair('done')
+    const { x: _x, y: _y, ...note } = canvas.rounds[2].notes[0]
+    canvas.rounds[2].notes[0] = note as (typeof canvas.rounds)[2]['notes'][0]
+    await rounds(canvas)
+    expect(compare('region') ?? null).toBe(null)
+    expect(text('near')).toBe('Close up')
+  })
+  it('shows about half the width of a computer’s, in the frame it has whole', async () => {
     const canvas = repair('done')
     canvas.rounds[2].notes = [canvas.rounds[2].notes[1]]
     await rounds(canvas)
     expect(compare('label')).toBe('Booking, all in one page, before and now')
     expect(compare('height')).toBe(Math.round(358 / 1.6))
+    const near = seen({ w: 1440, h: 900 }, 0.27)
+    expect(near.scale).toBeCloseTo(358 / 720, 1)
+    expect(near.at).toBeGreaterThan(0.2)
+    expect(near.at).toBeLessThan(0.8)
+    expect((compare('region') as number[])[2]).toBe(0.5)
+  })
+  it('with room for it, a phone’s is whole at once and a computer’s from near where it is small', async () => {
+    await rounds(repair('done'), FOLD)
+    expect(compare('region') ?? null).toBe(null)
+    expect(host.prop('near', 'visible')).toBe(false)
+    await host.press('pick-book-computer')
+    expect((compare('region') as number[])[2]).toBe(0.5)
+  })
+  it('the page of a round does the same for a computer’s, and shows a phone’s whole', async () => {
+    for (const env of [PHONE, FOLD]) {
+      host = await app(only(repair('done')), { env })
+      await host.mount('round', { id: 'repair', round: 3, board: 'day-phone' } as never)
+      await host.tick(300)
+      expect(compare('region') ?? null).toBe(null)
+      expect(host.prop('near', 'visible')).toBe(false)
+      await host.press(env === PHONE ? 'which-book-computer' : 'board-book-computer')
+      expect((compare('region') as number[])[2]).toBe(0.5)
+      await host.press('near')
+      expect(compare('region') ?? null).toBe(null)
+      host.dispose()
+    }
+    await rounds(repair('done'))
   })
   it('begins with the screen of the first note, and its words have the whole width under the row', async () => {
     await rounds(repair('done'))
@@ -636,5 +701,56 @@ describe('nothing takes the height of what is under it, nor floats wider than it
     expect(words(host)).toContain('Open')
     expect(host.prop('table', 'selected')).toContain(first.id)
     expect(floating(host.tree() as Node)).toEqual([])
+  })
+})
+
+// ── What the desktop's walk showed ──────────────────────────────────────────
+
+describe('on a computer', () => {
+  it('the zoom has a room of its own, out of the way of what is picked', async () => {
+    await open(checkout('calm'), DESKTOP)
+    expect(host.prop('surface', 'inset')).toEqual({ bottom: 56 })
+    host.dispose()
+    host = await app(world(), { env: DESKTOP })
+    await host.mount('root', {} as never)
+    await host.tick(300)
+    expect(host.prop('table', 'inset')).toEqual({ bottom: 56 })
+  })
+  it('the table is only enlarged and made smaller: how much says nothing there', async () => {
+    host = await app(world(), { env: DESKTOP })
+    await host.mount('root', {} as never)
+    await host.tick(300)
+    expect(words(host).filter((one) => one.endsWith('%'))).toEqual([])
+    await host.press('zoom-in')
+    expect(host.prop('table', 'view')).toEqual({ by: 1.35 })
+  })
+  it('a phone has no zoom, and gives nothing away for one', async () => {
+    await open(checkout('calm'))
+    expect(host.prop('surface', 'inset')).toBeUndefined()
+  })
+  it('the arrow in the title of a screen plays it, as Play in the bar does', async () => {
+    await open(checkout('calm'), DESKTOP)
+    await host.emit('surface', 'play', ['pay'])
+    expect(host.prop('surface', 'playing')).toMatchObject({ board: 'pay' })
+    host.dispose()
+    await open(checkout('calm'))
+    await host.emit('surface', 'play', ['pay'])
+    expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'play', params: { board: 'pay' } })
+  })
+  it('while a page plays in its place, Play is Stop', async () => {
+    for (const env of [DESKTOP, FOLD]) {
+      await open(checkout('calm'), env)
+      await host.press('surface', 'pay', 0.5, 0.5)
+      expect(text('play')).toBe('Play')
+      await host.press('bar-play')
+      expect(host.prop('surface', 'playing')).toMatchObject({ board: 'pay' })
+      expect(text('play')).toBe('Stop')
+      await host.press('play')
+      expect(host.prop('surface', 'playing') ?? null).toBe(null)
+      expect(text('play')).toBe('Play')
+      expect(host.deck).toHaveLength(1)
+      host.dispose()
+    }
+    await open(checkout('calm'))
   })
 })

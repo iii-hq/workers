@@ -28,6 +28,7 @@ import {
 import { canvasMenu, openChat, share } from '../actions'
 import { type Desk, useDesk } from '../desk'
 import type { Drawing } from '../model/api'
+import { ZOOM_ROOM } from '../model/look'
 import { agentLine, agentName, bornLine, screens } from '../model/words'
 import { PhonePanel, SidePanel } from '../panel'
 import { unsaid } from '../pen'
@@ -198,13 +199,14 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
               visible={desk.quiet()}
               onPress={() => void iii.nav.push('agent', { id: desk.id })}
             />
+            {/* A page that fills the surface leaves no room for the bar with its Stop. */}
             <Button
               testTag="play"
-              icon="circle-play"
-              visible={!!firstLive()}
-              onPress={() => void desk.playWhole(firstLive()?.id as string)}
+              icon={desk.playing() ? 'square' : 'circle-play'}
+              visible={!!desk.playing() || !!firstLive()}
+              onPress={() => (desk.playing() ? desk.stopPlaying() : void desk.playWhole(firstLive()?.id as string))}
             >
-              Play
+              {desk.playing() ? 'Stop' : 'Play'}
             </Button>
             <IconButton testTag="more" icon="ellipsis" label="More for this canvas" onPress={more} />
           </Row>
@@ -334,7 +336,7 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
           }
         >
           <Box weight={1} contentAlign="bottomEnd">
-            <DeskSurface desk={desk} />
+            <DeskSurface desk={desk} inset={ZOOM_ROOM} />
             <ZoomControl
               zoom={desk.region().zoom}
               all="See every screen"

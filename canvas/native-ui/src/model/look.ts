@@ -20,6 +20,8 @@ const TITLES = WORDS.gap + WORDS.title
 const NAME = TITLES + WORDS.gap + WORDS.heading
 /** Between the bar of the page and the first of those words, and the least at the sides. */
 const UNDER_BAR = 12
+/** What a surface keeps free where the zoom is over it: the bar of what is picked, too, stays out of its way. */
+export const ZOOM_ROOM = { bottom: 56 }
 /** Free around everything. */
 const AROUND = { across: 36, along: 64 }
 /** Beside a screen that takes the whole width of a phone. */
