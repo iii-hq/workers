@@ -357,6 +357,12 @@ planning, or formatting, and do not repeat needs already represented in the conv
 already satisfied. Always write every `capabilities` entry in English, even when the \
 user writes in another language; preserve proper names, URLs, and function IDs.";
 
+/// The whole answer while no catalog was ever read.
+const SEARCH_LOADING_GUIDANCE: &str = "The function catalog is still loading, so nothing was \
+searched: this result does NOT mean that no function matches, and says nothing about what is \
+installed. Call directory::search_functions again with the same `capabilities` in a few seconds. \
+If it is still loading then, use engine::functions::list.";
+
 const SEARCH_INSTALL_GUIDANCE: &str = "No INSTALLED function matched these capabilities. The \
 `installable` entries are registry workers whose functions WOULD match, \
 but they are NOT installed: calling their functions now FAILS with function_not_found. \
@@ -1369,6 +1375,12 @@ async fn registry_installable(
     .await
 }
 
+/// Whether the catalog was ever read. This worker's own public functions are
+/// registered before the first read, so a catalog that was is never empty.
+pub(crate) fn catalog_loaded(catalog: &[ToolSchema]) -> bool {
+    !catalog.is_empty()
+}
+
 /// Search the catalog using the configured mode and return compact candidates
 /// for only the selected functions — never a whole worker.
 pub async fn search_functions(
@@ -1396,6 +1408,17 @@ pub async fn search_functions(
     }
     let started = Instant::now();
     let tools = deps.catalog.read().await.clone();
+    if !catalog_loaded(&tools) {
+        return Ok(SearchFunctionsResponse {
+            guidance: SEARCH_LOADING_GUIDANCE.to_string(),
+            workers: Vec::new(),
+            installable: Vec::new(),
+            skills: Vec::new(),
+            observers: Vec::new(),
+            search_mode: FunctionSearchMode::Lexical,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
     let cfg = deps.config.load_full();
     // This search's judge route, bound to its own handle: a concurrent search
     // that sees another catalog never reroutes this one's judge calls.
@@ -2660,7 +2683,7 @@ const FUNCTIONS_ON_CHANGED_FN: &str = "engine::on-functions-changed";
 /// observer is NOT here — it follows the `inject_hint` config knob
 /// (crate::hook::apply). The observer lives as long as the worker's
 /// connection.
-pub fn observe_catalog_changes(iii: &IIIClient) {
+fn observe_catalog_changes(iii: &IIIClient) {
     iii.observe(catalog_changes_source(), "directory::on-functions-change");
 }
 
@@ -2669,9 +2692,36 @@ fn catalog_changes_source() -> Source {
     Source::function(FUNCTIONS_ON_CHANGED_FN).capture([Capture::Output])
 }
 
+/// Serve the search and load its catalog, in the background: an engine that
+/// answers slowly must not hold up the rest of the worker's start. A search
+/// says that the catalog is loading until it is.
+pub fn start(iii: &Arc<IIIClient>, deps: &Deps) {
+    let (client, cell, semantic) = (iii.clone(), deps.catalog.clone(), deps.semantic.clone());
+    start_with(iii, deps, async move {
+        refresh_catalog(&client, &cell, &semantic).await
+    });
+}
+
+/// [`start`] with any first refresh.
+fn start_with(
+    iii: &Arc<IIIClient>,
+    deps: &Deps,
+    first_refresh: impl Future<Output = Result<bool, String>> + Send + 'static,
+) {
+    register(iii, deps);
+    observe_catalog_changes(iii);
+    tokio::spawn(async move {
+        if first_refresh.await.is_err() {
+            tracing::warn!(
+                "first search catalog refresh failed; the next change of functions tries again"
+            );
+        }
+    });
+}
+
 /// Register the public search function, the internal catalog listener, and
 /// the internal pre-generate hook.
-pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
+fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     let specs = catalog();
 
     let search_deps = deps.clone();
@@ -3319,6 +3369,48 @@ mod tests {
         let refused = 3 * CATALOG_INFO_IN_FLIGHT;
         let (catalog, _) = fetch_many(|n, _| (slow, (n < refused).then(refusal))).await;
         assert!(!catalog.unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_first_refresh_holds_up_neither_the_start_nor_a_search() {
+        let iii = Arc::new(IIIClient::new("ws://127.0.0.1:1"));
+        let deps = search_deps(Vec::new());
+        let cell = deps.catalog.clone();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let first_refresh = async move {
+            *cell.write().await = answered.await.unwrap();
+            Ok(true)
+        };
+        let begin = tokio::time::Instant::now();
+        start_with(&iii, &deps, first_refresh);
+        // Registered by now: the client refuses a second registration.
+        let again = std::panic::AssertUnwindSafe(|| register(&iii, &deps));
+        assert!(std::panic::catch_unwind(again).is_err());
+        let search = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap()
+        };
+
+        let loading = search().await;
+        assert!(begin.elapsed().is_zero());
+        assert_eq!(loading.guidance, SEARCH_LOADING_GUIDANCE);
+        assert!(loading.workers.is_empty());
+
+        answer
+            .send(Arc::new(vec![ToolSchema {
+                name: "state::get".into(),
+                description: "Read a stored state value".into(),
+                parameters: json!({}),
+                namespaces: vec!["default".into()],
+            }]))
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        let loaded = search().await;
+        assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
+        assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
     }
 
     /// The rounds of the process are the ones [`refresh_catalog`] uses.
@@ -4573,7 +4665,7 @@ mod tests {
             response.installable[0].install.payload,
             json!({ "worker": "mailer" })
         );
-        *deps.catalog.write().await = Arc::new(Vec::new());
+        *deps.catalog.write().await = Arc::new(vec![namespaced("a::b", &[])]);
         let installable_only = search_functions(
             &deps,
             SearchFunctionsRequest {
@@ -4710,7 +4802,7 @@ mod tests {
             namespace: None,
         };
 
-        let response = search_functions(&search_deps(Vec::new()), request)
+        let response = search_functions(&search_deps(vec![namespaced("a::b", &[])]), request)
             .await
             .unwrap();
 
@@ -4730,7 +4822,7 @@ mod tests {
             capabilities: (1..=8).map(|n| format!("cap {n}")).collect(),
         };
 
-        let response = search_functions(&search_deps(Vec::new()), request)
+        let response = search_functions(&search_deps(vec![namespaced("a::b", &[])]), request)
             .await
             .unwrap();
 

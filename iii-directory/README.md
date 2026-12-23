@@ -1043,7 +1043,8 @@ catalog with `engine::functions::list`.
 
 Lexical/Hybrid ranking pipeline:
 
-1. **Corpus**: the live engine catalog (boot snapshot + push refresh),
+1. **Corpus**: the live engine catalog (boot snapshot + push refresh; until the
+   snapshot is loaded a search says so in `guidance` and returns no candidates),
    slimmed to name + first description sentence + argument names. `engine::`
    ids, functions published with `metadata.internal`, and the search itself
    never participate — the worker's own public `directory::*` functions are
@@ -1252,10 +1253,11 @@ The pre-generate hook appends one `<discovery_assist>` block pointing the
 model at `search_functions`, telling it to derive capabilities from the goal
 and current execution state and to batch selected ids through
 `engine::functions::info` — at most once per turn, and only when every gate
-clears: the function is callable in the surface, no search result is in the
-current task window yet, the surface spans at least `hint_min_workers` distinct
-workers, the current task (from the latest user message) has no real function
-results yet, and it does not already name a callable function id. Measured on
+clears: the search catalog is loaded, the function is callable in the surface,
+no search result is in the current task window yet, the surface spans at least
+`hint_min_workers` distinct workers, the current task (from the latest user
+message) has no real function results yet, and it does not already name a
+callable function id. Measured on
 26 pre-existing e2e scenarios: an unconditional hint *induces* redundant
 discovery on guided tasks (up to +110% tokens). The hook ships OFF by default
 (`inject_hint: false`): the harness identity prompt already teaches

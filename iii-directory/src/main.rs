@@ -200,22 +200,16 @@ async fn main() -> Result<()> {
     );
     functions::log_fs_health(&cfg_handle.load_full());
 
-    // Function search: seed the engine-catalog snapshot (best effort — the
-    // engine::on-functions-changed observer refreshes it), register
-    // directory::search_functions + its internal hook/preview/listener, and
-    // reconcile the pre-generate hint observer with the inject_hint knob.
+    // Function search: register directory::search_functions + its internal
+    // hook/preview/listener, load the engine-catalog snapshot in the background
+    // (best effort — the engine::on-functions-changed observer refreshes it),
+    // and reconcile the pre-generate hint observer with the inject_hint knob.
     let search_catalog: functions::search::CatalogCell =
         Arc::new(tokio::sync::RwLock::new(Arc::new(Vec::new())));
     let semantic =
         functions::search_semantic::SemanticSearch::new(function_search_model_path.clone());
     // Keep an installed model ready for the judge's Hybrid fallback as well.
     semantic.set_enabled(cfg_handle.load().function_search_mode != FunctionSearchMode::Lexical);
-    if functions::search::refresh_catalog(&iii, &search_catalog, &semantic)
-        .await
-        .is_err()
-    {
-        tracing::warn!("search catalog refresh failed; starting with an empty catalog");
-    }
     let search_deps = functions::search::Deps {
         config: cfg_handle.clone(),
         catalog: search_catalog.clone(),
@@ -226,10 +220,9 @@ async fn main() -> Result<()> {
         registered_workers: Some(registered_cache.clone()),
         iii: Some(iii.clone()),
     };
-    functions::search::register(&iii, &search_deps);
+    functions::search::start(&iii, &search_deps);
     // The same model, as router::embed's local embedder.
     functions::embed_provider::register(&iii, &semantic);
-    functions::search::observe_catalog_changes(&iii);
     // The judge's context window (compact options, tournament) follows the
     // hub's default provider: re-read it as soon as the hub's configuration
     // changes instead of when the cache expires. The judge worker is
