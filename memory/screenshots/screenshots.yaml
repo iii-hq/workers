@@ -1,11 +1,12 @@
 # Store screenshots of the memory worker, in display order (the registry CLI's
 # `registry publish --screenshots` list). Each comes from the iii app over a
 # made-up memory of 46 sentences about Ana, acme/shop and acme/site, dark on
-# black, without a status bar. A caption says what the person gets, in up to 28
-# letters and without a period at its end.
+# black. A phone's status bar says 14:26, and nothing else. A caption says what
+# the person gets, in up to 28 letters and without a period at its end.
 #
-# The phone's are still to come, and go before the computer's: the first
-# picture is the worker's cover, and a phone's can be read there.
+# The iPhone's and the iPad's are still to come, and go after the Android
+# phone's and before the computer's. The first picture is the worker's cover: a
+# phone's, that can be read there.
 #
 # What each shows:
 #   book     the opening: the sentences about you, the most said ones larger
@@ -19,15 +20,15 @@
 #   told     the same question on a computer: what is told, why, and what came
 #            close
 #
-# - file: android-book.webp
-#   platform: android
-#   caption: What it knows about you
-# - file: android-today.webp
-#   platform: android
-#   caption: What is new today
-# - file: android-ask.webp
-#   platform: android
-#   caption: What it would be told
+- file: android-book.webp
+  platform: android
+  caption: What it knows about you
+- file: android-today.webp
+  platform: android
+  caption: What is new today
+- file: android-ask.webp
+  platform: android
+  caption: What it would be told
 # - file: iphone-book.webp
 #   platform: iphone
 #   caption: What it knows about you
