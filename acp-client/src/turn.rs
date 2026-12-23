@@ -180,6 +180,7 @@ impl From<RpcError> for Failure {
 
 struct Turn {
     manager: Arc<Manager>,
+    turn_idle: tokio::sync::OnceCell<Duration>,
     entry: AgentEntry,
     req: TurnRequest,
     row: SessionRow,
@@ -261,6 +262,7 @@ pub(crate) async fn run(
         manager.options.run.stream_batch,
     );
     let mut turn = Turn {
+        turn_idle: tokio::sync::OnceCell::new(),
         sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
         writer,
@@ -680,12 +682,16 @@ impl Turn {
         iii_cli_system_prompt(self.turn_idle().await)
     }
 
-    /// How long a silent agent keeps its turn.
+    /// How long a silent agent keeps its turn: read once, so what the agent
+    /// is told holds when the setting changes meanwhile.
     async fn turn_idle(&self) -> Duration {
-        match self.timings().turn_idle {
-            Some(turn_idle) => turn_idle,
-            None => self.manager.settings().await.1,
-        }
+        let read = async {
+            match self.timings().turn_idle {
+                Some(turn_idle) => turn_idle,
+                None => self.manager.settings().await.1,
+            }
+        };
+        *self.turn_idle.get_or_init(|| read).await
     }
 
     /// Whether `iii` is on the PATH the agent was started with in `cwd`.
@@ -1841,8 +1847,8 @@ impl Turn {
                     .await;
             }
             Some(names::UPDATE) => {
-                let host = self.manager.host().as_ref();
-                names::pass_on(host, &self.req.session_id, &update).await;
+                let manager = &self.manager;
+                (manager.names).pass_on(manager.host(), &self.req.session_id, &update);
             }
             Some("subagent_update" | "session_message" | "session_message_chunk") => {
                 let writes = live.subagents.conversation(&update, turn, &mut self.mapper);
@@ -1887,8 +1893,8 @@ impl Turn {
     /// What [`replayed`] handed back: the session's name, or a notice.
     async fn write_replayed(&mut self, update: &Value) {
         if update["sessionUpdate"] == names::UPDATE {
-            let host = self.manager.host().as_ref();
-            return names::pass_on(host, &self.req.session_id, update).await;
+            let manager = &self.manager;
+            return (manager.names).pass_on(manager.host(), &self.req.session_id, update);
         }
         self.write_unprepared(update).await;
     }

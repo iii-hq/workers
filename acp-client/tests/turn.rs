@@ -1024,7 +1024,12 @@ async fn the_agents_name_for_the_session_reaches_the_harness() {
     idle_stopped(&s).await;
     s.turn("s1", "t2", json!({})).await.unwrap();
     s.completed("s1", "t2").await;
-    assert_eq!(named(&s)[2], title("While closed"));
+    let three = [
+        title("In the turn"),
+        title("After it"),
+        title("While closed"),
+    ];
+    eventually("the third name", || async { named(&s) == three }).await;
 }
 
 // Prevents: the note in front of the person's words, which Codex would name

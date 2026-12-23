@@ -59,9 +59,19 @@ impl Worker {
         self.with(id, |s| s.named.prompt = prompt.map(str::to_string));
     }
 
+    /// [`Worker::pass_name`] after the conversation's earlier ones.
+    pub(crate) fn queue_name(self: &Arc<Self>, id: &str, title: Option<&str>) {
+        let (me, session, title) = (self.clone(), id.to_string(), title.map(str::to_string));
+        self.with(id, |s| {
+            s.naming.push(Box::pin(async move {
+                me.pass_name(&session, title.as_deref()).await;
+            }))
+        });
+    }
+
     /// Gives the harness the name `title` and the current summary, when
     /// either changed.
-    pub(crate) async fn pass_name(&self, id: &str, title: Option<&str>) {
+    async fn pass_name(&self, id: &str, title: Option<&str>) {
         let config_dir = self.claude_config(id).config_dir;
         let title = title.map(str::trim).filter(|t| !t.is_empty());
         // A sub-agent keeps the name of its task.
@@ -114,7 +124,7 @@ impl Worker {
                 let Some(me) = me.upgrade() else {
                     return;
                 };
-                me.pass_name(&id, None).await;
+                me.queue_name(&id, None);
             }
         });
     }

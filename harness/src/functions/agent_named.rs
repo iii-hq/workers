@@ -82,7 +82,7 @@ pub async fn handle(
         title: patch.title.is_some(),
         description: patch.description.is_some(),
     };
-    if written != AgentNamedResponse::default() {
+    if !patch.set.is_empty() {
         session.patch_meta(&req.session_id, &patch).await?;
     }
     Ok(written)
@@ -114,6 +114,8 @@ fn patch(
         metadata.get(manual).and_then(Value::as_bool) != Some(true)
             && (now.trim().is_empty() || metadata.get(last).and_then(Value::as_str) == Some(now))
     };
+    // Without `touch` on an older session-manager (`patch_meta`'s fallback)
+    // the write moves the conversation up the list, as every quiet one does.
     let provisional = metadata.get("title_manual").and_then(Value::as_bool) != Some(true)
         && metadata.get("title_by").and_then(Value::as_str) == Some(crate::titles::CLIENT);
     if (provisional || free(&current.title, AGENT_TITLE, "title_manual"))
@@ -122,6 +124,15 @@ fn patch(
         patch.set.insert("title_by".into(), json!("agent"));
         patch.set.insert(AGENT_TITLE.into(), json!(title));
         patch.title = Some(title);
+    } else if provisional
+        && !current.title.is_empty()
+        && (req.title.as_deref())
+            .is_some_and(|title| one_line(title, MAX_TITLE_CHARS) == current.title)
+    {
+        // The agent chose the words already there: they are its own now, so a
+        // client's heading does not replace them.
+        patch.set.insert("title_by".into(), json!("agent"));
+        patch.set.insert(AGENT_TITLE.into(), json!(current.title));
     }
     if agent_writes
         && free(
@@ -223,6 +234,29 @@ mod tests {
             json!({"title_by": "agent", "agent_title": "Retry delays", "description_by": "agent",
                 "description_at_ms": 7, "agent_description": "Reading retry.ts"})
         );
+    }
+
+    // Prevents: a client's own heading over a name the agent chose that
+    // equals the provisional one.
+    #[test]
+    fn the_same_name_becomes_the_agents_own() {
+        let named = |metadata: Value| {
+            let current = stored("Retry delays", "", metadata);
+            let patch = patch(&req("Retry delays", ""), &current, true, 7);
+            assert_eq!(patch.title, None);
+            Value::Object(patch.set)
+        };
+        assert_eq!(
+            named(json!({"title_by": "client"})),
+            json!({"title_by": "agent", "agent_title": "Retry delays"})
+        );
+        for metadata in [
+            json!({"title_by": "client", "title_manual": true}),
+            json!({"title_by": "agent", "agent_title": "Retry delays"}),
+            json!({}),
+        ] {
+            assert_eq!(named(metadata), json!({}));
+        }
     }
 
     #[test]

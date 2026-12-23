@@ -348,6 +348,9 @@ pub struct Sess {
     /// Types them one after another, in the order they were taken: two
     /// typed at once would mix, and Claude Code reads them in typing order.
     pub typing: Chain,
+    /// Names on their way to the harness (`named.rs`), which the transcript
+    /// does not wait for.
+    pub naming: Chain,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -527,6 +530,7 @@ impl Sess {
             retrying: Default::default(),
             steers: Vec::new(),
             typing: Chain::new(),
+            naming: Chain::new(),
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),

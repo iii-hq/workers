@@ -4405,6 +4405,7 @@ export function useConversations(
             !heading ||
             !current ||
             current.titleManual ||
+            current.titleBy === 'agent' ||
             current.title !== derived ||
             heading === derived
           )

@@ -398,7 +398,7 @@ pub(crate) async fn handle(
         }
         // Codex names a session while its first turn runs, or after it.
         Some(names::UPDATE) => {
-            names::pass_on(manager.host().as_ref(), &live.session_id, &update).await;
+            (manager.names).pass_on(manager.host(), &live.session_id, &update);
         }
         Some("subagent_update" | "session_message" | "session_message_chunk") => {
             let mapper = &mut live.between.mapper;
