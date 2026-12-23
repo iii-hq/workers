@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A job's data has a limit of nesting: 122 levels.** More is refused with an
+  error by enqueue, publish and `queue::replace`. Jobs that an earlier version
+  stored stay in their lists. A reply that could not carry such data leaves it
+  out.
+
 ### Changed
 
 - **Publishing to a named queue that nobody listens to is an error.**
