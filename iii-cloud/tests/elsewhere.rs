@@ -5,6 +5,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iii_cloud::error::CloudError;
 use iii_cloud::follow::{follow_logs, follow_stream};
@@ -35,6 +36,9 @@ struct Cloud {
     refuses: Option<(u16, Value)>,
     /// Names and values written, in order.
     writes: Vec<(String, String)>,
+    /// How long a write takes, and when each came.
+    takes: Duration,
+    came: Vec<Instant>,
 }
 
 struct Writes(Arc<Mutex<Cloud>>);
@@ -49,7 +53,10 @@ impl Respond for Writes {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         let value = body["value"].as_str().unwrap().to_string();
         cloud.writes.push((name, value));
-        ResponseTemplate::new(200).set_body_json(json!({}))
+        cloud.came.push(Instant::now());
+        ResponseTemplate::new(200)
+            .set_body_json(json!({}))
+            .set_delay(cloud.takes)
     }
 }
 
@@ -390,6 +397,30 @@ async fn a_value_given_twice_leaves_one_answer() {
     let refused = [a, b].into_iter().find_map(Result::err).unwrap();
     assert_eq!(refused.code, "INVALID_REQUEST");
     assert_eq!(w.writes().len(), 1);
+}
+
+/// Two pages at once, with different values: one after the other, so that iii cloud and the run here
+/// end with the same one.
+#[tokio::test]
+async fn two_values_at_once_for_a_name_never_cross() {
+    let w = world().await;
+    w.used(TEST, WorkspaceMode::Checkout);
+    let takes = Duration::from_millis(80);
+    w.cloud.lock().unwrap().takes = takes;
+    let (a, b) = tokio::join!(
+        w.give(TEST, "STRIPE_KEY", "the-first"),
+        w.give(TEST, "STRIPE_KEY", "the-other")
+    );
+    assert_eq!(
+        (a.unwrap().state, b.unwrap().state),
+        (SecretState::Set, SecretState::Set)
+    );
+    let came = w.cloud.lock().unwrap().came.clone();
+    assert!(
+        came[1] - came[0] >= takes,
+        "the second waited for the first"
+    );
+    assert_eq!(read(&w.folder), format!("STRIPE_KEY={}\n", w.writes()[1].1));
 }
 
 /// An agent asked for it in `courier`'s production, before another project came in use.
@@ -780,7 +811,7 @@ async fn a_stream_is_followed_in_the_team_the_environment_is_of() {
         if ended("logs") && ended("events") {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let (logs, events) = (of("logs"), of("events"));
     assert_eq!(
@@ -811,7 +842,7 @@ async fn a_stream_is_followed_in_the_team_the_environment_is_of() {
         if ended("gone") {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(of("gone")[0]["reason"], "not_found");
 }
