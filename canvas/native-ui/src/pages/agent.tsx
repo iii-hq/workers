@@ -94,9 +94,10 @@ export function AgentPage(props: { params: JsonObject }) {
             alignSelf="stretch"
             enabled={!!choice() && iii.env.online}
             loading={busy()}
+            a11yLabel={choice() ? `Hand it to ${choice()?.name}` : undefined}
             onPress={() => void give((choice() as Choice).to)}
           >
-            {choice() ? `Hand it to ${choice()?.name}` : 'Hand it over'}
+            Hand it over
           </Button>
         </Column>
       }
@@ -234,9 +235,10 @@ export function AgentPage(props: { params: JsonObject }) {
               icon="rotate-ccw"
               alignSelf="stretch"
               enabled={iii.env.online && !busy()}
+              a11yLabel={`Give it back to ${agentName(before())}`}
               onPress={() => void give({ session_id: before().session })}
             >
-              {`Give it back to ${agentName(before())}`}
+              Give it back
             </Button>
           )}
         </Show>

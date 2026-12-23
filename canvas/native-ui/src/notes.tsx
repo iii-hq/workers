@@ -35,6 +35,29 @@ import {
   pinState,
 } from './model/words'
 
+/** What the agent asks back about a note and, while nobody answered, the way to answer. */
+export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
+  <Show when={props.note.question}>
+    {(question: Accessor<string>) => (
+      <>
+        <Text
+          testTag={`question-${props.note.id}`}
+          role={props.note.state === 'asked' ? 'strong' : 'body'}
+          onPress={props.onPress}
+          selectable={!props.onPress}
+        >
+          {question()}
+        </Text>
+        <Show when={props.note.state === 'asked' && props.onReply}>
+          <Button testTag={`reply-${props.note.id}`} small onPress={() => props.onReply?.()}>
+            Answer it
+          </Button>
+        </Show>
+      </>
+    )}
+  </Show>
+)
+
 export function NoteLine(props: {
   note: Note
   /** Under the words: where it points, or how far it is. */
@@ -43,7 +66,9 @@ export function NoteLine(props: {
   onRemove?: () => void
   onReply?: () => void
 }) {
-  const said = () => props.note.answer ?? props.note.question
+  // An answer says by itself that the note is done, unless it asks something too.
+  const under = () =>
+    props.under === 'state' && props.note.answer && props.note.state !== 'asked' ? 'none' : props.under
   return (
     <Row gap={12} align="start" padding={[11, 0]} testTag={`note-${props.note.id}`}>
       <Pin
@@ -52,28 +77,28 @@ export function NoteLine(props: {
         hue={props.note.state === 'asked' ? 'amber' : 'none'}
       />
       <Column weight={1} gap={2} padding={[2, 0, 0, 0]}>
-        <Text tone={said() ? 'muted' : 'default'} onPress={props.onPress} maxLines={12}>
+        <Text
+          tone={props.note.answer || props.note.question ? 'muted' : 'default'}
+          onPress={props.onPress}
+          maxLines={12}
+        >
           {props.note.words}
         </Text>
-        <Show when={said()}>
+        <Show when={props.note.answer}>
           {(words: Accessor<string>) => (
             <Text testTag={`answer-${props.note.id}`} onPress={props.onPress} selectable={!props.onPress}>
               {words()}
             </Text>
           )}
         </Show>
-        <Show when={props.under !== 'none'}>
-          <Text role="small" tone={props.under === 'state' ? noteTone(props.note) : 'muted'} maxLines={1}>
-            {[props.under === 'state' ? noteWord(props.note) : noteWhere(props.note), props.note.by]
+        <Show when={under() !== 'none'}>
+          <Text role="small" tone={under() === 'state' ? noteTone(props.note) : 'muted'} maxLines={1}>
+            {[under() === 'state' ? noteWord(props.note) : noteWhere(props.note), props.note.by]
               .filter(Boolean)
               .join(' · ')}
           </Text>
         </Show>
-        <Show when={props.note.state === 'asked' && props.onReply}>
-          <Button testTag={`reply-${props.note.id}`} small onPress={() => props.onReply?.()}>
-            Answer it
-          </Button>
-        </Show>
+        <Asks note={props.note} onPress={props.onPress} onReply={props.onReply} />
       </Column>
       <IconButton
         testTag={`remove-${props.note.id}`}
@@ -124,7 +149,7 @@ export const Drafts = (props: { of: { id: string; drafts: () => readonly Note[];
 export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   const { desk } = props
   const spot = () => desk.writing()?.spot
-  const asked = () => desk.notes().find((n) => n.id === desk.writing()?.replyTo)?.question
+  const asked = () => desk.writing()?.asked
   const other = () => desk.boards().find((b) => b.id !== spot()?.board && b.state === 'ready')?.title ?? null
   const begin = (words: string) => {
     const now = desk.words().trim()
@@ -172,7 +197,7 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
           loading={desk.busy()}
           onPress={() => void desk.save()}
         >
-          {desk.writing()?.note ? 'Save note' : desk.writing()?.replyTo ? 'Add answer' : 'Add note'}
+          {desk.writing()?.note ? 'Save' : 'Add'}
         </Button>
       </Row>
     </Column>
@@ -231,7 +256,7 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
         {(note) => (
           <NoteLine
             note={note}
-            under={note.answer ? 'none' : 'state'}
+            under="state"
             onPress={() => note.board && desk.goTo([note.board], 40)}
             onReply={() => desk.reply(note)}
           />

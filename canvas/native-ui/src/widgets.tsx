@@ -427,7 +427,7 @@ function LookView() {
                 visible={all().length > 1}
                 onPress={() => setPicked(all()[(at() + 1) % all().length]?.id ?? null)}
               >
-                Next canvas
+                Next
               </Button>
             </Row>
           </Show>

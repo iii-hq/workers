@@ -42,16 +42,22 @@ const wayLine = (open: OpenRound): string => {
 const doneLine = (round: Round): string =>
   round.doneAt ? `${round.title}, ${momentText(clock(), round.doneAt, now()).replace('Today, ', 'done ')}` : round.title
 
-/** Pressed, the surface shows the screens as they were; let go, as they are. Nothing was there before the first drawing: that one is seen again. */
-function HoldButton(props: { desk: Desk; round: Round; weight?: number }) {
+const HOLD = 'Hold to see it before'
+
+/**
+ * Pressed, the surface shows the screens as they were; let go, as they are. Nothing was there before the first drawing:
+ * that one is seen again. Beside another button its words are short: with large letters a long one would be cut.
+ */
+function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
   const { desk } = props
   /** Which round it was before the notes. */
   const word = () => {
-    if (!desk.held()) return 'Hold to see it before'
+    if (props.beside) return 'Before'
+    if (!desk.held()) return HOLD
     const before = desk.roundOf(props.round.round - 1)
     return before ? `As after ${before.title}` : 'As it was before'
   }
-  const side = () => (props.weight ? undefined : 'stretch')
+  const side = () => (props.beside ? undefined : 'stretch')
   return (
     <Show
       when={!desk.canWatch()}
@@ -59,20 +65,23 @@ function HoldButton(props: { desk: Desk; round: Round; weight?: number }) {
         <Button
           testTag="watch-here"
           icon="rotate-ccw"
-          weight={props.weight ?? 0}
+          a11yLabel="Watch it again"
+          weight={props.beside ? 1 : 0}
           alignSelf={side()}
           enabled={!desk.watching()}
           onPress={desk.watch}
         >
-          Watch it again
+          {props.beside ? 'Again' : 'Watch it again'}
         </Button>
       }
     >
       <Button
         testTag="hold"
-        weight={props.weight ?? 0}
+        weight={props.beside ? 1 : 0}
         alignSelf={side()}
+        a11yLabel={props.beside ? HOLD : undefined}
         enabled={desk.round.value() !== null}
+        onPress={() => toast('Hold it to see the screens as they were', 'info')}
         onHold={(phase) => desk.hold(phase === 'start' || phase === 'back')}
       >
         {word()}
@@ -521,7 +530,7 @@ function PhoneAim(props: { desk: Desk }) {
       </Show>
       <Row gap={10}>
         <Button testTag="stop" weight={1} onPress={desk.stopNoting}>
-          Stop noting
+          Stop
         </Button>
         <SendButton desk={desk} />
       </Row>
@@ -544,7 +553,7 @@ function PhoneDone(props: { desk: Desk }) {
               {roundTitle(r())}
             </Text>
             <Text role="small" tone="muted" onPress={desk.openRounds} testTag="which-round">
-              {r().title}
+              {many() > 1 ? `${r().title} · ${desk.at() + 1} of ${many()}` : r().title}
             </Text>
           </Row>
           <Show
@@ -566,12 +575,18 @@ function PhoneDone(props: { desk: Desk }) {
             {(note: Accessor<Note>) => <NoteLine note={note()} under="none" onReply={() => desk.reply(note())} />}
           </Show>
           <Row gap={10}>
-            <HoldButton desk={desk} round={r()} weight={1.4} />
+            <HoldButton desk={desk} round={r()} beside />
             <Show
               when={isLast()}
               fallback={
-                <Button testTag="next" kind="primary" weight={1} onPress={() => desk.showNote(desk.at() + 1)}>
-                  {`Next, ${desk.at() + 2} of ${many()}`}
+                <Button
+                  testTag="next"
+                  kind="primary"
+                  weight={1}
+                  a11yLabel={`Next, note ${desk.at() + 2} of ${many()}`}
+                  onPress={() => desk.showNote(desk.at() + 1)}
+                >
+                  Next
                 </Button>
               }
             >

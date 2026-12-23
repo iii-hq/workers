@@ -30,10 +30,10 @@ import { useDrawing, useRound } from '../drawing'
 import type { Changed, Note } from '../model/api'
 import { fileFor, thumb } from '../model/library'
 import { count, pinState, roundTitle } from '../model/words'
-import { NoteLine, NoteLines } from '../notes'
+import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
 import { isRoomy, isWide, Shot, Waiting } from '../ui'
-import { notesOf } from './rounds'
+import { notesOf, replyOn, told } from './rounds'
 
 /** The screens it changed, beside the comparison. */
 const SIDE = () => (isRoomy() ? 340 : 264)
@@ -85,10 +85,11 @@ export function RoundPage(props: { params: JsonObject }) {
     })
     toast(back ? `${b.title} is as it was. Nothing was lost` : `${b.title} is the new one again`)
   }
-  const turnWord = (b: Changed) => (undone().has(b.board) ? 'Use the new' : b.after ? 'Undo this' : 'Bring it back')
+  const turnWord = (b: Changed) => (undone().has(b.board) ? 'Redo' : b.after ? 'Undo' : 'Bring it back')
   const canTurn = (b: Changed) => b.before !== null && view.value()?.dropped !== true && b.what !== 'moved'
   const canNow = () => !drawing()?.drawing
   const noteOn = (b: Changed) => open(id, { board: b.board, note: true })
+  const reply = (note: Note) => replyOn(id, note)
   const line = () =>
     [drawing()?.head.title, view.value() ? roundTitle(view.value()?.round as never).toLowerCase() : '']
       .filter(Boolean)
@@ -141,7 +142,6 @@ export function RoundPage(props: { params: JsonObject }) {
               testTag="mode"
               options={['Side by side', 'Wipe']}
               visible={isWide()}
-              width={248}
               selected={mode() === 'side' ? 0 : 1}
               onSelect={(i) => setMode(i === 0 ? 'side' : 'wipe')}
             />
@@ -180,7 +180,7 @@ export function RoundPage(props: { params: JsonObject }) {
                           {only(b()) ?? ''}
                         </Text>
                         <Scroll height={notes().length > 1 ? 150 : undefined}>
-                          <Said notes={notes()} />
+                          <Said notes={notes()} onReply={reply} />
                         </Scroll>
                         <Row gap={10}>
                           <Button
@@ -229,7 +229,7 @@ export function RoundPage(props: { params: JsonObject }) {
                           <Text role="small" tone="muted" visible={only(b()) !== null}>
                             {only(b()) ?? ''}
                           </Text>
-                          <Said notes={notes()} numbered />
+                          <Said notes={notes()} numbered onReply={reply} />
                           <Text visible={!notes().length && !!view.value()?.round.about} tone="muted">
                             {view.value()?.round.about ?? ''}
                           </Text>
@@ -284,12 +284,17 @@ export function RoundPage(props: { params: JsonObject }) {
           <Row align="end" padding={[8, 0, 16, 0]}>
             <Column width={iii.env.hinge?.at} gap={14} padding={[0, 20]}>
               <Text tone="muted" maxLines={4}>
-                {notes()[0]?.words ?? view.value()?.round.about ?? ''}
+                {told(notes())?.words ?? view.value()?.round.about ?? ''}
               </Text>
               <Which boards={boards()} picked={b().board} onPick={setPicked} />
             </Column>
             <Column weight={1} gap={14} padding={[0, 20, 0, (iii.env.hinge?.size ?? 0) + 24]}>
-              <Text maxLines={4}>{notes()[0]?.answer ?? view.value()?.round.summary ?? ''}</Text>
+              <Column gap={6}>
+                <Text maxLines={4}>{told(notes())?.answer ?? view.value()?.round.summary ?? ''}</Text>
+                <Show when={told(notes())}>
+                  {(note: Accessor<Note>) => <Asks note={note()} onReply={() => reply(note())} />}
+                </Show>
+              </Column>
               <Row gap={10}>
                 <Button
                   testTag="turn"
@@ -306,9 +311,10 @@ export function RoundPage(props: { params: JsonObject }) {
                   testTag="next"
                   kind="primary"
                   weight={1}
+                  a11yLabel={after() ? `Next, ${after()?.title}` : undefined}
                   onPress={() => (after() ? setPicked(after()?.board ?? null) : page.pop())}
                 >
-                  {after() ? `Next, ${after()?.title}` : 'Done'}
+                  {after() ? 'Next' : 'Done'}
                 </Button>
               </Row>
             </Column>
@@ -336,12 +342,13 @@ const Which = (props: { boards: readonly Changed[]; picked: string; onPick: (boa
   </Show>
 )
 
-const Said = (props: { notes: readonly Note[]; numbered?: boolean }) => (
+const Said = (props: { notes: readonly Note[]; numbered?: boolean; onReply: (note: Note) => void }) => (
   <NoteLines notes={props.notes}>
     {(note) => (
       <NoteLine
         note={props.numbered ? { ...note, state: pinState(note) === 'done' ? 'draft' : note.state } : note}
         under="none"
+        onReply={() => props.onReply(note)}
       />
     )}
   </NoteLines>

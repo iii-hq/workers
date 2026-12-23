@@ -16,6 +16,8 @@ export interface Writing {
   note: string | null
   /** The note whose question it answers. */
   replyTo: string | null
+  /** The words of that question, for whoever writes the answer. */
+  asked: string | null
 }
 
 interface Pen {
@@ -61,8 +63,21 @@ function readKept(v: unknown): { words: string; writing: Writing } | null {
       spot: { board: str(o.board), x: num(o.x), y: num(o.y) },
       note: str(o.note),
       replyTo: str(o.replyTo),
+      asked: str(o.asked),
     },
   }
+}
+
+/** Begins the answer to what the agent asked, at the place of the note it asked about. */
+export function answer(id: string, note: Note): void {
+  const pen = penOf(id)
+  if (untrack(pen.writing)?.replyTo !== note.id) pen.setWords('')
+  pen.setWriting({
+    spot: { board: note.board, x: note.x, y: note.y },
+    note: null,
+    replyTo: note.id,
+    asked: note.question,
+  })
 }
 
 export type Notebook = ReturnType<typeof useNotebook>
@@ -76,7 +91,8 @@ export function useNotebook(id: string, drawing: Accessor<Drawing | null>, reloa
 
   function keepWords(): void {
     const [now, said] = [untrack(writing), untrack(words)]
-    const value = now && said.trim() ? { words: said, ...now.spot, note: now.note, replyTo: now.replyTo } : null
+    const value =
+      now && said.trim() ? { words: said, ...now.spot, note: now.note, replyTo: now.replyTo, asked: now.asked } : null
     const written = JSON.stringify(value)
     if (written === pen.kept) return
     pen.kept = written
@@ -95,7 +111,7 @@ export function useNotebook(id: string, drawing: Accessor<Drawing | null>, reloa
   const change = (note: Note) => {
     if (note.state !== 'draft') return
     setWords(note.words)
-    setWriting({ spot: { board: note.board, x: note.x, y: note.y }, note: note.id, replyTo: note.replyTo })
+    setWriting({ spot: { board: note.board, x: note.x, y: note.y }, note: note.id, replyTo: note.replyTo, asked: null })
   }
   const cancel = () => {
     setWriting(null)

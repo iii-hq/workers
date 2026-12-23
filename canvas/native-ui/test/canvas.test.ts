@@ -518,7 +518,8 @@ describe('what came of it', () => {
     const w = await at('done')
     expect(text('panel-title')).toBe('2 screens changed')
     expect(text('answer-n1')).toBe('The street comes from the postcode now. Seven fields became three.')
-    expect(text('next')).toBe('Next, 2 of 3')
+    expect(text('next')).toBe('Next')
+    expect(text('which-round')).toBe('Round 4 · 1 of 3')
     await host.press('next')
     expect(host.prop('surface', 'view')).toMatchObject({ boards: ['pay'] })
     await host.press('next')
@@ -549,13 +550,40 @@ describe('what came of it', () => {
     const note = theOne(w).rounds[3].notes[1]
     Object.assign(note, { state: 'asked', answer: undefined, question: 'With the discount, or without it?' })
     await canvas(w, DESKTOP)
-    expect(text('answer-n2')).toBe('With the discount, or without it?')
+    expect(text('question-n2')).toBe('With the discount, or without it?')
+    expect(has('answer-n2')).toBe(false)
     await host.press('reply-n2')
+    expect(words(host)).toContain('With the discount, or without it?')
     await host.type('words', 'With it')
     await host.press('add')
     expect(called(host, 'canvas::notes::add')).toEqual([
       { canvas_id: 'checkout', words: 'With it', board: 'pay', x: 0.3, y: 0.36, reply_to: 'n2' },
     ])
+  })
+  for (const [where, env] of [
+    ['a computer', DESKTOP],
+    ['a phone', PHONE],
+  ] as const)
+    it(`shows what it did and then what it asks, when it says both, on ${where}`, async () => {
+      const w = only(checkout('done'))
+      const note = theOne(w).rounds[3].notes[0]
+      Object.assign(note, { state: 'asked', answer: 'It is one page now.', question: 'And the old link?' })
+      await canvas(w, env)
+      expect(text(`answer-${note.id}`)).toBe('It is one page now.')
+      const said = words(host)
+      expect(said.indexOf('It is one page now.')).toBeLessThan(said.indexOf('And the old link?'))
+      await host.press(`reply-${note.id}`)
+      await host.type('words', 'It goes to the new page')
+      await host.press('add')
+      expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ reply_to: note.id })
+    })
+  it('has nothing left to answer once it is answered, and keeps what was said', async () => {
+    const w = only(checkout('done'))
+    const note = theOne(w).rounds[3].notes[0]
+    Object.assign(note, { state: 'done', answer: 'It is one page now.', question: 'And the old link?' })
+    await canvas(w, DESKTOP)
+    expect(words(host)).toContain('And the old link?')
+    expect(has(`reply-${note.id}`)).toBe(false)
   })
   it('says what the agent said of a round that had no notes', async () => {
     const w = only(checkout('done'))

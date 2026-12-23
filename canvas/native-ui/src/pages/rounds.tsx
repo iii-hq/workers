@@ -19,12 +19,14 @@ import {
   Show,
   Text,
 } from '@iii-dev/native-ui'
-import { bringBackWithUndo } from '../actions'
+import { bringBackWithUndo, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
 import { type Changed, list, type Note, obj, type Round, type RoundView, readRound } from '../model/api'
 import { fileFor, strip, thumb } from '../model/library'
 import { momentText } from '../model/time'
 import { aboutOf, roundLine, why } from '../model/words'
+import { Asks } from '../notes'
+import { answer } from '../pen'
 import { clock, FN, now, read } from '../store'
 import { isWide, Shot, Waiting } from '../ui'
 
@@ -118,6 +120,15 @@ const seenIn = (view: RoundView | null): readonly Changed[] => {
 export const notesOf = (view: RoundView | null, board: string | undefined): readonly Note[] =>
   (view?.notes ?? []).filter((n) => n.board === board)
 
+/** The note to speak of where there is room for one: the one that asks something goes first. */
+export const told = (notes: readonly Note[]): Note | undefined => notes.find((n) => n.state === 'asked') ?? notes[0]
+
+/** Opens the canvas at what the agent asked, with the answer begun. */
+export const replyOn = (id: string, note: Note): void => {
+  answer(id, note)
+  open(id, note.board ? { board: note.board } : {})
+}
+
 const COMPARE = 392
 
 /** The last round: the line to drag over the first screen it changed, and the others to pick. */
@@ -126,10 +137,8 @@ function LastRound(props: { id: string; round: number }) {
   const boards = createMemo(() => seenIn(view.value()))
   const [picked, setPicked] = createSignal<string | null>(null)
   const one = () => boards().find((b) => b.board === picked()) ?? boards()[0]
-  const said = () => {
-    const [note] = notesOf(view.value(), one()?.board)
-    return note?.answer ?? note?.words ?? view.value()?.round.summary ?? ''
-  }
+  const note = () => told(notesOf(view.value(), one()?.board))
+  const said = () => note()?.answer ?? note()?.words ?? view.value()?.round.summary ?? ''
   return (
     <Show when={view.value()} fallback={<Waiting what="this round" error={view.error()} retry={view.retry} />}>
       <Show
@@ -206,6 +215,9 @@ function LastRound(props: { id: string; round: number }) {
                 </Text>
               </Column>
             </Scroll>
+            <Show when={note()?.state === 'asked' && note()}>
+              {(on: Accessor<Note>) => <Asks note={on()} onReply={() => replyOn(props.id, on())} />}
+            </Show>
           </Column>
         )}
       </Show>

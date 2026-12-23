@@ -51,6 +51,21 @@ describe('the rounds', () => {
     expect(host.toasts.map((t) => t.text)).toContain('Slow stock is back, as round 5')
     expect(w.canvases[0].scene.find((b) => b.id === 'addr')?.img).toBe('co-addr')
   })
+  it('say what the agent asks, and answer it, long after the round was looked at', async () => {
+    const w = only(checkout('done'))
+    const [first, second] = w.canvases[0].rounds[3].notes
+    Object.assign(second, { state: 'asked', board: first.board, answer: 'Both are there.', question: 'With VAT?' })
+    await page('rounds', {}, w)
+    expect(words(host)).toContain('Both are there.')
+    expect(text(`question-${second.id}`)).toBe('With VAT?')
+    await host.press(`reply-${second.id}`)
+    expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'canvas', params: { board: first.board } })
+    await host.tick(300)
+    expect(words(host)).toContain('With VAT?')
+    await host.type('words', 'Yes')
+    await host.press('add')
+    expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Yes', reply_to: second.id })
+  })
   it('can’t come back while one is being drawn', async () => {
     await page('rounds', {}, 'sent')
     expect(host.prop('bring-2', 'enabled')).toBe(false)
@@ -101,11 +116,11 @@ describe('one round', () => {
     expect(called(host, 'canvas::rounds::bring-back')).toEqual([{ canvas_id: 'checkout', round: 3, boards: ['addr'] }])
     const image = (id: string) => w.canvases[0].scene.find((b) => b.id === id)?.img
     expect([image('addr'), image('pay')]).toEqual(['co-addr1', 'co-pay'])
-    expect(text('turn')).toBe('Use the new')
+    expect(text('turn')).toBe('Redo')
     await host.press('turn')
     await host.settle()
     expect(image('addr')).toBe('co-addr')
-    expect(text('turn')).toBe('Undo this')
+    expect(text('turn')).toBe('Undo')
   })
   it('stays on the round it was opened at when that makes a new one', async () => {
     await page('round', { round: 4 }, 'done', { env: DESKTOP })
@@ -122,6 +137,25 @@ describe('one round', () => {
     await host.tick(300)
     expect(host.prop('surface', 'mode')).toBe('point')
   })
+  for (const [where, env] of [
+    ['a phone', PHONE],
+    ['a computer', DESKTOP],
+    ['a fold half closed', { ...FOLD, posture: 'book', hinge: { at: 353, size: 0 } } as never],
+  ] as const)
+    it(`says what the agent did and what it asks, with the way to answer, on ${where}`, async () => {
+      const w = only(checkout('done'))
+      const note = w.canvases[0].rounds[3].notes[1]
+      Object.assign(note, { state: 'asked', answer: 'Both are there.', question: 'With VAT?' })
+      await page('round', { round: 4, board: 'pay' }, w, { env })
+      const said = words(host)
+      expect(said).toContain('Both are there.')
+      expect(said.indexOf('Both are there.')).toBeLessThan(said.indexOf('With VAT?'))
+      await host.press(`reply-${note.id}`)
+      expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'canvas', params: { board: 'pay' } })
+      await host.tick(300)
+      expect(has('words')).toBe(true)
+      expect(words(host)).toContain('With VAT?')
+    })
   it('has nothing to undo of a screen that is new', async () => {
     await page('round', { round: 3 }, 'calm', { env: DESKTOP })
     expect(has('turn')).toBe(false)
@@ -147,7 +181,8 @@ describe('one round', () => {
     const env = { ...FOLD, posture: 'book', hinge: { at: 353, size: 0 } } as never
     await page('round', { round: 4 }, 'done', { env })
     expect(host.prop('compare', 'fold')).toBe(true)
-    expect(text('next')).toBe('Next, Payment')
+    expect(text('next')).toBe('Next')
+    expect(host.prop('next', 'a11yLabel')).toBe('Next, Payment')
     await host.press('next')
     expect(words(host)).toContain('Pix comes first, with its own price.')
     expect(text('next')).toBe('Done')

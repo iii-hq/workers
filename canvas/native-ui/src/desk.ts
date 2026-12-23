@@ -25,7 +25,7 @@ import { useFind } from './find'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import { firstLook } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
-import { useNotebook } from './pen'
+import { answer, useNotebook } from './pen'
 import { atHome, keepAtHome, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
@@ -304,7 +304,7 @@ export function useDesk(id: string, params: JsonObject) {
   }
   const write = (spot: Spot) => {
     const now = writing()
-    setWriting(now ? { ...now, spot } : { spot, note: null, replyTo: null })
+    setWriting(now ? { ...now, spot } : { spot, note: null, replyTo: null, asked: null })
     if (spot.board) select(spot.board)
     const on = board(spot.board)
     if (on && iii.env.windowClass !== 'wide') closeTo(on, spot.y ?? 0.5)
@@ -316,8 +316,7 @@ export function useDesk(id: string, params: JsonObject) {
   }
   /** Answers what the agent asked, at the place of the note it asked about. */
   const reply = (note: Note) => {
-    setWords('')
-    setWriting({ spot: { board: note.board, x: note.x, y: note.y }, note: null, replyTo: note.id })
+    answer(id, note)
     if (note.board) select(note.board)
   }
   const stopNoting = () => {

@@ -264,6 +264,24 @@ describe('on a table', () => {
     expect(words(host)).toContain('You can fold it and go')
     expect(has('send')).toBe(false)
   })
+  it('says what the agent asks while it draws, and takes the answer below the fold', async () => {
+    const w = only(checkout('sent'))
+    const round = w.canvases[0].rounds.find((r) => r.status === 'drawing')
+    const note = round?.notes[0]
+    if (!note) throw new Error('no note')
+    Object.assign(note, { state: 'asked', answer: 'Both are there.', question: 'With VAT?' })
+    await play(w, 'pay', TABLE)
+    const said = words(host)
+    expect(said.indexOf('Both are there.')).toBeGreaterThan(-1)
+    expect(said.indexOf('Both are there.')).toBeLessThan(said.indexOf('With VAT?'))
+    expect(said).toContain('Asks you')
+    await host.press(`reply-${note.id}`)
+    expect(host.prop('words', 'placeholder')).toBe('Your answer')
+    await host.type('words', 'Yes')
+    await host.submit('words')
+    await host.settle()
+    expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Yes', reply_to: note.id })
+  })
   it('goes to another screen, and keeps the note on the one it began on', async () => {
     await at('calm', 'pay', TABLE)
     expect(text('table-title')).toBe('Say what should change')
@@ -309,6 +327,7 @@ describe('on a table', () => {
   it('has it all one under the other where there is no room beside', async () => {
     await at('draft', 'pay', { ...PHONE, posture: 'tabletop', hinge: { at: 420, size: 0 } })
     expect(host.prop('screens', 'axis')).toBe('horizontal')
-    expect(text('send')).toBe('Send 2 notes')
+    expect(text('send')).toBe('Send 2')
+    expect(host.prop('send', 'a11yLabel')).toBe('Send 2 notes')
   })
 })

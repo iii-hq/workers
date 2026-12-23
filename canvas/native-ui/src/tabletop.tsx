@@ -20,7 +20,7 @@ import type { BoardView } from './model/api'
 import { playable } from './model/play'
 import { count, roundWithTitle } from './model/words'
 import { Drafts, NoteLine, NoteLines } from './notes'
-import { useNotebook } from './pen'
+import { answer, useNotebook } from './pen'
 import { Each } from './ui'
 
 /** With less than this the screens are a row over the notes. */
@@ -52,7 +52,12 @@ export function Tabletop(props: Given) {
     if (!words.trim() && !book.writing()?.note) return book.cancel()
     const now = book.writing()
     if (!now || (!book.words().trim() && !now.note)) {
-      book.setWriting({ spot: { board: props.board, x: null, y: null }, note: null, replyTo: now?.replyTo ?? null })
+      book.setWriting({
+        spot: { board: props.board, x: null, y: null },
+        note: null,
+        replyTo: now?.replyTo ?? null,
+        asked: now?.asked ?? null,
+      })
     }
     book.setWords(words)
   }
@@ -70,7 +75,7 @@ export function Tabletop(props: Given) {
         alignSelf={given.wide ? 'stretch' : undefined}
         onPress={() => props.onStop()}
       >
-        Stop playing
+        {given.wide ? 'Stop playing' : 'Stop'}
       </Button>
       <Button
         testTag="send"
@@ -78,12 +83,13 @@ export function Tabletop(props: Given) {
         icon="arrow-up"
         weight={given.wide ? 0 : 1}
         alignSelf={given.wide ? 'stretch' : undefined}
+        a11yLabel={`Send ${count(book.drafts().length, 'note')}`}
         visible={book.drafts().length > 0}
         enabled={iii.env.online}
         loading={book.busy() && !book.writing()}
         onPress={() => void book.sendAll()}
       >
-        {`Send ${count(book.drafts().length, 'note')}`}
+        {given.wide ? `Send ${count(book.drafts().length, 'note')}` : `Send ${book.drafts().length}`}
       </Button>
     </>
   )
@@ -112,7 +118,7 @@ export function Tabletop(props: Given) {
             </Match>
             <Match when={underWay()?.notes.length}>
               <NoteLines notes={underWay()?.notes ?? []}>
-                {(note) => <NoteLine note={note} under={note.answer ? 'none' : 'state'} />}
+                {(note) => <NoteLine note={note} under="state" onReply={() => answer(props.id, note)} />}
               </NoteLines>
             </Match>
             <Match when={!underWay()}>
@@ -125,7 +131,7 @@ export function Tabletop(props: Given) {
             testTag="words"
             weight={1}
             value={book.words()}
-            placeholder={`Note on ${on()}`}
+            placeholder={book.writing()?.asked ? 'Your answer' : `Note on ${on()}`}
             hint={book.words().trim() && on() !== props.title ? `On ${on()}` : undefined}
             imeAction="done"
             onChange={type}
@@ -156,7 +162,7 @@ export function Tabletop(props: Given) {
             <Column gap={8}>
               <Each each={pairs(screens())} key={([first]) => first.id} atOnce={8}>
                 {(pair) => (
-                  <Row gap={8}>
+                  <Row gap={8} align="stretch">
                     <Each each={pair()} key={(b) => b.id}>
                       {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} grows />}
                     </Each>
@@ -182,12 +188,11 @@ const Screen = (props: { board: BoardView; on: boolean; grows?: boolean; onPlay:
   <Card
     testTag={`play-${props.board.id}`}
     weight={props.grows ? 1 : 0}
-    height={44}
-    padding={[12, 10]}
+    padding={[12, 6]}
     selected={props.on}
     onPress={() => props.onPlay(props.board.id)}
   >
-    <Text role="strong" align="center" width={props.grows ? -1 : undefined} maxLines={1}>
+    <Text role="strong" align="center" width={props.grows ? -1 : undefined} maxLines={props.grows ? 2 : 1}>
       {props.board.title}
     </Text>
   </Card>

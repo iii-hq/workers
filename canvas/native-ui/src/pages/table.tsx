@@ -141,7 +141,6 @@ export function TablePage(props: { listing: Listing }) {
             testTag="by"
             options={['Project', 'Tag', 'When']}
             selected={BYS.indexOf(by())}
-            width={272}
             onSelect={(i) => change(BYS[i] ?? 'project')}
           />
           <TextField
