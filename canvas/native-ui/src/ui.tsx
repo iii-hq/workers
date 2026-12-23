@@ -43,6 +43,8 @@ export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 100
 
 /** A row's own room is 14 dp: on a page its words begin where all the others do. */
 export const ROW: [number, number] = [0, 16]
+/** The same in a sheet or a panel, which has its own margin: none at all would be the row's own again. */
+export const FLUSH: [number, number] = [0, 1]
 
 /** Pull to refresh: the circle turns while `again` reads, and stops when it answers or fails. */
 export function usePull(again: () => Promise<unknown>) {

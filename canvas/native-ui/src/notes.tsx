@@ -39,7 +39,7 @@ import {
 } from './model/words'
 import type { Notebook, Unfinished } from './pen'
 import { clock, now } from './store'
-import { Each } from './ui'
+import { Each, FLUSH } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
 export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
@@ -142,6 +142,7 @@ export function NoteLines(props: { notes: readonly Note[]; children: (note: Acce
         <Divider />
         <ListRow
           testTag="more-notes"
+          padding={FLUSH}
           icon="chevron-down"
           title={`${count(more(), 'more note')}`}
           onPress={() => setMost((n) => n + SHOWN)}
