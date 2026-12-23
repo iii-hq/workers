@@ -18,6 +18,7 @@ shared colors, fonts, and motion values come from the CSS `@theme` tokens.
 Setup is styled entirely with Tailwind utilities in its components, using
 Geist (Inter fallback), a 13–14px body with 12px as the smallest size, and the
 neutral color palette. The
-`dark` variant follows the application’s `data-theme` attribute. Provider marks reuse the worker SVG
-assets through `ProviderMark`. Step transitions use Motion (`motion/react`),
+`dark` variant follows the application’s `data-theme` attribute. A harness's or a provider's
+logo comes from the one set in `src/lib/logos`, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
+harness's marks a chat, a model's stands only beside the model's name. Step transitions use Motion (`motion/react`),
 with `MotionConfig` and `useReducedMotion` honoring the system preference.

@@ -51,15 +51,6 @@
   line-height: 20px;
 }
 
-/* The agent's logo on its own: no disc or ring behind it. */
-.chat-agent-mark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  place-items: center;
-}
-
 .chat-agent-name {
   font-weight: var(--font-weight-semibold);
   color: var(--color-ink);

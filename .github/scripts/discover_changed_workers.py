@@ -208,7 +208,8 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and
 # ade/ui's tests. That suite reads files outside ade/web: the workspace
 # packages it imports, every worker UI (its design scans walk <worker>/ui/,
-# and it imports ide/ui), provider icons, and fixtures shared with Rust crates.
+# and it imports ide/ui), provider and judge logos, and fixtures shared with Rust
+# crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
     "packages/traces-ui/",
@@ -216,8 +217,8 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "judge/assets/marks/",
 )
-ADE_WEB_PATHS = {"cursor/src/provider-icon.ts"}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -448,7 +449,6 @@ def native_ui_docs_changed(files: list[str]) -> bool:
 def ade_web_changed(files: list[str]) -> bool:
     return any(
         f in NATIVE_UI_INFRA_PATHS
-        or f in ADE_WEB_PATHS
         or f.startswith(ADE_WEB_PREFIXES)
         or f.split("/")[1:2] == ["ui"]
         or (f.startswith("provider-") and f.split("/")[1:2] == ["assets"])

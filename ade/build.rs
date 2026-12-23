@@ -22,25 +22,17 @@ fn main() {
         dir: "web",
         assets: &["dist/index.html"],
         packages: &["packages/traces-ui", "packages/console-ui"],
-        // ProviderMark imports the cursor worker's and the providers' icons.
+        // `web/src/lib/logos` imports these workers' logos.
         extra: &[
             "web/public",
             "web/.env.production",
             // `prebuild` runs scripts/generate-vendor-shims.mjs.
             "web/scripts",
-            "../cursor/src/provider-icon.ts",
-            "../provider-anthropic/assets/icon.svg",
-            "../provider-claude-code/assets/icon.svg",
+            "../judge/assets/marks",
             "../provider-command-code/assets/icon.svg",
             "../provider-deepseek/assets/icon.svg",
-            "../provider-github-copilot/assets/icon.svg",
-            "../provider-kimi/assets/icon.svg",
             "../provider-llamacpp/assets/icon.svg",
-            "../provider-openai/assets/icon.svg",
-            "../provider-opencode-go/assets/icon.svg",
-            "../provider-openrouter/assets/icon.svg",
-            "../provider-xai/assets/icon.svg",
-            "../provider-zai/assets/icon.svg",
+            "../provider-sarvam/assets/icon.svg",
         ],
         skip_env: "SKIP_WEB_BUILD",
     });
