@@ -135,7 +135,9 @@ it('treats a failed catalog lookup as unknown when carrying provider settings fo
   await Promise.resolve()
   view().find(({ props }) => props['aria-label'] === 'Edit a')!.props.onClick()
   vi.mocked(useRouterSpeechModels).mockReturnValueOnce({ models: [], error: 'offline' })
-  const { models } = view().find((item) => item.type === PresetEditor)!.props
+  const editor = view()
+  expect(editor.some(({ props }) => props.headline === 'Could not load speech models' && props.detail.includes('Refresh'))).toBe(true)
+  const { models } = editor.find((item) => item.type === PresetEditor)!.props
   const original = { model: 'odd::id', settings: { stability: 0.5 } }
   expect(settingsFate({ ...original, model: 'local::m' }, original, models)).toBe('unresolved')
 })
@@ -145,7 +147,11 @@ it('asks storage for changes and previews the displayed revision', async () => {
   await Promise.resolve()
   expect(call).toHaveBeenCalledWith('voice::settings::get', { refresh: true, with_instance: true })
   call.mockResolvedValueOnce({ model: 'a' })
-  view().find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
+  const controls = view()
+  const hint = controls.find(({ props }) => props.label === 'Preview text')!.props.hint
+  expect(hint).toContain('providers')
+  expect(hint).toContain('charge')
+  controls.find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
   expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
     preset: 'a', if_speech_version: 3, if_instance: 'boot', max_attempts: 1,
   }), { timeoutMs: 130_000 })

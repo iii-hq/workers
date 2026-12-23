@@ -664,11 +664,13 @@ speech:
   provider and model ids for successful answers, so they cannot tell
   you about failed attempts or timeouts.
 - **The Voices page.** The voice page's Voices section lists the presets with
-  a Preview that reads a sample in this browser, edits a preset's voices
+  a Preview that sends the sample to the preset's providers for playback
+  in this browser. Providers may charge for these requests. The editor
+  lets you change a preset's voices
   (models from `router::models::list`, voices from `router::voices::list`
   as suggestions, with any voice ID accepted as input), its fallback
-  and tag, adds and removes languages and assigns each its preset, picks the
-  language for unclear text, and sets the default speed. It follows
+  and tag. You can add or remove languages, assign their presets, pick the
+  language for unclear text and set the default speed. It follows
   `voice::on-settings-changed` and refreshes on reconnect, when the tab
   becomes visible and when it comes back online while visible. If the
   subscription fails to start or you suspect a missed event, press Refresh.

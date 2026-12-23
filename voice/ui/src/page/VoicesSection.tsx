@@ -224,6 +224,9 @@ export function VoicesSection({
     return (
       <>
         {reloadFailed}
+        {catalog.error !== null ? (
+          <StatusPanel variant="alert" headline="Could not load speech models" detail="Press Refresh to retry or type a model ID." />
+        ) : null}
         <PresetEditor
           id={editing.id}
           preset={editing.preset}
@@ -276,7 +279,7 @@ export function VoicesSection({
         ) : (
           <>
             <Facts>
-              <Fact label="Preview text" hint="What Preview reads." stack>
+              <Fact label="Preview text" hint="Preview sends this text to the preset’s providers in order until one reads it. They may charge your account." stack>
                 <ShadcnInput
                   aria-label="Preview text"
                   value={sample}

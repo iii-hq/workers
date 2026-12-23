@@ -32,9 +32,8 @@ export function ChainSettingsNote({
   if (fate === 'unresolved')
     return (
       <span className="voice-row-hint voice-chain-note">
-        The router's models cannot tell whether this model has the provider its {count} (
-        <span className="voice-mono">{names.join(', ')}</span>) were made for. Name the provider as provider::model, or
-        say what to do:{' '}
+        Could not verify whether the provider changed. Choose what to do with {count} (
+        <span className="voice-mono">{names.join(', ')}</span>).{' '}
         <ShadcnButton disabled={disabled} variant="ghost" size="sm" onClick={() => onChoose(true)}>
           Keep them
         </ShadcnButton>
