@@ -21,6 +21,8 @@ use judge_contract::{EvaluateRequest, Evaluation};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::clock::steady_ms;
+
 /// After an outage, skip the judge for this long (the directory's policy).
 pub const PAUSE_MS: i64 = 30_000;
 
@@ -50,16 +52,17 @@ pub fn run_provider(configured: &str) -> Option<String> {
     session_provider()
 }
 
-fn paused(provider: &str, now: i64) -> bool {
+fn paused(provider: &str) -> bool {
     PAUSED_UNTIL
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .and_then(|pauses| pauses.get(provider))
-        .is_some_and(|until| now < *until)
+        .is_some_and(|until| steady_ms() < *until)
 }
 
-fn pause(provider: &str, until: i64) {
+fn pause(provider: &str, for_ms: i64) {
+    let until = steady_ms() + for_ms;
     PAUSED_UNTIL
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -103,10 +106,6 @@ impl std::fmt::Display for JudgeError {
     }
 }
 
-fn now_ms() -> i64 {
-    crate::session::now_ms()
-}
-
 /// Ask one evaluation of `provider` (`None` = the hub's default); returns
 /// its answers by question id plus the round trip in ms.
 pub async fn evaluate(
@@ -116,7 +115,7 @@ pub async fn evaluate(
     provider: Option<&str>,
 ) -> Result<(BTreeMap<String, Value>, u64), JudgeError> {
     let key = provider.unwrap_or_default();
-    if paused(key, now_ms()) {
+    if paused(key) {
         return Err(JudgeError::Unavailable(
             "paused after a recent failure".into(),
         ));
@@ -158,7 +157,7 @@ pub async fn evaluate(
     if let Err(JudgeError::Unavailable(reason)) = &answers {
         tracing::debug!(%reason, "judge unavailable for computer::run");
         if pauses(reason) {
-            pause(key, now_ms() + PAUSE_MS);
+            pause(key, PAUSE_MS);
         }
     }
     Ok((answers?, started.elapsed().as_millis() as u64))
@@ -222,10 +221,22 @@ mod tests {
 
     #[test]
     fn a_failing_provider_pauses_only_itself() {
-        pause("computer-pause-a", 2_000);
-        assert!(paused("computer-pause-a", 1_000));
-        assert!(!paused("computer-pause-a", 2_000));
-        assert!(!paused("computer-pause-b", 1_000));
+        pause("computer-pause-a", PAUSE_MS);
+        assert!(paused("computer-pause-a"));
+        assert!(!paused("computer-pause-b"));
+        pause("computer-pause-c", 0);
+        assert!(!paused("computer-pause-c"));
+    }
+
+    #[test]
+    fn a_clock_that_is_set_ends_no_pause_and_starts_none() {
+        for (by, provider) in [(-600_000, "computer-back"), (1_200_000, "computer-ahead")] {
+            pause(provider, PAUSE_MS);
+            crate::clock::step(by);
+            assert!(paused(provider), "{by}");
+            pause(provider, 0);
+            assert!(!paused(provider), "{by}");
+        }
     }
 
     #[test]

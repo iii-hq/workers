@@ -1,10 +1,11 @@
 //! Entries into groups: one sentence, how often it was said, when, and what stood in its places.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use sha2::{Digest, Sha256};
 
-use super::entry::{Entry, Level, Line, entries};
+use super::entry::{Entry, Level, Line, entries_until};
 use super::sentence::{Kind, VALUE};
 
 /// Counts across the window.
@@ -108,7 +109,20 @@ pub fn groups(
     loose: bool,
     since: impl Fn(&Line) -> bool,
 ) -> (Vec<Entry>, Vec<Group>) {
-    let entries = entries(lines, loose);
+    let (entries, groups, _) = groups_until(lines, window, loose, since, None);
+    (entries, groups)
+}
+
+/// `groups`, of the newest entries that are read by `until`; with the time of the oldest of them
+/// when they are not all.
+pub fn groups_until(
+    lines: &[Line],
+    window: Window,
+    loose: bool,
+    since: impl Fn(&Line) -> bool,
+    until: Option<Instant>,
+) -> (Vec<Entry>, Vec<Group>, Option<i64>) {
+    let (entries, cut) = entries_until(lines, loose, until);
     let mut found: HashMap<(&str, &str, Level, &str), usize> = HashMap::new();
     let mut groups: Vec<(Group, Vec<Seen>)> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -183,7 +197,7 @@ pub fn groups(
             group
         })
         .collect();
-    (entries, groups)
+    (entries, groups, cut)
 }
 
 impl Seen {
@@ -213,8 +227,6 @@ impl Seen {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use rand::rngs::StdRng;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
@@ -538,21 +550,134 @@ mod tests {
         }
     }
 
-    /// A line of 64 KB made to be slow costs what any line of its size does.
-    #[test]
-    fn a_line_made_to_be_slow_is_not() {
-        for unit in [
-            "a@", "1.", "1,", "a-", "'a", "\"a ", "a'", "::", "a:", "[", "(", "=(", ")=(",
-            "http://", "/", "%", "&a=", "-1", "“", "0x", "{\"a\":", "1-", "A1", "a.b@", "10:",
-            "2026-", "e", "\\'", "error '", "«", "x=", "id=", "GET /", "9", "\u{1b}[",
-        ] {
-            let text = unit.repeat(64 * 1024 / unit.len());
-            let lines: Vec<Line> = (0..20).map(|i| line(i, text.clone())).collect();
+    /// What it takes to fold `text`, the least of three times.
+    fn cost(text: &str) -> f64 {
+        let lines = [line(0, text)];
+        let once = || {
             let started = Instant::now();
             groups(&lines, WHOLE, false, |_| true);
-            let each = started.elapsed() / 20;
-            assert!(each.as_millis() < 15, "{unit:?} took {each:?} a line");
+            started.elapsed().as_secs_f64()
+        };
+        (0..3).map(|_| once()).fold(f64::MAX, f64::min)
+    }
+
+    /// A line made to be slow costs what any line of its size does: twice as long, about twice as
+    /// much. What takes four times as much is a text read again from each of its parts, and minutes
+    /// of the log. Sizes are compared, not a clock: this machine may be busy.
+    #[test]
+    fn a_line_made_to_be_slow_is_not() {
+        let units = [
+            "a@",
+            "1.",
+            "1,",
+            "a-",
+            "'a",
+            "\"a ",
+            "a'",
+            "::",
+            "a:",
+            "[",
+            "(",
+            "=(",
+            ")=(",
+            "http://",
+            "/",
+            "%",
+            "&a=",
+            "-1",
+            "“",
+            "0x",
+            "{\"a\":",
+            "1-",
+            "A1",
+            "a.b@",
+            "10:",
+            "2026-",
+            "e",
+            "\\'",
+            "error '",
+            "«",
+            "x=",
+            "id=",
+            "GET /",
+            "9",
+            "\u{1b}[",
+            // Durations, one after the other.
+            "s1,2",
+            "1,2s",
+            "1s2,3",
+            "1m30s1,2",
+            "1s 2,3 ",
+            // Statuses, and quotes in quotes.
+            "404/",
+            "404(",
+            "error -'a ",
+            "error \"'a ",
+            "' \"a error ",
+            "status=404/",
+            "/KB-5os",
+            "'#",
+            ">\"",
+            "x: http://[m",
+            "10.0.0.7m",
+            "/?}{",
+            "/a-5",
+            // Traces, and JSON.
+            "\n}",
+            "\n  a",
+            "Caused by: ",
+            "\nCaused by: a",
+            "\nError: a",
+            "x\n    at a (/a.js:1:2)\n",
+        ];
+        type Text = Box<dyn Fn(usize) -> String>;
+        let mut texts: Vec<(String, Text)> = Vec::new();
+        for unit in units {
+            texts.push((
+                format!("{unit:?}"),
+                Box::new(move |size| unit.repeat(size / unit.len())),
+            ));
+            texts.push((
+                format!("error {unit:?}"),
+                Box::new(move |size| format!("error {} end", unit.repeat(size / unit.len()))),
+            ));
         }
+        let mut rng = StdRng::seed_from_u64(57);
+        for _ in 0..150 {
+            let unit: String = (0..rng.gen_range(2..6))
+                .map(|_| units[rng.gen_range(0..units.len())])
+                .collect();
+            texts.push((
+                format!("{unit:?}"),
+                Box::new(move |size| unit.repeat(size / unit.len())),
+            ));
+        }
+        for (name, of) in [
+            ("keys", r#""k@":@"#),
+            ("why", r#""status@":"a @""#),
+            ("nested", r#""a@":{"b":[@,{"code":"c@"}]}"#),
+        ] {
+            texts.push((
+                name.into(),
+                Box::new(move |size| {
+                    let fields: Vec<String> = (0..size / 16)
+                        .map(|n| of.replace('@', &n.to_string()))
+                        .collect();
+                    format!(r#"{{"level":"error",{}}}"#, fields.join(","))
+                }),
+            ));
+        }
+        let mut slow = Vec::new();
+        for (name, text) in &texts {
+            // Read whole: `said.rs` keeps 8 KB of a message, 16 of a JSON line.
+            let (short, long) = (cost(&text(4_000)), cost(&text(16_000)));
+            if long > 10.0 * short && long > 0.004 {
+                slow.push(format!(
+                    "{name}: {short:.6} s, four times as long {long:.6} s"
+                ));
+            }
+        }
+        assert!(slow.is_empty(), "{}", slow.join("\n"));
     }
 
     /// 20,000 lines in under 300 ms, in a release build (worker.md §4).

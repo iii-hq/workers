@@ -152,8 +152,8 @@ this version of the worker has for a screen.
 |---|---|---|
 | `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone`. Reads up to 20,000 lines, newest first; `capped` says where it stopped. An agent may call it. |
 | `iii-cloud::logs::lines` | `environment_id`, `group`, `from`, `to`, the same filters, `cursor?` | The lines of one group, newest first, a page at a time. An agent may call it. |
-| `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh`. Nothing of the repository runs. An agent may call it. |
-| `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that holds secrets by its name is never opened. An agent may call it. |
+| `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh`. `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
+| `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that holds secrets by its name is never opened, one that holds them by what it says is not shown, and a link is named. An agent may call it. |
 | `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE` or `BRANCH_MOVED`. Yours only. |
 | `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that is set (`ALREADY_SET`) unless `replace` is true. The run here doesn't get the value. Yours only. |
 | `iii-cloud::secret::provide` | `environment_id?`, `name` or `request_id`, `value` | Writes the value you typed to iii cloud, in the environment you name. A run here of that environment gets it in its `.env`; with none, `local` is `skipped` (`no_run_here`) and your folder's own `.env` stays as it is; with no folder here it is `no_folder`. Yours only. |
@@ -221,9 +221,12 @@ give itself that name. So:
 
 - An agent that runs commands on this machine without asking you can write a program
   that says it is a screen, and give itself `production`.
-- An agent that drives a browser where this page is open can press the buttons on it.
+- An agent that drives the browser, or the screen, where this page is open can press the buttons on it.
 - Such an agent can also use your `gh` and your git to merge or push, without this
   worker.
+- A schedule keeps the name its maker typed, not where it came from. One made or
+  changed through a queue can carry your name, and then it calls what is yours
+  (`iii-cloud::deploy` too). It never gives `production`.
 
 `given` on the hand-off keeps who said how far it goes, by that name, and when. To
 hold an agent that runs commands, keep it asking before each one, and protect the

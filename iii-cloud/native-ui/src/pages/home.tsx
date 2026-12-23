@@ -10,7 +10,8 @@ import type { World } from '../store'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { GoingCard, NeedCard } from '../ui/need'
-import { Each, Heading } from '../ui/parts'
+import { Each, Heading, Small } from '../ui/parts'
+import { AgentsRow } from './agents'
 
 export function Home(props: {
   world: World
@@ -47,6 +48,7 @@ export function Home(props: {
             {(g) => <GoingCard env={g().env} deployment={g().deployment} hue={props.hue(g().env.projectId)} />}
           </Each>
         </Column>
+        <AgentsRow world={w()} />
         <Heading title="PROJECTS" aside="the last 24 hours" />
         <Each of={w().projects()} id={(p) => p.id} first={4} step={2}>
           {(p) => <ProjectBlock project={p()} world={w()} hue={props.hue(p().id)} />}
@@ -76,18 +78,14 @@ function ProjectBlock(props: { project: Project; world: World; hue: Hue }) {
         <Text role="strong" maxLines={1} weight={1}>
           {props.project.name}
         </Text>
-        <Text role="small" tone="muted" maxLines={1}>
-          {counted() ? many(sum(bars()?.requests ?? []), 'request') : 'No requests counted'}
-        </Text>
+        <Small maxLines={1}>{counted() ? many(sum(bars()?.requests ?? []), 'request') : 'No requests counted'}</Small>
       </Row>
       <Show when={counted() && bars()}>
         {(b) => <DayBars bars={b()} hue={props.hue} height={36} at={null} label={`${props.project.name}, 24 hours`} />}
       </Show>
       <Column>
         <Show when={envs().length === 0}>
-          <Text role="small" tone="muted" padding={[8, 0]}>
-            It has no environment yet
-          </Text>
+          <Small padding={[8, 0]}>It has no environment yet</Small>
         </Show>
         <Each of={envs()} id={(e) => e.id}>
           {(e) => <EnvRow env={e()} world={props.world} />}

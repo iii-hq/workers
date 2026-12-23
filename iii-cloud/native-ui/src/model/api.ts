@@ -4,6 +4,9 @@
  * newer or an older one never empties a screen. Times come out in epoch ms.
  */
 
+import { type Hand, readHand } from './agents'
+import { oneLine } from './text'
+
 export type Json = Record<string, unknown>
 
 export const obj = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null)
@@ -13,7 +16,7 @@ export const num = (v: unknown): number | null => (typeof v === 'number' && Numb
 const count = (v: unknown): number => Math.max(0, num(v) ?? 0)
 export const among = <T extends string>(v: unknown, of: readonly T[]): T | null =>
   of.includes(v as T) ? (v as T) : null
-const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
+export const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
   list(v).flatMap((entry) => {
     const o = obj(entry)
     const one = o && read(o)
@@ -27,20 +30,11 @@ export const time = (v: unknown): number | null => {
 }
 export const iso = (at: number): string => new Date(at).toISOString()
 /** The first line of a commit's message. */
-const headline = (v: unknown): string => (typeof v === 'string' ? v : '').split('\n')[0].trim()
+const headline = (v: unknown): string => oneLine((typeof v === 'string' ? v : '').split('\n')[0])
 
 // ── The worker: who is signed in, and what its agents do ────────────────────
 
 export type SignIn = 'in' | 'out' | 'waiting' | 'expired' | 'error'
-
-export interface Agent {
-  handoff: string
-  environmentId: string | null
-  session: string | null
-  state: 'starting' | 'working' | 'asks' | 'stalled' | 'done' | 'stopped'
-  question: string | null
-  since: number | null
-}
 
 export interface Team {
   id: string
@@ -63,7 +57,7 @@ export interface Look {
   can: ReadonlySet<string>
   who: string | null
   teams: readonly Team[]
-  agents: readonly Agent[]
+  agents: readonly Hand[]
   /** The folders of the projects this computer has, the ones that are gone left out. */
   folders: readonly Folder[]
   /** The environment the worker's own page works in: some of its functions take no other. Never changed here. */
@@ -78,15 +72,6 @@ const SIGN: Record<string, SignIn> = {
   waiting: 'waiting',
   expired: 'expired',
   error: 'error',
-}
-const PHASE: Record<string, Agent['state']> = {
-  starting: 'starting',
-  waiting: 'working',
-  working: 'working',
-  waiting_for_you: 'asks',
-  stalled: 'stalled',
-  done: 'done',
-  stopped: 'stopped',
 }
 
 export function readLook(raw: unknown): Look {
@@ -113,19 +98,7 @@ export function readLook(raw: unknown): Look {
       const id = str(t.id)
       return id ? { id, name: str(t.name) ?? 'A team', role: str(t.role) } : null
     }),
-    agents: each(o.agents, (a) => {
-      const handoff = str(a.handoff_id)
-      return handoff
-        ? {
-            handoff,
-            environmentId: str(a.environment_id),
-            session: str(a.session_id),
-            state: PHASE[String(a.state)] ?? 'working',
-            question: str(a.question),
-            since: time(a.last_activity_at) ?? time(a.started_at),
-          }
-        : null
-    }),
+    agents: each(o.agents, readHand),
     folders,
     inUse: projectId ? { projectId, environmentId: str(obj(project?.environment)?.id) } : null,
     code: code && url ? { code, url } : null,
@@ -631,7 +604,7 @@ export const readActivity = (raw: unknown): Act[] =>
           person: actor?.type === 'user' ? str(actor.id) : null,
           environmentId: str(a.environment_id),
           type: str(a.type) ?? '',
-          summary: str(a.summary) ?? '',
+          summary: oneLine(str(a.summary) ?? ''),
         }
       : null
   })
@@ -652,18 +625,4 @@ export function readPreview(raw: unknown): Preview | null {
 }
 
 /** An agent's work, across environments (`iii-cloud::handoffs`). */
-export const readHandoffs = (raw: unknown): Agent[] =>
-  each(Array.isArray(raw) ? raw : obj(raw)?.handoffs, (h) => {
-    const handoff = str(h.id) ?? str(h.handoff_id)
-    const question = h.question
-    return handoff
-      ? {
-          handoff,
-          environmentId: str(h.environment_id) ?? str(obj(h.environment)?.id),
-          session: str(h.session_id),
-          state: PHASE[String(h.state)] ?? 'working',
-          question: str(question) ?? str(obj(question)?.text),
-          since: time(h.last_activity_at) ?? time(h.at) ?? time(h.started_at),
-        }
-      : null
-  })
+export const readHandoffs = (raw: unknown): Hand[] => each(obj(raw)?.handoffs, readHand)

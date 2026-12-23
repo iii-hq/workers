@@ -818,6 +818,7 @@ dependencies = [
 name = "iii-cloud"
 version = "0.2.20"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "chrono",
  "clap",

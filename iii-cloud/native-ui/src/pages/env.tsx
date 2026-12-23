@@ -48,7 +48,7 @@ import {
   Walk,
   WorkersNow,
 } from '../ui/moment'
-import { room } from '../ui/parts'
+import { room, Small } from '../ui/parts'
 import { Deploys } from './deploys'
 
 export function EnvPage(props: { params: JsonObject }) {
@@ -100,9 +100,9 @@ const BigTime = (props: { place: Place }) => (
     {(at) => (
       <Row gap={8} align="center" testTag="big-time">
         <Timestamp at={at() === props.place.since() ? at() : props.place.moment().from} style="time" role="display" />
-        <Text role="small" tone="muted" maxLines={1} weight={1}>
+        <Small maxLines={1} weight={1}>
           {`${lasting(now() - at())} ago`}
-        </Text>
+        </Small>
         <Button testTag="to-now" kind="ghost" small onPress={() => props.place.setAt(null)}>
           Now
         </Button>
@@ -157,9 +157,7 @@ export function MomentView(props: {
               <Show when={group()}>
                 {(g) => (
                   <Column gap={4} padding={[8, 0, 0, 0]}>
-                    <Text role="small" tone="muted" maxLines={1}>
-                      {memoryTitle(g())}
-                    </Text>
+                    <Small maxLines={1}>{memoryTitle(g())}</Small>
                     <MemoryChart place={p} group={g()} height={56} />
                   </Column>
                 )}
@@ -167,9 +165,7 @@ export function MomentView(props: {
               <Show when={wide() && problemsText(p)}>
                 {(text) => (
                   <Column gap={4} padding={[8, 0, 0, 0]}>
-                    <Text role="small" tone="muted" maxLines={1}>
-                      {`${text()} in the log`}
-                    </Text>
+                    <Small maxLines={1}>{`${text()} in the log`}</Small>
                     <ProblemsChart place={p} height={36} />
                   </Column>
                 )}
@@ -212,9 +208,9 @@ function DayRow(props: { title: string; value?: string | null; children: JSX.Ele
         <Text role="smallStrong" maxLines={1}>
           {props.title}
         </Text>
-        <Text role="small" tone="muted" maxLines={2} visible={!!props.value}>
+        <Small maxLines={2} visible={!!props.value}>
           {props.value ?? ''}
-        </Text>
+        </Small>
       </Column>
       <Column weight={1}>{props.children}</Column>
     </Row>

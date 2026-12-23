@@ -403,13 +403,23 @@ describe('one that failed', () => {
     await host.tick(100)
     expect(called(host, 'iii-cloud::handoff')).toMatchObject([
       {
-        kind: 'deploy_fix',
+        kind: 'ask',
         deployment_id: 'dep-shop-prod-209',
         environment_id: 'shop-prod',
-        reach: 'look',
-        intent: 'ask',
+        intent: 'investigate',
       },
     ])
+  })
+  it('is fixed in a chat the person opens, and never by itself in production', async () => {
+    await version('shop-prod', 209, worker(world(), { without: new Set() }))
+    await host.press('hand')
+    expect(tagged(host, 'hand:')).toEqual(['look', 'prepare'])
+    await host.press('hand:prepare')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::handoff')).toMatchObject([
+      { kind: 'deploy_fix', deployment_id: 'dep-shop-prod-209', reach: 'prepare', intent: 'fix' },
+    ])
+    expect(host.chats).toMatchObject([{ text: expect.stringMatching(/^\[iii-cloud hand-off hand1\]\n\n#209 /) }])
   })
   it('leads from the first page to what stopped it', async () => {
     const w = alone()

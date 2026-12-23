@@ -353,7 +353,7 @@ const series = (day: Quarter[]): Json => {
 /** tracker dies as its memory fills: 14:10 is the first time. */
 export const DEATHS = [at(0, 14, 10), at(0, 14, 21), at(0, 14, 33), at(0, 14, 44), at(0, 14, 55), at(0, 15, 6)]
 const GIB = 1024 ** 3
-function usage(env: string): Json {
+function usage(env: string, w: World): Json {
   const from = NOW - 48 * HOUR
   const points = (level: (t: number, i: number) => number, size: number) =>
     Array.from({ length: 576 }, (_, i) => {
@@ -371,8 +371,8 @@ function usage(env: string): Json {
   const flat = (base: number) => (_: number, i: number) => base + (noise(base * 100, i) - 0.5) * 0.04
   const climbing = (t: number, i: number) => {
     const live = at(0, 13, 54)
-    if (t < live) return flat(0.4)(t, i)
-    const born = [live, ...DEATHS].filter((d) => d <= t).pop() as number
+    if (t < live || (w.calm !== null && t >= w.calm)) return flat(0.4)(t, i)
+    const born = [live, ...w.deaths].filter((d) => d <= t).pop() as number
     return Math.min(0.99, 0.4 + ((t - born) / (11 * MINUTE)) * 0.6)
   }
   const groups =
@@ -476,6 +476,9 @@ export interface World {
   commits: Record<string, [string, string, string][]>
   days: Record<string, Quarter[]>
   activity: Json[]
+  /** When tracker died, and since when its memory stays low; null: it doesn't. */
+  deaths: number[]
+  calm: number | null
   /** Refuses a route whose path ends so: a status and the body of its error. */
   refused: Record<string, { status: number; code: string; message: string }>
   /** What was asked to change, oldest first. */
@@ -497,6 +500,8 @@ export function world(more: Partial<World> = {}): World {
       act('a4', at(0, 13, 51), 'Leo', 'cour-prod', 'deployment.created', 'Sent #57 to production'),
       act('a5', at(-1, 18, 30), 'Leo', 'cour-stg', 'machines.stopped', 'Stopped staging'),
     ],
+    deaths: [...DEATHS],
+    calm: null,
     refused: {},
     writes: [],
     ...more,
@@ -589,19 +594,22 @@ function body(w: World, path: string, query: Json): unknown {
           group: worker === 'tracker' ? 'live' : 'app',
           worker,
           ready: !down.has(worker),
-          restarts: down.has(worker) ? DEATHS.length : 0,
+          restarts: down.has(worker) ? w.deaths.length : 0,
           crashloop: down.has(worker),
         })),
         queues: [],
-        events: down.has('tracker')
-          ? DEATHS.map((t) => ({
-              at: iso(t),
-              type: 'crashloop',
-              group: 'live',
-              worker: 'tracker',
-              detail: 'tracker left, exit code 134, out of memory',
-            })).reverse()
-          : [],
+        events:
+          id === 'cour-prod'
+            ? w.deaths
+                .map((t) => ({
+                  at: iso(t),
+                  type: 'crashloop',
+                  group: 'live',
+                  worker: 'tracker',
+                  detail: 'tracker left, exit code 134, out of memory',
+                }))
+                .reverse()
+            : [],
       }
     case 'deployments': {
       const from = Number(query.cursor ?? 0)
@@ -618,7 +626,7 @@ function body(w: World, path: string, query: Json): unknown {
           id === 'cour-prod' ? [group('app', ['api', 'notify']), group('live', ['tracker'])] : [group('app', ['api'])],
       }
     case 'machines/usage':
-      return usage(id)
+      return usage(id, w)
     case 'commits': {
       const list = w.commits[id]
       if (!list) return undefined

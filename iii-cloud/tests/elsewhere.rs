@@ -480,7 +480,7 @@ async fn what_iii_cloud_refuses_is_said_without_the_value_or_the_account() {
     let told = w.give(PROD, "STRIPE_KEY", VALUE).await.unwrap();
     assert_eq!(told.state, SecretState::Failed);
     assert_eq!(said(&told).1, "[redacted] can't be stored.");
-    w.refuses(402, "PLAN_LIMIT_REACHED", "Upgrade your plan.");
+    w.refuses(402, "PLAN_LIMIT_REACHED", "No.");
     let told = w.give(PROD, "STRIPE_KEY", VALUE).await.unwrap();
     assert_eq!(
         said(&told),
@@ -498,6 +498,57 @@ async fn what_iii_cloud_refuses_is_said_without_the_value_or_the_account() {
     // One request all along, and the value nowhere.
     assert_eq!(w.requests().len(), 1);
     assert!(!w.kept().contains(VALUE));
+}
+
+/// The environment named, the one in use, or a request answered by its id alone, as the page does.
+#[tokio::test]
+async fn a_refusal_about_the_account_is_for_an_owner_however_the_value_is_given() {
+    for env in [None, Some(ENV.to_string()), Some(PROD.to_string())] {
+        let w = world().await;
+        w.refuses(402, "PLAN_LIMIT_REACHED", "No.");
+        let mut ask = ProvideRequest {
+            name: Some("STRIPE_KEY".into()),
+            value: Some(VALUE.into()),
+            environment_id: env.clone(),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let told = provide(&w.h.ctx, ask).await.unwrap().error.unwrap();
+            assert_eq!(
+                (told.code.as_str(), told.message.as_str()),
+                ("ASK_AN_OWNER", "Ask an owner of the team."),
+                "{env:?}"
+            );
+            ask = ProvideRequest {
+                request_id: w.requests()[0].id.clone(),
+                value: Some(VALUE.into()),
+                ..Default::default()
+            };
+        }
+        assert!(!w.kept().contains("No."), "{env:?}");
+    }
+}
+
+/// iii cloud sets a name that the compose file binds: known for every environment of the project,
+/// not only for the one its folder was last used for.
+#[tokio::test]
+async fn a_name_iii_cloud_sets_is_never_made_up_in_any_environment() {
+    for last in [PROD, TEST] {
+        let w = world().await;
+        let compose = "containers:\n  state: {worker: 'package://state'}\n";
+        std::fs::write(w.folder.join("worker-compose.yaml"), compose).unwrap();
+        w.used(last, WorkspaceMode::Checkout);
+        variables(&w, PROD, vec![]).await;
+        let request = iii_cloud::generate::SecretGenerate {
+            environment_id: PROD.into(),
+            name: "STATE_URL".into(),
+            bytes: None,
+            replace: None,
+        };
+        let told = iii_cloud::generate::generate(&w.h.ctx, request).await;
+        assert_eq!(told.unwrap_err().code, "BOUND_BY_CLOUD", "{last}");
+        assert!(w.writes().is_empty());
+    }
 }
 
 // ── The values of an environment that isn't in use ──────────────────────────────────────────────
@@ -686,7 +737,7 @@ async fn values_are_saved_in_the_environment_they_name() {
     );
     assert_eq!(read(&w.folder), "STRIPE_KEY=the-persons-own\n");
     // And nothing about the account.
-    w.refuses(402, "PLAN_LIMIT_REACHED", "Upgrade your plan.");
+    w.refuses(402, "PLAN_LIMIT_REACHED", "No.");
     let out = save(&w.h.ctx, request(&items)).await.unwrap();
     assert_eq!(
         out.results[0].error.as_ref().unwrap().message,

@@ -2,9 +2,12 @@
 //! object) is one entry, whose sentence is what went wrong and whose body is the rest.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use super::head::head;
-use super::sentence::{Sentence, sentence};
+use super::keys::{About, about};
+use super::sentence::{Said, Sentence, sentence_of};
+use super::words;
 
 /// Two lines of one entry are at most this far apart.
 const GAP: i64 = 2_000_000_000;
@@ -46,7 +49,8 @@ pub struct Line {
     pub at: i64,
     pub source: String,
     pub worker: Option<String>,
-    /// Which copy of the worker wrote it.
+    /// The machines it ran on, as iii cloud names them (`web`): every copy of the worker there has
+    /// the same.
     pub group: Option<String>,
     pub deployment: Option<String>,
     pub level: Level,
@@ -57,6 +61,7 @@ pub struct Line {
 pub struct Entry {
     /// The line that carries the sentence, by its place among the lines given.
     pub line: usize,
+    /// That line's own.
     pub level: Level,
     pub sentence: Sentence,
     /// The sentence's own text, as it was written.
@@ -64,8 +69,29 @@ pub struct Entry {
     pub body: Vec<String>,
 }
 
-/// What the lines after this one may still be.
-#[derive(Clone, Copy, PartialEq)]
+/// An entry being put together. Its words are read last, when all it says is known.
+#[derive(Default)]
+struct Draft {
+    line: usize,
+    /// A JSON line: read when its words are.
+    json: bool,
+    /// Whether it is about a failure, when that is known.
+    failing: Option<bool>,
+    /// What it says; empty until a trace says what went wrong.
+    said: String,
+    /// The other lines of its message: they say why, when it is about a failure.
+    more: String,
+    /// The fields of a JSON line, and of the object an error is printed with.
+    fields: Vec<(String, Said)>,
+    /// What caused it, the root last.
+    causes: Vec<String>,
+    body: Vec<String>,
+    /// Its lines came among another trace's.
+    mixed: bool,
+}
+
+/// What the lines after an entry may still be.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     /// A sentence of its own: only a frame goes on with it.
     Plain,
@@ -73,180 +99,626 @@ enum Mode {
     Trace,
     /// A printed object is open: what is indented goes on with it.
     Object,
-    /// The sentence is still to come: after `Traceback …`, `thread 'main' panicked at …:`.
-    Waiting,
-    /// The engine's last words before the reason (`<--- Last few GCs --->`).
-    LastWords,
     /// Goroutines: `main.main()` is a frame, though it isn't indented.
     Goroutines,
 }
 
+/// What a trace that began without its reason waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wait {
+    /// `Traceback …`: a line that names an exception.
+    Exception,
+    /// The `Traceback` of another one, raised meanwhile.
+    Another,
+    /// `/app/index.js:57`: the line of the code, then one that names an exception.
+    Code,
+    /// `thread 'main' panicked at …:`: the very next line, whatever it says.
+    Panic,
+    /// The engine's last words (`<--- Last few GCs --->`): `FATAL ERROR: …`.
+    Heap,
+}
+
+/// An entry that may go on.
+#[derive(Clone, Copy)]
 struct Open {
-    entry: usize,
+    /// None: the frames of a sentence before the first line.
+    draft: Option<usize>,
     mode: Mode,
     at: i64,
 }
 
-/// The lines as entries, each stream (a copy of a worker) read by itself. `lines` come oldest
+struct Waiting {
+    draft: usize,
+    wait: Wait,
+    level: Level,
+    at: i64,
+    /// The line of the stream that last was part of it.
+    seen: usize,
+}
+
+/// The lines of one worker on one group of machines, about one request. Copies of the worker may
+/// write in it at once: a line goes on with an entry only when it can be of no other.
+#[derive(Default)]
+struct Stream {
+    /// The last entry of each level.
+    open: [Option<Open>; 4],
+    waiting: Vec<Waiting>,
+    /// `Caused by:` alone: the indented lines after it are the causes of this entry.
+    causing: Option<usize>,
+    /// The entry the message being read is part of.
+    current: Option<usize>,
+    /// Lines read.
+    seen: usize,
+}
+
+/// Traces waited for at once; one more, and the oldest says what it said.
+const WAITING: usize = 8;
+/// Causes kept of one entry, and told: the first two and the last four, where the root is.
+const CAUSES: usize = 40;
+const TOLD: usize = 6;
+/// Bytes of all a message says.
+const SAID: usize = 16 << 10;
+/// Entries told, the newest, even when there is no time left.
+const LEAST: usize = 100;
+
+/// The lines as entries, in the order of the lines their sentences are in. `lines` come oldest
 /// first. Frames whose sentence isn't among the lines make no entry, unless `loose`: the lines are
 /// what a search found, so each stands for itself.
 pub fn entries(lines: &[Line], loose: bool) -> Vec<Entry> {
-    let mut entries: Vec<Option<Entry>> = Vec::with_capacity(lines.len());
-    let mut open: HashMap<[&str; 4], Open> = HashMap::new();
+    entries_until(lines, loose, None).0
+}
+
+/// `entries`, read from the newest back until `until`. When that comes before the oldest: also the
+/// time of the last one read.
+pub fn entries_until(
+    lines: &[Line],
+    loose: bool,
+    until: Option<Instant>,
+) -> (Vec<Entry>, Option<i64>) {
+    let mut machine = Machine {
+        lines,
+        loose,
+        drafts: Vec::with_capacity(lines.len()),
+    };
+    let mut streams: HashMap<[&str; 5], Stream> = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
         let stream = [
             line.source.as_str(),
             line.worker.as_deref().unwrap_or(""),
             line.group.as_deref().unwrap_or(""),
             line.deployment.as_deref().unwrap_or(""),
+            line.trace.as_deref().unwrap_or(""),
         ];
-        let state = open.entry(stream).or_insert(Open {
-            entry: usize::MAX,
-            mode: Mode::Plain,
-            at: i64::MIN,
-        });
-        if line.at.saturating_sub(state.at) > GAP {
-            settle(&mut entries, state);
-            state.entry = usize::MAX;
-            state.mode = Mode::Plain;
-        }
-        state.at = line.at;
-        let said = head(&line.text);
-        let mut first = true;
-        for physical in said.text.lines() {
-            feed(&mut entries, state, line, index, physical, first, loose);
-            first &= physical.trim().is_empty();
-        }
-        if let Some(stack) = said.stack
-            && let Some(Some(entry)) = entries.get_mut(state.entry)
+        machine.message(streams.entry(stream).or_default(), index);
+    }
+    let mut drafts: Vec<Draft> = machine.drafts.into_iter().flatten().collect();
+    drafts.sort_by_key(|d| d.line);
+    let mut entries: Vec<Entry> = Vec::with_capacity(drafts.len());
+    let mut cut = None;
+    for draft in drafts.into_iter().rev() {
+        if entries.len() >= LEAST
+            && until.is_some_and(|until| Instant::now() >= until)
+            && let Some(last) = entries.last()
         {
-            entry
-                .body
-                .extend(stack.lines().skip(1).take(BODY).map(tidy));
-            state.mode = Mode::Trace;
+            cut = Some(lines[last.line].at);
+            break;
         }
+        let line = &lines[draft.line];
+        entries.push(draft.read(line));
     }
-    for state in open.values() {
-        settle(&mut entries, state);
-    }
-    entries.into_iter().flatten().collect()
+    entries.reverse();
+    (entries, cut)
 }
 
-/// An entry whose sentence never came says its first line.
-fn settle(entries: &mut [Option<Entry>], state: &Open) {
-    if matches!(state.mode, Mode::Waiting | Mode::LastWords)
-        && let Some(Some(entry)) = entries.get_mut(state.entry)
-        && entry.sentence.template.is_empty()
-        && !entry.body.is_empty()
-    {
-        entry.text = entry.body.remove(0);
-        entry.sentence = sentence(&entry.text);
-    }
-}
-
-fn feed(
-    entries: &mut Vec<Option<Entry>>,
-    state: &mut Open,
-    line: &Line,
-    index: usize,
-    text: &str,
-    first: bool,
+struct Machine<'a> {
+    lines: &'a [Line],
     loose: bool,
-) {
-    let bare = text.trim();
-    if bare.is_empty() {
-        return;
-    }
-    let shape = shape(text, bare, state.mode);
-    let known = state.entry < entries.len();
-    let goes_on = known
-        && match shape {
-            Shape::Frame | Shape::Closer => true,
-            Shape::Indented => state.mode != Mode::Plain,
-            Shape::Goroutine => true,
-            Shape::Chained => state.mode == Mode::Trace,
-            Shape::Opens => state.mode == Mode::Waiting,
-            Shape::Panics | Shape::LastWords => false,
-            Shape::Plain => matches!(state.mode, Mode::Waiting | Mode::LastWords) || !first,
-        };
-    if goes_on {
-        let Some(entry) = entries[state.entry].as_mut() else {
-            // The frames of a sentence before the first line.
-            return;
-        };
-        entry.level = entry.level.max(line.level);
-        let reason = match state.mode {
-            Mode::Waiting => shape == Shape::Plain,
-            Mode::LastWords => shape == Shape::Plain && bare.starts_with("FATAL ERROR"),
-            _ => false,
-        };
-        if reason {
-            let text = match entry.text.is_empty() {
-                true => bare.to_string(),
-                // `thread 'main' panicked at src/main.rs:57:5:`, then why.
-                false => format!("{} {bare}", entry.text),
-            };
-            entry.line = index;
-            entry.sentence = sentence(&text);
-            entry.text = tidy(&text);
-            state.mode = Mode::Trace;
-            return;
-        }
-        state.mode = match shape {
-            Shape::Goroutine => Mode::Goroutines,
-            Shape::Chained => {
-                // Another trace follows: its last line is what was raised in the end.
-                let said = std::mem::take(&mut entry.text);
-                entry.body.push(said);
-                entry.sentence = Sentence::default();
-                Mode::Waiting
-            }
-            Shape::Frame if state.mode == Mode::Plain => Mode::Trace,
-            Shape::Closer if state.mode == Mode::Object => Mode::Plain,
-            _ => state.mode,
-        };
-        if entry.body.len() < BODY {
-            entry.body.push(tidy(text));
-        }
-        return;
-    }
-    settle(entries, state);
-    state.entry = entries.len();
-    if matches!(shape, Shape::Frame | Shape::Closer | Shape::Goroutine) && !loose {
-        entries.push(None);
-        state.mode = Mode::Trace;
-        return;
-    }
-    let mut entry = Entry {
-        line: index,
-        level: line.level,
-        sentence: Sentence::default(),
-        text: String::new(),
-        body: Vec::new(),
-    };
-    state.mode = match shape {
-        Shape::Opens => Mode::Waiting,
-        Shape::LastWords => Mode::LastWords,
-        Shape::Panics if bare.ends_with(':') => Mode::Waiting,
-        Shape::Panics => Mode::Trace,
-        _ if bare.ends_with(['{', '[', '(']) => Mode::Object,
-        _ if failure(bare) => Mode::Trace,
-        _ => Mode::Plain,
-    };
-    if matches!(shape, Shape::Opens | Shape::LastWords) {
-        entry.body.push(tidy(text));
-    } else {
-        entry.text = tidy(text);
-        // A panic's reason is on its next line: read together.
-        if state.mode != Mode::Waiting {
-            entry.sentence = sentence(text);
-        }
-    }
-    entries.push(Some(entry));
+    drafts: Vec<Option<Draft>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Shape {
+/// Where a line goes on.
+enum On {
+    Waiting(usize),
+    Open(usize),
+    /// In one of several traces, and nothing says which.
+    Any,
+}
+
+impl Machine<'_> {
+    fn message(&mut self, stream: &mut Stream, index: usize) {
+        let line = &self.lines[index];
+        stream.expire(line.at);
+        stream.current = None;
+        let plain = line.text.trim();
+        // A JSON line says all of its own.
+        if plain.starts_with('{') && plain.ends_with('}') && plain.len() > 2 {
+            let draft = self.begin(index, String::new());
+            if let Some(Some(d)) = self.drafts.get_mut(draft) {
+                d.json = true;
+            }
+            stream.open(line, Some(draft), Mode::Plain);
+            return;
+        }
+        let mut first = true;
+        for text in line.text.lines().filter(|t| !t.trim().is_empty()) {
+            self.feed(stream, index, text, first);
+            first = false;
+        }
+    }
+
+    fn begin(&mut self, line: usize, said: String) -> usize {
+        self.drafts.push(Some(Draft {
+            line,
+            said,
+            ..Draft::default()
+        }));
+        self.drafts.len() - 1
+    }
+
+    fn body(&mut self, draft: usize, text: &str) {
+        if let Some(Some(d)) = self.drafts.get_mut(draft)
+            && d.body.len() < BODY
+        {
+            d.body.push(tidy(text));
+        }
+    }
+
+    /// One line of a message, never empty. `first`: the message begins with it.
+    fn feed(&mut self, stream: &mut Stream, index: usize, text: &str, first: bool) {
+        let line = &self.lines[index];
+        let bare = text.trim();
+        stream.seen += 1;
+        let seen = stream.seen;
+        let traced = !stream.waiting.is_empty()
+            || stream.open.iter().flatten().any(|o| o.mode != Mode::Plain);
+        let go = stream
+            .open
+            .iter()
+            .flatten()
+            .any(|o| o.mode == Mode::Goroutines);
+        let mut shape = shape(text, bare, traced, go);
+        // In the middle of a message a place is a frame.
+        if !first && shape == Shape::Opens && place(bare) {
+            shape = Shape::Frame;
+        }
+        // What the traces that wait for it say in the end.
+        let current = stream.current;
+        let reason = stream.waiting.iter().position(|w| {
+            let inside = !first && current == Some(w.draft);
+            (inside || w.level == line.level)
+                && match w.wait {
+                    Wait::Exception | Wait::Another => {
+                        shape == Shape::Plain && (inside || exceptional(bare))
+                    }
+                    Wait::Code => shape == Shape::Plain && exceptional(bare),
+                    Wait::Panic => {
+                        w.seen + 1 == seen && matches!(shape, Shape::Plain | Shape::Indented)
+                    }
+                    Wait::Heap => bare.starts_with("FATAL ERROR"),
+                }
+        });
+        if let Some(at) = reason {
+            let waiting = stream.waiting.remove(at);
+            if let Some(Some(draft)) = self.drafts.get_mut(waiting.draft) {
+                if !draft.said.is_empty() {
+                    // `thread 'main' panicked at src/main.rs:57:5:`, then why.
+                    draft.said.push(' ');
+                }
+                draft.said.push_str(inner(bare));
+                draft.line = index;
+            }
+            stream.open(line, Some(waiting.draft), Mode::Trace);
+            return;
+        }
+        // The line of the code under its place; the numbers above the engine's last words.
+        let own = stream.waiting.iter().position(|w| {
+            w.level == line.level
+                && match w.wait {
+                    Wait::Code => {
+                        w.seen + 1 == seen
+                            && matches!(shape, Shape::Plain | Shape::Indented)
+                            && self.drafts[w.draft]
+                                .as_ref()
+                                .is_some_and(|d| d.body.len() == 1)
+                    }
+                    Wait::Heap => bare.starts_with(['[', '<']),
+                    _ => false,
+                }
+        });
+        if let Some(at) = own {
+            let draft = stream.touch(at, line.at);
+            return self.body(draft, text);
+        }
+        // Each exception of a group of them.
+        if bare.starts_with('|') && exceptional(bare) {
+            shape = Shape::Cause(inner(bare));
+        }
+        let causing = stream.causing.take();
+        match shape {
+            Shape::Opens | Shape::LastWords => {
+                let again = stream
+                    .waiting
+                    .iter()
+                    .position(|w| w.wait == Wait::Another && w.level == line.level);
+                if let Some(at) = again.filter(|_| shape == Shape::Opens) {
+                    stream.waiting[at].wait = Wait::Exception;
+                    let draft = stream.touch(at, line.at);
+                    return self.body(draft, text);
+                }
+                let draft = self.begin(index, String::new());
+                self.body(draft, text);
+                let wait = match shape {
+                    Shape::LastWords => Wait::Heap,
+                    _ if place(bare) => Wait::Code,
+                    _ => Wait::Exception,
+                };
+                stream.wait(line, draft, wait);
+            }
+            Shape::Panics if bare.ends_with(':') => {
+                let draft = self.begin(index, bare.to_string());
+                stream.wait(line, draft, Wait::Panic);
+            }
+            Shape::Panics => {
+                let draft = self.begin(index, bare.to_string());
+                stream.open(line, Some(draft), Mode::Trace);
+            }
+            Shape::Plain => {
+                if !first && let Some(draft) = current {
+                    self.body(draft, text);
+                    if let Some(Some(d)) = self.drafts.get_mut(draft)
+                        && d.more.len() < SAID
+                    {
+                        d.more.push(' ');
+                        d.more.push_str(bare);
+                    }
+                    return;
+                }
+                let mode = if bare.ends_with(['{', '[', '(']) {
+                    Mode::Object
+                } else if failure(bare) || exceptional(bare) {
+                    Mode::Trace
+                } else {
+                    Mode::Plain
+                };
+                let draft = self.begin(index, bare.to_string());
+                stream.open(line, Some(draft), mode);
+            }
+            _ => self.goes_on(stream, index, text, &shape, first, causing),
+        }
+    }
+
+    /// A frame, an indented line, a cause: part of an entry before it, or of none.
+    fn goes_on(
+        &mut self,
+        stream: &mut Stream,
+        index: usize,
+        text: &str,
+        shape: &Shape<'_>,
+        first: bool,
+        causing: Option<usize>,
+    ) {
+        let line = &self.lines[index];
+        let bare = text.trim();
+        let on = stream.on(shape, line.level, first);
+        let (draft, mode) = match on {
+            Some(On::Waiting(at)) => (Some(stream.touch(at, line.at)), None),
+            Some(On::Any) => {
+                for waiting in &stream.waiting {
+                    if let Some(Some(d)) = self.drafts.get_mut(waiting.draft) {
+                        d.mixed = true;
+                    }
+                }
+                return;
+            }
+            Some(On::Open(level)) => {
+                let Some(open) = &mut stream.open[level] else {
+                    return;
+                };
+                open.at = line.at;
+                open.mode = match shape {
+                    Shape::Goroutine => Mode::Goroutines,
+                    Shape::Frame | Shape::Cause(_) if open.mode == Mode::Plain => Mode::Trace,
+                    Shape::Closer if open.mode == Mode::Object => Mode::Plain,
+                    _ => open.mode,
+                };
+                (open.draft, Some(open.mode))
+            }
+            None if *shape == Shape::Indented || *shape == Shape::Chained || self.loose => {
+                let draft = self.begin(index, bare.to_string());
+                return stream.open(line, Some(draft), Mode::Plain);
+            }
+            // The frames of a sentence before the first line.
+            None => return stream.open(line, None, Mode::Trace),
+        };
+        stream.current = draft;
+        let Some(at) = draft else { return };
+        self.body(at, text);
+        let Some(Some(draft)) = self.drafts.get_mut(at) else {
+            return;
+        };
+        let indented = text.starts_with([' ', '\t']);
+        let cause = match shape {
+            Shape::Cause("") => {
+                stream.causing = Some(at);
+                None
+            }
+            Shape::Cause(cause) => Some(*cause),
+            Shape::Chained if mode.is_some() => {
+                // Another trace follows, and it says what was raised in the end.
+                let said = std::mem::take(&mut draft.said);
+                draft.body.insert(draft.body.len() - 1, tidy(&said));
+                if draft.causes.len() < CAUSES {
+                    draft.causes.push(said);
+                }
+                draft.more.clear();
+                stream.open.iter_mut().for_each(|open| {
+                    if open.is_some_and(|o| o.draft == Some(at)) {
+                        *open = None;
+                    }
+                });
+                stream.wait(line, at, Wait::Another);
+                None
+            }
+            // `    0: no weight`, one under the other.
+            _ if indented && causing == Some(at) => {
+                stream.causing = causing;
+                let digits = bare.bytes().take_while(u8::is_ascii_digit).count();
+                Some(match digits {
+                    0 => bare,
+                    n => bare[n..].trim_start_matches([':', ' ']),
+                })
+            }
+            // `code: 'ERR_X',` of the object an error is printed with.
+            Shape::Indented if mode.is_some() => {
+                if let Some(field) = property(bare)
+                    && draft.fields.len() < CAUSES
+                    && !draft.fields.contains(&field)
+                {
+                    draft.fields.push(field);
+                }
+                (mode == Some(Mode::Trace) && exceptional(bare)).then(|| inner(bare))
+            }
+            _ => None,
+        };
+        if let Some(cause) = cause.filter(|c| !c.is_empty())
+            && draft.causes.len() < CAUSES
+            && draft.causes.last().is_none_or(|c| c != cause)
+        {
+            draft.causes.push(cause.to_string());
+        }
+    }
+}
+
+impl Stream {
+    fn expire(&mut self, at: i64) {
+        let gone = |then: i64| at.saturating_sub(then) > GAP;
+        for open in &mut self.open {
+            if open.is_some_and(|o| gone(o.at)) {
+                *open = None;
+            }
+        }
+        self.waiting.retain(|w| !gone(w.at));
+    }
+
+    fn open(&mut self, line: &Line, draft: Option<usize>, mode: Mode) {
+        self.current = draft;
+        self.causing = None;
+        self.open[line.level as usize] = Some(Open {
+            draft,
+            mode,
+            at: line.at,
+        });
+    }
+
+    fn wait(&mut self, line: &Line, draft: usize, wait: Wait) {
+        self.current = Some(draft);
+        if self.waiting.len() >= WAITING {
+            self.waiting.remove(0);
+        }
+        self.waiting.push(Waiting {
+            draft,
+            wait,
+            level: line.level,
+            at: line.at,
+            seen: self.seen,
+        });
+    }
+
+    fn touch(&mut self, waiting: usize, at: i64) -> usize {
+        let waiting = &mut self.waiting[waiting];
+        waiting.at = at;
+        waiting.seen = self.seen;
+        self.current = Some(waiting.draft);
+        waiting.draft
+    }
+
+    /// The entry a line of `shape` goes on with: the one of its message, a trace of its level, a
+    /// trace, then any entry when it can only be a frame.
+    fn on(&self, shape: &Shape<'_>, level: Level, first: bool) -> Option<On> {
+        let level = level as usize;
+        if !first && let Some(current) = self.current {
+            let waiting = self.waiting.iter().position(|w| w.draft == current);
+            return waiting.map(On::Waiting).or_else(|| {
+                let open = |o: &Option<Open>| o.is_some_and(|o| o.draft == Some(current));
+                self.open.iter().position(open).map(On::Open)
+            });
+        }
+        let waiting = |same: bool| {
+            let mut all = self
+                .waiting
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| !same || w.level as usize == level);
+            let found = all.next().map(|(at, _)| at)?;
+            Some(all.next().map_or(On::Waiting(found), |_| On::Any))
+        };
+        let traced = |level: &usize| {
+            self.open[*level].is_some_and(|o| {
+                o.mode != Mode::Plain && (*shape != Shape::Chained || o.mode == Mode::Trace)
+            })
+        };
+        // The levels, the last written first.
+        let mut levels = [0, 1, 2, 3];
+        levels.sort_by_key(|l| std::cmp::Reverse(self.open[*l].map(|o| o.at)));
+        let framed = matches!(
+            shape,
+            Shape::Frame | Shape::Closer | Shape::Goroutine | Shape::Cause(_)
+        );
+        waiting(true)
+            .or_else(|| Some(level).filter(traced).map(On::Open))
+            .or_else(|| waiting(false))
+            .or_else(|| levels.iter().copied().find(traced).map(On::Open))
+            .or_else(|| {
+                let plain = |l: &usize| framed && self.open[*l].is_some();
+                Some(level)
+                    .filter(plain)
+                    .or_else(|| levels.iter().copied().find(plain))
+                    .map(On::Open)
+            })
+    }
+}
+
+impl Draft {
+    /// A trace whose reason never came says its first line, and the last place it was in.
+    fn settle(&mut self) {
+        if self.json || !self.said.is_empty() || self.body.is_empty() {
+            return;
+        }
+        let place = self.body.iter().rev().map(|l| l.trim_start());
+        let last = place
+            .clone()
+            .find(|l| l.starts_with("File \"") || l.starts_with("at "));
+        let last = last.map_or_else(String::new, |l| format!(" {l}"));
+        self.said = self.body.remove(0) + &last;
+    }
+
+    /// Its words, and what is shown of it.
+    fn read(mut self, line: &Line) -> Entry {
+        let loud = line.level >= Level::Warn;
+        if self.json {
+            self = Draft::of_json(line, loud, self);
+        }
+        self.settle();
+        let failing = self.failing.unwrap_or_else(|| {
+            loud || !self.causes.is_empty()
+                || words::errorish(&self.said)
+                || !self.more.is_empty() && words::errorish(&self.more)
+        });
+        let text = tidy(&self.said);
+        let mut said = self.said;
+        if failing {
+            said.push_str(&self.more);
+        }
+        let mut sentence = sentence_of(&said, failing);
+        if failing || self.json {
+            sentence.fields(&self.fields, failing);
+        }
+        let causes = self.causes.len();
+        for (at, cause) in self.causes.iter().enumerate() {
+            if at < 2 || at + (TOLD - 2) >= causes {
+                sentence.join(" Caused by: ", sentence_of(cause, true));
+            }
+        }
+        if self.mixed {
+            self.body = vec![
+                "Two traces were written at the same time: their lines can't be told apart.".into(),
+            ];
+        }
+        Entry {
+            line: self.line,
+            level: line.level,
+            sentence,
+            text,
+            body: self.body,
+        }
+    }
+
+    /// A JSON line's own entry; `before` has the frames written after it.
+    fn of_json(line: &Line, loud: bool, before: Draft) -> Draft {
+        let head = head(&line.text, loud);
+        let mut draft = Draft::of_text(line, &head.text);
+        draft.fields.splice(..0, head.fields);
+        draft.failing = head.failing;
+        if let Some(stack) = head.stack {
+            let trace = Draft::of_text(line, &stack);
+            // `TypeError: no weight` says what `no weight` did already.
+            let first = trace.said.as_str();
+            let said = first.split_once(": ").map_or(first, |(_, said)| said);
+            if draft.said.is_empty() {
+                draft.said = trace.said;
+                draft.more = trace.more;
+            } else if !draft.said.contains(said) && !draft.more.contains(said) {
+                draft.said.push_str(": ");
+                draft.said.push_str(first);
+                draft.more.push_str(&trace.more);
+            }
+            draft.causes.extend(trace.causes);
+            draft.fields.extend(trace.fields);
+            draft.body = trace.body;
+        }
+        draft.body.extend(before.body);
+        draft.body.truncate(BODY);
+        draft.line = before.line;
+        draft.json = true;
+        draft
+    }
+
+    /// A text read alone, as one entry.
+    fn of_text(line: &Line, text: &str) -> Draft {
+        let alone = [Line {
+            text: String::new(),
+            source: String::new(),
+            worker: None,
+            group: None,
+            deployment: None,
+            trace: None,
+            ..*line
+        }];
+        let mut machine = Machine {
+            lines: &alone,
+            loose: true,
+            drafts: Vec::new(),
+        };
+        let mut stream = Stream::default();
+        let mut first = true;
+        for text in text.lines().filter(|t| !t.trim().is_empty()) {
+            machine.feed(&mut stream, 0, text, first);
+            first = false;
+        }
+        let mut drafts = machine.drafts.into_iter().flatten();
+        let mut draft = drafts.next().unwrap_or_default();
+        // `pack failed`, then a whole trace under it: the trace says why.
+        for under in drafts {
+            draft.causes.push(under.said);
+            draft.causes.extend(under.causes);
+            draft.body.extend(under.body);
+        }
+        draft.causes.truncate(CAUSES);
+        draft.body.truncate(BODY);
+        draft.settle();
+        draft
+    }
+}
+
+/// `code: 'ERR_X',` of a printed object, when it says why.
+fn property(bare: &str) -> Option<(String, Said)> {
+    let (key, value) = bare.split_once(": ")?;
+    let key = key.trim_matches(['"', '\'']);
+    let named = !key.is_empty()
+        && key.len() <= 40
+        && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+    let value = value.trim().trim_end_matches(',').trim_matches(['"', '\'']);
+    let word = !value.is_empty()
+        && value.len() <= 60
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c));
+    (named && word && about(&["err"], key) == About::Why)
+        .then(|| (key.to_string(), Said::Code(value.to_string())))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape<'a> {
     Plain,
     Indented,
     Frame,
@@ -261,12 +733,48 @@ enum Shape {
     LastWords,
     /// `During handling of the above exception, another exception occurred:`.
     Chained,
+    /// `Caused by: java.io.IOException: disk full`, and what it says.
+    Cause(&'a str),
 }
 
-fn shape(text: &str, bare: &str, mode: Mode) -> Shape {
+/// What `Caused by:` and its like say.
+fn cause(bare: &str, indented: bool, traced: bool) -> Option<&str> {
+    let after = |start: &str| {
+        bare.get(..start.len())
+            .filter(|s| s.eq_ignore_ascii_case(start))
+            .map(|_| bare[start.len()..].trim())
+    };
+    if let Some(cause) = after("caused by:") {
+        return Some(cause);
+    }
+    if !traced {
+        return None;
+    }
+    if let Some(cause) = after("---> ").or_else(|| after("Suppressed: ")) {
+        return Some(cause);
+    }
+    if indented && let Some(cause) = after("[cause]: ").or_else(|| after("panic: ")) {
+        return Some(cause.trim_end_matches('{').trim_end()).filter(|c| !c.is_empty());
+    }
+    after("Next ").filter(|next| exceptional(next))
+}
+
+/// A line in the middle of a long text that says why it failed.
+pub fn tells_why(line: &str) -> bool {
+    let bare = line.trim();
+    let indented = line.starts_with([' ', '\t']);
+    cause(bare, indented, true).is_some() || !indented && exceptional(bare)
+}
+
+fn shape<'a>(text: &str, bare: &'a str, traced: bool, go: bool) -> Shape<'a> {
     let b = bare.as_bytes();
     let indented = text.starts_with([' ', '\t']);
-    let failing = mode != Mode::Plain;
+    // `[` is `{` here.
+    if matches!(b[0] | 0x20, b'c' | b's' | b'n' | b'p' | b'-' | b'{')
+        && let Some(cause) = cause(bare, indented, traced)
+    {
+        return Shape::Cause(cause);
+    }
     // The cheap question first: most lines begin with a letter that begins none of these.
     let special = match b[0] {
         b'a' => {
@@ -278,28 +786,38 @@ fn shape(text: &str, bare: &str, mode: Mode) -> Shape {
         b'#' => {
             // PHP's and gdb's `#0 /app/x.php(57): …`; `#57 is ready` is a sentence.
             let digits = b[1..].iter().take_while(|c| c.is_ascii_digit()).count();
-            digits > 0 && failing && b.get(1 + digits) == Some(&b' ')
+            digits > 0 && traced && b.get(1 + digits) == Some(&b' ')
         }
-        b'.' => bare.starts_with("... ") && failing,
+        b'.' => bare.starts_with("... ") && traced,
         b'^' | b'~' => b.iter().all(|c| matches!(c, b'^' | b'~' | b' ')),
         b'0'..=b'9' => {
             // Rust's and V8's `12: std::…`.
             let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
             digits <= 3
                 && bare[digits..].starts_with(": ")
-                && (indented && failing || bare[digits + 2..].starts_with("0x"))
+                && (indented && traced || bare[digits + 2..].starts_with("0x"))
         }
-        b'n' => bare.starts_with("note: ") && failing,
+        b'n' => bare.starts_with("note: ") && traced,
         b's' => bare == "stack backtrace:",
-        b'S' => bare == "Stack trace:" || bare.starts_with("Suppressed: ") && failing,
-        b'C' => bare.starts_with("Caused by:"),
-        b'c' => bare.starts_with("created by ") && failing,
-        b'e' => bare.starts_with("exit status ") && mode == Mode::Goroutines,
-        b'N' => bare.starts_with("Node.js v") && failing,
-        b'[' => bare.starts_with("[signal ") && failing || bare.starts_with("[cause]:") && indented,
+        b'S' => bare == "Stack trace:" || bare == "Stack backtrace:",
+        b'c' => bare.starts_with("created by ") && traced,
+        b'e' => bare.starts_with("exit status ") && go,
+        b'N' => bare.starts_with("Node.js v") && traced,
+        b'[' => {
+            (bare.starts_with("[signal ") || bare == "[cause]: {" || bare == "[errors]: [")
+                && traced
+        }
         b'<' => bare.starts_with("<--- JS stacktrace"),
         b'-' => {
-            bare.starts_with("----- ") && failing || bare.starts_with("--> ") && indented && failing
+            (bare.starts_with("----- ") || bare.starts_with("--- End of ")) && traced
+                || bare.starts_with("--> ") && indented && traced
+        }
+        b'|' | b'+' => {
+            // Python's groups of exceptions draw their traces inside a box.
+            traced && {
+                let inner = inner(bare);
+                inner.is_empty() || inner.starts_with("File \"") || !exceptional(inner)
+            }
         }
         _ => false,
     };
@@ -309,7 +827,7 @@ fn shape(text: &str, bare: &str, mode: Mode) -> Shape {
     if bare.starts_with("goroutine ") && bare.ends_with("]:") {
         return Shape::Goroutine;
     }
-    if mode == Mode::Goroutines && bare.ends_with(')') && !bare.contains(": ") {
+    if go && bare.ends_with(')') && !bare.contains(": ") {
         return Shape::Frame;
     }
     if b.iter()
@@ -317,14 +835,19 @@ fn shape(text: &str, bare: &str, mode: Mode) -> Shape {
     {
         return Shape::Closer;
     }
-    if bare.starts_with("Traceback (most recent call last)") {
+    if inner(bare).starts_with("Traceback (most recent call last)")
+        || inner(bare).starts_with("Exception Group Traceback (most recent")
+    {
         return Shape::Opens;
-    }
-    if indented && !place(bare) {
-        return Shape::Indented;
     }
     if place(bare) {
         return Shape::Opens;
+    }
+    if traced && b[0] == b'|' {
+        return Shape::Plain;
+    }
+    if indented {
+        return Shape::Indented;
     }
     if bare.starts_with("thread '") && bare.contains("' ") && bare.contains("panicked at ") {
         return Shape::Panics;
@@ -338,6 +861,56 @@ fn shape(text: &str, bare: &str, mode: Mode) -> Shape {
         return Shape::Chained;
     }
     Shape::Plain
+}
+
+/// A line without the box Python draws around a group of exceptions.
+fn inner(bare: &str) -> &str {
+    if bare.starts_with(['|', '+']) {
+        bare.trim_start_matches(['|', '+', '-', ' '])
+    } else {
+        bare
+    }
+}
+
+/// `KeyError: 'weight'`, `django.db.utils.OperationalError: …`, `Error [ERR_X]: …`,
+/// `KeyboardInterrupt`: the name of an exception, and what it says. Not `Order: 57`, nor `INFO: …`.
+fn exceptional(bare: &str) -> bool {
+    const ENDS: [&str; 14] = [
+        "Error",
+        "Exception",
+        "Warning",
+        "Interrupt",
+        "Exit",
+        "Iteration",
+        "Timeout",
+        "Failure",
+        "Fault",
+        "NotFound",
+        "NotExist",
+        "Empty",
+        "Full",
+        "Group",
+    ];
+    let bare = inner(bare);
+    let bare = bare.strip_prefix("Uncaught ").unwrap_or(bare);
+    let end = bare
+        .bytes()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$' | b':'))
+        .count();
+    let name = bare[..end].trim_end_matches(':');
+    let rest = &bare[name.len()..];
+    let said = rest.starts_with(": ") || rest == ":";
+    let coded = rest.starts_with(" [") && rest.contains("]: ");
+    if name.is_empty() || name.len() > 120 || !(rest.is_empty() || said || coded) {
+        return false;
+    }
+    let last = name.rsplit(['.', ':', '$']).next().unwrap_or("");
+    last.bytes().any(|c| c.is_ascii_lowercase())
+        && last.as_bytes()[0].is_ascii_uppercase()
+        && (ENDS
+            .iter()
+            .any(|e| last.ends_with(e) && (said || name.len() > e.len()))
+            || said && (last.len() < name.len() || words::camel(last)))
 }
 
 /// `/app/dist/index.js:57` alone: Node says where before it says what.
@@ -422,7 +995,7 @@ mod tests {
         assert_eq!(said.len(), 1, "{said:?}");
         assert_eq!(
             said[0].0,
-            "TypeError: Cannot read properties of undefined (reading '{0}')"
+            "TypeError: Cannot read properties of undefined (reading 'weight') code=ERR_X Caused by: Error: no weight"
         );
         assert_eq!(said[0].1, 11);
     }
@@ -433,7 +1006,10 @@ mod tests {
             "Traceback (most recent call last):\n  File \"/app/orders.py\", line 57, in pack\n    weight = order[\"weight\"]\n             ~~~~~^^^^^^^^^^\nKeyError: 'weight'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"/app/orders.py\", line 61, in <module>\n    pack(57)\nPackError: order 57 has no weight",
         );
         assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(said[0].0, "PackError: order {0} has no weight");
+        assert_eq!(
+            said[0].0,
+            "PackError: order {0} has no weight Caused by: KeyError: 'weight'"
+        );
     }
 
     #[test]
@@ -474,7 +1050,7 @@ mod tests {
         assert_eq!(
             said,
             [(
-                "java.lang.IllegalStateException: Order {0} is packed".into(),
+                "java.lang.IllegalStateException: Order {0} is packed Caused by: java.io.IOException: no shelf".into(),
                 4
             )]
         );
@@ -517,8 +1093,8 @@ mod tests {
             [
                 ("Order 57 saved {".into(), 3),
                 ("Ready".into(), 0),
-                ("  courier: up".into(), 0),
-                ("  support: down".into(), 0)
+                ("courier: up".into(), 0),
+                ("support: down".into(), 0)
             ]
         );
     }
@@ -560,5 +1136,163 @@ mod tests {
         lines.push(line(9_000, "    at a (/app/a.js:1:1)"));
         lines[1].group = Some("a".into());
         assert_eq!(entries(&lines, false)[0].body.len(), 0);
+    }
+
+    /// The lines of a log, each with its level: what is said, how loud, by which line, and under it.
+    fn log(lines: &[(Level, &str)]) -> Vec<(String, Level, usize, Vec<String>)> {
+        let lines: Vec<Line> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, (level, text))| Line {
+                level: *level,
+                ..line(i as i64, text)
+            })
+            .collect();
+        entries(&lines, false)
+            .into_iter()
+            .map(|e| {
+                let say = Sentence::say(&e.sentence.template);
+                (say, e.level, e.line, e.body)
+            })
+            .collect()
+    }
+
+    const TRACE: [&str; 4] = [
+        "Traceback (most recent call last):",
+        "  File \"/app/orders.py\", line 57, in pack",
+        "    pack(order)",
+        "ValueError: no weight",
+    ];
+
+    /// Two requests at once: a line in the middle of another's trace is its own, wherever it falls.
+    #[test]
+    fn a_line_of_another_request_is_never_the_reason_of_a_trace() {
+        use Level::{Error, Info};
+        for at in 1..4 {
+            for (level, text, says) in [
+                (Info, "Order 57 accepted", "Order {0} accepted"),
+                (Error, "Order 57 refused", "Order {0} refused"),
+                (Info, "KeyError: 'city'", "KeyError: 'city'"),
+                (Info, "INFO: 10.0.0.7 - ready", "INFO: {0} - ready"),
+                (Error, "{\"msg\":\"van is late\"}", "van is late"),
+            ] {
+                let mut lines = TRACE.map(|l| (Error, l)).to_vec();
+                lines.insert(at, (level, text));
+                let said = log(&lines);
+                let own = said.iter().find(|s| s.2 == at).unwrap();
+                assert_eq!((own.0.as_str(), own.1), (says, level), "{at}: {said:?}");
+                assert!(own.3.is_empty(), "{said:?}");
+                let trace = said.iter().find(|s| s.2 == 4).unwrap();
+                assert_eq!(
+                    (trace.0.as_str(), trace.1, trace.3.len(), said.len()),
+                    ("ValueError: no weight", Error, 3, 2),
+                    "{at} {text}: {said:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_traces_at_once_keep_their_reasons_and_show_no_frames_of_the_other() {
+        let said = log(&[
+            (Level::Error, TRACE[0]),
+            (Level::Error, TRACE[0]),
+            (Level::Error, TRACE[1]),
+            (Level::Error, "  File \"/app/shop.py\", line 9, in ship"),
+            (Level::Error, TRACE[3]),
+            (Level::Error, "KeyError: 'city'"),
+        ]);
+        let says: Vec<_> = said.iter().map(|s| (s.0.as_str(), s.2)).collect();
+        assert_eq!(
+            says,
+            [("ValueError: no weight", 4), ("KeyError: 'city'", 5)]
+        );
+        for s in &said {
+            assert_eq!(s.3.len(), 1, "{said:?}");
+            assert!(s.3[0].starts_with("Two traces"), "{said:?}");
+        }
+        // With their requests known, each has its own.
+        let mut lines: Vec<Line> = Vec::new();
+        for (i, text) in TRACE.into_iter().enumerate() {
+            for trace in ["a", "b"] {
+                lines.push(Line {
+                    trace: Some(trace.into()),
+                    ..line(i as i64, text)
+                });
+            }
+        }
+        lines[7].text = "KeyError: 'city'".into();
+        let said = entries(&lines, false);
+        assert_eq!(said.len(), 2);
+        assert!(said.iter().all(|e| e.body.len() == 3));
+    }
+
+    /// What a visitor wrote never gives a line's worker, level or time to another.
+    #[test]
+    fn a_text_that_looks_like_a_trace_moves_no_line() {
+        use Level::{Error, Info, Warn};
+        for text in [
+            "Traceback (most recent call last):",
+            "/app/dist/index.js:57",
+            "<--- Last few GCs --->",
+            "TypeError: x",
+            "goroutine 1 [running]:",
+            "Order 57 saved {",
+            "Caused by:",
+            "During handling of the above exception, another exception occurred:",
+            "thread 'main' panicked at src/a.rs:57:5:",
+        ] {
+            let said = log(&[
+                (Info, text),
+                (Error, "disk full"),
+                (Warn, "Van is late"),
+                (Info, "Order 58 accepted"),
+            ]);
+            for (says, level, at) in [
+                ("disk full", Error, 1),
+                ("Van is late", Warn, 2),
+                ("Order {0} accepted", Info, 3),
+            ] {
+                let own = said.iter().find(|s| s.2 == at);
+                let own = own.unwrap_or_else(|| panic!("{text}: {said:?}"));
+                assert_eq!(own.1, level, "{text}: {said:?}");
+                assert!(own.0.ends_with(says), "{text}: {said:?}");
+            }
+        }
+    }
+
+    /// The level is that of the line that says it: a louder frame, or none, changes no sentence.
+    #[test]
+    fn a_louder_frame_leaves_the_level_of_the_sentence() {
+        let whole = log(&[
+            (Level::Info, "TypeError: no weight"),
+            (Level::Error, "    at pack (/app/a.js:57:5)"),
+        ]);
+        let alone = log(&[(Level::Info, "TypeError: no weight")]);
+        assert_eq!(whole.len(), 1);
+        assert_eq!((&whole[0].0, whole[0].1), (&alone[0].0, alone[0].1));
+        assert_eq!((whole[0].1, whole[0].3.len()), (Level::Info, 1));
+    }
+
+    #[test]
+    fn groups_of_exceptions_say_each_of_them() {
+        let said = both(
+            "  + Exception Group Traceback (most recent call last):\n  |   File \"/app/a.py\", line 5, in <module>\n  | ExceptionGroup: pack (2 sub-exceptions)\n  +-+---------------- 1 ----------------\n    | ValueError: no weight\n    +---------------- 2 ----------------\n    | KeyError: 'city'\n    +------------------------------------",
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(
+            said[0].0,
+            "ExceptionGroup: pack ({0} sub-exceptions) Caused by: ValueError: no weight Caused by: KeyError: 'city'"
+        );
+    }
+
+    #[test]
+    fn a_reason_that_never_came_is_told_by_the_last_place() {
+        let said = log(&TRACE.map(|l| (Level::Error, l))[..3]);
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            said[0].0,
+            "Traceback (most recent call last): File \"/app/orders.py\", line {0}, in pack"
+        );
     }
 }

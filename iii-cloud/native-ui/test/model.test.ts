@@ -139,8 +139,9 @@ describe('what needs me', () => {
     handoff: 'h1',
     session: 's1',
     environmentId: 'shop-stg',
-    state: 'asks',
+    state: 'waiting_for_you',
     question: 'Which currency?',
+    acts: [],
     since: NOW,
   } as never
 

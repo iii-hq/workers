@@ -31,6 +31,7 @@ import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
 import { along, left, right } from './along'
 import { Axis } from './clock'
 import { Boxes } from './ink'
+import { Small } from './parts'
 
 /** In a chart and a meter `default` is a color of their own; the ink of the theme is `secondary`. */
 const TONE: Record<Went, Tone> = { live: 'secondary', past: 'secondary', failed: 'danger', never: 'dim', coming: 'dim' }
@@ -179,9 +180,9 @@ export function Turns(props: {
       <Row width={-1} gap={4} align="center">
         {along([
           props.older,
-          <Text role="small" tone="muted" weight={1} maxLines={2} align="center">
+          <Small weight={1} maxLines={2} align="center">
             {`Up, how long it took to go live${props.usual ? ', the line is the usual' : ''}. Down, how long it served.`}
-          </Text>,
+          </Small>,
           props.newer,
         ])}
       </Row>
@@ -234,9 +235,7 @@ export function Week(props: {
     <Row gap={12} align="start" testTag="week">
       <Column width={84} gap={2}>
         <Timestamp at={props.from + DAY / 2} style="date" role="smallStrong" />
-        <Text role="small" tone="muted">
-          {live() ? `${live()} live` : 'none live'}
-        </Text>
+        <Small>{live() ? `${live()} live` : 'none live'}</Small>
         <Text role="small" tone="danger" visible={n('failed') > 0}>
           {`${n('failed')} failed`}
         </Text>

@@ -10,6 +10,7 @@ import {
   iii,
   type JSX,
   ListDetail,
+  Match,
   type NodeRef,
   Page,
   Row,
@@ -18,6 +19,7 @@ import {
   Show,
   Text,
 } from '@iii-dev/native-ui'
+import { Switch as Choose } from 'solid-js'
 import type { Env } from '../model/api'
 import { isCounted, lastHours } from '../model/day'
 import { headline, needsOfAll } from '../model/needs'
@@ -27,6 +29,7 @@ import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { Gate } from '../ui/gate'
 import { Each, huesOf, room, Silence } from '../ui/parts'
+import { Agents, AgentsRow } from './agents'
 import { worstFirst } from './day'
 import { MomentView } from './env'
 import { Home } from './home'
@@ -61,7 +64,7 @@ export function RootPage() {
         <Segmented
           testTag="tab"
           compact
-          options={['Today', 'Versions']}
+          options={['Today', 'Versions', 'Agents']}
           selected={tab()}
           onSelect={(i: number) => setTab(i)}
         />
@@ -98,9 +101,17 @@ export function RootPage() {
           when={room() === 'phone'}
           fallback={
             <Show when={room() === 'desk'} fallback={<Fold world={world} hue={hue()} />}>
-              <Show when={tab() === 0} fallback={<Versions world={world} />}>
-                <Today world={world} hue={hue()} waiting={waiting} />
-              </Show>
+              <Choose>
+                <Match when={tab() === 0}>
+                  <Today world={world} hue={hue()} waiting={waiting} />
+                </Match>
+                <Match when={tab() === 1}>
+                  <Versions world={world} />
+                </Match>
+                <Match when={tab() === 2}>
+                  <Agents world={world} hue={hue()} />
+                </Match>
+              </Choose>
             </Show>
           }
         >
@@ -136,6 +147,9 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
               <Text role="small" tone="secondary">
                 {head().detail}
               </Text>
+            </Column>
+            <Column padding={[0, 16, 12, 16]}>
+              <AgentsRow world={w()} />
             </Column>
             <Each of={envs()} id={(e) => e.id} first={8}>
               {(e) => (

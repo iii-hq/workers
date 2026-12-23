@@ -18,7 +18,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { answer, backKey, goBack, isBusy } from '../actions'
+import { backKey, goBack, isBusy } from '../actions'
 import type { Commit, Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
@@ -26,8 +26,9 @@ import { between, marksIn, type Ready, wayBack } from '../model/versions'
 import { doing, lasting, many } from '../model/words'
 import type { World } from '../store'
 import { DayBars, Marks } from './clock'
+import { openAgent } from './hand'
 import { Held } from './held'
-import { EnvTag, HoldButton } from './parts'
+import { EnvTag, HoldButton, Small } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
 import { openDeploy } from './version'
@@ -120,7 +121,7 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
           testTag={`answer:${n().key}`}
           kind="primary"
           small={props.small}
-          onPress={() => n().agent && void answer(n().agent as NonNullable<Need['agent']>)}
+          onPress={() => n().agent && openAgent(n().agent?.handoff ?? '')}
         >
           Answer
         </Button>
@@ -193,13 +194,12 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
           when={n().kind === 'failing' && n().since}
           fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
         >
-          <Text role="small" tone="muted">
-            since
-          </Text>
+          <Small>since</Small>
           <Timestamp at={n().since} style="time" role="small" tone="muted" />
         </Show>
       </Row>
-      <Text role="heading" maxLines={4}>
+      {/* What an agent asks is its own text: large, and never bold. */}
+      <Text role={n().kind === 'question' ? 'large' : 'heading'} maxLines={4}>
         {titleOfNeed(n(), props.commits)}
       </Text>
       <Show when={n().kind === 'failing' && bars().requests.length > 0}>
@@ -242,9 +242,7 @@ export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue })
           <Text role="strong" maxLines={2}>
             {`#${d().number} is going live on ${props.env.project}${props.env.production ? '' : ` ${props.env.name}`}`}
           </Text>
-          <Text role="small" tone="muted" maxLines={1}>
-            {d().message || doing(d())}
-          </Text>
+          <Small maxLines={1}>{d().message || doing(d())}</Small>
         </Column>
         <Timestamp at={d().startedAt ?? d().createdAt} style="elapsed" role="code" tone="muted" />
       </Row>

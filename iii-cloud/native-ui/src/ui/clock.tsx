@@ -31,6 +31,7 @@ import { badStretches, indexAt, startOf } from '../model/day'
 import { fraction } from '../model/versions'
 import { grouped, many } from '../model/words'
 import { along } from './along'
+import { Small } from './parts'
 import { Release } from './release'
 
 /** The stretch of time a page's charts share. */
@@ -256,9 +257,7 @@ export function MomentLine(props: { at: number | null; every: number; tone?: Ton
         }
       >
         <Timestamp at={from()} style="time" role="code" />
-        <Text role="small" tone="muted">
-          to
-        </Text>
+        <Small>to</Small>
         <Timestamp at={from() + props.every} style="time" role="code" />
         <Show when={props.onNow}>
           <Button testTag="to-now" kind="ghost" small onPress={() => props.onNow?.()}>

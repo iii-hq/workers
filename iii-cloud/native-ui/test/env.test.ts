@@ -230,7 +230,7 @@ describe('handing it to an agent', () => {
         environment_id: 'cour-prod',
         intent: 'fix',
         reach: 'prepare',
-        text: 'courier production: tracker keeps running out of memory. Find out why and fix it.',
+        text: 'tracker keeps running out of memory\ncourier production. Find out why and fix it.',
         moment: {
           from: new Date(at(0, 14, 10)).toISOString(),
           to: expect.stringMatching(/^2026-12-18T18:12:00/),
@@ -239,7 +239,11 @@ describe('handing it to an agent', () => {
         },
       },
     ])
-    expect(host.chats[0]).toMatchObject({ text: expect.stringMatching(/^\[iii-cloud hand-off hand1\]\n\ncourier/) })
+    // Its chat began by itself: what the person sees next is the agent at work.
+    expect([host.chats, host.deck[host.deck.length - 1]]).toMatchObject([
+      [],
+      { name: 'agent', params: { id: 'hand-1' } },
+    ])
   })
   it('lets it into production only when that is held', async () => {
     await open('cour-prod', able())
@@ -255,7 +259,7 @@ describe('handing it to an agent', () => {
     await open('shop-stg', w)
     await host.press('hand')
     expect(tagged(host, 'hand:')).toEqual(['look', 'prepare'])
-    expect(read(host, 'hand-sheet')).toContain('It deploys to staging')
+    expect(read(host, 'hand-sheet')).toContain('Fix it and deploy it')
   })
   const NO_FOLDER = {
     'iii-cloud::handoff': () => {
@@ -277,7 +281,7 @@ describe('handing it to an agent', () => {
     await host.tick(300)
     expect(called(host, 'iii-cloud::clone')).toEqual([{ repository: 'acme/courier', path }])
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(2)
-    expect(host.deck[host.deck.length - 1]?.name).toBe('env')
+    expect(host.deck.map((p) => p.name)).toEqual(['env', 'agent'])
   })
   it('says why the code didn’t come, in the page, and keeps the folder typed', async () => {
     const w = able({ without: new Set(), more: { ...NO_FOLDER } })

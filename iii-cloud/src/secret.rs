@@ -304,9 +304,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         if let Some(at) = &chosen {
             written = at.told(written);
         }
-        if chosen.is_some() || request.environment_id.is_some() {
-            written.cloud_error = written.cloud_error.map(place::owner);
-        }
+        written.cloud_error = written.cloud_error.map(place::owner);
         // A key whose permission does not cover variables: the value is not in the cloud.
         let mut key_refused = false;
         next.error = match &written.cloud_error {

@@ -1,0 +1,558 @@
+/**
+ * An agent's work on an environment, as the worker keeps it: what was handed
+ * over, how far the agent may go, what it did there and whether it held.
+ * What the agent wrote is a stranger's text (model/text.ts). What the worker
+ * doesn't say isn't guessed: `unknown` stays unknown.
+ */
+
+import { among, type Deployment, each, type Json, list, num, obj, str, time } from './api'
+import { clean, oneLine } from './text'
+import { and, HOUR, lasting, many } from './words'
+
+/** How far an agent may go: it reads, it prepares a fix, or it fixes production too. */
+export const REACHES = ['look', 'prepare', 'production'] as const
+export type Reach = (typeof REACHES)[number]
+export const isReach = (v: unknown): v is Reach => REACHES.includes(v as Reach)
+
+const OUTCOMES = ['sending', 'sent', 'done', 'failed', 'not_sent', 'unknown'] as const
+const ACTIONS = ['deploy', 'rollback', 'retry', 'cancel', 'restart', 'set'] as const
+/** Something it did in the environment. */
+export interface Acted {
+  id: string
+  at: number
+  action: (typeof ACTIONS)[number]
+  /** A deployment's id, a commit, a group, `engine`, or a variable's name. */
+  target: string
+  why: string
+  outcome: (typeof OUTCOMES)[number]
+  production: boolean
+  /** The deployment to go back to; null: the worker gives no way back. */
+  undo: string | null
+  /** The deployment it made. */
+  deployment: string | null
+  value: string | null
+  was: string | null
+  note: string | null
+}
+/** Whether the problem is gone, looked for as long as it took to show. */
+export interface Verify {
+  state: 'verifying' | 'held' | 'came_back' | 'not_known'
+  since: number
+  until: number
+  deployment: string | null
+  /** A restart is asked for, and what restarts isn't ready yet. */
+  restarting: boolean
+  note: string | null
+}
+/** A measurement as numbers; each choice is a line of its own. */
+export interface Measure {
+  title: string
+  unit: string
+  limit: number | null
+  series: readonly { name: string; points: readonly number[] }[]
+  x: readonly string[]
+  choices: readonly { label: string; points: readonly number[] }[]
+}
+export interface Changed {
+  pull: { number: number; url: string } | null
+  files: readonly { path: string; added: number; removed: number }[]
+  count: number
+  added: number
+  removed: number
+}
+
+const STATES = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done', 'stopped'] as const
+const KINDS = ['live_fix', 'deploy_fix', 'ready', 'auto', 'ask', 'import', 'pull_request'] as const
+
+export interface Hand {
+  handoff: string
+  kind: (typeof KINDS)[number]
+  title: string
+  environmentId: string | null
+  production: boolean
+  /** Somebody else's: it is seen, and nothing here acts on it. */
+  mine: boolean
+  session: string | null
+  state: (typeof STATES)[number]
+  question: string | null
+  startedAt: number | null
+  since: number | null
+  reach: Reach
+  /** Why the worker took production back from it. */
+  reachNote: string | null
+  /** When the person last said how far it goes: its count begins there. */
+  givenAt: number
+  acts: readonly Acted[]
+  changed: Changed | null
+  measure: Measure | null
+  verify: Verify | null
+  result: 'held' | 'came_back' | 'changed' | 'changed_nothing' | 'stopped' | null
+}
+
+const line = (v: unknown, most = 400): string | null => oneLine(str(v) ?? '', most) || null
+const numbers = (v: unknown): number[] => list(v).flatMap((n) => num(n) ?? [])
+
+const readAct = (a: Json): Acted | null => {
+  const [id, at, action] = [str(a.id), time(a.at), among(a.action, ACTIONS)]
+  return id && at !== null && action
+    ? {
+        id,
+        at,
+        action,
+        target: oneLine(str(a.target) ?? '', 120),
+        why: line(a.why) ?? '',
+        outcome: among(a.outcome, OUTCOMES) ?? 'unknown',
+        production: a.production === true,
+        undo: str(a.undo),
+        deployment: str(a.deployment_id),
+        value: line(a.value, 120),
+        was: line(a.was, 120),
+        note: line(a.note),
+      }
+    : null
+}
+const readVerify = (v: Json | null): Verify | null => {
+  const [since, until] = [time(v?.since), time(v?.until)]
+  if (!v || since === null || until === null) return null
+  const restart = obj(v.restart)
+  return {
+    state: among(v.state, ['verifying', 'held', 'came_back', 'not_known']) ?? 'not_known',
+    since,
+    until,
+    deployment: str(v.deployment_id),
+    restarting: !!restart && restart.ready !== true,
+    note: line(v.note),
+  }
+}
+const readMeasure = (m: Json | null): Measure | null => {
+  if (!m) return null
+  const series = each(m.series, (s) => ({ name: line(s.name, 60) ?? '', points: numbers(s.points) }))
+  return {
+    title: line(m.title, 120) ?? 'What it measured',
+    unit: line(m.unit, 12) ?? '',
+    limit: num(m.limit),
+    series: series.filter((s) => s.points.length > 1),
+    x: list(m.x).flatMap((x) => line(x, 24) ?? []),
+    choices: each(m.choices, (c) => {
+      const label = line(c.label, 80)
+      return label ? { label, points: numbers(c.series) } : null
+    }),
+  }
+}
+const readChanged = (c: Json | null): Changed | null => {
+  if (!c) return null
+  const pull = obj(c.pull_request)
+  const [number, url] = [num(pull?.number), str(pull?.url)]
+  const files = each(c.files, (f) => {
+    const path = line(f.path, 300)
+    return path ? { path, added: num(f.added) ?? 0, removed: num(f.removed) ?? 0 } : null
+  })
+  const count = num(c.file_count) ?? files.length
+  const pr = number && url?.startsWith('https://github.com/') ? { number, url } : null
+  return count || pr ? { pull: pr, files, count, added: num(c.added) ?? 0, removed: num(c.removed) ?? 0 } : null
+}
+
+/** What was handed over, where the worker kept no words of it. */
+const NAMELESS: Record<Hand['kind'], string> = {
+  live_fix: 'Something is wrong while it runs',
+  deploy_fix: 'A version didn’t go live',
+  ready: 'Getting it ready to go live',
+  auto: 'Deploys by itself',
+  ask: 'A question',
+  import: 'Bringing a project in',
+  pull_request: 'A pull request',
+}
+
+/** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
+export function readHand(h: Json): Hand | null {
+  const handoff = str(h.id) ?? str(h.handoff_id)
+  if (!handoff) return null
+  const kind = among(h.kind, KINDS) ?? 'live_fix'
+  const startedAt = time(h.started_at)
+  const given = each(h.given, (g) => ({ at: time(g.at) ?? 0 }))
+  return {
+    handoff,
+    kind,
+    title: line(h.title, 200) ?? NAMELESS[kind],
+    environmentId: str(h.environment_id),
+    production: h.production === true,
+    mine: h.own !== false,
+    session: str(h.session_id),
+    state: among(h.state, STATES) ?? 'working',
+    question: line(h.question, 1000),
+    startedAt,
+    since: time(h.last_activity_at) ?? startedAt,
+    reach: among(h.reach, REACHES) ?? 'look',
+    reachNote: line(h.reach_note),
+    givenAt: given[given.length - 1]?.at ?? 0,
+    acts: each(h.acts, readAct).sort((a, b) => b.at - a.at),
+    changed: readChanged(obj(h.changed)),
+    measure: readMeasure(obj(h.measure)),
+    verify: readVerify(obj(h.verify)),
+    result: among(h.result, ['held', 'came_back', 'changed', 'changed_nothing', 'stopped']),
+  }
+}
+
+// ── What it was given ───────────────────────────────────────────────────────
+
+/** What the person looked at when they handed it over, as the worker kept it (`handoff::brief`). */
+export interface Given {
+  from: number
+  to: number
+  deployment: string | null
+  worker: string | null
+  group: string | null
+  /** What the log said then, each sentence once. */
+  said: readonly { id: string; text: string; worker: string | null; count: number; isNew: boolean }[]
+  /** What couldn't be read for it. */
+  unread: number
+}
+export function readGiven(raw: unknown): Given | null {
+  const [m, e] = [obj(obj(raw)?.moment), obj(obj(raw)?.evidence)]
+  const [from, to] = [time(m?.from), time(m?.to)]
+  if (!m || from === null || to === null) return null
+  return {
+    from,
+    to,
+    deployment: str(m.deployment_id),
+    worker: line(m.worker, 80),
+    group: str(m.group),
+    said: each(obj(e?.written_by_others)?.said, (s) => {
+      const text = line(s.sample) ?? line(s.say)
+      return text
+        ? {
+            id: str(s.id) ?? text,
+            text,
+            worker: line(s.worker, 80),
+            count: num(s.count) ?? 1,
+            isNew: s.state === 'new',
+          }
+        : null
+    }),
+    unread: list(e?.unread).length,
+  }
+}
+
+// ── Its chat ────────────────────────────────────────────────────────────────
+
+export interface Choice {
+  label: string
+  description: string | null
+  recommended: boolean
+}
+export interface Question {
+  header: string
+  text: string
+  choices: readonly Choice[]
+  several: boolean
+}
+export interface Feed {
+  /** The last things said there, the newest last. */
+  lines: readonly { id: string; role: 'agent' | 'person' | 'tool'; text: string }[]
+  /** What it asks now: questions that are answered together. */
+  ask: { id: string; questions: readonly Question[] } | null
+}
+const readQuestion = (q: Json): Question | null => {
+  const text = clean(str(q.question) ?? '', 1500).trim()
+  return text
+    ? {
+        // It goes back as it came: the worker finds the question by it.
+        header: str(q.header) ?? '',
+        text,
+        several: q.multi_select === true,
+        choices: each(q.choices, (c) => {
+          const label = str(c.label)
+          return label ? { label, description: line(c.description), recommended: c.recommended === true } : null
+        }),
+      }
+    : null
+}
+export function readFeed(raw: unknown): Feed | null {
+  const o = obj(raw)
+  if (!o) return null
+  const [ask] = each(o.asks, (a) => {
+    const [id, first] = [str(a.question_id), readQuestion(a)]
+    return id && first ? { id, questions: [first, ...each(a.more, readQuestion)] } : null
+  })
+  return {
+    ask: ask ?? null,
+    lines: each(o.lines, (l) => {
+      const [id, text] = [str(l.id), clean(str(l.text) ?? '', 1200).trim()]
+      const said = [text, line(l.path, 200)].filter((x) => x).join(' ')
+      return id && said ? { id, role: among(l.role, ['agent', 'person', 'tool']) ?? 'tool', text: said } : null
+    }),
+  }
+}
+
+// ── How it goes ─────────────────────────────────────────────────────────────
+
+/** Deployments to production before it asks the person, as the worker counts them. */
+export const DEPLOYS = 3
+/** What was not sent never counts; what may have gone out does. */
+export const deploysOf = (h: Hand): number =>
+  h.acts.filter(
+    (a) =>
+      a.at >= h.givenAt && a.production && a.outcome !== 'not_sent' && (a.action === 'deploy' || a.action === 'retry'),
+  ).length
+export const isOpen = (h: Hand): boolean => h.state !== 'done' && h.state !== 'stopped'
+/** Whether it does nothing in an environment, whatever the person says. */
+export const onlyReads = (h: Hand): boolean => h.kind === 'ask' || h.kind === 'import' || h.kind === 'pull_request'
+
+export type Stage =
+  | 'starting'
+  | 'looking'
+  | 'preparing'
+  | 'acting'
+  | 'maybe'
+  | 'asks'
+  | 'watching'
+  | 'back'
+  | 'waiting'
+  | 'quiet'
+  | 'held'
+  | 'came_back'
+  | 'not_known'
+  | 'yours'
+  | 'changed'
+  | 'nothing'
+  | 'stopped'
+
+/** What it is at, in the order a person cares: its question first, then what it sends, then what it waits for. */
+export function stageOf(h: Hand): Stage {
+  if (h.state === 'stopped') return 'stopped'
+  const v = h.verify?.state
+  const last = h.acts[0]?.outcome
+  if (h.state === 'done') {
+    if (h.result === 'held' || h.result === 'came_back') return h.result
+    if (v === 'verifying') return 'watching'
+    if (v === 'not_known') return 'not_known'
+    if (last === 'unknown') return 'maybe'
+    if (h.result === 'changed_nothing') return 'nothing'
+    // Its change is there and production is the person's: nothing went out by itself.
+    return h.changed && h.production && !h.acts.some((a) => a.outcome !== 'not_sent') ? 'yours' : 'changed'
+  }
+  if (h.state === 'waiting_for_you') return 'asks'
+  if (last === 'sending' || last === 'sent') return 'acting'
+  // The newest thing it did, and nobody knows whether it went out: that comes before what it does since.
+  if (last === 'unknown') return 'maybe'
+  if (h.state === 'stalled') return 'quiet'
+  if (v === 'verifying') return 'watching'
+  if (v === 'came_back') return 'back'
+  if (h.state === 'starting') return 'starting'
+  if (h.changed) return 'preparing'
+  return h.state === 'waiting' ? 'waiting' : 'looking'
+}
+
+/** `#56`, by its id; null: it isn't among the versions read. */
+export type Numbered = (id: string | null) => string | null
+
+const DOES: Record<Acted['action'], readonly [did: string, doing: string, after: string]> = {
+  deploy: ['Deployed', 'Deploying', ''],
+  rollback: ['Put', 'Putting', ' back'],
+  retry: ['Sent', 'Sending', ' again'],
+  cancel: ['Stopped', 'Stopping', ' on its way'],
+  restart: ['Restarted', 'Restarting', ''],
+  set: ['Set', 'Setting', ''],
+}
+/** What it did, as it went: done, on its way, or not known. */
+export function actSays(a: Acted, numbered: Numbered): string {
+  const made = a.action === 'deploy' ? numbered(a.deployment) : null
+  const to = a.value === null ? '' : ` to ${a.value}`
+  const it =
+    a.action === 'deploy'
+      ? (made ?? (a.target.slice(0, 7) || 'its change'))
+      : a.action === 'restart'
+        ? a.target === 'engine'
+          ? 'the engine'
+          : a.target
+        : a.action === 'set'
+          ? a.target + to
+          : (numbered(a.target) ?? 'an earlier version')
+  const [did, doing, after] = DOES[a.action]
+  switch (a.outcome) {
+    case 'done':
+      return made ? `${made} went live` : `${did} ${it}${after}`
+    case 'sending':
+    case 'sent':
+      return made ? `${made} is going live` : `${doing} ${it}${after}`
+    default: {
+      const how = a.outcome === 'unknown' ? 'Not known' : a.outcome === 'failed' ? 'Failed' : 'Not sent'
+      return `${how}: ${doing.toLowerCase()} ${it}${after}`
+    }
+  }
+}
+const MAYBE = 'It may have gone out'
+const LOOK = 'Look at the version that serves.'
+/** What else is to know of it. What may have gone out is never called done nor failed. */
+export const actNote = (a: Acted): string | null =>
+  a.outcome === 'unknown'
+    ? `${MAYBE}. ${LOOK}`
+    : (a.note ?? (a.action === 'set' && a.was !== null ? `It was ${a.was}.` : null))
+
+/** The biggest line of its page: what it is at, from across the room. */
+export function sentenceOf(h: Hand, numbered: Numbered): string {
+  const v = numbered(h.verify?.deployment ?? null)
+  switch (stageOf(h)) {
+    case 'starting':
+      return 'It is starting'
+    case 'looking':
+      return h.kind === 'ask' ? 'It looks for an answer' : 'It looks for the cause'
+    case 'preparing':
+      return 'It prepares the fix'
+    case 'acting':
+      return actSays(h.acts[0], numbered)
+    case 'maybe':
+      return MAYBE
+    case 'asks':
+      return 'It waits for your answer'
+    case 'watching':
+      return h.verify?.restarting ? 'It waits for the restart' : `${v ?? 'It'} holds so far`
+    case 'back':
+      return 'It came back. The agent looks again'
+    case 'waiting':
+      return 'It waits for something to finish'
+    case 'quiet':
+      return 'Nothing is heard from it'
+    case 'held':
+      return `${v ?? 'It'} held`
+    case 'came_back':
+      return 'It came back'
+    case 'not_known':
+      return 'Nobody knows if it held'
+    case 'yours':
+      return 'Its fix is ready. You deploy it'
+    case 'changed':
+      return 'It is done'
+    case 'nothing':
+      return 'It changed nothing'
+    case 'stopped':
+      return 'It was stopped'
+  }
+}
+
+/** What shows it, under the sentence. */
+export function proofOf(h: Hand, now: number): string {
+  const v = h.verify
+  const window = v ? lasting(v.until - v.since) : ''
+  const sent = sentSoFar(h)
+  switch (stageOf(h)) {
+    case 'watching':
+      return v?.restarting
+        ? 'Once it is ready, it is watched for the same problem.'
+        : `Watched for ${window}, as long as the problem took to show.`
+    case 'held':
+      return ['The problem didn’t come back', ` in ${window}.`, v?.note ? ` ${v.note}` : ''].join('')
+    case 'back':
+    case 'came_back':
+      return v?.note ?? `It was seen again within ${window}.`
+    case 'not_known':
+      return v?.note ?? 'What would show it couldn’t be read.'
+    case 'maybe':
+      return LOOK
+    case 'quiet':
+      return `The last thing it did was ${lasting(now - (h.since ?? now))} ago. Its chat says more.`
+    case 'stopped':
+      return sent
+        ? `${sent}. That stays as it is.`
+        : h.production
+          ? 'Nothing of it went to production.'
+          : 'Nothing was sent.'
+    case 'yours':
+      return h.changed?.pull
+        ? `Merge pull request #${h.changed.pull.number}, and it goes live.`
+        : 'It is in its own copy of the code.'
+    case 'nothing':
+      return 'What it found is in its chat.'
+    case 'asks':
+      return h.reach === 'production' ? 'Nothing goes to production until you answer.' : 'It goes on once you answer.'
+    default:
+      return ''
+  }
+}
+
+/** What went out already, in a sentence without its dot; null: nothing. What may have gone out is said as that. */
+export function sentSoFar(h: Hand, numbered: Numbered = () => null): string | null {
+  const out = h.acts.filter((a) => a.outcome === 'sent' || a.outcome === 'done')
+  const maybe = h.acts.filter((a) => a.outcome === 'unknown' || a.outcome === 'sending').length
+  const said = out.map((a) => actSays({ ...a, outcome: 'done' }, numbered)).reverse()
+  const parts = [
+    ...(said.length
+      ? [
+          `Already sent: ${and(
+            said.map((s, i) => (i ? s.charAt(0).toLowerCase() + s.slice(1) : s)),
+            4,
+          )}`,
+        ]
+      : []),
+    ...(maybe ? [`${many(maybe, 'thing')} may have gone out`] : []),
+  ]
+  return parts.length ? parts.join('. ') : null
+}
+
+/** The ones that ask, then the ones at work, then what is over, the newest first. */
+export const inTurn = (all: readonly Hand[]): Hand[] => {
+  const rank = (h: Hand) => (stageOf(h) === 'asks' ? 0 : isOpen(h) ? 1 : 2)
+  return [...all].sort((a, b) => rank(a) - rank(b) || (b.startedAt ?? 0) - (a.startedAt ?? 0))
+}
+
+const NUMBERS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six']
+/** `One asks you, two at work`, and what came of the ones that are done. */
+export function headlineOf(all: readonly Hand[]): { title: string; detail: string } {
+  const open = all.filter(isOpen)
+  const asks = open.filter((h) => stageOf(h) === 'asks').length
+  const work = open.length - asks
+  const n = (k: number, first: boolean) => {
+    const word = NUMBERS[k] ?? String(k)
+    return first ? word : word.toLowerCase()
+  }
+  const over = all.filter((h) => !isOpen(h))
+  const count = (stage: Stage, says: string) => {
+    const k = over.filter((h) => stageOf(h) === stage).length
+    return k ? [`${k} ${says}`] : []
+  }
+  const parts = [
+    ...count('held', 'held'),
+    ...count('came_back', 'came back'),
+    ...count('yours', over.length === 1 ? 'is yours to deploy' : 'yours to deploy'),
+    ...count('nothing', 'changed nothing'),
+    ...count('stopped', 'stopped'),
+  ]
+  return {
+    title: !open.length
+      ? 'No agent is at work'
+      : [
+          ...(asks ? [`${n(asks, true)} ${asks === 1 ? 'asks' : 'ask'} you`] : []),
+          ...(work ? [`${n(work, !asks)} at work`] : []),
+        ].join(', '),
+    detail: !over.length ? '' : `Of ${over.length} done${parts.length ? `, ${and(parts, 5)}` : ''}.`,
+  }
+}
+
+/**
+ * The act whose version serves now, with where it goes back to: undoing an
+ * older one would take away what came after it. Only when the worker gives it.
+ */
+export function undoOf(
+  h: Hand,
+  all: readonly Deployment[],
+): { act: Acted; target: Deployment; serving: Deployment } | null {
+  const serving = all.find((d) => d.current)
+  const act = h.acts.find((a) => a.undo && a.deployment === serving?.id)
+  const target = all.find((d) => d.id === act?.undo)
+  return act && serving && target && target.id !== serving.id ? { act, target, serving } : null
+}
+
+/** The stretch its graph shows: a while before the trouble, to the end of what is watched. null: older than the day that is counted. */
+export function stretchOf(given: Given, verify: Verify | null, now: number, day: { from: number; every: number }) {
+  const down = (t: number) => Math.floor(t / day.every) * day.every
+  const lead = Math.max(2 * day.every, Math.min(HOUR, (given.to - given.from) / 2))
+  const from = down(given.from - lead)
+  if (given.from < day.from) return null
+  const end = Math.max(given.to, verify ? watchedTo(verify, now) + day.every : 0, isLate(given, now) ? 0 : now)
+  return { from: Math.max(day.from, from), to: down(end) + day.every }
+}
+/** Where its watching ends: what is over ended by now, whatever was planned. */
+export const watchedTo = (v: Verify, now: number): number =>
+  Math.max(v.since, v.state === 'verifying' ? v.until : Math.min(v.until, now))
+/** Whether it was so long ago that "now" would make its trouble too small to see. */
+const isLate = (given: Given, now: number): boolean => now - given.to > 6 * HOUR

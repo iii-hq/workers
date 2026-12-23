@@ -26,7 +26,7 @@ import { and, doing, titleOf } from '../model/words'
 import { groupsAsk, now, useRead } from '../store'
 import { along } from './along'
 import { Boxes } from './ink'
-import { HoldButton, room } from './parts'
+import { HoldButton, room, Small } from './parts'
 import type { History } from './version'
 
 const BLOCK = { w: 36, h: 40 }
@@ -87,13 +87,7 @@ const StepName = (props: { step: Step; workers: readonly string[] }) => (
     <Text role="smallStrong" tone={props.step.status === 'pending' ? 'muted' : 'default'} maxLines={1}>
       {props.step.title}
     </Text>
-    <Show when={saysStep(props.step, props.workers)}>
-      {(text) => (
-        <Text role="small" tone="muted" maxLines={1}>
-          {text()}
-        </Text>
-      )}
-    </Show>
+    <Show when={saysStep(props.step, props.workers)}>{(text) => <Small maxLines={1}>{text()}</Small>}</Show>
   </Column>
 )
 
@@ -137,7 +131,7 @@ export function Tower(props: { history: History; d: Deployment }) {
             <Row gap={room() === 'phone' ? 8 : 12} align="center" testTag={`step:${s.name}`}>
               <Show when={room() === 'fold'}>
                 <Column weight={1} align="end">
-                  <Text role="small" tone="muted" maxLines={1}>
+                  <Small maxLines={1}>
                     {s.name === 'routes_tls'
                       ? serving()
                         ? 'Every visitor comes here'
@@ -149,7 +143,7 @@ export function Tower(props: { history: History; d: Deployment }) {
                         : mine().get(s.name)?.took
                           ? `took ${clock(mine().get(s.name)?.took ?? 0)}`
                           : ''}
-                  </Text>
+                  </Small>
                 </Column>
               </Show>
               <Show when={older()}>{cell(<Solid tone="dim" />)}</Show>
@@ -193,13 +187,11 @@ export function Tower(props: { history: History; d: Deployment }) {
           <Spacer size={16} />
         </Show>
         {cell(<Mark n={props.d.number} tone="default" />)}
-        <Text role="small" tone="muted" weight={1} maxLines={1}>
+        <Small weight={1} maxLines={1}>
           {room() === 'desk' ? '' : 'from the ground up'}
-        </Text>
+        </Small>
         <Show when={room() === 'desk'}>
-          <Text role="small" tone="muted" maxLines={1}>
-            Thick, this time. Thin, what it usually takes.
-          </Text>
+          <Small maxLines={1}>Thick, this time. Thin, what it usually takes.</Small>
         </Show>
       </Row>
     </Column>
@@ -264,10 +256,8 @@ export function GoingTitle(props: { history: History; d: Deployment }) {
         <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={3}>
           {queued() ? `#${props.d.number} waits its turn` : `#${props.d.number} is going live`}
         </Text>
-        <Text role="small" tone="muted" maxLines={2}>
-          {titleOf(props.d, props.history.all())}
-        </Text>
-        <Text role="small" tone="muted" maxLines={2} testTag="until">
+        <Small maxLines={2}>{titleOf(props.d, props.history.all())}</Small>
+        <Small maxLines={2} testTag="until">
           {[
             props.d.detail && queued() ? `It is ${props.d.detail}.` : queued() ? null : `It is ${doing(props.d)}.`,
             props.history.env().current
@@ -276,17 +266,11 @@ export function GoingTitle(props: { history: History; d: Deployment }) {
           ]
             .filter((x) => x)
             .join(' ')}
-        </Text>
+        </Small>
       </Column>
       <Column align="end" gap={4}>
         <Timestamp at={props.d.startedAt ?? props.d.createdAt} style="elapsed" role="code" size={28} />
-        <Show when={usual()}>
-          {(ms) => (
-            <Text role="small" tone="muted" testTag="usual">
-              {`usually ${clock(ms())}`}
-            </Text>
-          )}
-        </Show>
+        <Show when={usual()}>{(ms) => <Small testTag="usual">{`usually ${clock(ms())}`}</Small>}</Show>
       </Column>
     </Row>
   )
@@ -297,9 +281,9 @@ export const CancelButton = (props: { env: Env; d: Deployment; small?: boolean }
   <Show
     when={canCancel(props.d)}
     fallback={
-      <Text role="small" tone="muted" align="center" weight={1} maxLines={2} testTag="too-late">
+      <Small align="center" weight={1} maxLines={2} testTag="too-late">
         Its address is moving over: it can’t be stopped any more
-      </Text>
+      </Small>
     }
   >
     <HoldButton

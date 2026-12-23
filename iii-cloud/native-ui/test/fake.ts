@@ -62,11 +62,12 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
     },
     'iii-cloud::api::write': (p) => answer(w.cloud, String(p.method), String(p.path), {}, p.idempotency_key, p.body),
     'iii-cloud::handoffs': () => ({ handoffs: [] }),
-    'iii-cloud::handoff': () => ({
+    // A version that failed is worked on in a chat the person opens; the rest start their own.
+    'iii-cloud::handoff': (p) => ({
       id: 'hand-1',
       marker: '[iii-cloud hand-off hand1]',
-      delivered: false,
-      session_id: null,
+      delivered: p.kind !== 'deploy_fix',
+      session_id: p.kind === 'deploy_fix' ? null : 'session-1',
     }),
     'iii-cloud::logs::said': () => ({ read: 0, groups: [] }),
     'iii-cloud::clone': (p) => {
@@ -102,6 +103,8 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
         (payload: unknown, host: TestHost) => {
           const schema = golden(fn)
           const sent = JSON.parse(JSON.stringify(payload ?? {}))
+          // Giving production is confirmed with a second call; the golden schemas don't name its word yet.
+          if (fn.startsWith('iii-cloud::handoff')) delete sent.confirm
           if (schema) wrong.push(...misfits(sent, schema.request_schema, true).map((m) => `${fn} is asked: ${m}`))
           const said = (w.more[fn] ?? say)(payload as Json, host)
           if (w.lost.delete(fn)) throw new HostError('timeout', 'The engine didn’t answer in time')

@@ -98,6 +98,10 @@ pub fn is_route_refusal(body: &Value) -> bool {
         .is_some_and(|m| m.contains("can't call this route"))
 }
 
+/// Bytes of one answer of iii cloud, and what is said of a longer one.
+const MAX_ANSWER: usize = 64 << 20;
+pub const TOO_LONG: &str = "iii cloud's answer is longer than this worker reads.";
+
 impl Ctx {
     /// The credential: in memory, else read from the vault once.
     pub async fn credential(&self) -> Res<Credential> {
@@ -178,7 +182,7 @@ impl Ctx {
         if let Some(key) = key {
             builder = builder.header("Idempotency-Key", key);
         }
-        let response = builder.send().await.map_err(|e| {
+        let mut response = builder.send().await.map_err(|e| {
             CloudError::new(
                 "CLOUD_UNREACHABLE",
                 format!(
@@ -188,8 +192,24 @@ impl Ctx {
             )
         })?;
         let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
-        let body = match serde_json::from_str(&text) {
+        // As it comes: a log of long lines may be larger than is worth keeping.
+        let mut bytes = Vec::new();
+        while let Ok(Some(chunk)) = response.chunk().await {
+            if bytes.len() + chunk.len() > MAX_ANSWER {
+                return Err(CloudError::new("CLOUD_ERROR", TOO_LONG).with_status(status));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let (read, bytes) = if bytes.len() > 1 << 20 {
+            let read = move || (serde_json::from_slice(&bytes), bytes);
+            tokio::task::spawn_blocking(read)
+                .await
+                .map_err(|_| CloudError::new("CLOUD_ERROR", TOO_LONG).with_status(status))?
+        } else {
+            (serde_json::from_slice(&bytes), bytes)
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let body = match read {
             Ok(body) => body,
             Err(_) if text.trim().is_empty() => Value::Null,
             // A proxy's HTML page is not the cloud's message, and a 2xx that isn't JSON is not an answer.

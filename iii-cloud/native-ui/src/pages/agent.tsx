@@ -1,0 +1,557 @@
+/** An agent at work, or what came of it: what it is at, its question, what it did there, and whether it held. */
+
+import {
+  type Accessor,
+  Button,
+  Column,
+  Countdown,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  EmptyState,
+  For,
+  type Hue,
+  iii,
+  type JSX,
+  type JsonObject,
+  onMount,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Spacer,
+  Spinner,
+  Text,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import { openUrl, type Problem } from '../actions'
+import {
+  type Feed,
+  type Given,
+  type Hand,
+  isOpen,
+  type Numbered,
+  onlyReads,
+  proofOf,
+  sentenceOf,
+  sentSoFar,
+  stageOf,
+  stretchOf,
+  watchedTo,
+} from '../model/agents'
+import type { Deployment, Env, Group, Usage, Vitals } from '../model/api'
+import { endOf, isCounted, slice } from '../model/day'
+import { changeBefore, marksIn } from '../model/versions'
+import { grouped, HOUR, lasting, many, why } from '../model/words'
+import {
+  again,
+  allHandoffsAsk,
+  deploymentsAsk,
+  FN,
+  feedAsk,
+  givenAsk,
+  groupsAsk,
+  now,
+  usageAsk,
+  useRead,
+  useStream,
+  useWorld,
+  vitalsAsk,
+  type World,
+} from '../store'
+import { Acts, Ask, Measured, Reins, StageMark, Stretch, ToChat, toneOfVerify } from '../ui/agent'
+import { along } from '../ui/along'
+import { Axis, DayBars, Marks } from '../ui/clock'
+import { EnvFrame } from '../ui/envframe'
+import { HandButton } from '../ui/hand'
+import { groupToShow, Memory, memoryTitle } from '../ui/moment'
+import { Heading, How, room, Small } from '../ui/parts'
+import { FileRow, OpenChanges } from '../ui/version'
+
+export function AgentPage(props: { params: JsonObject }) {
+  const id = String(props.params.id ?? '')
+  const [env, setEnv] = createSignal<readonly string[]>([])
+  const world = useWorld(env)
+  const all = useRead<readonly Hand[]>(() => (world.can(FN.handoffs) ? allHandoffsAsk : null))
+  // One handed over just now isn't in a list read before that: only a newer one can say that it is gone.
+  const born = Date.now()
+  const read = () => (all().at ?? 0) >= born || h() !== undefined
+  onMount(() => {
+    if (!h()) again((key) => key === allHandoffsAsk.key)
+  })
+  const h = createMemo(() => all().value?.find((x) => x.handoff === id))
+  const place = createMemo(() => h()?.environmentId)
+  // Its day is read by the quarter of an hour, whatever it is.
+  createEffect(() => setEnv(place() ? [place() as string] : []))
+  const deployments = useRead<readonly Deployment[]>(() => {
+    const e = world.env(h()?.environmentId)
+    return e ? deploymentsAsk(e) : null
+  })
+  const numbered: Numbered = (d) => {
+    const found = deployments().value?.find((x) => x.id === d)
+    return found ? `#${found.number}` : null
+  }
+  return (
+    <Show
+      when={h()}
+      fallback={
+        <Page testTag="agent" title="An agent">
+          <Show
+            when={(all().value && read()) || all().error || (world.look().value && !world.can(FN.handoffs))}
+            fallback={<Spinner padding={24} />}
+          >
+            <EmptyState
+              testTag="no-hand"
+              icon="folder-x"
+              title={all().value ? 'It isn’t here any more' : 'It can’t be read'}
+              description={
+                all().value
+                  ? 'This computer keeps the newest ones only.'
+                  : all().error
+                    ? why(all().error)
+                    : 'The iii-cloud worker here is too old for it.'
+              }
+            />
+          </Show>
+        </Page>
+      }
+    >
+      {(hand) => (
+        <EnvFrame
+          world={world}
+          id={hand().environmentId ?? ''}
+          testTag="agent"
+          tree={false}
+          actions={
+            <Show when={room() === 'desk' && world.env(hand().environmentId)}>
+              {(e) => <Reins of={hand()} env={e()} world={world} numbered={numbered} small />}
+            </Show>
+          }
+        >
+          {(e, hue) => (
+            <Work of={hand} world={world} env={e} hue={hue} all={() => deployments().value ?? []} numbered={numbered} />
+          )}
+        </EnvFrame>
+      )}
+    </Show>
+  )
+}
+
+interface Shared {
+  of: Accessor<Hand>
+  world: World
+  env: Accessor<Env>
+  hue: Accessor<Hue>
+  all: Accessor<readonly Deployment[]>
+  numbered: Numbered
+}
+
+function Work(props: Shared) {
+  const h = () => props.of()
+  const desk = () => room() === 'desk'
+  const kept = useRead<{ given: Given | null }>(() => (props.world.can(FN.brief) ? givenAsk(h().handoff) : null))
+  const given = () => kept().value?.given ?? null
+  useStream(() => (isOpen(h()) ? props.env() : undefined))
+  const asks = () => stageOf(h()) === 'asks'
+  const Did = () => (
+    <Acts of={h()} env={props.env()} all={props.all()} numbered={props.numbered} trouble={given()?.deployment} />
+  )
+  const Asks = () => (
+    <Show when={asks()}>
+      <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} />
+    </Show>
+  )
+  // With a question its lines move with its options: over them, or beside them on a desk.
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const Test = () => (
+    <Show when={(desk() || !asks()) && h().measure}>
+      {(m) => <Measured of={m()} hue={props.hue()} picked={picked()} height={desk() ? 240 : undefined} />}
+    </Show>
+  )
+  const After = () => (
+    <>
+      <Its {...props} />
+      <Test />
+    </>
+  )
+  const Then = () => (
+    <>
+      <Says of={h()} world={props.world} />
+      {/* A question that can’t be answered here has the way there already. */}
+      <Show when={!asks() || props.world.can(FN.answer)}>
+        <ToChat of={h()} />
+      </Show>
+    </>
+  )
+  return (
+    <Column weight={1}>
+      <Show
+        when={room() !== 'phone'}
+        fallback={
+          <Scroll weight={1}>
+            <Column gap={22} padding={[16, 16, 24, 16]}>
+              <Head {...props} />
+              <Asks />
+              <Trial {...props} given={given()} />
+              <Did />
+              <After />
+              <Then />
+              <Got given={given()} all={props.all()} />
+            </Column>
+          </Scroll>
+        }
+      >
+        <Column padding={desk() ? [20, 24, 16, 24] : [16, 20, 12, 20]}>
+          <Head {...props} />
+        </Column>
+        <Divider />
+        <Row weight={1} align="stretch">
+          <Side>
+            <Trial {...props} given={given()} />
+            <Got given={given()} all={props.all()} />
+            <Show when={!desk()}>
+              <After />
+            </Show>
+          </Side>
+          <Divider vertical />
+          <Side part={desk() ? 0.31 : 0.5}>
+            <Asks />
+            <Did />
+            <Then />
+          </Side>
+          <Show when={desk()}>
+            <Divider vertical />
+            <Side part={0.31}>
+              <After />
+            </Side>
+          </Show>
+        </Row>
+      </Show>
+      <Foot {...props} given={given()} />
+    </Column>
+  )
+}
+/** A part of the page's width, or what the others leave: weights alone follow what is in them on the desktop. */
+const Side = (props: { part?: number; children: JSX.Element }) => (
+  <Column width={props.part ? Math.round(props.part * iii.env.width) : undefined} weight={props.part ? undefined : 1}>
+    <Scroll weight={1}>
+      <Column gap={22} padding={[18, 20, 24, 20]}>
+        {props.children}
+      </Column>
+    </Scroll>
+  </Column>
+)
+
+/** What it is at, from across the room, and what shows it. */
+function Head(props: Shared) {
+  const h = () => props.of()
+  const stage = () => stageOf(h())
+  const proof = () => {
+    const sent = stage() === 'stopped' ? sentSoFar(h(), props.numbered) : null
+    return sent ? `${sent}. That stays as it is.` : proofOf(h(), now())
+  }
+  return (
+    <Column gap={8} testTag="head">
+      <How env={props.env()} hue={props.hue()} world={props.world}>
+        <StageMark of={h()} />
+        <Text role="small" tone="muted" maxLines={1}>
+          {h().mine ? 'An agent, for you, since' : 'Another person’s agent, since'}
+        </Text>
+        <Timestamp
+          at={h().startedAt}
+          style={now() - (h().startedAt ?? 0) < 20 * HOUR ? 'time' : 'short'}
+          role="small"
+          tone="muted"
+        />
+      </How>
+      <Row gap={16} align="start">
+        <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} weight={1} testTag="sentence">
+          {sentenceOf(h(), props.numbered)}
+        </Text>
+        <Show when={stage() === 'watching' && !h().verify?.restarting && h().verify}>
+          {(v) => <Countdown testTag="left" until={v().until} role="code" size={26} />}
+        </Show>
+      </Row>
+      <Text tone="secondary" maxLines={4} visible={!!proof()} testTag="proof">
+        {proof()}
+      </Text>
+      {/* What was handed over: a line of the log at times, so never bold. */}
+      <Small maxLines={3} testTag="about">
+        {`About: ${h().title}`}
+      </Small>
+      <Show when={h().reachNote && isOpen(h())}>
+        <Text role="small" tone="attention" maxLines={5} testTag="reach-note">
+          {h().reachNote ?? ''}
+        </Text>
+      </Show>
+    </Column>
+  )
+}
+
+/** The graph of the trouble, before and after what the agent put there, with the time it is watched drawn under it. */
+function Trial(props: Shared & { given: Given | null }) {
+  const env = () => props.env()
+  const day = createMemo(() => props.world.bars(env()))
+  const v = () => props.of().verify
+  const span = createMemo(() => {
+    const g = props.given
+    return g && isCounted(day()) ? stretchOf(g, v(), now(), day()) : null
+  })
+  const vitals = useRead<Vitals>(() => (span() ? vitalsAsk(env()) : null))
+  const usage = useRead<Usage>(() => (span() ? usageAsk(env()) : null))
+  const groups = useRead<readonly Group[]>(() => (span() ? groupsAsk(env()) : null))
+  return (
+    <Show when={span()}>
+      {(s) => {
+        const bars = createMemo(() => slice(day(), s().from, s().to))
+        const past = createMemo(() => ({ from: s().from, to: Math.min(s().to, endOf(bars())) }))
+        /** How much of it is still to come. */
+        const left = () => Math.min(0.9, Math.max(0, (s().to - past().to) / (s().to - s().from)))
+        const group = createMemo(() => {
+          const named = groups().value?.find((g) => g.name === props.given?.group)
+          return named ?? groupToShow(groups().value, usage().value, vitals().value, past())
+        })
+        /** What is still to come has its room at the right, and nothing in it. */
+        const Past = (row: { children: JSX.Element }) => (
+          <Row width={-1}>
+            {along([<Column weight={1 - left()}>{row.children}</Column>, <Spacer weight={Math.max(0.0001, left())} />])}
+          </Row>
+        )
+        return (
+          <Column gap={6} testTag="trial">
+            <Marks versions={marksIn(props.all(), s(), s().to)} span={s()} serving={env().current?.id ?? null} />
+            <Past>
+              <DayBars
+                testTag="trial-requests"
+                bars={bars()}
+                hue={props.hue()}
+                height={room() === 'phone' ? 96 : 120}
+                at={null}
+                label="Requests, before and after"
+              />
+            </Past>
+            <Show when={group() && usage().value && group()}>
+              {(g) => (
+                <Column gap={4} padding={[6, 0, 0, 0]}>
+                  <Small maxLines={1}>{memoryTitle(g())}</Small>
+                  <Past>
+                    <Memory
+                      usage={usage().value}
+                      vitals={vitals().value}
+                      span={past()}
+                      at={null}
+                      group={g()}
+                      height={64}
+                    />
+                  </Past>
+                </Column>
+              )}
+            </Show>
+            <Show when={v()}>
+              {(w) => (
+                <Column gap={4} padding={[6, 0, 0, 0]} testTag="watched">
+                  <Row gap={4} align="center">
+                    {/* When it was seen again isn't said, so a watch it ended is told by its beginning. */}
+                    <Small>
+                      {w().state === 'verifying'
+                        ? 'Watched until'
+                        : `It was watched ${w().state === 'came_back' ? 'from' : 'until'}`}
+                    </Small>
+                    <Timestamp
+                      at={w().state === 'came_back' ? w().since : watchedTo(w(), now())}
+                      style="time"
+                      role="codeSmall"
+                      tone="muted"
+                    />
+                  </Row>
+                  <Stretch
+                    span={s()}
+                    from={w().since}
+                    to={watchedTo(w(), now())}
+                    done={w().state === 'verifying' ? (now() - w().since) / Math.max(1, w().until - w().since) : 1}
+                    tone={toneOfVerify(w())}
+                    label={`Watched for ${lasting(watchedTo(w(), now()) - w().since)}`}
+                  />
+                </Column>
+              )}
+            </Show>
+            <Axis span={s()} at={null} every={day().every} />
+          </Column>
+        )
+      }}
+    </Show>
+  )
+}
+
+/** What it changed in the code: line by line once it is a version, before that its files. */
+function Its(props: Shared) {
+  const h = () => props.of()
+  const [file, setFile] = createSignal<string | null>(null)
+  const version = createMemo(() => {
+    const act = h().acts.find((a) => a.action === 'deploy' && a.deployment)
+    const [to, from] = [act?.deployment, act?.undo]
+    return props.world.can(FN.changes) && to && from && props.numbered(to) && props.numbered(from) ? { from, to } : null
+  })
+  return (
+    <Show when={h().changed}>
+      {(c) => (
+        <Column gap={10} testTag="its-change">
+          <Show
+            when={version()}
+            fallback={
+              <Column gap={6}>
+                <Heading
+                  title="ITS CHANGE"
+                  aside={`${many(c().count, 'file')}, +${grouped(c().added)} −${grouped(c().removed)}`}
+                />
+                <For each={c().files.slice(0, 8)}>
+                  {(f) => <FileRow path={f.path} added={f.added} removed={f.removed} />}
+                </For>
+                <Small visible={c().count > 8}>{`And ${grouped(c().count - 8)} more`}</Small>
+                <Small visible={!c().pull}>
+                  It is in the agent’s own copy. Its lines show here once it is a version.
+                </Small>
+              </Column>
+            }
+          >
+            {(x) => (
+              <OpenChanges
+                env={props.env()}
+                world={props.world}
+                title="ITS CHANGE"
+                from={x().from}
+                to={x().to}
+                most={8}
+                file={file()}
+                onFile={setFile}
+              />
+            )}
+          </Show>
+          <Show when={c().pull}>
+            {(p) => (
+              <Row>
+                <Button
+                  testTag="its-pull"
+                  kind="outline"
+                  small
+                  icon="git-pull-request"
+                  onPress={() => openUrl(p().url)}
+                >
+                  {`Pull request #${p().number}`}
+                </Button>
+              </Row>
+            )}
+          </Show>
+        </Column>
+      )}
+    </Show>
+  )
+}
+
+const WHO = { agent: 'It says', person: 'You said', tool: 'It ran' } as const
+/** The last things said in its chat. */
+function Says(props: { of: Hand; world: World }) {
+  const feed = useRead<Feed>(() =>
+    props.world.can(FN.feed) && props.of.session && isOpen(props.of) ? feedAsk(props.of.handoff) : null,
+  )
+  return (
+    <Show when={feed().value?.lines.length}>
+      <Column gap={10} testTag="says">
+        <Heading title="IN ITS CHAT" />
+        <For each={feed().value?.lines}>
+          {(l) => (
+            <Column gap={2}>
+              <Small>{WHO[l.role]}</Small>
+              <Text
+                role={l.role === 'tool' ? 'codeSmall' : 'body'}
+                tone={l.role === 'tool' ? 'muted' : 'secondary'}
+                maxLines={6}
+              >
+                {l.text}
+              </Text>
+            </Column>
+          )}
+        </For>
+      </Column>
+    </Show>
+  )
+}
+
+/** What it was given with the problem. */
+function Got(props: { given: Given | null; all: readonly Deployment[] }) {
+  const change = (g: Given) => changeBefore(props.all, g.from, 24 * HOUR)
+  return (
+    <Show when={props.given}>
+      {(g) => (
+        <Column gap={8} testTag="got">
+          <Heading title="WHAT IT WAS GIVEN" />
+          <Row gap={4} align="center" wrap>
+            <Timestamp at={g().from} style="dateTime" role="small" />
+            <Small>{`and ${lasting(g().to - g().from)} from there`}</Small>
+          </Row>
+          <Show when={change(g())}>
+            {(d) => (
+              <Text role="small" tone="secondary" maxLines={2}>
+                {`It began ${lasting(g().from - (d().finishedAt ?? 0))} after #${d().number} went live.`}
+              </Text>
+            )}
+          </Show>
+          <For each={g().said.slice(0, 4)}>
+            {(s) => (
+              <Column gap={2}>
+                <Text role="codeSmall" maxLines={3}>
+                  {s.text}
+                </Text>
+                <Small maxLines={1}>
+                  {[s.worker, many(s.count, 'time'), s.isNew ? 'new' : null].filter((x) => x).join(' · ')}
+                </Small>
+              </Column>
+            )}
+          </For>
+          <Small visible={g().unread > 0}>
+            {`${many(g().unread, 'thing')} couldn’t be read for it, and it was told so.`}
+          </Small>
+        </Column>
+      )}
+    </Show>
+  )
+}
+
+/** Always in reach: how far it goes and Stop while it works, and another go once it is over. */
+function Foot(props: Shared & { given: Given | null }) {
+  const h = () => props.of()
+  const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
+  const reins = () => isOpen(h()) && h().mine && room() !== 'desk'
+  const problem = (g: Given): Problem => ({
+    from: g.from,
+    // It went on since: what is handed over again is all of it.
+    to: Math.max(g.to, Math.min(now(), g.from + 24 * HOUR)),
+    says: h().title,
+    deployment: props.env().current?.id ?? null,
+    worker: g.worker,
+  })
+  return (
+    <Show when={reins() || again()}>
+      <Divider />
+      <Row align="center" padding={[12, 16]} testTag="foot">
+        <Show
+          when={again() && props.given}
+          fallback={<Reins of={h()} env={props.env()} world={props.world} numbered={props.numbered} />}
+        >
+          {(g) => (
+            <HandButton
+              env={props.env()}
+              world={props.world}
+              problem={() => problem(g())}
+              gets={() => []}
+              kind={onlyReads(h()) ? 'primary' : 'outline'}
+              weight={room() === 'phone' ? 1 : undefined}
+              label={onlyReads(h()) ? 'Have it fixed' : 'Hand it over again'}
+            />
+          )}
+        </Show>
+      </Row>
+    </Show>
+  )
+}

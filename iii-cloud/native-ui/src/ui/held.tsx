@@ -23,7 +23,7 @@ import { giveKey, given, giveValue, isBusy, sendAgain, sendKey } from '../action
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { FN, type World } from '../store'
-import { HoldButton } from './parts'
+import { HoldButton, Small } from './parts'
 
 function Value(props: {
   env: Env
@@ -105,9 +105,9 @@ export function Held(props: {
           </Row>
         )}
       </For>
-      <Text role="small" tone="muted" visible={!able() && left().length > 0} testTag="cant-give">
+      <Small visible={!able() && left().length > 0} testTag="cant-give">
         {`${left().length === 1 ? 'Its value' : 'Their values'} can’t be given from here: the iii-cloud worker on this computer is too old for it.`}
-      </Text>
+      </Small>
       <For each={asked()}>
         {(name, i) => (
           <Value
@@ -120,9 +120,9 @@ export function Held(props: {
         )}
       </For>
       <Show when={more()}>
-        <Text role="small" tone="muted" testTag="approve">
+        <Small testTag="approve">
           It asks for an approval, and that has no screen here yet. It is on the iii cloud page of this computer’s iii.
-        </Text>
+        </Small>
       </Show>
       <Show when={asked().length === 0 || more()}>
         <Row gap={8} wrap>

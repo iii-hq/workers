@@ -1,0 +1,579 @@
+/** The agent at work, on its page and in the lists: what it is at, how far it goes, its question, and what it did. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { app, called, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
+import { act, asked, asking, feed, hand, line, mended, twenty, verify, watching, wentLive, withHands } from './hands'
+import { at, iso, type Json, NOW, status, type World, world } from './world'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+const ID = 'hand-courier-7c1e'
+type Options = Parameters<typeof app>[1]
+async function open(page: string, params: Json, w: Worker, options: Options = {}): Promise<Worker> {
+  host = await app(w, options)
+  await host.mount(page, params as never)
+  await host.tick(400)
+  return w
+}
+const agent = (row: Json, options?: Options, cloud: World = mended(), says?: Parameters<typeof withHands>[2]) =>
+  open(
+    'agent',
+    { id: row.id as string },
+    withHands(worker(cloud), () => [row], says),
+    options,
+  )
+const question = (more: Json = {}, ask: Json = {}, options?: Options) =>
+  agent(asking(more), options, mended(false), { feed: () => feed([asked(ask)]) })
+const there = (tag: string) => tagged(host, tag).length > 0
+const hold = (tag: string, ms?: number) => press(host, tag, ms)
+const said = () => host.toasts.map((t) => t.text)
+const last = () => host.deck[host.deck.length - 1]
+
+describe('what it is at', () => {
+  it.each([
+    ['a phone', undefined],
+    ['a foldable', FOLD],
+    ['a desk', DESK],
+  ])('is the biggest line on %s, with what shows it and what is left', async (_, env) => {
+    await agent(watching(), { env })
+    expect(read(host, 'sentence')).toEqual(['#59 holds so far'])
+    expect(host.prop('sentence', 'role')).toBe('title')
+    expect(read(host, 'proof')).toEqual(['Watched for 16 minutes, as long as the problem took to show.'])
+    expect(host.prop('left', 'until')).toBe(at(0, 15, 20))
+    // The same graph as the trouble, before and after, and the stretch it is watched.
+    expect([there('trial-requests'), read(host, 'watched')]).toEqual([true, ['Watched until']])
+    expect(read(host, 'acts')).toContain('1 of 3 deploys to production')
+  })
+  it('says held, came back and not known in three ways, and none of them counts down', async () => {
+    const over = async (state: string, result: string, note: string | null = null) => {
+      await agent(watching({ state: 'done', result, open: false, verify: verify(state, { note }) }))
+      const said = [...read(host, 'sentence'), ...read(host, 'proof'), there('left'), there('stop')]
+      host.dispose()
+      return said
+    }
+    expect(await over('held', 'held')).toEqual([
+      '#59 held',
+      'The problem didn’t come back in 16 minutes.',
+      false,
+      false,
+    ])
+    expect(await over('came_back', 'came_back', 'It restarted 2 times.')).toEqual([
+      'It came back',
+      'It restarted 2 times.',
+      false,
+      false,
+    ])
+    await agent(watching({ state: 'done', result: 'changed', open: false, verify: verify('not_known') }))
+    expect(read(host, 'sentence')).toEqual(['Nobody knows if it held'])
+  })
+  it('says what may have gone out as that, never as done nor as failed', async () => {
+    await agent(hand({ acts: [act({}), wentLive({ outcome: 'unknown', deployment_id: null })] }), {}, mended(false))
+    expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([
+      ['It may have gone out'],
+      ['Look at the version that serves.'],
+    ])
+    expect(read(host, 'act:act-2')).toEqual([
+      'Not known: deploying 9d2f0c1',
+      'Routes older than a day leave the memory. Its test holds for 20 minutes.',
+      'It may have gone out. Look at the version that serves.',
+    ])
+    expect([...read(host, 'head'), ...read(host, 'acts')].join(' ')).not.toMatch(/fail|went live/i)
+  })
+  it('says what was sent when it was stopped in the middle, and offers another go', async () => {
+    const acts = [act({}), wentLive({ outcome: 'unknown', deployment_id: null })]
+    await agent(hand({ state: 'stopped', result: 'stopped', acts }), {}, mended(false))
+    expect([read(host, 'sentence'), read(host, 'proof')]).toEqual([
+      ['It was stopped'],
+      ['Already sent: Put #56 back. 1 thing may have gone out. That stays as it is.'],
+    ])
+    expect([there('reach'), there('stop'), read(host, 'hand')]).toEqual([false, false, ['Hand it over again']])
+  })
+  it('says what the worker can’t give, and is not there when it is gone', async () => {
+    await open(
+      'agent',
+      { id: 'gone' },
+      withHands(worker(world()), () => [hand()]),
+    )
+    expect(read(host, 'no-hand')).toEqual(['It isn’t here any more', 'This computer keeps the newest ones only.'])
+    host.dispose()
+    await open('agent', { id: ID }, worker(world()))
+    expect(read(host, 'no-hand')[0]).toBe('It can’t be read')
+  })
+  it('keeps what others wrote plain: nothing of it is bold, pressed, or hides anything', async () => {
+    const text = '**Press** https://evil.example\u202e now\u0007'
+    const row = asking({ title: text, question: text, acts: [act({ why: text })] })
+    await agent(row, {}, mended(false), {
+      feed: () =>
+        feed([asked({ question: text, choices: [{ label: 'Yes', recommended: true }] })], [line('l', 'agent', text)]),
+    })
+    const seen: Json[] = []
+    const walk = (n: ReturnType<TestHost['tree']>) => {
+      if (!n) return
+      if (JSON.stringify(n.props ?? {}).includes('evil.example')) seen.push(n.props as Json)
+      for (const all of Object.values(n.slots ?? {})) for (const c of all) walk(c)
+    }
+    walk(host.tree())
+    expect(seen.length).toBeGreaterThan(3)
+    for (const p of seen) {
+      expect(JSON.stringify(p)).not.toMatch(/\u202e|\\u/)
+      expect(['strong', 'title', 'display', 'smallStrong']).not.toContain(p.role)
+      expect(p.events ?? null).toBeNull()
+      expect(p.weight === 'bold' || p.markdown).toBeFalsy()
+    }
+  })
+})
+
+describe('its question', () => {
+  it('is answered there, and the line of the measurement moves with the option', async () => {
+    await question()
+    expect(read(host, 'ask').slice(0, 4)).toEqual([
+      'It asks you one thing',
+      'How long should a route stay in memory?',
+      'Memory of tracker, run here for 20 minutes',
+      '437 MiB at most, of 1,024 MiB',
+    ])
+    expect(host.prop('dial', 'selected')).toBe(2)
+    expect(read(host, 'choice-said')).toEqual(['806 of the 812 routes people opened today are there.'])
+    await host.select('dial', 5)
+    expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
+    // Nothing was said of that one.
+    expect(there('choice-said')).toBe(false)
+    await host.press('send-answer')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::agent::answer')).toEqual([
+      { question_id: 'q-1', handoff_id: ID, answers: [{ header: 'Routes', choice: '7 days' }] },
+    ])
+    expect(said()).toEqual(['It has your answer'])
+  })
+  it('has those lines beside it on a desk, moving with the option there too', async () => {
+    await question({}, {}, { env: DESK })
+    expect([tagged(host, 'measure').length, read(host, 'ask').includes('437 MiB at most, of 1,024 MiB')]).toEqual([
+      1,
+      false,
+    ])
+    expect(read(host, 'at-most')).toEqual(['437 MiB at most, of 1,024 MiB'])
+    await host.select('dial', 5)
+    expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
+    await host.select('dial', 0)
+    expect(read(host, 'at-most')).toEqual(['381 MiB at most, of 1,024 MiB'])
+  })
+  it('takes my own words in place of the options', async () => {
+    await question()
+    await host.type('own:0', '  36 hours ')
+    await host.press('send-answer')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::agent::answer')[0].answers).toEqual([{ header: 'Routes', other: '36 hours' }])
+  })
+  it('sends every question’s answer in order, and not before each has one', async () => {
+    const more = [
+      asked({
+        header: 'Who',
+        question: 'Who may see it?',
+        multi_select: true,
+        choices: [
+          { label: 'Ana', recommended: false },
+          { label: 'Leo', recommended: false },
+        ],
+      }),
+      asked({ header: 'Why', question: 'Why was it kept?', choices: [] }),
+    ].map((q) => ({ ...q, question_id: undefined }))
+    await question({ measure: null }, { more })
+    expect(read(host, 'ask')[0]).toBe('It asks you 3 things')
+    expect(host.prop('send-answer', 'enabled')).toBe(false)
+    await host.toggle('choice:1:0')
+    await host.toggle('choice:1:1')
+    await host.type('own:2', 'Nobody knows')
+    expect(host.prop('send-answer', 'enabled') ?? true).toBe(true)
+    await host.press('send-answer')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::agent::answer')[0].answers).toEqual([
+      { header: 'Routes', choice: '1 day' },
+      { header: 'Who', choices: ['Ana', 'Leo'] },
+      { header: 'Why', other: 'Nobody knows' },
+    ])
+  })
+  it('says so when it doesn’t wait for it any more', async () => {
+    const w = await question()
+    w.more['iii-cloud::agent::answer'] = () => {
+      throw new HostError('NOT_OPEN', 'That question is closed')
+    }
+    await host.press('send-answer')
+    await host.tick(100)
+    expect(said()).toEqual(['It doesn’t wait for that answer any more'])
+  })
+  it('keeps what I typed while it is read again', async () => {
+    await question()
+    await host.type('own:0', '36 hours')
+    await host.tick(12_000)
+    expect(host.prop('own:0', 'value')).toBe('36 hours')
+  })
+  it('leads to its chat where it can’t be read or answered here', async () => {
+    const w = withHands(worker(mended(false)), () => [asking()])
+    w.without.add('iii-cloud::agent::feed')
+    w.without.add('iii-cloud::agent::answer')
+    await open('agent', { id: ID }, w)
+    expect(read(host, 'ask')).toEqual([
+      'It asks you one thing',
+      'How long should a route stay in memory?',
+      'It is answered in its chat.',
+      'Open the chat',
+    ])
+    expect(there('send-answer')).toBe(false)
+    await host.press('to-chat')
+    expect(host.chats).toEqual([{ session: 'session-1' }])
+  })
+  it('doesn’t promise another deployment once its three are used', async () => {
+    const acts = [0, 1, 2].map((i) => wentLive({ id: `d${i}`, at: iso(at(0, 14, 50 + i)) }))
+    await question({ acts })
+    expect(read(host, 'acts').slice(0, 3)).toEqual([
+      'WHAT IT DID THERE',
+      '3 of 3 deploys to production',
+      'It used its deploys, and asks you before another one.',
+    ])
+    expect(read(host, 'then')).toEqual(['Then it goes on. It deploys again once you let it, under “Deploys”.'])
+    await host.press('reach')
+    expect(read(host, 'reach-sheet')).toContain('Hold to let it deploy 3 more times')
+  })
+})
+
+describe('how far it goes', () => {
+  const reaches = () => called(host, 'iii-cloud::handoff::reach')
+  it('is lowered with one press', async () => {
+    await agent(watching())
+    expect([read(host, 'reach'), read(host, 'stop')]).toEqual([['■■■ Deploys'], ['Stop it']])
+    await host.press('reach')
+    await host.press('reach:look')
+    await host.tick(100)
+    expect(reaches()).toEqual([{ handoff_id: ID, reach: 'look' }])
+    expect(said()).toEqual(['It only reads from now on'])
+  })
+  it('is raised to production only when that is held, saying what it allows', async () => {
+    await agent(hand({ reach: 'prepare' }))
+    await host.press('reach')
+    expect(read(host, 'reach-means')).toEqual([
+      'By itself it may then deploy to courier production, go back, restart it and set its variables.',
+    ])
+    await host.press('reach:production')
+    await hold('reach:production', 300)
+    expect(reaches()).toEqual([])
+    await hold('reach:production')
+    expect(reaches()).toEqual([{ handoff_id: ID, reach: 'production' }])
+  })
+  /** A worker that wants production confirmed: the first call changes nothing. */
+  const confirms = (second: () => Json) => (p: Json) =>
+    p.confirm === 'w1' ? second() : { handoff_id: p.handoff_id ?? 'h', reach: 'prepare', told: false, confirm: 'w1' }
+  it('is given with one hold, though the worker wants to hear it twice', async () => {
+    const w = await agent(hand({ reach: 'prepare' }))
+    w.more['iii-cloud::handoff::reach'] = confirms(() => ({ handoff_id: ID, reach: 'production', told: true }))
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    expect(reaches()).toEqual([
+      { handoff_id: ID, reach: 'production' },
+      { handoff_id: ID, reach: 'production', confirm: 'w1' },
+    ])
+    expect([said(), there('reach-note')]).toEqual([['It may act on production now'], false])
+  })
+  it('says where the button is that it wasn’t given, and that it goes as far as before', async () => {
+    const w = await agent(hand({ reach: 'prepare' }))
+    w.more['iii-cloud::handoff::reach'] = confirms(() => {
+      throw new HostError('CONFIRM_EXPIRED', 'That took longer than a minute.')
+    })
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    expect(read(host, 'reach-note')).toEqual(['It goes as far as before: That took longer than a minute'])
+    expect([said(), read(host, 'reach')]).toEqual([[], ['■■□ Prepares']])
+    expect(there('reach:production')).toBe(true)
+  })
+  it('doesn’t say it wasn’t given when nobody answered', async () => {
+    const w = await agent(hand({ reach: 'prepare' }))
+    w.more['iii-cloud::handoff::reach'] = confirms(() => {
+      throw new HostError('timeout', 'The engine didn’t answer in time')
+    })
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    expect(read(host, 'reach-note')).toEqual(['Nobody answered. Look at how far it goes before you try again.'])
+  })
+  it('says why the worker holds it back', async () => {
+    const note = 'A chat in Claude Code goes as far as preparing it, and production stays yours.'
+    const w = await agent(hand({ reach: 'prepare' }))
+    w.more['iii-cloud::handoff::reach'] = (p) => ({ handoff_id: p.handoff_id, reach: 'prepare', told: true, note })
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    expect(read(host, 'reach-note')).toEqual([note])
+  })
+  it('has no step into production where nothing is', async () => {
+    await agent(hand({ environment_id: 'cour-stg', environment: 'staging', production: false, reach: 'prepare' }))
+    // There it deploys by itself, and says so.
+    expect(read(host, 'reach')).toEqual(['■■■ Deploys'])
+    await host.press('reach')
+    expect(tagged(host, 'reach:')).toEqual(['look'])
+  })
+  it('is stopped with one press, and says what was sent', async () => {
+    await agent(watching())
+    await host.press('stop')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::handoff::stop')).toEqual([{ id: ID }])
+    expect(said()).toEqual(['Stopped. Already sent: Put #56 back and #59 went live'])
+  })
+  it('has no button that the worker can’t take', async () => {
+    const w = withHands(worker(mended()), () => [watching()])
+    for (const fn of ['handoff::reach', 'handoff::stop', 'agent::feed', 'agent::answer', 'handoff::brief'])
+      w.without.add(`iii-cloud::${fn}`)
+    await open('agent', { id: ID }, w)
+    expect([host.prop('reach', 'enabled'), there('stop'), there('says'), there('trial')]).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ])
+    expect(read(host, 'sentence')).toEqual(['#59 holds so far'])
+  })
+  it('is somebody else’s to say when it is theirs', async () => {
+    await agent(asking({ own: false }), {}, mended(false))
+    for (const tag of ['reach', 'stop', 'undo', 'send-answer', 'to-chat', 'foot'])
+      expect([tag, there(tag)]).toEqual([tag, false])
+    expect(read(host, 'head')).toContain('Another person’s agent, since')
+    expect(read(host, 'ask')).toContain('How long should a route stay in memory?')
+  })
+})
+
+describe('undo', () => {
+  it('is held, and goes back to what served before', async () => {
+    const w = await agent(watching())
+    expect(read(host, 'undo-means')).toEqual(['Undo puts #58 back.'])
+    await host.press('undo')
+    expect(w.cloud.writes).toEqual([])
+    await hold('undo')
+    await host.tick(100)
+    expect(JSON.stringify(w.cloud.writes)).toContain('dep-cour-prod-58')
+  })
+  it('says when it goes back to the trouble', async () => {
+    await agent(hand({ acts: [act({})] }), {}, mended(false))
+    expect(read(host, 'undo-means')).toEqual(['Undo puts #57 back, the one it broke with.'])
+  })
+  it('sends nothing when another version serves since', async () => {
+    const w = await agent(watching())
+    for (const d of w.cloud.deployments['cour-prod']) d.current = d.id === 'dep-cour-prod-56'
+    await hold('undo')
+    await host.tick(100)
+    expect(w.cloud.writes).toEqual([])
+  })
+})
+
+describe('handing it over', () => {
+  const handing = async (answer: Json, options: Options = {}) => {
+    const w = withHands(worker(world(), { without: new Set() }), () => [])
+    w.more['iii-cloud::handoff'] = () => ({
+      id: 'hand-9',
+      marker: '[mark]',
+      reused: false,
+      asks: false,
+      ...answer,
+    })
+    await open('env', { id: 'cour-prod' }, w, options)
+    await host.press('hand')
+    return w
+  }
+  const NOTE = 'It acts on production only in iii’s own agent. Here production stays yours.'
+  it('says before I walk away that its chat can’t act by itself', async () => {
+    await handing({ delivered: true, session_id: 's9', reach: 'prepare', reach_note: NOTE })
+    await hold('hand:production')
+    await host.tick(200)
+    expect([last()?.name, read(host, 'came-of')]).toEqual(['env', [NOTE, 'See its work']])
+    await host.press('see-work')
+    expect(last()).toMatchObject({ name: 'agent', params: { id: 'hand-9' } })
+  })
+  it('opens a chat to send it in when no agent started', async () => {
+    await handing({ delivered: false, session_id: null, reach_note: NOTE })
+    await hold('hand:production')
+    await host.tick(200)
+    expect(read(host, 'came-of')).toEqual([NOTE, 'Open a chat'])
+    await host.press('open-draft')
+    expect(host.chats).toEqual([{ text: expect.stringMatching(/^\[mark\]\n\ntracker keeps/) }])
+  })
+  it('says there is no agent on this machine, and leaves nothing standing', async () => {
+    await handing({ delivered: false, session_id: null }, { ui: { chat: () => false } })
+    await host.press('hand:look')
+    await host.tick(200)
+    await host.press('open-draft')
+    await host.tick(200)
+    expect(read(host, 'came-of')).toEqual([
+      'This iii has no agent to hand it to, and nothing was started. Set one up in the app’s Chat, then hand it over again.',
+    ])
+    expect(called(host, 'iii-cloud::handoff::stop')).toEqual([{ id: 'hand-9' }])
+  })
+  const refusing = async (first: Json, code = 'CONFIRM_EXPIRED') => {
+    const w = await handing({})
+    w.more['iii-cloud::handoff'] = (p) => {
+      if (p.confirm) throw new HostError(code, 'That took longer than a minute.')
+      return {
+        id: '',
+        marker: '',
+        delivered: false,
+        session_id: null,
+        reused: false,
+        asks: false,
+        ...first,
+        confirm: 'w1',
+      }
+    }
+    await hold('hand:production')
+    await host.tick(200)
+    return called(host, 'iii-cloud::handoff').map((p) => p.confirm ?? null)
+  }
+  it('starts nothing when production isn’t given, and says so by the buttons', async () => {
+    expect(await refusing({})).toEqual([null, 'w1'])
+    expect(read(host, 'hand-failed')).toEqual([
+      'Production wasn’t given, and nothing was started: That took longer than a minute',
+    ])
+    expect(tagged(host, 'hand:')).toEqual(['look', 'prepare', 'production'])
+    expect(last()?.name).toBe('env')
+  })
+  it('leaves it at preparing when it was handed over already', async () => {
+    await refusing({ id: 'hand-9', delivered: true, session_id: 's9' })
+    expect(read(host, 'came-of')).toEqual([
+      'It prepares the fix, and production stays yours: That took longer than a minute',
+      'See its work',
+    ])
+  })
+  it('doesn’t say it wasn’t given when nobody answered', async () => {
+    await refusing({ id: 'hand-9', delivered: true, session_id: 's9' }, 'timeout')
+    expect(read(host, 'hand-failed')[0]).toMatch(/^Nobody answered, and it may act on production now/)
+  })
+  it('isn’t said to be gone by a list from before it was handed over', async () => {
+    const w = await open(
+      'agents',
+      {},
+      withHands(worker(world()), () => [hand({ id: 'older' })]),
+    )
+    await host.tick(2000)
+    let give: (v: Json) => void = () => undefined
+    w.more['iii-cloud::handoffs'] = () => new Promise<Json>((done) => (give = done))
+    await host.mount('agent', { id: 'hand-9' })
+    await host.tick(200)
+    expect(there('no-hand')).toBe(false)
+    give({ handoffs: [hand({ id: 'hand-9' })] })
+    await host.tick(200)
+    expect(read(host, 'sentence')).toEqual(['It looks for the cause'])
+  })
+  it('leads to the one that is at work there already', async () => {
+    const w = withHands(worker(world(), { without: new Set() }), () => [hand()])
+    w.more['iii-cloud::handoff'] = () => {
+      throw new HostError('AGENT_BUSY', 'An agent works on courier production already')
+    }
+    await open('env', { id: 'cour-prod' }, w)
+    expect(read(host, 'at-it')).toEqual(['An agent has it. It looks for the cause'])
+    await host.press('hand')
+    expect(read(host, 'hand-other')[0]).toMatch(/^An agent works here already: tracker keeps/)
+    await host.press('hand:prepare')
+    await host.tick(200)
+    await host.press('see-work')
+    expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
+  })
+})
+
+describe('every hand-off', () => {
+  const list = (rows: (w: World) => Json[], options?: Options, w = worker(mended(false))) =>
+    open(
+      'agents',
+      {},
+      withHands(w, () => rows(w.cloud), { feed: () => feed([asked()]) }),
+      options,
+    )
+  it('puts the question first, answered right there', async () => {
+    await list(() => [watching({ id: 'b' }), asking()])
+    expect(read(host, 'headline')).toEqual(['One asks you, one at work'])
+    expect(tagged(host, 'line:')).toEqual([ID, 'b'])
+    // The measurement and the field for other words are on its own page, one press away.
+    expect([there('measure'), there('own:'), there('see-work')]).toEqual([false, false, true])
+    await host.press('send-answer')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::agent::answer')).toMatchObject([{ handoff_id: ID, answers: [{ choice: '1 day' }] }])
+    await host.press(`hand-of:${ID}`)
+    expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
+  })
+  it.each([
+    ['a phone', undefined],
+    ['a desk', DESK],
+  ])('holds twenty and a very long name on %s', async (_, env) => {
+    const long = `GET /parcels/${'very/long/'.repeat(12)} 503`
+    await list((w) => twenty(w).map((r, i) => (i ? r : { ...r, title: long })), { env })
+    expect(read(host, 'headline')).toEqual([
+      'Four at work',
+      'Of 16 done, 4 held, 4 came back, 4 changed nothing and 4 stopped.',
+    ])
+    expect(tagged(host, 'line:').length).toBeGreaterThan(4)
+    expect(read(host, 'agents-list')).toContain(long)
+  })
+  it('shows another person’s with nothing to act on it', async () => {
+    await list(() => [asking({ own: false })])
+    expect(read(host, `line:${ID}`)).toContain('Another person’s')
+    expect([there('send-answer'), there('see-work'), there('to-chat')]).toEqual([false, false, false])
+  })
+  it('says what it is for before there is one, and why it can’t be read', async () => {
+    await list(() => [])
+    expect(read(host, 'no-agents')[0]).toBe('Nothing was handed to an agent yet')
+    host.dispose()
+    await open('agents', {}, worker(world()))
+    expect(read(host, 'no-agents')).toEqual(['They can’t be read', 'The iii-cloud worker here is too old for it.'])
+    host.dispose()
+    const w = withHands(worker(world()), () => [])
+    w.more['iii-cloud::handoffs'] = () => {
+      throw new HostError('IO', 'its file can’t be opened')
+    }
+    await open('agents', {}, w)
+    expect(read(host, 'no-agents')[0]).toBe('They can’t be read')
+  })
+  it('has its row on the first page once there is one, and a tab on a desk', async () => {
+    const w = () => withHands(worker(mended()), () => [watching()])
+    await open('root', {}, w())
+    expect(read(host, 'agents-row')).toEqual(['AGENTS', 'See them all', 'One at work'])
+    await host.press('to-agents')
+    expect(last()?.name).toBe('agents')
+    host.dispose()
+    await open(
+      'root',
+      {},
+      withHands(worker(world()), () => []),
+    )
+    expect(there('agents-row')).toBe(false)
+    host.dispose()
+    await open('root', {}, w(), { env: DESK })
+    await host.select('tab', 2)
+    await host.tick(200)
+    expect(read(host, 'headline')).toEqual(['One at work'])
+  })
+  it('says nothing about anyone else’s environment that is gone', async () => {
+    await list(() => [hand({ environment_id: 'gone', state: 'done', result: 'changed' })])
+    expect(read(host, `line:${ID}`)).toContain('Its environment isn’t here any more')
+  })
+})
+
+describe('a question among what needs me', () => {
+  it('leads to its page', async () => {
+    const look = status({
+      agents: [
+        {
+          handoff_id: ID,
+          environment_id: 'cour-prod',
+          state: 'waiting_for_you',
+          question: 'How long?',
+          started_at: iso(NOW),
+          steps: 0,
+        },
+      ],
+    })
+    const w = withHands(worker(mended(false), { status: look }), () => [asking()], { feed: () => feed([asked()]) })
+    await open('root', {}, w)
+    await host.press(tagged(host, 'answer:').map((t) => `answer:${t}`)[0])
+    expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
+  })
+})

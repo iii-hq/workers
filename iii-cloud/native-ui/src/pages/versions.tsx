@@ -31,7 +31,7 @@ import { and, many, titleOf, why } from '../model/words'
 import { commitsAsk, FN, useRead, useReads, useWorld, valuesAsk, type World } from '../store'
 import { Gate } from '../ui/gate'
 import { openEnv, readyTitle } from '../ui/need'
-import { Each, EnvTag, Heading, huesOf, room, Silence, StateMark } from '../ui/parts'
+import { Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 import { WayUp } from '../ui/up'
 
@@ -198,9 +198,7 @@ function Take(props: { project: Project; projects: readonly Project[]; world: Wo
               <Column gap={2}>
                 <Text maxLines={2}>{c.message || c.sha.slice(0, 7)}</Text>
                 <Row gap={4} align="center">
-                  <Text role="small" tone="muted" maxLines={1}>
-                    {c.author ? `${c.author},` : c.sha.slice(0, 7)}
-                  </Text>
+                  <Small maxLines={1}>{c.author ? `${c.author},` : c.sha.slice(0, 7)}</Small>
                   <Timestamp at={c.at} style="relative" role="small" tone="muted" />
                 </Row>
               </Column>
@@ -293,9 +291,7 @@ function Board(props: {
       fallback={
         <Column weight={1} gap={2} padding={[0, 8, 0, 0]}>
           <Text maxLines={2}>{row.of.message || row.of.sha.slice(0, 7)}</Text>
-          <Text role="small" tone="muted" maxLines={1}>
-            {[row.of.sha.slice(0, 7), row.of.author].filter((x) => x).join(' · ')}
-          </Text>
+          <Small maxLines={1}>{[row.of.sha.slice(0, 7), row.of.author].filter((x) => x).join(' · ')}</Small>
         </Column>
       }
     >
@@ -304,9 +300,9 @@ function Board(props: {
           {row.of.message || row.of.sha.slice(0, 7)}
         </Text>
         <Row gap={4} align="center">
-          <Text role="small" tone="muted" maxLines={1} visible={!!row.of.author}>
+          <Small maxLines={1} visible={!!row.of.author}>
             {`${row.of.author},`}
-          </Text>
+          </Small>
           <Timestamp at={row.of.at} style="short" role="small" tone="muted" />
         </Row>
         <Text role="codeSmall" tone="muted">
@@ -394,7 +390,7 @@ function Board(props: {
               )}
             </For>
           </Column>
-          <Text role="small" tone="muted" visible={hidden() > 0}>{`And ${many(hidden(), 'commit')} more`}</Text>
+          <Small visible={hidden() > 0}>{`And ${many(hidden(), 'commit')} more`}</Small>
         </Show>
         <Uneven
           project={p()}
@@ -521,7 +517,7 @@ function Uneven(props: {
               </Button>
             </Row>
           </Show>
-          <Text role="small" tone="muted" maxLines={2} testTag={`even:${id()}`} visible={!reading()}>
+          <Small maxLines={2} testTag={`even:${id()}`} visible={!reading()}>
             {[
               read()?.same
                 ? `${many(read()?.same ?? 0, 'value')} ${read()?.same === 1 ? 'is' : 'are'} the same everywhere.`
@@ -530,7 +526,7 @@ function Uneven(props: {
             ]
               .filter((x) => x)
               .join(' ')}
-          </Text>
+          </Small>
           <Spinner padding={4} visible={reading()} />
         </Column>
       </Show>
@@ -578,13 +574,13 @@ function Lacking(props: { ready: Ready; world: World; at?: boolean }) {
 function NoCommits(props: { project: Project; error: Error | null }) {
   return (
     <Column gap={6} testTag={`no-commits:${props.project.id}`}>
-      <Text role="small" tone="muted">
+      <Small>
         {props.error
           ? `Couldn’t read its commits: ${why(props.error)}`
           : props.project.repository
             ? 'Its branch has no commit yet'
             : 'It has no repository: its code is sent to it'}
-      </Text>
+      </Small>
       <For each={inOrder(props.project.envs).filter((e) => e.current)}>
         {(e) => (
           <Text role="small" maxLines={2}>
@@ -614,9 +610,7 @@ function OneName(props: { name: string; world: World; hue: (id: string) => Hue }
               <Text role="strong" maxLines={1} onPress={() => openEnv(e())} testTag={`where:${e().id}`}>
                 {e().project}
               </Text>
-              <Text role="small" tone="muted" maxLines={1}>
-                {titled(e())}
-              </Text>
+              <Small maxLines={1}>{titled(e())}</Small>
             </Column>
             <Show when={isGoing(e().latest) && e().latest}>
               {(d) => <ReleaseTag number={d().number} state="coming" />}

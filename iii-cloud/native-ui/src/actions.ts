@@ -5,8 +5,8 @@
  */
 
 import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
+import { type Hand, type Numbered, type Reach, sentSoFar } from './model/agents'
 import {
-  type Agent,
   type Commit,
   type Deployment,
   type Env,
@@ -18,6 +18,7 @@ import {
   str,
 } from './model/api'
 import { canCancel } from './model/deploys'
+import { askReach } from './model/reach'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -301,18 +302,22 @@ export const takeUp = (r: Ready, commits: readonly Commit[] | null): Promise<boo
 
 // ── Agents ──────────────────────────────────────────────────────────────────
 
-export async function answer(agent: Agent): Promise<void> {
-  if (!agent.session) return toast('Its conversation isn’t here yet', 'error')
+/** Opens a conversation in the app's own Chat. */
+export async function openChat(session: string): Promise<void> {
   try {
-    await iii.chat.open(agent.session)
+    if (!(await iii.chat.open(session))) toast('This app has no Chat to open it in', 'error')
   } catch (e) {
     toast(`Couldn’t open the conversation: ${why(e)}`, 'error')
   }
 }
-
-/** How far an agent may go: it reads, it prepares a fix, or it fixes production too. */
-export type Reach = 'look' | 'prepare' | 'production'
-export const isReach = (v: unknown): v is Reach => v === 'look' || v === 'prepare' || v === 'production'
+/** Opens a new conversation with its first words written, for the person to send. Whether there was a Chat to do it. */
+export const startChat = async (text: string): Promise<boolean> => {
+  try {
+    return await iii.chat.start(text)
+  } catch {
+    return false
+  }
+}
 
 /** What the person looks at when they hand it over. */
 export interface Problem {
@@ -326,46 +331,169 @@ export interface Problem {
   failed?: boolean
 }
 
+/** What came of handing it over. */
+export interface Passed {
+  id: string
+  /** What to know before walking away: how far it really goes. */
+  note: string | null
+  /** No agent started by itself: the first words of the conversation the person opens. */
+  draft: string | null
+}
+/** `busy`: an agent works there already, and this doesn't take its place. */
+export interface NotPassed {
+  failed: string
+  busy: boolean
+}
+export type Handed = Passed | NotPassed | 'no folder'
+
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
 
-export const hand = (env: Env, problem: Problem, reach: Reach): Promise<boolean | null> =>
+/**
+ * Hands it over. Only finding out why needs none of the code: it is a
+ * question, and an agent at work there already takes it. A fix is for a new
+ * one, and what it may do goes with it.
+ */
+export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed | null> =>
   once(handKey(env), async () => {
-    const text = `${called(env)}: ${problem.says}. ${
-      reach === 'look' ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'
-    }`
+    const look = reach === 'look'
+    // Its first line is what the hand-off is called.
+    const text = `${problem.says}\n${called(env)}. ${look ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'}`
+    const fixes = problem.failed ? 'deploy_fix' : 'live_fix'
     try {
-      const answer = obj(
-        await iii.call(
-          FN.handoff,
-          {
-            kind: problem.failed ? 'deploy_fix' : 'live_fix',
-            environment_id: env.id,
-            ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
-            intent: reach === 'look' ? 'ask' : 'fix',
-            reach,
-            text,
-            moment: {
-              from: iso(problem.from),
-              to: iso(problem.to),
-              ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
-              ...(problem.worker ? { worker: problem.worker } : {}),
-            },
+      const { answer, refused } = await askReach(
+        (payload) => iii.call(FN.handoff, payload as JsonObject, { timeoutMs: 60_000 }),
+        {
+          kind: look ? 'ask' : fixes,
+          environment_id: env.id,
+          ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
+          intent: look ? 'investigate' : 'fix',
+          ...(look ? {} : { reach }),
+          text,
+          moment: {
+            from: iso(problem.from),
+            to: iso(problem.to),
+            ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
+            ...(problem.worker ? { worker: problem.worker } : {}),
           },
-          { timeoutMs: 60_000 },
-        ),
+        },
       )
+      const id = str(answer?.id)
+      if (refused && (!id || isLost(refused))) {
+        return {
+          busy: false,
+          failed: isLost(refused)
+            ? 'Nobody answered, and it may act on production now. Look at the agents before you hand it over again'
+            : `Production wasn’t given, and nothing was started: ${why(refused)}`,
+        }
+      }
+      if (!id) throw new Refusal('UNREADABLE', 'the worker gave no answer this version can read')
       const session = str(answer?.session_id)
-      again((k) => k === 'handoffs' || k === 'look')
-      if (session) await iii.chat.open(session)
-      else await iii.chat.start([str(answer?.marker), text].filter((x) => x).join('\n\n'))
+      return {
+        id,
+        note: refused ? `It prepares the fix, and production stays yours: ${why(refused)}` : str(answer?.reach_note),
+        draft: session ? null : [str(answer?.marker), text].filter((x) => x).join('\n\n'),
+      }
+    } catch (e) {
+      const code = (e as { code?: unknown }).code
+      if (code === 'NO_FOLDER') return 'no folder'
+      return {
+        busy: code === 'AGENT_BUSY',
+        failed:
+          code === 'timeout'
+            ? 'No answer. Look at the agents before you hand it over again'
+            : `Couldn’t hand it over: ${why(e)}`,
+      }
+    } finally {
+      again((k) => k.startsWith('handoffs') || k === 'look')
+    }
+  })
+
+const ofHand = (id: string) => again((k) => k.startsWith('handoffs') || k.includes(id))
+
+export const reachKey = (h: Hand): string => `reach ${h.handoff}`
+const NOW: Record<Reach, string> = {
+  look: 'It only reads from now on',
+  prepare: 'It prepares, and production is yours',
+  production: 'It may act on production now',
+}
+/** Says how far it goes from now on: what to know about that, where there is something, or why it goes as far as before. */
+export const setReach = (h: Hand, reach: Reach): Promise<{ note: string | null } | null> =>
+  once(reachKey(h), async () => {
+    try {
+      const { answer, refused } = await askReach(
+        (payload) => iii.call(FN.reach, payload as JsonObject, { timeoutMs: 30_000 }),
+        { handoff_id: h.handoff, reach },
+      )
+      if (refused) throw refused
+      const note = str(answer?.note)
+      if (!note) toast(NOW[reach], 'success')
+      return { note }
+    } catch (e) {
+      return {
+        note: isLost(e)
+          ? 'Nobody answered. Look at how far it goes before you try again.'
+          : `It goes as far as before: ${why(e)}`,
+      }
+    } finally {
+      ofHand(h.handoff)
+    }
+  })
+
+export const stopKey = (h: Hand): string => `stop ${h.handoff}`
+/** Stops it: at once, and saying what is out already. */
+export const stopAgent = (h: Hand, numbered: Numbered): Promise<boolean | null> =>
+  once(stopKey(h), async () => {
+    try {
+      await iii.call(FN.stop, { id: h.handoff }, { timeoutMs: 30_000 })
+      toast(`Stopped. ${sentSoFar(h, numbered) ?? 'It had sent nothing'}`, 'success')
       return true
     } catch (e) {
-      if ((e as { code?: unknown }).code === 'NO_FOLDER') {
-        void iii.nav.push('code', { env: env.id, reach, problem: { ...problem } })
-        return false
-      }
-      toast(`Couldn’t hand it over: ${why(e)}`, 'error')
+      toast(`Couldn’t stop it: ${why(e)}`, 'error')
       return false
+    } finally {
+      ofHand(h.handoff)
+    }
+  })
+
+/** Ends one that no agent took up. */
+export const withdraw = (id: string): Promise<void> =>
+  iii
+    .call(FN.stop, { id }, { timeoutMs: 30_000 })
+    .then(() => ofHand(id))
+    .catch(() => undefined)
+
+export const answerKey = (h: Hand): string => `answer ${h.handoff}`
+/** One question's answer: what was picked, or the person's own words. */
+export interface Answer {
+  header: string
+  picked: readonly string[]
+  own: string
+  several: boolean
+}
+export const sendAnswer = (h: Hand, ask: string, answers: readonly Answer[]): Promise<boolean | null> =>
+  once(answerKey(h), async () => {
+    try {
+      await iii.call(
+        FN.answer,
+        {
+          question_id: ask,
+          handoff_id: h.handoff,
+          answers: answers.map(({ header, picked, own, several }) => ({
+            header,
+            ...(several && picked.length ? { choices: [...picked] } : {}),
+            ...(own ? { other: own } : several || !picked.length ? {} : { choice: picked[0] }),
+          })),
+        },
+        { timeoutMs: 30_000 },
+      )
+      toast('It has your answer', 'success')
+      return true
+    } catch (e) {
+      const closed = (e as { code?: unknown }).code === 'NOT_OPEN'
+      toast(closed ? 'It doesn’t wait for that answer any more' : `Your answer didn’t get there: ${why(e)}`, 'error')
+      return false
+    } finally {
+      ofHand(h.handoff)
     }
   })
 
