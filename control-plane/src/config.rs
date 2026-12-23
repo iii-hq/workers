@@ -14,6 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ctx::Ctx;
+
 pub const CONFIG_ID: &str = "control-plane";
 pub const CONFIG_NAME: &str = "Activity";
 pub const CONFIG_DESCRIPTION: &str =
@@ -665,7 +667,7 @@ async fn set(iii: &IIIClient, value: Value) -> Result<(), iii_sdk::Error> {
 /// Stores the configuration entry and makes it the one in force. For the
 /// changes this worker makes itself (what is shared); a person's edit of the
 /// entry arrives through [`bind_reload`].
-pub async fn store(ctx: &crate::ctx::Ctx, config: &PolicyConfig) -> Result<(), iii_sdk::Error> {
+pub async fn store(ctx: &Ctx, config: &PolicyConfig) -> Result<(), iii_sdk::Error> {
     ctx.iii
         .call(
             iii_sdk::CallRequest {
@@ -681,38 +683,43 @@ pub async fn store(ctx: &crate::ctx::Ctx, config: &PolicyConfig) -> Result<(), i
     Ok(())
 }
 
-/// Follows `configuration::on-updated` for this entry: refetch and swap. An
-/// invalid value keeps the previous policy.
-pub fn bind_reload(iii: &Arc<IIIClient>, shared: SharedPolicy) -> iii_config_client::Reload {
-    let engine = iii.clone();
+/// Reads the entry again and swaps the policy in force; the one it read, when
+/// there is one. An invalid value keeps the previous policy.
+pub async fn reload(iii: &IIIClient, shared: &SharedPolicy) -> Option<PolicyConfig> {
+    match iii_config_client::fetch(iii, config_id()).await {
+        Ok(Some(value)) => match PolicyConfig::from_json(&value) {
+            Ok(next) => {
+                let mut live = shared.write().unwrap_or_else(|e| e.into_inner());
+                if *live != next {
+                    *live = next.clone();
+                    tracing::info!("control-plane configuration reloaded");
+                }
+                Some(next)
+            }
+            Err(why) => {
+                tracing::error!(%why, "invalid control-plane configuration; keeping the previous one");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!(%error, "control-plane configuration reload failed; keeping the previous one");
+            None
+        }
+    }
+}
+
+/// Follows `configuration::on-updated` for this entry.
+pub fn bind_reload(iii: &Arc<IIIClient>, ctx: &Arc<Ctx>) -> iii_config_client::Reload {
+    let ctx = ctx.clone();
     iii_config_client::on_change(
         iii,
         config_id(),
         RELOAD_FN_ID,
         "Internal: re-read the control-plane configuration after an operator change.",
         move || {
-            let engine = engine.clone();
-            let shared = shared.clone();
-            async move {
-                match iii_config_client::fetch(&engine, config_id()).await {
-                    Ok(Some(value)) => match PolicyConfig::from_json(&value) {
-                        Ok(next) => {
-                            let mut live = shared.write().unwrap_or_else(|e| e.into_inner());
-                            if *live != next {
-                                *live = next;
-                                tracing::info!("control-plane configuration reloaded");
-                            }
-                        }
-                        Err(why) => {
-                            tracing::error!(%why, "invalid control-plane configuration; keeping the previous one")
-                        }
-                    },
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::error!(%error, "control-plane configuration reload failed; keeping the previous one")
-                    }
-                }
-            }
+            let ctx = ctx.clone();
+            async move { crate::federation::reload(&ctx).await }
         },
     )
 }

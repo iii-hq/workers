@@ -929,6 +929,193 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
     );
 }
 
+/// The switch is in the configuration entry, which is also written outside Sharing; where the history
+/// starts is in the database. An on with no start sent nothing (D-105).
+#[tokio::test]
+async fn the_history_goes_from_the_moment_its_switch_is_on_whoever_turned_it() {
+    let Some(mut w) = world().await else { return };
+    w.share(json!({})).await;
+    let db = w._data.path().join("control-plane.db");
+    let start = || -> Option<i64> {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'history_since_seq'",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+    };
+    // The activities the history sends once `last` is in it.
+    async fn sent(w: &World, last: &str) -> Vec<String> {
+        let got = until(10, || async {
+            let history = call(
+                &w.person,
+                "control-plane::federation::history",
+                json!({ "after_seq": 0 }),
+            )
+            .await
+            .ok()?;
+            let ids: Vec<String> = history["entries"]
+                .as_array()?
+                .iter()
+                .map(|e| {
+                    e["activity_id"]
+                        .as_str()
+                        .unwrap()
+                        .replace("default:shell:shell.job:", "")
+                })
+                .collect();
+            ids.iter().any(|id| id == last).then_some(ids)
+        })
+        .await;
+        got.unwrap_or_else(|| panic!("the history never had {last}"))
+    }
+    // What the history carries: work that began and, once that was seen, ended.
+    async fn work(w: &World, id: &str) {
+        for state in ["running", "completed"] {
+            let as_it_is = serde_json::from_value(json!(state)).unwrap();
+            w.put(job(id, "p1", as_it_is)).await;
+            until(10, || async {
+                let read = call(
+                    &w.person,
+                    "control-plane::activities::get",
+                    json!({ "activity_id": format!("default:shell:shell.job:{id}") }),
+                )
+                .await
+                .ok()?;
+                (read["activity"]["observed_state"] == state).then_some(())
+            })
+            .await
+            .unwrap_or_else(|| panic!("{id} never was {state}"));
+        }
+    }
+    let switch = |on: bool| move |v: &mut Value| v["federation"]["history_sync"] = json!(on);
+
+    work(&w, "before").await;
+    w.policy(switch(true)).await;
+    work(&w, "first").await;
+    assert_eq!(sent(&w, "first").await, ["first"], "nothing from before");
+    // Off and on again: what happened in between stays here too.
+    w.policy(switch(false)).await;
+    assert_eq!(start(), None);
+    work(&w, "between").await;
+    w.policy(switch(true)).await;
+    work(&w, "second").await;
+    assert_eq!(sent(&w, "second").await, ["second"]);
+    // Another change of the entry does not move the start.
+    let since = start();
+    w.policy(|v| v["federation"]["fleet_budgets"] = json!(true))
+        .await;
+    assert_eq!(start(), since);
+
+    // A machine that was already on with no start, as the one of D-105, starts when it comes up.
+    w._plane.kill();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM settings WHERE key = 'history_since_seq'", [])
+        .unwrap();
+    w._plane.restart();
+    wait_ready(&w.person).await;
+    until(10, || async { start() }).await.expect("a start");
+    work(&w, "third").await;
+    assert_eq!(sent(&w, "third").await, ["third"]);
+}
+
+/// "What you approve or deny is kept here", says iii cloud of a machine that syncs its history: the answer
+/// closed the item and was in no history (D-105).
+#[tokio::test]
+async fn what_the_person_approves_or_denies_goes_in_the_history() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond", "history_sync": true }))
+        .await;
+    w.put(job("a", "p1", iii_activity::ObservedState::Running))
+        .await;
+    let item = |name: &str| format!("default:shell:attention:ask:a:{name}");
+    for name in ["there", "here", "gone"] {
+        w.raise(AttentionRecord {
+            id: item(name),
+            activity_id: Some("default:shell:shell.job:a".into()),
+            project_id: None,
+            source: "shell".into(),
+            kind: "approval".into(),
+            severity: AttentionSeverity::Warning,
+            title: SECRET_TEXT.into(),
+            description: SECRET_TEXT.into(),
+            subject: None,
+            actions: vec![],
+            state: AttentionState::Open,
+            created_at: 1,
+            resolved_at: None,
+            resolved_by: None,
+        })
+        .await;
+    }
+    until(10, || async {
+        call(
+            &w.person,
+            "control-plane::attention::get",
+            json!({ "item_id": item("gone") }),
+        )
+        .await
+        .ok()
+    })
+    .await
+    .expect("the items arrive");
+    // Approved from iii cloud, denied on the machine, and one that was answered elsewhere before.
+    for (name, status) in [("there", "completed"), ("gone", "refused")] {
+        let answer = w
+            .execute(
+                "attention.respond",
+                json!({ "item_id": item(name), "action_id": "approve" }),
+                60,
+            )
+            .await;
+        assert_eq!(answer["status"], status, "{answer}");
+    }
+    call(
+        &w.person,
+        "control-plane::attention::respond",
+        json!({ "item_id": item("here"), "action_id": "deny" }),
+    )
+    .await
+    .unwrap();
+    let commands = async || {
+        let history = call(
+            &w.person,
+            "control-plane::federation::history",
+            json!({ "after_seq": 0 }),
+        )
+        .await
+        .unwrap();
+        assert!(!history.to_string().contains(SECRET_TEXT), "{history}");
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "command")
+            .map(|e| {
+                assert_eq!(e["activity_id"], "default:shell:shell.job:a");
+                e["command"].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    let done = |action: &str, origin: &str| json!({ "action": action, "origin": origin, "status": "completed" });
+    assert_eq!(
+        commands().await,
+        [done("approve", "cloud"), done("deny", "local")]
+    );
+    // iii cloud knows no channel: an answer from one was done on this machine.
+    rusqlite::Connection::open(w._data.path().join("control-plane.db"))
+        .unwrap()
+        .execute(
+            "UPDATE commands SET origin = 'channel' WHERE action = 'deny'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(commands().await[1], done("deny", "local"));
+}
+
 #[tokio::test]
 async fn each_command_is_judged_in_order_and_answered_without_names() {
     let Some(w) = world().await else { return };

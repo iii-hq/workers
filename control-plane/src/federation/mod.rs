@@ -175,6 +175,36 @@ pub fn max_seq(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
     })
 }
 
+/// Keeps where the history starts true to the switch, whoever turned it: the
+/// entry is also written outside [`set`] (the configuration form, the
+/// `configuration` worker, a restored one), and an on with no start sent nothing
+/// (D-105). It starts now, never at what is before, and an off forgets it.
+fn settle_history(ctx: &Ctx, on: bool) -> StoreResult<()> {
+    ctx.store.with_conn(|c| {
+        match on {
+            true => c.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![HISTORY_SINCE, max_seq(c)?.to_string()],
+            ),
+            false => c.execute("DELETE FROM settings WHERE key = ?1", [HISTORY_SINCE]),
+        }
+        .map(|_| ())
+    })
+}
+
+/// The configuration entry was read again: what depends on it follows. Under the
+/// lock of [`set`], so a read never lands in the middle of a change.
+pub async fn reload(ctx: &Ctx) {
+    let _one_at_a_time = ctx.federation.setting.lock().await;
+    let Some(config) = config::reload(&ctx.iii, &ctx.policy).await else {
+        return;
+    };
+    if let Err(error) = settle_history(ctx, grants(&config).history_sync) {
+        tracing::error!(%error, "could not keep where the synced history starts");
+    }
+    ctx.federation.kick();
+}
+
 /// The seq at which the history sync was turned on, while it is on.
 pub fn history_since(store: &Store) -> Option<i64> {
     store.setting(HISTORY_SINCE).ok().flatten()?.parse().ok()
@@ -625,25 +655,6 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         }
         save_shared(&ctx.store, &chosen).map_err(db)?;
     }
-    // The history starts where the person turned it on, and never before.
-    match (
-        before.history_sync,
-        config.federation.history_sync && turning_on,
-    ) {
-        (false, true) => ctx
-            .store
-            .set_setting(HISTORY_SINCE, &seq.to_string())
-            .map_err(db)?,
-        (true, false) => {
-            ctx.store
-                .with_conn(|c| {
-                    c.execute("DELETE FROM settings WHERE key = ?1", [HISTORY_SINCE])
-                        .map(|_| ())
-                })
-                .map_err(db)?;
-        }
-        _ => {}
-    }
     if !config.federation.fleet_budgets {
         ctx.store
             .with_conn(|c| {
@@ -656,6 +667,8 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             .map_err(db)?;
     }
     config::store(ctx, &config).await?;
+    // After it: a switch that could not be stored keeps where its history starts.
+    settle_history(ctx, grants(&config).history_sync).map_err(db)?;
     ctx.federation.names.renew();
     ctx.federation.forget();
     ctx.federation.kick();

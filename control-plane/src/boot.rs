@@ -86,7 +86,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
             tracing::error!(%error, "could not read the control-plane configuration; using the defaults")
         }
     }
-    let reload = config::bind_reload(&iii, policy.clone());
+    let reload = config::bind_reload(&iii, &ctx);
     reload.run().await;
 
     // Never blocks the start: the old state is only garbage.

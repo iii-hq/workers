@@ -238,10 +238,10 @@ fn newest_history(
     projects: &BTreeMap<String, SharedProject>,
     since: Option<i64>,
 ) -> rusqlite::Result<i64> {
-    if !grants.history_sync {
+    let (true, Some(since)) = (grants.history_sync, since) else {
         return Ok(0);
-    }
-    Ok(history_rows(conn, projects, since.unwrap_or(0), 1, true)?
+    };
+    Ok(history_rows(conn, projects, since, 1, true)?
         .first()
         .map_or(0, |entry| entry["seq"].as_i64().unwrap_or(0)))
 }
@@ -552,9 +552,13 @@ fn history_rows(
             let policy = requester
                 .and_then(|r| serde_json::from_str::<Value>(&r).ok())
                 .is_some_and(|r| r["actor"]["type"] == "policy");
-            Some(
-                json!({ "action": action, "origin": if policy { "policy".to_owned() } else { origin }, "status": status }),
-            )
+            let origin = match origin.as_str() {
+                _ if policy => "policy",
+                // iii cloud knows no channel, and refuses a batch with one: answered there, it was done here.
+                "channel" => "local",
+                other => other,
+            };
+            Some(json!({ "action": action, "origin": origin, "status": status }))
         } else {
             None
         };

@@ -832,14 +832,55 @@ pub async fn respond_as(
             "A channel answers approvals, questions and a terminal agent's wait only.",
         ));
     }
+    let out = carry_out(ctx, &request, &source, &kind, activity_id.clone(), &by).await;
+    let action = request.action_id.as_str();
+    let took = |done: &Value| match source.as_str() {
+        "control-plane" => done["reason"] != "preview_stale",
+        _ => done["status"] == "completed",
+    };
+    if let (Some(id), Ok(done)) = (activity_id, &out)
+        && kind == "approval"
+        && matches!(action, "approve" | "deny")
+        && took(done)
+    {
+        // What was approved or denied is in the activity's history, and goes with it (D-105).
+        let kept = ctx.store.with_tx(|conn| {
+            let target = json!({ "activity_id": id });
+            let command = commands::record_done(conn, &by, action, &target)?;
+            rows::history(
+                conn,
+                &id,
+                now_ms(),
+                "command",
+                None,
+                Some(action),
+                Some(&command),
+            )
+        });
+        if let Err(error) = kept {
+            tracing::error!(%error, "an answer to an approval is not in the history");
+        }
+    }
+    out
+}
+
+/// Does what the answer says, where the item came from.
+async fn carry_out(
+    ctx: &Arc<Ctx>,
+    request: &AttentionRespondRequest,
+    source: &str,
+    kind: &str,
+    activity_id: Option<String>,
+    by: &Authority,
+) -> Result<Value, Error> {
     if source != "control-plane" {
-        return forward(ctx, &request, &source, activity_id, &by).await;
+        return forward(ctx, request, source, activity_id, by).await;
     }
     if crate::channels::destination::is_ours(&request.item_id) {
         let (id, action) = (&request.item_id, &request.action_id);
-        return crate::channels::destination::respond(ctx, id, action, &by).await;
+        return crate::channels::destination::respond(ctx, id, action, by).await;
     }
-    match (kind.as_str(), request.action_id.as_str()) {
+    match (kind, request.action_id.as_str()) {
         ("approval", "approve" | "deny") if request.item_id.starts_with(ADMISSION_PREFIX) => {
             let lease = request.item_id.trim_start_matches(ADMISSION_PREFIX);
             let allow = request.action_id == "approve";
@@ -847,7 +888,7 @@ pub async fn respond_as(
             close_and_tell(
                 ctx,
                 &request.item_id,
-                &by,
+                by,
                 if allow { "resolved" } else { "dismissed" },
             )
             .await;
@@ -862,7 +903,7 @@ pub async fn respond_as(
             let scope = crate::authority::scope(ctx, &mut requester);
             let plan = commands::plan(&ctx.store, &requester, scope.as_ref(), &original)
                 .map_err(|_| remote("not_found", "the activities are gone"))?;
-            close_and_tell(ctx, &request.item_id, &by, "resolved").await;
+            close_and_tell(ctx, &request.item_id, by, "resolved").await;
             if plan.plan_hash != hash {
                 finish_command(ctx, &command_id, "refused", "preview_stale");
                 return Ok(json!({ "status": "refused", "reason": "preview_stale" }));
@@ -880,14 +921,14 @@ pub async fn respond_as(
                 .trim_start_matches("control-plane:approval:")
                 .to_owned();
             finish_command(ctx, &command_id, "refused", "denied");
-            close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
+            close_and_tell(ctx, &request.item_id, by, "dismissed").await;
             Ok(json!({ "status": "refused", "reason": "denied" }))
         }
         ("orphan", "keep") => {
             if let Some(id) = &activity_id {
                 keep(ctx, id).map_err(db)?;
             }
-            close_and_tell(ctx, &request.item_id, &by, "resolved").await;
+            close_and_tell(ctx, &request.item_id, by, "resolved").await;
             Ok(json!({ "status": "completed" }))
         }
         ("orphan", "stop") => {
@@ -948,13 +989,13 @@ pub async fn respond_as(
                 .ok_or_else(|| remote("not_found", "the activity is gone"))?;
             Ok(json!({ "status": "inspect", "explain": explain }))
         }
-        ("message", _) => crate::messages::actions::respond(ctx, &request, &by).await,
-        ("action_required", "deploy") => Ok(fix_ready::deploy(ctx, &request.item_id, &by).await),
+        ("message", _) => crate::messages::actions::respond(ctx, request, by).await,
+        ("action_required", "deploy") => Ok(fix_ready::deploy(ctx, &request.item_id, by).await),
         ("action_required", fix_ready::CHECK_AGAIN) => {
-            Ok(fix_ready::check_again(ctx, &request.item_id, &by).await)
+            Ok(fix_ready::check_again(ctx, &request.item_id, by).await)
         }
         (_, "dismiss") => {
-            close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
+            close_and_tell(ctx, &request.item_id, by, "dismissed").await;
             Ok(json!({ "status": "completed" }))
         }
         _ => Err(remote("invalid_request", "This item has no such action.")),
