@@ -204,31 +204,20 @@ async fn what_cannot_be_read_did_not_hold() {
 
 // ------------------------------------------------------------- how much of the log was read
 
-/// A live fix about this line of orders, that went back to #41.
-async fn about(line: &str) -> Back {
+/// A live fix about this line of orders (or about what its log says), that went back to #41.
+async fn about(line: impl Into<Option<&'static str>>) -> Back {
     let s = setup().await;
-    let failure = |at: chrono::DateTime<Utc>| {
-        [
-            ("error", "java.lang.IllegalStateException: no label", 0),
-            ("info", "Caused by: java.io.IOException: disk full", 1),
-        ]
-        .map(|(level, message, ms)| Line {
-            at: at + chrono::Duration::milliseconds(ms),
-            worker: "orders",
-            level,
-            message: message.into(),
-        })
-    };
     {
         let mut c = s.cloud.lock().unwrap();
         c.deployments[1]["finished_at"] = json!(text_of(at(24)));
-        c.lines.extend(failure(at(20)));
+        c.lines.extend(failure(at(20), "no label", "info"));
+        c.lines.extend(failure(at(19), "no ink", "error"));
     }
     let mut request = fix_production();
     request.moment = Some(iii_cloud::moment::Moment {
-        line: Some(iii_cloud::moment::MomentLine {
+        line: line.into().map(|text| iii_cloud::moment::MomentLine {
             at: text_of(at(20)),
-            text: line.into(),
+            text: text.into(),
         }),
         ..moment()
     });
@@ -367,21 +356,54 @@ async fn what_the_requests_say_counts_also_without_the_log() {
     assert_eq!(v.note.as_deref(), Some("60 of 90 requests failed."));
 }
 
+/// A failure as it is written: what went wrong, and what caused it in a line of its own. One that says no level is
+/// `info` to iii cloud.
+fn failure(at: chrono::DateTime<Utc>, what: &str, cause: &'static str) -> [Line; 2] {
+    [
+        (
+            "error",
+            format!("java.lang.IllegalStateException: {what}"),
+            0,
+        ),
+        (cause, "Caused by: java.io.IOException: disk full".into(), 1),
+    ]
+    .map(|(level, message, ms)| Line {
+        at: at + chrono::Duration::milliseconds(ms),
+        worker: "orders",
+        level,
+        message,
+    })
+}
+
+impl Back {
+    fn fails(&self, what: &str, cause: &'static str) {
+        let at = Utc::now() + chrono::Duration::milliseconds(700);
+        let mut c = self.s.cloud.lock().unwrap();
+        c.lines.extend(failure(at, what, cause));
+    }
+}
+
 /// The log tells a failure together with what caused it. The person points at one line of it.
 #[tokio::test]
 async fn a_failure_with_a_cause_is_known_by_its_first_line() {
-    let b = about("java.lang.IllegalStateException: no label").await;
-    b.says("orders", "java.lang.IllegalStateException: no label");
-    {
-        let mut c = b.s.cloud.lock().unwrap();
-        let mut cause = c.lines.last().unwrap().clone();
-        cause.at += chrono::Duration::milliseconds(1);
-        cause.level = "info";
-        cause.message = "Caused by: java.io.IOException: disk full".into();
-        c.lines.push(cause);
-    }
+    let b = about("java.lang.IllegalStateException: no ink").await;
+    b.fails("no ink", "error");
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+    // It was found at the start: that it stays away counts.
+    let b = about("java.lang.IllegalStateException: no ink").await;
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+}
+
+/// The evidence reads every line and the look only what went wrong: the same failure is the same sentence in both.
+#[tokio::test]
+async fn a_failure_with_a_cause_is_the_same_in_every_reading() {
+    let b = about(None).await;
+    b.fails("no label", "info");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
 }
 
 /// One that is no sentence of its own would never be found: that it isn't there says nothing.

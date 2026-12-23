@@ -658,7 +658,7 @@
           },
           "said": {
             "default": [],
-            "description": "The log, each sentence once: the ones this version brought first.",
+            "description": "The log, each sentence once: the one the person pointed at, then warnings and errors; of each the ones this version brought first.",
             "items": {
               "$ref": "#/definitions/Said"
             },
@@ -2433,7 +2433,12 @@
       "LogSeen": {
         "properties": {
           "capped": {
-            "description": "There were more lines than were read.",
+            "description": "There was more than was read or told: `unread` says why.",
+            "type": "boolean"
+          },
+          "problems": {
+            "default": false,
+            "description": "Every warning and error was read. When not, a `count` of one is at least that many, and one that isn't here may have been said.",
             "type": "boolean"
           },
           "read": {
@@ -3486,6 +3491,7 @@
         "description": "One sentence of the log, as `iii-cloud::logs::said` tells it.",
         "properties": {
           "count": {
+            "description": "Times it was found.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -3541,12 +3547,6 @@
       "SaidState": {
         "oneOf": [
           {
-            "enum": [
-              "same"
-            ],
-            "type": "string"
-          },
-          {
             "description": "Never said in the window before the deployment.",
             "enum": [
               "new"
@@ -3561,6 +3561,13 @@
             "type": "string"
           },
           {
+            "description": "Said before the deployment too.",
+            "enum": [
+              "same"
+            ],
+            "type": "string"
+          },
+          {
             "description": "Said before the deployment, and not since.",
             "enum": [
               "gone"
@@ -3568,7 +3575,7 @@
             "type": "string"
           },
           {
-            "description": "The log before the deployment can't be read whole: `compared.unknown` says why.",
+            "description": "It wasn't found on one side of the deployment, and not all was read there: `compared.unknown` and `compared.partly` say why.",
             "enum": [
               "unknown"
             ],
