@@ -802,7 +802,9 @@ named after it. `mesh`, `mesh-mirror`, `secrets`, `configuration` and
 `mesh-node::`, `secrets::`, `configuration::`, `rbac-proxy::` and `approval::`
 are never published or mirrored. The approval gate keeps agents away only from
 ids that start with `approval::`, so a mirrored `approval::resolve` would let
-an agent on one machine approve another machine's agent calls.
+an agent on one machine approve another machine's agent calls. `queue::replace`
+stays too, also where `queue` is shared: it runs a stored call again with other
+values.
 Inbound tailnet connections to the client are refused, except TCP port 9136
 while `client.peer_to_peer` is on, from the hub and from the machines the hub
 shows this one because both turned it on. The caller is named by its tunnel address and may

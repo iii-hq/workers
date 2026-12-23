@@ -1,0 +1,23 @@
+# Agent permissions for the queue worker.
+version: 1
+
+rules:
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # settings offer.
+  - '!queue::native-ui'
+  - '!queue::options'
+  # What the engine calls when its functions or the configuration change.
+  - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # `iii::durable::publish` under the worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says.
+  - '!queue::publish'
+  # Everything else has no rule, so it asks, as `engine::queue::*` and
+  # `iii::queue::*` do. `queue::overview`, `queue::topics` and `queue::stats`
+  # say counts, rules and names, nothing a message holds: allow them where
+  # agents may look without asking.
+  # `queue::dead`, `queue::find` and `queue::waiting` show what a message's
+  # sender put in it (a customer's address, say), and an error may repeat it.
+  # What changes a queue asks too: `queue::redrive`, `queue::redrive-message`,
+  # `queue::redrive-messages`, `queue::replace`, `queue::discard` and
+  # `queue::discard-messages` (both for good), and `queue::define`.

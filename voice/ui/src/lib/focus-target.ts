@@ -31,7 +31,7 @@ export function editableTarget(element: Element | null): HTMLElement | null {
 }
 
 /** Monaco's editor surface in Chrome: a div typing through an EditContext. */
-function hasEditContext(element: HTMLElement): boolean {
+export function hasEditContext(element: HTMLElement): boolean {
   return (element as HTMLElement & { editContext?: unknown }).editContext != null
 }
 

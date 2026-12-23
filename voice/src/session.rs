@@ -5,7 +5,10 @@
 //! Each session keeps the audio of the utterance in progress. When the
 //! streaming recognizer ends an utterance, that audio goes through the
 //! second-pass model (when it is loaded) and the `final` event carries the
-//! refined text; the streaming text stands otherwise. Events carry a
+//! refined text; the streaming text stands otherwise. A session in a language
+//! the streaming model does not write, or without that model, has no live
+//! words: the volume ends its utterances and only the second pass writes them. A second pass that hears
+//! nothing has the last word too: the utterance was a noise. Events carry a
 //! per-session sequence number so a receiver can drop anything it already
 //! saw. A session that goes quiet for `session_idle_secs` is closed by the
 //! sweep with reason `idle`.
@@ -16,16 +19,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iii_sdk::IIIClient;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
-use crate::engine::{self, Engine, FinalLoaded, Segment, Stream, Transcript};
+use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
 use crate::events::{
     Emitter, EventKind, SessionStartedEvent, SessionStoppedEvent, TranscriptEvent, TranscriptKind,
 };
-use crate::models::ProgressSink;
+use crate::language_choice;
+use crate::line::Line;
+use crate::problem::{Problem, Side};
+use crate::utterance::{self, Detector, Span};
 
 /// Bytes accepted per push, decoded. 64 KiB is two seconds of 16 kHz PCM.
 pub const MAX_PUSH_BYTES: usize = 64 * 1024;
@@ -35,6 +41,15 @@ const MAX_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 60;
 /// Audio kept from before the streaming recognizer's utterance start, so the
 /// second pass hears the onset of the first word.
 const ONSET_PAD_SAMPLES: usize = 8_000;
+/// Audio before the sound a sentence begins with, for the same reason. The
+/// sentence before ends there, well inside the pause between the two.
+const ONSET_LEAD_SAMPLES: usize = 3_200;
+/// Audio a call keeps while the live model has heard no word: it needs up to
+/// a second to write the first one.
+const LIVE_ONSET_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 2;
+/// How much later than the live model the volume closes a sentence that the
+/// model wrote nothing of.
+const MISSED_GRACE_SECS: f64 = 0.4;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -43,19 +58,22 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Where a finished utterance goes for its final text. Live words always
-/// come from the local streaming model; the second pass follows the
-/// configured engine, so the model a person picked is the one that writes
-/// the transcript.
+/// Where a finished utterance goes for its final text. Live words come from
+/// the local streaming model, when it is here and left on; the second pass
+/// follows the configured engine, so the model or the service a person picked
+/// is the one that writes the transcript.
 pub enum Refiner {
     Local(Arc<FinalLoaded>),
     WhisperCpp {
         engine: Arc<Engine>,
         cfg: Arc<WorkerConfig>,
+        /// The language of the session, `None` for the configured one.
+        language: Option<String>,
     },
     Remote {
         iii: Arc<IIIClient>,
         cfg: Arc<WorkerConfig>,
+        language: Option<String>,
     },
 }
 
@@ -78,25 +96,36 @@ impl Refiner {
     async fn refine(&self, audio: Vec<f32>) -> Result<String, String> {
         match self {
             Refiner::Local(loaded) => refine_within(loaded.refine(&audio), REFINE_TIMEOUT_MS).await,
-            Refiner::WhisperCpp { engine, cfg } => refine_within(
-                engine.whisper.transcribe(cfg, audio, None),
+            Refiner::WhisperCpp {
+                engine,
+                cfg,
+                language,
+            } => refine_within(
+                engine.whisper.transcribe(cfg, audio, language.as_deref()),
                 REFINE_TIMEOUT_MS,
             )
             .await
-            .map(|transcript| transcript.text),
-            Refiner::Remote { iii, cfg } => match cfg.stt.backend {
-                SttBackend::Router => {
-                    crate::router::transcribe_within(iii, cfg, &audio, None, REFINE_TIMEOUT_MS)
-                        .await
-                        .map(|(transcript, _)| transcript.text)
-                }
+            .map(crate::whisper_cpp::words_said),
+            Refiner::Remote { iii, cfg, language } => match cfg.stt.backend {
+                SttBackend::Router => crate::router::transcribe_within(
+                    iii,
+                    cfg,
+                    &audio,
+                    language.as_deref(),
+                    REFINE_TIMEOUT_MS,
+                )
+                .await
+                .map(|(transcript, _)| transcript.text),
                 SttBackend::Openai => refine_within(
-                    engine::remote_transcribe(cfg, &audio, None),
+                    async {
+                        let cfg = crate::address::with_key(iii, cfg, Side::Listening).await?;
+                        engine::remote_transcribe(&cfg, &audio, language.as_deref()).await
+                    },
                     REFINE_TIMEOUT_MS,
                 )
                 .await
                 .map(|transcript| transcript.text),
-                SttBackend::Local | SttBackend::WhisperCpp => Ok(String::new()),
+                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => Ok(String::new()),
             },
         }
     }
@@ -109,10 +138,183 @@ impl Refiner {
                 SttBackend::Router if cfg.stt.router.model.trim().is_empty() => "router".into(),
                 SttBackend::Router => cfg.stt.router.model.trim().to_string(),
                 SttBackend::Openai => cfg.stt.openai.model.clone(),
-                SttBackend::Local | SttBackend::WhisperCpp => String::new(),
+                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => String::new(),
             },
         }
     }
+}
+
+/// What cuts a session's audio into utterances.
+enum Ears {
+    /// The streaming model: words as they are said, and where they end.
+    Live(Stream, Option<Box<Missed>>),
+    /// The volume alone, for a language the streaming model does not write.
+    Volume(Box<Detector>),
+}
+
+/// Speech the live model writes nothing of. It misses a whole short sentence
+/// now and then, and nobody would know; the second pass writes it.
+struct Missed {
+    /// Hears only what was said since the model last had words.
+    detector: Detector,
+    /// Sentences committed here: they take their number among the model's.
+    found: u32,
+}
+
+impl Missed {
+    fn new(cfg: &WorkerConfig) -> Self {
+        let mut cfg = cfg.clone();
+        cfg.stt.silence_after_speech_secs += MISSED_GRACE_SECS;
+        Self {
+            detector: Detector::new(&cfg),
+            found: 0,
+        }
+    }
+
+    /// One push of audio, and whether the model has words now.
+    fn feed(&mut self, samples: &[f32], written: bool) -> Option<Span> {
+        let span = self.detector.feed(samples).pop();
+        if written {
+            self.detector.forget();
+            return None;
+        }
+        self.found += u32::from(span.is_some());
+        span
+    }
+
+    /// Somebody is saying what the model has no words for.
+    fn speaking(&self) -> bool {
+        self.detector.speaking_since().is_some()
+    }
+
+    fn finish(&mut self) -> Option<Span> {
+        if !self.speaking() {
+            return None;
+        }
+        self.found += 1;
+        self.detector.finish()
+    }
+}
+
+impl Ears {
+    fn fed_secs(&self) -> f32 {
+        match self {
+            Ears::Live(stream, _) => stream.fed_secs(),
+            Ears::Volume(detector) => detector.fed() as f32 / TARGET_SAMPLE_RATE as f32,
+        }
+    }
+
+    fn segment(&self) -> u32 {
+        match self {
+            Ears::Live(stream, missed) => {
+                stream.segment() + missed.as_ref().map_or(0, |missed| missed.found)
+            }
+            Ears::Volume(detector) => detector.closed(),
+        }
+    }
+
+    fn feed(&mut self, samples: &[f32]) -> Step {
+        match self {
+            Ears::Live(stream, None) => stream.feed(samples),
+            Ears::Live(stream, Some(missed)) => {
+                let mut step = stream.feed(samples);
+                for segment in &mut step.finals {
+                    segment.segment += missed.found;
+                }
+                let written = !step.finals.is_empty() || stream.has_words();
+                let index = stream.segment() + missed.found;
+                if let Some(span) = missed.feed(samples, written) {
+                    // A word it still finds would be said twice.
+                    stream.forget();
+                    step.finals.push(unwritten((index, span)));
+                }
+                step
+            }
+            Ears::Volume(detector) => {
+                let first = detector.closed();
+                let spans = detector.feed(samples);
+                Step {
+                    partial: None,
+                    finals: (first..).zip(spans).map(unwritten).collect(),
+                }
+            }
+        }
+    }
+
+    /// No more audio: commit what is still open. `faint` commits audio the
+    /// volume never took for speech.
+    fn finish(&mut self, faint: bool) -> Vec<Segment> {
+        match self {
+            Ears::Live(stream, None) => stream.finish(),
+            Ears::Live(stream, Some(missed)) => {
+                let mut segments = stream.finish();
+                for segment in &mut segments {
+                    segment.segment += missed.found;
+                }
+                if segments.is_empty() {
+                    let index = stream.segment() + missed.found;
+                    segments.extend(missed.finish().map(|span| unwritten((index, span))));
+                }
+                segments
+            }
+            Ears::Volume(detector) => {
+                let index = detector.closed();
+                let whole = Span {
+                    start: 0,
+                    end: detector.fed(),
+                };
+                let unheard = faint && index == 0 && detector.loudest() >= FAINT_SPEECH;
+                detector
+                    .finish()
+                    .or(unheard.then_some(whole))
+                    .map(|span| unwritten((index, span)))
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+}
+
+/// A segment only the second pass can write.
+fn unwritten((segment, span): (u32, Span)) -> Segment {
+    let (start, end) = span.secs();
+    Segment {
+        segment,
+        text: String::new(),
+        start_secs: Some(start),
+        end_secs: Some(end),
+    }
+}
+
+/// Where a session's events go.
+#[derive(Clone)]
+pub enum Output {
+    /// The caller's function, and `voice::on-transcript` for its observers.
+    Function(String),
+    /// This worker's own reader. The words of a call are not a dictation, so
+    /// nobody observes them as one.
+    Reader(mpsc::UnboundedSender<TranscriptEvent>),
+}
+
+impl std::fmt::Display for Output {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Output::Function(id) => id,
+            Output::Reader(_) => "call",
+        })
+    }
+}
+
+/// What one push of audio told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    /// Milliseconds of audio the chunk held.
+    pub queued_ms: u32,
+    /// Somebody is saying something: words with live words, else volume.
+    pub speaking: bool,
+    /// Something was said that is not written yet, by its words or by its
+    /// volume.
+    pub unwritten: bool,
 }
 
 /// One committed segment on its way to the second pass.
@@ -122,14 +324,27 @@ struct RefineJob {
     refiner: Option<Arc<Refiner>>,
 }
 
+/// What the second pass made of one utterance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pass {
+    /// Its words, or none: it was a noise, whatever the live model wrote.
+    Heard(String),
+    /// It could not listen, and the streaming text stands.
+    Failed(String),
+    /// There is no second pass.
+    Absent,
+}
+
 impl RefineJob {
-    async fn refined_text(self) -> Option<String> {
-        let refiner = self.refiner?;
+    async fn run(self) -> Pass {
+        let Some(refiner) = &self.refiner else {
+            return Pass::Absent;
+        };
         match refiner.refine(self.audio).await {
-            Ok(text) => Some(text),
-            Err(e) => {
-                tracing::warn!(error = %e, "second pass failed; streaming text stands");
-                None
+            Ok(text) => Pass::Heard(text.trim().to_string()),
+            Err(error) => {
+                tracing::warn!(%error, "second pass failed; the streaming text stands, if any");
+                Pass::Failed(error)
             }
         }
     }
@@ -137,10 +352,10 @@ impl RefineJob {
 
 /// Second passes finish in any order; Final events must leave in segment
 /// order. Each staged segment waits here until every earlier one has its
-/// text. A settled `None` keeps the streaming text.
+/// text.
 #[derive(Default)]
 struct RefineQueue {
-    pending: VecDeque<(usize, Option<String>)>,
+    pending: VecDeque<(usize, Option<Pass>)>,
 }
 
 impl RefineQueue {
@@ -148,15 +363,15 @@ impl RefineQueue {
         self.pending.push_back((index, None));
     }
 
-    fn settle(&mut self, index: usize, refined: Option<String>) -> Vec<(usize, Option<String>)> {
+    fn settle(&mut self, index: usize, pass: Pass) -> Vec<(usize, Pass)> {
         if let Some(slot) = self.pending.iter_mut().find(|(i, _)| *i == index) {
-            slot.1 = Some(refined.unwrap_or_default());
+            slot.1 = Some(pass);
         }
         let mut ready = Vec::new();
-        while self.pending.front().is_some_and(|(_, text)| text.is_some()) {
-            let (index, text) = self.pending.pop_front().expect("front was checked");
-            let text = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            ready.push((index, text));
+        while let Some((index, Some(_))) = self.pending.front() {
+            let index = *index;
+            let (_, pass) = self.pending.pop_front().expect("front was checked");
+            ready.extend(pass.map(|pass| (index, pass)));
         }
         ready
     }
@@ -168,16 +383,27 @@ impl RefineQueue {
 
 pub struct Session {
     pub id: String,
-    pub output_function_id: String,
+    pub output_function_id: Output,
     pub model: String,
-    stream: Stream,
+    /// The language the caller named.
+    pub language: Option<String>,
+    stream: Ears,
+    /// Why an utterance has no text, once one could not be written.
+    failure: Option<String>,
+    /// Why the live words had to stand for the chosen service's.
+    stood_in: Option<Problem>,
     refiner: Option<Arc<Refiner>>,
     seq: u64,
     last_push_seq: Option<u64>,
+    line: Arc<Line>,
     segments: Vec<Segment>,
+    /// When each of them began to be said.
+    begins: Vec<Instant>,
     partial: String,
     /// Audio since the last committed segment, for the second pass.
     utterance: Vec<f32>,
+    /// The silence that closes a sentence, in samples.
+    silence: usize,
     /// Committed segments whose second pass has not settled yet.
     queue: RefineQueue,
     /// Second passes still running; drained on stop.
@@ -206,6 +432,8 @@ impl Session {
             segment: self.stream.segment(),
             timestamp_ms: now_ms(),
             reason,
+            problem: None,
+            began: None,
         }
     }
 
@@ -215,6 +443,66 @@ impl Session {
 
     pub fn duration_secs(&self) -> f32 {
         self.stream.fed_secs()
+    }
+
+    /// Whether words arrive while they are said.
+    pub fn live_words(&self) -> bool {
+        matches!(self.stream, Ears::Live(..))
+    }
+
+    fn speaking(&self) -> bool {
+        match &self.stream {
+            Ears::Live(..) => !self.partial.trim().is_empty(),
+            Ears::Volume(detector) => detector.speaking_since().is_some(),
+        }
+    }
+
+    /// The live model may still write nothing of what the volume heard.
+    fn unwritten(&self) -> bool {
+        let missed = match &self.stream {
+            Ears::Live(_, missed) => missed.as_ref(),
+            Ears::Volume(_) => None,
+        };
+        nobody_wrote(self.speaking(), missed.map(|missed| &**missed))
+    }
+
+    /// Something was said that is not written yet.
+    pub fn owes_words(&self) -> bool {
+        self.unwritten() || self.passes.iter().any(|pass| !pass.is_finished())
+    }
+
+    /// Without live words, keep the utterance in progress and its onset, not
+    /// the silence before it. Before anything was heard it all stays: the
+    /// microphone may be fainter than the volume that opens an utterance.
+    fn trim(&mut self) {
+        let detector = match &self.stream {
+            Ears::Volume(detector) => detector,
+            // The second pass gets the words of the person alone: a long
+            // silence before them makes it mishear, and a call hears the
+            // agent meanwhile.
+            Ears::Live(_, missed)
+                if (missed.is_some() || matches!(self.output_function_id, Output::Reader(_)))
+                    && self.partial.is_empty() =>
+            {
+                let unwritten = missed.as_ref().map_or(0, |missed| {
+                    let detector = &missed.detector;
+                    let since = detector.open_since().unwrap_or(detector.fed());
+                    detector.fed() - since + ONSET_PAD_SAMPLES
+                });
+                let keep = unwritten.max(LIVE_ONSET_SAMPLES);
+                let excess = self.utterance.len().saturating_sub(keep);
+                self.utterance.drain(..excess);
+                return;
+            }
+            Ears::Live(..) => return,
+        };
+        let keep = match detector.open_since() {
+            Some(start) => detector.fed() - start + ONSET_PAD_SAMPLES,
+            None if detector.closed() > 0 => ONSET_PAD_SAMPLES,
+            None => return,
+        };
+        let excess = self.utterance.len().saturating_sub(keep);
+        self.utterance.drain(..excess);
     }
 
     /// Keep the utterance buffer bounded.
@@ -228,13 +516,28 @@ impl Session {
 
     /// Commit one streaming segment: its transcript slot is reserved now and
     /// its audio goes to the second pass, which runs off the session lock so
-    /// live words keep flowing meanwhile. The utterance buffer keeps only a
-    /// short tail so the next utterance's onset survives.
+    /// live words keep flowing meanwhile. A sentence closes a while after its
+    /// silence began, and the next one may be under way by then: the audio is
+    /// parted before its first sound. Otherwise the utterance buffer keeps a
+    /// short tail, for an onset too faint to tell.
     fn stage(&mut self, seg: Segment) -> RefineJob {
-        let audio = self.utterance.clone();
-        let keep = self.utterance.len().min(ONSET_PAD_SAMPLES);
-        let tail = self.utterance.split_off(self.utterance.len() - keep);
-        self.utterance = tail;
+        let heard = self.utterance.len();
+        let audio = match utterance::began_again(&self.utterance, self.silence) {
+            Some(onset) => {
+                let next = onset.saturating_sub(ONSET_LEAD_SAMPLES);
+                self.utterance.drain(..next).collect()
+            }
+            None => {
+                let audio = self.utterance.clone();
+                let keep = self.utterance.len().min(ONSET_PAD_SAMPLES);
+                self.utterance.drain(..audio.len() - keep);
+                audio
+            }
+        };
+        let begins = utterance::begins(&audio, self.silence).unwrap_or(0);
+        let ago = (heard - begins) as f32 / TARGET_SAMPLE_RATE as f32;
+        let began = self.last_audio.checked_sub(Duration::from_secs_f32(ago));
+        self.begins.push(began.unwrap_or(self.last_audio));
         self.partial.clear();
         let index = self.segments.len();
         self.segments.push(seg);
@@ -252,19 +555,38 @@ impl Session {
     fn settle(
         &mut self,
         index: usize,
-        refined: Option<String>,
+        pass: Pass,
         dictionary: &Dictionary,
     ) -> Vec<TranscriptEvent> {
         let mut events = Vec::new();
-        for (index, refined) in self.queue.settle(index, refined) {
-            if let Some(refined) = refined {
-                self.segments[index].text = refined;
+        for (index, pass) in self.queue.settle(index, pass) {
+            let mut lost = None;
+            let mut problem = None;
+            match pass {
+                Pass::Heard(text) => self.segments[index].text = text,
+                Pass::Failed(error) => {
+                    let (words, known) = crate::problem::told(&error);
+                    problem = known;
+                    if self.segments[index].text.trim().is_empty() {
+                        self.failure = Some(error);
+                        lost = Some(words);
+                    } else {
+                        self.stood_in = problem.clone().or(self.stood_in.take());
+                    }
+                }
+                Pass::Absent => {}
             }
             self.segments[index].text = dictionary.replace(&self.segments[index].text);
             let text = self.segments[index].text.clone();
             let segment = self.segments[index].segment;
-            let mut event = self.event(TranscriptKind::Final, text, None);
+            let kind = match lost {
+                Some(_) => TranscriptKind::Error,
+                None => TranscriptKind::Final,
+            };
+            let mut event = self.event(kind, text, lost);
             event.segment = segment;
+            event.problem = problem;
+            event.began = Some(self.begins[index]);
             events.push(event);
         }
         events
@@ -272,6 +594,7 @@ impl Session {
 
     fn transcript(&self) -> Transcript {
         let mut segments = self.segments.clone();
+        segments.retain(|segment| !segment.text.trim().is_empty());
         if !self.partial.trim().is_empty() {
             segments.push(Segment {
                 segment: self.stream.segment(),
@@ -287,6 +610,20 @@ impl Session {
             detected_language: None,
         }
     }
+}
+
+/// A dictation this long is no slip of the finger: without a word in it, the
+/// person is told, also when nothing in it was as loud as speech.
+const NO_QUICK_TAP_SECS: f32 = 3.0;
+
+/// What a dictation came to.
+pub struct Written {
+    pub transcript: Transcript,
+    /// Why part of the speech has no text.
+    pub error: Option<String>,
+    /// What a person can do about it, about a service that failed while the
+    /// live words stood in, or about sound without a word in it.
+    pub problem: Option<Problem>,
 }
 
 /// Summary of an open session for `voice::dictation::list`.
@@ -306,7 +643,6 @@ pub struct Sessions {
     engine: Arc<Engine>,
     emitter: Arc<Emitter>,
     cfg: ConfigCell,
-    progress: Mutex<Option<ProgressSink>>,
 }
 
 impl Sessions {
@@ -322,13 +658,7 @@ impl Sessions {
             engine,
             emitter,
             cfg,
-            progress: Mutex::new(None),
         }
-    }
-
-    /// Where background model downloads report progress.
-    pub async fn set_progress_sink(&self, sink: ProgressSink) {
-        *self.progress.lock().await = Some(sink);
     }
 
     pub async fn config(&self) -> Arc<WorkerConfig> {
@@ -346,66 +676,45 @@ impl Sessions {
         })
     }
 
-    /// Open a session and prime its stream.
-    pub async fn start(&self, output_function_id: String) -> Result<Arc<Mutex<Session>>, String> {
-        validate_output_function_id(&output_function_id)?;
+    /// Open a session, in `language` when the caller names one, and prime
+    /// its stream.
+    pub async fn start(
+        &self,
+        output_function_id: String,
+        language: Option<String>,
+    ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
-        if self.count().await >= cfg.max_sessions {
-            return Err(format!(
-                "{} dictation sessions are already open (max_sessions); stop one first",
-                cfg.max_sessions
-            ));
+        self.start_with(cfg, output_function_id, language).await
+    }
+
+    /// The same with the settings in `cfg`, which the session keeps.
+    pub async fn start_with(
+        &self,
+        cfg: Arc<WorkerConfig>,
+        output_function_id: String,
+        language: Option<String>,
+    ) -> Result<Arc<Mutex<Session>>, String> {
+        validate_output_function_id(&output_function_id)?;
+        let max_sessions = cfg.max_sessions;
+        let full = || {
+            format!(
+                "{max_sessions} dictation sessions are already open (max_sessions); stop one first"
+            )
+        };
+        if self.count().await >= max_sessions {
+            return Err(full());
         }
-        let progress = self.progress.lock().await.clone();
-        let loaded = self.engine.ensure_loaded(&cfg, progress.clone()).await?;
-        let refiner = match cfg.stt.backend {
-            SttBackend::Local => match self.engine.ensure_final_loaded(&cfg, progress).await {
-                Ok(refiner) => refiner.map(Refiner::Local),
-                Err(e) => {
-                    tracing::warn!(error = %e, "second-pass model unavailable; streaming text stands");
-                    None
-                }
-            },
-            SttBackend::WhisperCpp => Some(Refiner::WhisperCpp {
-                engine: self.engine.clone(),
-                cfg: cfg.clone(),
-            }),
-            SttBackend::Router | SttBackend::Openai => Some(Refiner::Remote {
-                iii: self.iii.clone(),
-                cfg: cfg.clone(),
-            }),
+        let handle = self
+            .open_with(cfg, Output::Function(output_function_id), language)
+            .await?;
+        let (id, model) = {
+            let session = handle.lock().await;
+            (session.id.clone(), session.model.clone())
         };
-        let refiner = refiner.map(Arc::new);
-        let id = format!("d_{}", uuid::Uuid::new_v4().simple());
-        let model = match &refiner {
-            Some(r) => format!("{}+{}", loaded.key.model, r.label()),
-            None => loaded.key.model.clone(),
-        };
-        tracing::info!(session_id = %id, model = %model, output = %output_function_id, "dictation session started");
-        let session = Session {
-            id: id.clone(),
-            output_function_id,
-            model: model.clone(),
-            stream: loaded.open_stream(),
-            refiner,
-            seq: 0,
-            last_push_seq: None,
-            segments: Vec::new(),
-            partial: String::new(),
-            utterance: Vec::new(),
-            queue: RefineQueue::default(),
-            passes: Vec::new(),
-            started_at: Instant::now(),
-            last_audio: Instant::now(),
-        };
-        let handle = Arc::new(Mutex::new(session));
         {
             let mut inner = self.inner.lock().await;
-            if inner.len() >= cfg.max_sessions {
-                return Err(format!(
-                    "{} dictation sessions are already open (max_sessions); stop one first",
-                    cfg.max_sessions
-                ));
+            if inner.len() >= max_sessions {
+                return Err(full());
             }
             inner.insert(id.clone(), handle.clone());
         }
@@ -413,7 +722,7 @@ impl Sessions {
             .emit(
                 EventKind::SessionStarted,
                 &SessionStartedEvent {
-                    session_id: id.clone(),
+                    session_id: id,
                     model,
                     timestamp_ms: now_ms(),
                 },
@@ -422,10 +731,117 @@ impl Sessions {
         Ok(handle)
     }
 
+    /// A session nobody finds by its id: the caller holds it, feeds it with
+    /// [`Self::feed`] and ends it with [`Self::close`].
+    pub async fn open(
+        &self,
+        output_function_id: Output,
+        language: Option<String>,
+    ) -> Result<Arc<Mutex<Session>>, String> {
+        let cfg = self.config().await;
+        self.open_with(cfg, output_function_id, language).await
+    }
+
+    async fn open_with(
+        &self,
+        cfg: Arc<WorkerConfig>,
+        output_function_id: Output,
+        language: Option<String>,
+    ) -> Result<Arc<Mutex<Session>>, String> {
+        if cfg.stt.backend == SttBackend::Off {
+            return Err(Problem::off(Side::Listening).into());
+        }
+        let language_choice::Plan { live, cfg } =
+            self.engine.plan(&cfg, language.as_deref()).await?;
+        let cfg = Arc::new(cfg);
+        let loaded = if live {
+            Some(self.engine.ensure_loaded(&cfg).await?)
+        } else {
+            None
+        };
+        // The recognizers know a language by its first subtag.
+        let hint = language.as_deref().map(language_choice::primary);
+        let refiner = match cfg.stt.backend {
+            SttBackend::Off => None,
+            SttBackend::Local => match self.engine.ensure_final_loaded(&cfg).await {
+                Ok(refiner) => refiner.map(Refiner::Local),
+                Err(e) if !live => return Err(e),
+                Err(e) => {
+                    tracing::warn!(error = %e, "second-pass model unavailable; streaming text stands");
+                    None
+                }
+            },
+            SttBackend::WhisperCpp => Some(Refiner::WhisperCpp {
+                engine: self.engine.clone(),
+                cfg: cfg.clone(),
+                language: hint,
+            }),
+            SttBackend::Router | SttBackend::Openai => Some(Refiner::Remote {
+                iii: self.iii.clone(),
+                cfg: cfg.clone(),
+                language: hint,
+            }),
+        };
+        let refiner = refiner.map(Arc::new);
+        let model = [
+            loaded.as_ref().map(|l| l.key.model.clone()),
+            refiner.as_ref().map(|r| r.label()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("+");
+        // Whoever can write what the live model missed gets it, whether the
+        // caller named a language or not.
+        let missed = refiner.is_some().then(|| Box::new(Missed::new(&cfg)));
+        let id = format!("d_{}", uuid::Uuid::new_v4().simple());
+        tracing::info!(session_id = %id, model = %model, output = %output_function_id, live_words = live, "dictation session started");
+        let session = Session {
+            id,
+            output_function_id,
+            model,
+            language,
+            stream: match &loaded {
+                Some(loaded) => Ears::Live(loaded.open_stream(), missed),
+                None => Ears::Volume(Box::new(Detector::new(&cfg))),
+            },
+            failure: None,
+            stood_in: None,
+            refiner,
+            seq: 0,
+            last_push_seq: None,
+            line: Arc::default(),
+            segments: Vec::new(),
+            begins: Vec::new(),
+            partial: String::new(),
+            utterance: Vec::new(),
+            silence: utterance::samples(cfg.stt.silence_after_speech_secs),
+            queue: RefineQueue::default(),
+            passes: Vec::new(),
+            started_at: Instant::now(),
+            last_audio: Instant::now(),
+        };
+        Ok(Arc::new(Mutex::new(session)))
+    }
+
     /// Feed one base64 PCM chunk. Returns the milliseconds of audio it held.
     pub async fn push(&self, id: &str, seq: u64, pcm16_base64: &str) -> Result<u32, String> {
         let handle = self.get(id).await?;
-        let samples = audio::decode_pcm16_base64(pcm16_base64, MAX_PUSH_BYTES)?;
+        let samples = decode(pcm16_base64)?;
+        let line = handle.lock().await.line.clone();
+        let _turn = line.turn(seq).await?;
+        self.feed(&handle, seq, samples)
+            .await
+            .map(|heard| heard.queued_ms)
+    }
+
+    /// Feed a session the caller holds, with chunks that come in order.
+    pub async fn feed(
+        &self,
+        handle: &Arc<Mutex<Session>>,
+        seq: u64,
+        samples: Vec<f32>,
+    ) -> Result<Heard, String> {
         let mut session = handle.lock().await;
         if let Some(last) = session.last_push_seq
             && seq <= last
@@ -449,22 +865,79 @@ impl Sessions {
             session.partial = partial.clone();
             events.push(session.event(TranscriptKind::Partial, partial, None));
         }
+        session.trim();
+        let (speaking, unwritten) = (session.speaking(), session.unwritten());
         let output = session.output_function_id.clone();
         drop(session);
         for event in events {
             self.deliver(&output, &event).await;
         }
-        Ok(((samples.len() as f32 / TARGET_SAMPLE_RATE as f32) * 1000.0) as u32)
+        Ok(Heard {
+            queued_ms: ((samples.len() as f32 / TARGET_SAMPLE_RATE as f32) * 1000.0) as u32,
+            speaking,
+            unwritten,
+        })
     }
 
     /// Close a session, flushing the recognizer unless `discard`.
-    pub async fn stop(&self, id: &str, discard: bool, reason: &str) -> Result<Transcript, String> {
+    pub async fn stop(&self, id: &str, discard: bool, reason: &str) -> Result<Written, String> {
+        if !discard {
+            // The last words may still be on their way in.
+            let line = self.get(id).await?.lock().await.line.clone();
+            line.quiet().await;
+        }
         let handle = self
             .inner
             .lock()
             .await
             .remove(id)
             .ok_or("no dictation session with this session_id")?;
+        let transcript = self.close(&handle, discard, reason).await;
+        let (failure, stood_in, heard) = {
+            let session = handle.lock().await;
+            (
+                session.failure.clone(),
+                session.stood_in.clone(),
+                !session.segments.is_empty() || session.duration_secs() >= NO_QUICK_TAP_SECS,
+            )
+        };
+        let no_words = heard && transcript.text.is_empty();
+        self.emitter
+            .emit(
+                EventKind::SessionStopped,
+                &SessionStoppedEvent {
+                    session_id: id.to_string(),
+                    reason: reason.to_string(),
+                    timestamp_ms: now_ms(),
+                },
+            )
+            .await;
+        let (error, problem) = match failure.filter(|_| !discard) {
+            Some(failure) => {
+                let (words, problem) = crate::problem::told(&failure);
+                (Some(words), problem)
+            }
+            None => (
+                None,
+                stood_in
+                    .or_else(|| no_words.then(Problem::no_words))
+                    .filter(|_| !discard),
+            ),
+        };
+        Ok(Written {
+            transcript,
+            error,
+            problem,
+        })
+    }
+
+    /// Flush a session, or drop its text with `discard`, and say it closed.
+    pub async fn close(
+        &self,
+        handle: &Arc<Mutex<Session>>,
+        discard: bool,
+        reason: &str,
+    ) -> Transcript {
         let mut session = handle.lock().await;
         let mut events = Vec::new();
         if discard {
@@ -476,7 +949,9 @@ impl Sessions {
             session.partial.clear();
         } else {
             let mut passes: Vec<tokio::task::JoinHandle<()>> = session.passes.drain(..).collect();
-            for seg in session.stream.finish() {
+            // Whisper and the services invent words over plain noise.
+            let faint = matches!(session.refiner.as_deref(), Some(Refiner::Local(_)));
+            for seg in session.stream.finish(faint) {
                 let job = session.stage(seg);
                 passes.push(self.spawn_pass(handle.clone(), job));
             }
@@ -488,7 +963,7 @@ impl Sessions {
         }
         let transcript = session.transcript();
         tracing::info!(
-            session_id = %id,
+            session_id = %session.id,
             reason,
             audio_secs = transcript.duration_secs,
             chunks = session.last_push_seq.unwrap_or(0),
@@ -506,17 +981,7 @@ impl Sessions {
         for event in events {
             self.deliver(&output, &event).await;
         }
-        self.emitter
-            .emit(
-                EventKind::SessionStopped,
-                &SessionStoppedEvent {
-                    session_id: id.to_string(),
-                    reason: reason.to_string(),
-                    timestamp_ms: now_ms(),
-                },
-            )
-            .await;
-        Ok(transcript)
+        transcript
     }
 
     pub async fn list(&self) -> Vec<SessionSummary> {
@@ -564,7 +1029,7 @@ impl Sessions {
         }
     }
 
-    async fn deliver(&self, output_function_id: &str, event: &TranscriptEvent) {
+    async fn deliver(&self, output_function_id: &Output, event: &TranscriptEvent) {
         deliver(&self.emitter, output_function_id, event).await;
     }
 
@@ -579,11 +1044,11 @@ impl Sessions {
         let emitter = self.emitter.clone();
         tokio::spawn(async move {
             let index = job.index;
-            let refined = job.refined_text().await;
+            let pass = job.run().await;
             let dictionary = crate::dictionary::current().await;
             let mut session = handle.lock().await;
             let output = session.output_function_id.clone();
-            for event in session.settle(index, refined, &dictionary) {
+            for event in session.settle(index, pass, &dictionary) {
                 deliver(&emitter, &output, &event).await;
             }
         })
@@ -600,6 +1065,17 @@ impl Sessions {
             }
         })
     }
+}
+
+/// Whether something was said that nobody wrote yet, so that a microphone that
+/// is muted now closes it.
+fn nobody_wrote(speaking: bool, missed: Option<&Missed>) -> bool {
+    speaking || missed.is_some_and(Missed::speaking)
+}
+
+/// One push of audio.
+pub fn decode(pcm16_base64: &str) -> Result<Vec<f32>, String> {
+    audio::decode_pcm16_base64(pcm16_base64, MAX_PUSH_BYTES)
 }
 
 /// A caller-supplied delivery target must look like a function id: no
@@ -626,13 +1102,24 @@ pub fn validate_output_function_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn deliver(emitter: &Emitter, output_function_id: &str, event: &TranscriptEvent) {
-    emitter.deliver_direct(output_function_id, event).await;
-    emitter.emit(EventKind::Transcript, event).await;
+async fn deliver(emitter: &Emitter, output_function_id: &Output, event: &TranscriptEvent) {
+    // An utterance without words: a noise the volume took for speech. A call
+    // is told, since it had stopped to listen.
+    let noise = event.kind == TranscriptKind::Final && event.text.trim().is_empty();
+    match output_function_id {
+        Output::Function(_) if noise => {}
+        Output::Function(id) => {
+            emitter.deliver_direct(id, event).await;
+            emitter.emit(EventKind::Transcript, event).await;
+        }
+        Output::Reader(reader) => {
+            let _ = reader.send(event.clone());
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -640,13 +1127,12 @@ mod tests {
         let mut queue = RefineQueue::default();
         queue.stage(0);
         queue.stage(1);
-        assert!(queue.settle(1, Some("second".into())).is_empty());
+        let second = || Pass::Heard("second".into());
+        assert!(queue.settle(1, second()).is_empty());
         assert_eq!(
-            queue.settle(0, None),
-            vec![(0, None), (1, Some("second".to_string()))]
+            queue.settle(0, Pass::Absent),
+            vec![(0, Pass::Absent), (1, second())]
         );
-        queue.stage(2);
-        assert_eq!(queue.settle(2, Some("  ".into())), vec![(2, None)]);
     }
 
     #[test]
@@ -684,16 +1170,453 @@ mod tests {
             refiner: Some(Arc::new(Refiner::WhisperCpp {
                 engine: engine.clone(),
                 cfg: Arc::new(cfg),
+                language: None,
             })),
         };
-        assert_eq!(
-            job(cfg.clone()).refined_text().await.as_deref(),
-            Some("Bom dia.")
-        );
+        assert_eq!(job(cfg.clone()).run().await, Pass::Heard("Bom dia.".into()));
 
         let slow_model = tmp.path().join("slow.bin");
         std::fs::write(&slow_model, b"custom weights").unwrap();
         cfg.stt.whisper_cpp.model = slow_model.to_string_lossy().into_owned();
-        assert_eq!(job(cfg).refined_text().await, None);
+        assert!(matches!(job(cfg).run().await, Pass::Failed(_)));
+    }
+
+    /// Syllables at speaking level with short gaps, then `silence` seconds.
+    pub(crate) fn spoken(secs: f32, silence: f32) -> Vec<f32> {
+        let rate = TARGET_SAMPLE_RATE as f32;
+        (0..((secs + silence) * rate) as usize)
+            .map(|i| {
+                let t = i as f32 / rate;
+                let loud = t < secs && (t % 0.22) < 0.16;
+                if loud {
+                    0.1 * (t * 220.0 * std::f32::consts::TAU).sin()
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    fn pcm(samples: &[f32]) -> String {
+        use base64::Engine as _;
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|s| ((s * 32767.0) as i16).to_le_bytes())
+            .collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    /// Sessions over the external Whisper fixture, which hears "Bom dia." in
+    /// everything.
+    #[cfg(unix)]
+    pub(crate) fn portuguese(
+        dir: &std::path::Path,
+        weights: &str,
+    ) -> (
+        Sessions,
+        Arc<crate::events::test_support::RecordingDeliverer>,
+    ) {
+        let model = dir.join(weights);
+        std::fs::write(&model, b"custom weights").unwrap();
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.backend = SttBackend::WhisperCpp;
+        cfg.stt.whisper_cpp.model = model.to_string_lossy().into_owned();
+        cfg.stt.whisper_cpp.command =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whisper-cli.sh").into();
+        cfg.stt.whisper_cpp.timeout_secs = 1;
+        let recorder = Arc::new(crate::events::test_support::RecordingDeliverer::default());
+        let sessions = Sessions::new(
+            // Never connected: this engine asks nothing of iii.
+            Arc::new(IIIClient::new("ws://127.0.0.1:1")),
+            Arc::new(Engine::new()),
+            Arc::new(Emitter::new(recorder.clone())),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(cfg))),
+        );
+        (sessions, recorder)
+    }
+
+    #[cfg(unix)]
+    fn transcripts(
+        recorder: &crate::events::test_support::RecordingDeliverer,
+    ) -> Vec<(String, String, Option<String>)> {
+        let calls = recorder.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(id, _)| id == "app::words")
+            .map(|(_, event)| {
+                let field = |name: &str| event[name].as_str().map(str::to_string);
+                (
+                    field("kind").unwrap(),
+                    field("text").unwrap(),
+                    field("reason"),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sentence_the_live_model_missed_is_closed_by_its_volume() {
+        let mut missed = Missed::new(&WorkerConfig::default());
+        let mut feed = |audio: Vec<f32>, written: bool| {
+            let spans = audio.chunks(1_600).filter_map(|c| missed.feed(c, written));
+            spans.collect::<Vec<_>>()
+        };
+        assert!(feed(spoken(0.0, 1.0), false).is_empty());
+        // The model writes this one: nothing to do, then or later.
+        assert!(feed(spoken(1.0, 1.0), true).is_empty());
+        assert!(feed(spoken(0.0, 1.0), false).is_empty());
+        // Not this one, and the silence is a little longer than its own.
+        assert!(feed(spoken(1.0, 1.1), false).is_empty());
+        let spans = feed(spoken(0.0, 0.3), false);
+        assert_eq!(spans.len(), 1);
+        assert!((3.9..=4.1).contains(&spans[0].secs().0));
+        // A knock is not a sentence, and one that stop ends is.
+        assert!(feed(spoken(0.1, 1.5), false).is_empty());
+        assert!(feed(spoken(0.8, 0.0), false).is_empty());
+        // A microphone muted now closes it too.
+        assert!(nobody_wrote(false, Some(&missed)));
+        assert!(missed.finish().is_some());
+        assert_eq!(missed.found, 2);
+        assert!(missed.finish().is_none());
+        assert!(!nobody_wrote(false, Some(&missed)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_language_without_live_words_gets_whole_sentences() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, recorder) = portuguese(dir.path(), "model.bin");
+        let handle = sessions
+            .start("app::words".into(), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let id = {
+            let session = handle.lock().await;
+            assert!(!session.live_words());
+            session.id.clone()
+        };
+        // Silence, a sentence that its silence closes, and one that stop ends.
+        let mut audio = vec![0.0; TARGET_SAMPLE_RATE as usize];
+        audio.extend(spoken(1.0, 1.2));
+        audio.extend(spoken(0.7, 0.0));
+        for (seq, chunk) in audio.chunks(1_600).enumerate() {
+            sessions.push(&id, seq as u64, &pcm(chunk)).await.unwrap();
+        }
+        let Written {
+            transcript, error, ..
+        } = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert_eq!(transcript.text, "Bom dia. Bom dia.");
+        assert_eq!(error, None);
+        let first = &transcript.segments[0];
+        assert!((0.8..=1.1).contains(&first.start_secs.unwrap()));
+
+        let said = |kind: &str, text: &str, reason: Option<&str>| {
+            (kind.to_string(), text.to_string(), reason.map(String::from))
+        };
+        assert_eq!(
+            transcripts(&recorder),
+            vec![
+                said("final", "Bom dia.", None),
+                said("final", "Bom dia.", None),
+                said("closed", "Bom dia. Bom dia.", Some("stopped")),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dictation_has_the_words_and_not_the_names_of_sounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "sounds.bin");
+        let handle = sessions.start("app::words".into(), None).await.unwrap();
+        let id = handle.lock().await.id.clone();
+        let sound = spoken(1.0, 0.0);
+        sessions.push(&id, 0, &pcm(&sound)).await.unwrap();
+        let written = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert_eq!(written.transcript.text, "Go ahead.");
+        assert_eq!(written.problem, None);
+        // A steady noise is not even asked about.
+        let handle = sessions.start("app::words".into(), None).await.unwrap();
+        let id = handle.lock().await.id.clone();
+        let noise: Vec<f32> = (0..32_000).map(|at| [0.1, -0.05, -0.05][at % 3]).collect();
+        for seq in 0..2 {
+            sessions.push(&id, seq, &pcm(&noise)).await.unwrap();
+        }
+        let written = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert_eq!(written.transcript.text, "");
+        assert_eq!(written.error, None);
+        assert_eq!(written.problem.unwrap().code, "no_words");
+        // Whoever threw it away or only touched the button is told nothing;
+        // whoever spoke too low for the detector is.
+        for (secs, level, discard, told) in [
+            (4.0, 0.1, true, false),
+            (0.2, 0.0, false, false),
+            (4.0, 0.0, false, true),
+        ] {
+            let handle = sessions.start("app::words".into(), None).await.unwrap();
+            let id = handle.lock().await.id.clone();
+            let noise: Vec<f32> = (0..(secs * 16_000.0) as usize)
+                .map(|at| [level, -level / 2.0, -level / 2.0][at % 3])
+                .collect();
+            for (seq, chunk) in noise.chunks(16_000).enumerate() {
+                sessions.push(&id, seq as u64, &pcm(chunk)).await.unwrap();
+            }
+            let written = sessions.stop(&id, discard, "stopped").await.unwrap();
+            assert_eq!(written.transcript.text, "");
+            assert_eq!(written.problem.is_some(), told, "{secs} s at {level}");
+        }
+        // A file is written with all that Whisper heard in it.
+        let cfg = sessions.config().await;
+        let (whole, ..) = Engine::new().transcribe(&cfg, sound, None).await.unwrap();
+        assert_eq!(whole.text, "[Music] Go ahead. (door closes)");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sentence_after_a_long_silence_is_one_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, recorder) = portuguese(dir.path(), "model.bin");
+        let handle = sessions
+            .start("app::words".into(), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let id = handle.lock().await.id.clone();
+        // Longer than a sentence may be: the agent was speaking.
+        let mut audio = spoken(1.0, 25.0);
+        audio.extend(spoken(3.0, 25.0));
+        for (seq, chunk) in audio.chunks(16_000).enumerate() {
+            sessions.push(&id, seq as u64, &pcm(chunk)).await.unwrap();
+        }
+        sessions.stop(&id, false, "stopped").await.unwrap();
+        let finals = transcripts(&recorder);
+        let finals = finals.iter().filter(|(kind, ..)| kind == "final");
+        assert_eq!(finals.count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pushes_that_overtake_each_other_are_all_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, recorder) = portuguese(dir.path(), "model.bin");
+        let sessions = Arc::new(sessions);
+        let handle = sessions
+            .start("app::words".into(), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let id = handle.lock().await.id.clone();
+        let audio = spoken(3.0, 1.0);
+        let mut pushes = tokio::task::JoinSet::new();
+        let chunks: Vec<_> = (1..).zip(audio.chunks(1_600)).collect();
+        // Bursts of ten, each the wrong way round.
+        for burst in chunks.chunks(10) {
+            for (seq, chunk) in burst.iter().rev() {
+                let (sessions, id, seq, sound) = (sessions.clone(), id.clone(), *seq, pcm(chunk));
+                pushes.spawn(async move { sessions.push(&id, seq, &sound).await });
+            }
+        }
+        // The stop comes with the last ones still on their way.
+        let transcript = sessions
+            .stop(&id, false, "stopped")
+            .await
+            .unwrap()
+            .transcript;
+        while let Some(pushed) = pushes.join_next().await {
+            assert_eq!(pushed.unwrap(), Ok(100));
+        }
+        assert_eq!(transcript.duration_secs, 4.0);
+        assert_eq!(transcript.text, "Bom dia.");
+        assert_eq!(transcripts(&recorder).len(), 2);
+    }
+
+    /// The live words `text`, committed, and what the second pass made of them.
+    #[cfg(unix)]
+    fn passes(session: &mut Session, text: &str, pass: Pass) -> (TranscriptKind, String) {
+        let job = session.stage(Segment {
+            segment: 0,
+            text: text.into(),
+            start_secs: None,
+            end_secs: None,
+        });
+        let event = session
+            .settle(job.index, pass, &Dictionary::default())
+            .remove(0);
+        (event.kind, event.reason.unwrap_or(event.text))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_second_pass_that_hears_nothing_has_the_last_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let output = Output::Function("app::words".into());
+        let handle = sessions.open(output, Some("pt-BR".into())).await.unwrap();
+        let mut session = handle.lock().await;
+        let mut pass = |text: &str, pass| passes(&mut session, text, pass);
+        let said = |kind, text: &str| (kind, text.to_string());
+        assert_eq!(
+            pass("The", Pass::Heard(String::new())),
+            said(TranscriptKind::Final, "")
+        );
+        // One that could not listen says nothing about the words.
+        let failed = || Pass::Failed("timed out".into());
+        assert_eq!(
+            pass("Run it", failed()),
+            said(TranscriptKind::Final, "Run it")
+        );
+        assert_eq!(pass("", failed()), said(TranscriptKind::Error, "timed out"));
+        // And its failure is not the next one's.
+        assert_eq!(
+            pass("", Pass::Heard(String::new())),
+            said(TranscriptKind::Final, "")
+        );
+        assert_eq!(session.transcript().text, "Run it");
+        assert_eq!(session.transcript().segments.len(), 1);
+    }
+
+    /// A session with nobody's words yet, cut by its volume.
+    #[cfg(unix)]
+    async fn heard_by_volume(dir: &std::path::Path) -> Arc<Mutex<Session>> {
+        let (sessions, _) = portuguese(dir, "model.bin");
+        let output = Output::Function("app::words".into());
+        sessions.open(output, Some("pt-BR".into())).await.unwrap()
+    }
+
+    /// A final is written long after its words: a tap may come in between.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_final_says_when_its_words_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let (words, mut heard) = mpsc::unbounded_channel();
+        let language = Some("pt-BR".into());
+        let session = sessions.open(Output::Reader(words), language).await;
+        let session = session.unwrap();
+        let mut said = spoken(0.0, 1.0);
+        said.extend(spoken(1.0, 1.2));
+        sessions.feed(&session, 1, said).await.unwrap();
+        let fed = Instant::now();
+        let event = heard.recv().await.unwrap();
+        assert_eq!(event.kind, TranscriptKind::Final);
+        let ago = fed.duration_since(event.began.unwrap()).as_secs_f32();
+        assert!((2.0..2.8).contains(&ago), "{ago} s ago");
+    }
+
+    /// Whoever goes on after a short pause is already speaking when the live
+    /// model closes the sentence before, since it hears late.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_next_sentence_keeps_its_first_sound_and_the_last_one_ends_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = heard_by_volume(dir.path()).await;
+        let mut session = handle.lock().await;
+        let samples = |secs: f32| (secs * TARGET_SAMPLE_RATE as f32) as usize;
+        // From words barely begun to as much as the model can be behind.
+        for ahead in [0.1, 0.3, 0.5, 0.6, 0.7] {
+            let mut said = spoken(1.0, 0.9);
+            let first_sound = said.len();
+            said.extend(spoken(ahead, 0.0));
+            session.utterance = said.clone();
+            let job = session.stage(Segment {
+                segment: 0,
+                text: "Why five tries".into(),
+                start_secs: None,
+                end_secs: None,
+            });
+            let kept = said.len() - session.utterance.len();
+            assert!(kept <= first_sound, "{ahead} s ahead: starts {kept}");
+            assert!(kept >= samples(1.0), "nothing of the sentence before");
+            let more = job.audio.len().saturating_sub(first_sound);
+            assert!(more <= samples(0.1), "{ahead} s ahead: {more} too many");
+            assert_eq!(job.audio, said[..job.audio.len()]);
+            assert!(job.audio.len() >= kept, "no sound falls between the two");
+        }
+    }
+
+    /// The same for every size of push: a long one brings the end of the
+    /// silence and the first words after it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_push_does_not_take_the_first_sound_of_a_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = heard_by_volume(dir.path()).await;
+        let mut session = handle.lock().await;
+        let samples = |secs: f32| (secs * TARGET_SAMPLE_RATE as f32) as usize;
+        let cfg = WorkerConfig::default();
+        for push in [0.1, 0.3, 0.375, 0.45, 0.6] {
+            for pause in (0..20).map(|step| 0.84 + step as f32 * 0.03) {
+                session.stream = Ears::Volume(Box::new(Detector::new(&cfg)));
+                session.utterance.clear();
+                let mut said = spoken(1.0, pause);
+                let first_sound = said.len();
+                said.extend(spoken(1.0, 1.5));
+                let mut fed = 0;
+                let mut starts = 0;
+                let mut heard = Vec::new();
+                for chunk in said.chunks(samples(push)) {
+                    fed += chunk.len();
+                    session.buffer(chunk);
+                    for seg in session.stream.feed(chunk).finals {
+                        let audio = session.stage(seg).audio;
+                        heard.push((starts, starts + audio.len()));
+                    }
+                    session.trim();
+                    starts = fed - session.utterance.len();
+                }
+                let which = format!("pushes of {push} s, a pause of {pause} s: {heard:?}");
+                let [(_, first_ends), (second_starts, _)] = heard[..] else {
+                    panic!("two sentences: {which}");
+                };
+                assert!(first_ends <= first_sound + samples(0.1), "{which}");
+                assert!(second_starts <= first_sound, "{which}");
+                assert!(second_starts >= samples(1.0), "{which}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn speech_nobody_could_write_is_said_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, recorder) = portuguese(dir.path(), "slow.bin");
+        let handle = sessions
+            .start("app::words".into(), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let id = handle.lock().await.id.clone();
+        let audio = spoken(1.0, 0.0);
+        sessions.push(&id, 1, &pcm(&audio)).await.unwrap();
+        let Written {
+            transcript, error, ..
+        } = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert_eq!(transcript.text, "");
+        assert!(error.unwrap().contains("timed out"));
+        let events = transcripts(&recorder);
+        assert_eq!(events[0].0, "error");
+        assert!(events[0].2.as_deref().unwrap().contains("timed out"));
+        assert_eq!(events[1].0, "closed");
+    }
+
+    #[tokio::test]
+    async fn a_language_nobody_writes_is_refused_with_the_model_to_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = WorkerConfig {
+            models_dir: dir.path().to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let sessions = Sessions::new(
+            Arc::new(IIIClient::new("ws://127.0.0.1:1")),
+            Arc::new(Engine::new()),
+            Arc::new(Emitter::new(Arc::new(crate::events::NoopDeliverer))),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(cfg))),
+        );
+        let refusal = sessions
+            .start("app::words".into(), Some("pt-BR".into()))
+            .await
+            .err()
+            .expect("no model is installed");
+        let refusal: serde_json::Value = serde_json::from_str(&refusal).unwrap();
+        assert_eq!(refusal["code"], "model_missing");
+        assert_eq!(refusal["model"]["id"], "parakeet-tdt-0.6b-v3");
+        assert_eq!(sessions.count().await, 0);
     }
 }

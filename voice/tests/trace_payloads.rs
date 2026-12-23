@@ -5,6 +5,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,7 +34,8 @@ struct Engine {
     /// Frames for the worker's bus connection.
     to_worker: mpsc::UnboundedSender<Value>,
     answers: Mutex<Vec<Value>>,
-    registered: Mutex<Vec<String>>,
+    /// What each registered function says about itself.
+    registered: Mutex<HashMap<String, Value>>,
 }
 
 impl Engine {
@@ -110,11 +112,11 @@ impl Engine {
                 continue;
             };
             match frame["type"].as_str() {
-                Some("registerfunction") => self
-                    .registered
-                    .lock()
-                    .unwrap()
-                    .push(frame["id"].as_str().unwrap().to_string()),
+                Some("registerfunction") => {
+                    let id = frame["id"].as_str().unwrap().to_string();
+                    let mut registered = self.registered.lock().unwrap();
+                    registered.insert(id, frame);
+                }
                 Some("invocationresult") => self.answers.lock().unwrap().push(frame),
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
                     let answer = json!({
@@ -142,6 +144,11 @@ impl Engine {
 
     /// Calls the worker as anybody on the bus does; the whole answer.
     async fn call(&self, number: u32, function_id: &str, data: Value) -> Value {
+        self.call_as(number, function_id, data, Value::Null).await
+    }
+
+    /// The same, with who the engine says that calls.
+    async fn call_as(&self, number: u32, function_id: &str, data: Value, caller: Value) -> Value {
         let id = format!("00000000-0000-4000-8000-{number:012}");
         self.to_worker
             .send(json!({
@@ -149,6 +156,7 @@ impl Engine {
                 "invocation_id": id,
                 "function_id": function_id,
                 "data": data,
+                "caller": caller,
             }))
             .unwrap();
         self.until(function_id, |engine| {
@@ -289,6 +297,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             "output_function_id",
         ),
         (
+            "voice::dictation::start",
+            json!({ "output_function_id": "app::words", "language": WORDS }),
+            "`language`",
+        ),
+        (
             "voice::dictation::stop",
             json!({ "session_id": WORDS }),
             "session_id",
@@ -303,6 +316,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         ("voice::models::download", json!({ "id": WORDS }), "`id`"),
         ("voice::models::remove", json!({ "id": WORDS }), "`id`"),
         (
+            "voice::choices::set",
+            json!({ "for": "reading", "option": WORDS }),
+            "`option`",
+        ),
+        (
             "voice::speak",
             json!({ "text": "Hi", "text_format": WORDS }),
             "`text_format` is not valid",
@@ -313,6 +331,36 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "text": WORDS, "voice": REFUSED }),
             "400 Bad Request (invalid_request_error, voice)",
         ),
+        (
+            "voice::call::push",
+            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": sound }),
+            "call_not_found",
+        ),
+        (
+            "voice::call::push",
+            json!({ "call_id": sound, "call_token": WORDS, "seq": 1, "pcm16_base64": "" }),
+            "call_id",
+        ),
+        (
+            "voice::call::push",
+            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": "", "playing": sound }),
+            "`playing` is not valid",
+        ),
+        (
+            "voice::call::cut",
+            json!({ "call_id": WORDS, "call_token": WORDS }),
+            "call_id",
+        ),
+        (
+            "voice::call::stop",
+            json!({ "call_id": WORDS, "call_token": WORDS }),
+            "call_id",
+        ),
+        (
+            "voice::call::start",
+            json!({ "session_id": WORDS, "output_function_id": "app::voice-call" }),
+            "harness_missing",
+        ),
         ("voice::speak", json!({ "text": WORDS }), "audio_base64"),
         ("voice::doctor", json!({}), "keeps"),
     ];
@@ -320,9 +368,35 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         engine
             .until(function_id, |engine| {
                 let registered = engine.registered.lock().unwrap();
-                registered.iter().any(|id| id == function_id).then_some(())
+                registered.contains_key(*function_id).then_some(())
             })
             .await;
+    }
+
+    {
+        // Ten spans a second would bury the rest of a trace page.
+        let registered = engine.registered.lock().unwrap();
+        for push in ["voice::call::push", "voice::dictation::push"] {
+            assert_eq!(registered[push]["metadata"]["trace_hidden"], true, "{push}");
+        }
+        assert_ne!(registered["voice::speak"]["metadata"]["trace_hidden"], true);
+        // Who observes a function gets its sound, or the token of a call.
+        let sealed = |id: &str| registered[id]["observable"] == false;
+        for id in [
+            "dictation::push",
+            "transcribe",
+            "speak",
+            "choices::check",
+            "voices::sample",
+        ] {
+            assert!(sealed(&format!("voice::{id}")), "{id}");
+        }
+        for id in ["start", "push", "cut", "stop"] {
+            assert!(sealed(&format!("voice::call::{id}")), "{id}");
+        }
+        for id in ["voice::on-transcript", "voice::on-call", "voice::doctor"] {
+            assert!(!sealed(id), "{id}");
+        }
     }
 
     let mut answers = Vec::new();
@@ -336,6 +410,51 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             "{function_id}: {answer}"
         );
         answers.push(answer);
+    }
+    // The yes to a pipe is no yes to who hears the person, nor to a download,
+    // nor to what a service charges for.
+    let step = json!({ "worker_id": "c-fp", "worker_name": "fp" });
+    let choice = json!({ "for": "listening", "option": "off" });
+    let calls_of_a_step = [
+        ("voice::choices::set", choice.clone(), true),
+        ("voice::choices::check", choice.clone(), true),
+        ("voice::choices::remove", json!({ "option": "off" }), true),
+        (
+            "voice::voices::sample",
+            json!({ "option": "off", "voice": "any" }),
+            true,
+        ),
+        (
+            "voice::models::download",
+            json!({ "id": "no-such-model" }),
+            true,
+        ),
+        (
+            "voice::models::remove",
+            json!({ "id": "no-such-model" }),
+            true,
+        ),
+        (
+            "voice::call::start",
+            json!({ "session_id": "s_0", "output_function_id": "app::voice-call" }),
+            true,
+        ),
+        // The text would go to the speech service; the sound stays here.
+        ("voice::speak", json!({ "text": "Hi" }), true),
+        (
+            "voice::transcribe",
+            json!({ "path": "/nowhere.wav" }),
+            false,
+        ),
+        ("voice::models::list", json!({}), false),
+        ("voice::choices::list", json!({}), false),
+    ];
+    for (number, (function_id, data, refused)) in (100..).zip(calls_of_a_step) {
+        let answer = engine
+            .call_as(number, function_id, data, step.clone())
+            .await;
+        let says = answer.to_string().contains("not supported as a step");
+        assert_eq!(says, refused, "{function_id}: {answer}");
     }
     let [.., spoken, doctor] = &answers[..] else {
         unreachable!()

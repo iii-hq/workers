@@ -199,8 +199,7 @@ export function Overview({
               label="Model"
               hint={
                 <>
-                  Audio goes to the provider that serves this model; its key lives in the router's Settings. While you
-                  dictate, live words stay local and each finished sentence is re-decoded by this model.
+                  Audio goes to the provider that serves this model; its key lives in the router's Settings.
                 </>
               }
             >

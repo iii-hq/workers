@@ -46,10 +46,10 @@
 #![cfg(feature = "rabbitmq")]
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     str::FromStr,
     sync::{
-        Arc,
+        Arc, Mutex as StdMutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -58,20 +58,25 @@ use async_trait::async_trait;
 use lapin::{Channel, Connection, ConnectionProperties, message::Delivery, options::*};
 use serde_json::Value;
 use tokio::{
-    sync::{Mutex, RwLock, oneshot, watch},
+    sync::{Mutex, OnceCell, OwnedRwLockWriteGuard, RwLock, oneshot, watch},
     task::JoinHandle,
+    time::Instant,
 };
 use uuid::Uuid;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
-use crate::store::TopicStats;
+use crate::adapter::{
+    Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, Stage, TopicInfo,
+};
+use crate::store::{Counted, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
+use crate::tries::now_ms;
 
-use super::look::Look;
+use super::look::{Leaves, Way, counts_nacks, is_quorum, messages_in, write_again};
 use super::naming::{FnQueueNames, RabbitNames};
-use super::publisher::Publisher;
+use super::publisher::{AckOrErr, Publisher};
 use super::retry::RetryHandler;
+use super::taker::{Rest, Taker};
 use super::topology::TopologyManager;
 use super::types::{Job, QueueMode, RabbitMQConfig, priority_from_data};
 use super::worker::Worker;
@@ -95,9 +100,15 @@ pub struct RabbitMQAdapter {
     /// recovers on its own: the worker rebuilds the adapter (see
     /// `boot::supervise_connection`).
     lost: watch::Receiver<bool>,
-    /// Carries every channel but the shared `channel`, see [`OpsConnection`].
+    /// Carries every other channel but the two below, see [`OpsConnection`].
     /// Opened on first use, so boot and reconnect need one connection only.
     ops: Mutex<Option<OpsConnection>>,
+    /// Carries the looks at dead letters. Low on memory or disk the broker
+    /// reads nothing more from a connection that sent it a message, and a look
+    /// can have to: nobody else waits with it then.
+    looks: Mutex<Option<OpsConnection>>,
+    /// Only asks whether the broker takes messages now, for the same reason.
+    asks: Mutex<Option<OpsConnection>>,
     publisher: Arc<Publisher>,
     retry_handler: Arc<RetryHandler>,
     topology: Arc<TopologyManager>,
@@ -110,9 +121,112 @@ pub struct RabbitMQAdapter {
     function_consumer_counter: AtomicU64,
     function_consumer_tasks: RwLock<Vec<FunctionConsumerHandle>>,
     function_queue_configs: RwLock<HashMap<String, FunctionQueueConfig>>,
+    /// By the name of a DLQ. Whoever takes messages out of it to look at them
+    /// writes, and whoever counts them reads: until they are handed back
+    /// nobody else sees or counts them.
+    dlq_turns: std::sync::Mutex<HashMap<String, Arc<RwLock<()>>>>,
+    /// The last count of each DLQ, and when it was (epoch ms).
+    dlq_counts: std::sync::Mutex<HashMap<String, (u64, u64)>>,
+    /// Which DLQs are quorum queues.
+    dlq_quorum: std::sync::Mutex<HashMap<String, bool>>,
+    /// Whether the broker counts a nack as a return.
+    counts_nacks: OnceCell<bool>,
+    /// The DLQs that took nothing back from a look.
+    refusals: Arc<Refusals>,
     /// How long `shutdown` lets in-flight topic jobs finish.
     shutdown_drain: std::time::Duration,
 }
+
+/// How long a dead letter that was sent back in line waits for the broker to
+/// confirm that it has it. It does so in milliseconds, or, while it is low on
+/// memory or disk, not at all.
+const CONFIRM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the answer of a pass waits until the broker counts what it handed
+/// back. The next pass waits longer: see [`RabbitMQAdapter::end_pass`].
+const HAND_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the channel of a pass stays open after it.
+const LINGER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the broker has to take what a pass settles.
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long the broker has for the rest, before the next one gets the turn.
+const TURN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How often whoever waits for a turn sees whether it can come.
+const TURN_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long a page may take: whoever asks waits 30 s.
+const PEEK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// How long after its own time is over a search waits for the broker's answer.
+const BROKER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long nobody looks at a DLQ that took nothing back. Each try returns
+/// some messages to it, and RabbitMQ deletes one that was returned 20 times.
+const AFTER_REFUSAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// The DLQs that refused what a look had to write to them again, and when.
+#[derive(Debug, Default)]
+struct Refusals(std::sync::Mutex<HashMap<String, Instant>>);
+
+impl Refusals {
+    fn all(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, dlq_name: &str) {
+        self.all().insert(dlq_name.to_string(), Instant::now());
+    }
+
+    fn forget(&self, dlq_name: &str) {
+        self.all().remove(dlq_name);
+    }
+
+    /// Why nobody looks there now, if so.
+    fn check(&self, dlq_name: &str) -> Result<(), TookNoneBack> {
+        let mut all = self.all();
+        let Some(since) = all.get(dlq_name).map(Instant::elapsed) else {
+            return Ok(());
+        };
+        if since >= AFTER_REFUSAL {
+            all.remove(dlq_name);
+            return Ok(());
+        }
+        Err(TookNoneBack {
+            dlq_name: dlq_name.to_string(),
+            again: AFTER_REFUSAL - since,
+        })
+    }
+}
+
+/// A DLQ refuses what a look has to write to it again.
+#[derive(Debug)]
+struct TookNoneBack {
+    dlq_name: String,
+    /// In so long somebody may look again.
+    again: std::time::Duration,
+}
+
+// The native app knows it by "takes no messages back into" and "nobody looks for
+// … min" (`why` in `native-ui/src/store.ts`).
+impl std::fmt::Display for TookNoneBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "RabbitMQ takes no messages back into '{}': it is full (`max-length` with \
+             `reject-publish`), or its binding is gone. A look would count as a failed delivery \
+             of what it reads, and RabbitMQ deletes a message with too many of them, so nobody \
+             looks for {} min. To put all of them back in line still works",
+            self.dlq_name,
+            self.again.as_secs().div_ceil(60)
+        )
+    }
+}
+
+impl std::error::Error for TookNoneBack {}
 
 /// A second connection for the per-call channels: inspection, DLQ browsing
 /// and function-queue topology. Those calls can make RabbitMQ close their
@@ -156,6 +270,13 @@ impl OpsConnection {
         })
     }
 
+    /// The broker reads nothing from it for now: it says so to who publishes
+    /// while it is low on memory or disk.
+    fn blocked(&self) -> bool {
+        let status = self.connection.status();
+        status.connected() && status.blocked()
+    }
+
     fn usable(&self) -> bool {
         self.connection.status().connected()
             && !replace_due(
@@ -179,6 +300,8 @@ struct FunctionQueueDelivery {
     consumer_id: u64,
     queue_name: String,
     delivery: Delivery,
+    /// `None` until the runtime tells.
+    stage: StdMutex<Option<Stage>>,
     operation: Mutex<()>,
     settled: AtomicBool,
 }
@@ -198,6 +321,29 @@ struct SubscriptionInfo {
 }
 
 impl RabbitMQAdapter {
+    /// The messages of a named queue that this worker took and that wait while
+    /// nobody runs the function of one of them: the broker counts them no more.
+    /// Any other one it took is on its way.
+    async fn held_here(&self, queue: &str) -> u64 {
+        let queue = queue.strip_prefix("__fn_queue::").unwrap_or(queue);
+        let deliveries = self.delivery_map.read().await;
+        let stages: Vec<_> = deliveries
+            .values()
+            .filter(|delivery| delivery.queue_name == queue)
+            .filter_map(|delivery| {
+                *delivery
+                    .stage
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            })
+            .filter(|stage| *stage != Stage::Runs)
+            .collect();
+        match stages.contains(&Stage::Held) {
+            true => stages.len() as u64,
+            false => 0,
+        }
+    }
+
     /// Resolve the DLQ queue name for a given topic. Handles both function
     /// queues (`__fn_queue::` prefix) and topic-based queues.
     fn resolve_dlq_name(topic: &str, is_function_queue: bool) -> (String, bool) {
@@ -215,30 +361,57 @@ impl RabbitMQAdapter {
         Self::resolve_dlq_name(topic, is_function_queue)
     }
 
-    /// Every DLQ a name covers, as `(dlq, is_function_queue)`. A topic's
-    /// failed jobs are dead-lettered per subscription (`RetryHandler`), so a
-    /// topic with subscribers covers each subscription's DLQ; the bare
-    /// `iii.<topic>.dlq` is only the answer for a topic with none here.
-    async fn dlq_targets(&self, topic: &str) -> Vec<(String, bool, Option<String>)> {
-        let (bare, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
-        if is_fn_queue {
-            return vec![(bare, true, None)];
+    /// The ids of a topic's subscribers here.
+    async fn subscribers_of(&self, topic: &str) -> Vec<String> {
+        let subscriptions = self.subscriptions.read().await;
+        let ours = subscriptions.keys().filter(|(t, _)| t == topic);
+        let mut ids: Vec<String> = ours.map(|(_, id)| id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Every DLQ a name covers. A topic's failed jobs are dead-lettered per
+    /// subscription (`RetryHandler`), so a topic with subscribers covers each
+    /// subscription's DLQ; the bare `iii.<topic>.dlq` is only the answer for a
+    /// topic with none here.
+    async fn dlq_targets(&self, topic: &str) -> Vec<Target> {
+        let (dlq_name, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
+        // The broker's default exchange, which has them all by their names.
+        let straight = |dlq_name: &str| Way {
+            exchange: String::new(),
+            key: dlq_name.to_string(),
+        };
+        let ids = match is_fn_queue {
+            true => Vec::new(),
+            false => self.subscribers_of(topic).await,
+        };
+        if ids.is_empty() {
+            let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
+            let way = match is_fn_queue {
+                true => Way {
+                    exchange: FnQueueNames::new(queue_name).dlq_exchange(),
+                    key: queue_name.to_string(),
+                },
+                false => straight(&dlq_name),
+            };
+            return vec![Target {
+                dlq_name,
+                way,
+                is_fn_queue,
+                subscriber: None,
+                one_of_many: false,
+            }];
         }
         let names = RabbitNames::new(topic);
-        let mut ids: Vec<String> = self
-            .subscriptions
-            .read()
-            .await
-            .keys()
-            .filter(|(t, _)| t == topic)
-            .map(|(_, id)| id.clone())
-            .collect();
-        ids.sort();
-        if ids.is_empty() {
-            return vec![(bare, false, None)];
-        }
-        ids.iter()
-            .map(|id| (names.subscriber_dlq(id), false, Some(id.clone())))
+        let one_of_many = ids.len() > 1;
+        ids.into_iter()
+            .map(|id| Target {
+                way: straight(&names.subscriber_dlq(&id)),
+                dlq_name: names.subscriber_dlq(&id),
+                is_fn_queue,
+                subscriber: Some(id),
+                one_of_many,
+            })
             .collect()
     }
 
@@ -259,273 +432,672 @@ impl RabbitMQAdapter {
     }
 
     async fn operation_channel(&self, operation: &str) -> anyhow::Result<Channel> {
+        self.channel_on(&self.ops, operation).await
+    }
+
+    async fn channel_on(
+        &self,
+        connection: &Mutex<Option<OpsConnection>>,
+        operation: &str,
+    ) -> anyhow::Result<Channel> {
         self.ensure_connected()?;
         // One deadline for the wait on the lock, the connect and the channel
         // open, so a call queued behind a stalled connect fails in time too:
         // the broker client has no deadline of its own, and `queue::define`
         // waits on this under the runtime's apply lock.
         tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, async {
-            let mut guard = self.ops.lock().await;
+            let mut guard = connection.lock().await;
             let ops = match &mut *guard {
-                Some(ops) if ops.usable() => ops,
+                Some(ops) if ops.usable() && !ops.blocked() => ops,
                 slot => slot.insert(OpsConnection::connect(&self.config.amqp_url).await?),
             };
             ops.opened = ops.opened.saturating_add(1);
-            ops.connection
-                .create_channel()
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
+            let mut opened = ops.connection.create_channel().await;
+            // A channel's id is free only once the broker says that it is
+            // closed, and a busy one takes its time: calls one after the other
+            // can have them all.
+            if let Err(e) = &opened
+                && matches!(e.kind(), lapin::ErrorKind::ChannelsLimitReached)
+            {
+                let ops = guard.insert(OpsConnection::connect(&self.config.amqp_url).await?);
+                ops.opened = 1;
+                opened = ops.connection.create_channel().await;
+            }
+            opened.map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
         })
         .await
         .map_err(|_| anyhow::anyhow!("opening a RabbitMQ channel for {} timed out", operation))?
     }
 
-    async fn look(&self, operation: &str, dlq_name: &str) -> anyhow::Result<Look> {
-        let channel = self.operation_channel(operation).await?;
-        Look::begin(channel, dlq_name.to_string(), None)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to get DLQ info: {}", e))
+    /// How many messages a queue holds; `None` when the broker has no such
+    /// queue. A broker that doesn't answer is an error, never zero.
+    async fn passive_queue_count(&self, queue_name: &str) -> anyhow::Result<Option<u64>> {
+        let channel = self.operation_channel("queue inspection").await?;
+        match messages_in(&channel, queue_name).await {
+            Ok(count) => Ok(Some(count)),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("Failed to count a queue: {}", e)),
+        }
     }
 
-    /// The first `upto` messages of one DLQ, left in place.
-    async fn peek_dlq(
+    fn dlq_turn(&self, dlq_name: &str) -> Arc<RwLock<()>> {
+        let mut turns = self
+            .dlq_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(turns.entry(dlq_name.to_string()).or_default())
+    }
+
+    /// Keeps the count of a DLQ for whoever asks during a pass.
+    fn dlq_counted(&self, dlq_name: &str, count: u64) {
+        let mut counts = self
+            .dlq_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        counts.insert(dlq_name.to_string(), (count, now_ms()));
+    }
+
+    /// How many messages a DLQ holds, and when they were counted; `None` when
+    /// the broker has no such queue. During a pass the broker counts only what
+    /// the pass has not taken, so this answers the count from before it: a
+    /// pass can take seconds, and nobody who only looks waits for it.
+    async fn dlq_depth(&self, dlq_name: &str) -> anyhow::Result<Option<(u64, Counted)>> {
+        let turn = self.dlq_turn(dlq_name);
+        let Ok(_counting) = turn.try_read() else {
+            let counts = self
+                .dlq_counts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            return Ok(Some(match counts.get(dlq_name) {
+                Some((count, at)) => (*count, Counted::At(*at)),
+                None => (0, Counted::Never),
+            }));
+        };
+        let count = self.passive_queue_count(dlq_name).await?;
+        if let Some(count) = count {
+            self.dlq_counted(dlq_name, count);
+        }
+        Ok(count.map(|count| (count, Counted::Now)))
+    }
+
+    /// Whether a DLQ is a quorum queue. The broker is asked once for each: a
+    /// queue doesn't change its type. One that was made again with another is
+    /// found out by its messages ([`Taker::leave`]).
+    async fn is_quorum_dlq(&self, dlq_name: &str) -> anyhow::Result<bool> {
+        let known = |of: &Self| {
+            let quorum = of.dlq_quorum.lock();
+            let quorum = quorum.unwrap_or_else(PoisonError::into_inner);
+            quorum.get(dlq_name).copied()
+        };
+        if let Some(quorum) = known(self) {
+            return Ok(quorum);
+        }
+        let channel = self.operation_channel("queue type lookup").await?;
+        let quorum = is_quorum(channel, dlq_name).await?;
+        self.dlq_quorum
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(dlq_name.to_string(), quorum);
+        Ok(quorum)
+    }
+
+    /// Whether the broker takes messages now. It is sent one that goes to no
+    /// queue: it doesn't say so before, and then reads nothing more from the
+    /// connection until it has memory and disk again.
+    async fn takes_messages(&self, way: &Way) -> anyhow::Result<bool> {
+        let blocked = async || self.asks.lock().await.as_ref().is_some_and(|c| c.blocked());
+        if blocked().await {
+            return Ok(false);
+        }
+        let ask = async {
+            let channel = self.channel_on(&self.asks, "alarm lookup").await?;
+            channel
+                .confirm_select(ConfirmSelectOptions::default())
+                .await?;
+            let options = BasicPublishOptions::default();
+            let properties = lapin::BasicProperties::default();
+            let mut confirm = channel
+                .basic_publish(&way.exchange, "iii.look", options, b"", properties)
+                .await?;
+            // What came with it in one packet the broker still takes, and
+            // confirms, after it said that it takes no more.
+            loop {
+                let confirmed = tokio::select! {
+                    answer = &mut confirm => answer.map(|_| true)?,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(20)) => false,
+                };
+                if blocked().await {
+                    return Ok(false);
+                }
+                if confirmed {
+                    return Ok(true);
+                }
+            }
+        };
+        let answer = tokio::time::timeout(CONFIRM_DEADLINE, ask).await;
+        answer.unwrap_or(Ok(false))
+    }
+
+    /// How a DLQ takes back what a look leaves in it, and whether the look may
+    /// write to it. Where it has to and can't, that is an error, before it
+    /// takes any.
+    async fn how_it_leaves(&self, target: &Target) -> anyhow::Result<(Leaves, bool)> {
+        if !self.is_quorum_dlq(&target.dlq_name).await? {
+            return Ok((Leaves::InPlace, true));
+        }
+        let takes = self.takes_messages(&target.way).await;
+        let counts = match takes {
+            Ok(false) => self.counts_nacks.get().copied(),
+            // Trying it writes only to a queue of its own. Without an answer
+            // they count: what is written again loses nothing either way.
+            _ => Some(self.counts_nacks().await.unwrap_or(true)),
+        };
+        match (counts, takes) {
+            (Some(false), takes) => Ok((Leaves::Returned, matches!(takes, Ok(true)))),
+            (_, Ok(true)) => Ok((Leaves::Written, true)),
+            (_, Ok(false)) => Err(takes_none()),
+            (_, Err(e)) => Err(may_not_write(&target.way, e)),
+        }
+    }
+
+    /// Whether a nack is a return on this broker. A user who may not have a
+    /// queue of any name can't try it: then it may be one.
+    async fn counts_nacks(&self) -> anyhow::Result<bool> {
+        let counts = self.counts_nacks.get_or_try_init(|| async {
+            let channel = self.channel_on(&self.asks, "delivery limit lookup").await?;
+            let counts = tokio::time::timeout(CONFIRM_DEADLINE, counts_nacks(&channel));
+            match counts.await.map_err(|_| no_answer())? {
+                Err(e) if is_refused(&e) => Ok(true),
+                counts => anyhow::Ok(counts?),
+            }
+        });
+        counts.await.copied()
+    }
+
+    /// Whether a look at this DLQ waits for the end of an alarm: only the ones
+    /// at quorum queues write, and share a connection.
+    fn looks_wait(&self, dlq_name: &str) -> bool {
+        let quorum = self.dlq_quorum.lock();
+        let quorum = quorum.unwrap_or_else(PoisonError::into_inner);
+        if quorum.get(dlq_name) != Some(&true) {
+            return false;
+        }
+        drop(quorum);
+        // Taken, it is being made or a channel opens on it.
+        let looks = self.looks.try_lock();
+        looks.is_ok_and(|looks| looks.as_ref().is_some_and(OpsConnection::blocked))
+    }
+
+    /// A look didn't end in time, or not well: an alarm is why, when there is
+    /// one.
+    fn or_alarm(&self, dlq_name: &str, error: anyhow::Error) -> anyhow::Error {
+        match self.looks_wait(dlq_name) {
+            true => takes_none(),
+            false => error,
+        }
+    }
+
+    /// Waits for the turn at a DLQ; `None` when it didn't come in time. Whoever
+    /// has it may be writing messages again as the broker stops taking any,
+    /// and keeps it until that is over: then this says why at once.
+    async fn wait_for_turn(
         &self,
         dlq_name: &str,
-        is_fn_queue: bool,
-        upto: u64,
-    ) -> anyhow::Result<Vec<Value>> {
-        let channel = self.operation_channel("DLQ browse").await?;
-        let Ok(mut look) = Look::begin(channel, dlq_name.to_string(), Some(upto)).await else {
-            return Ok(vec![]);
-        };
-        let mut results = Vec::new();
-        while let Some(delivery) = look
-            .next()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to get message from DLQ: {}", e))?
-        {
-            {
-                let raw_data = &delivery.data;
-                let payload: Value = serde_json::from_slice(raw_data).unwrap_or(Value::Null);
-
-                let dlq_value = if is_fn_queue {
-                    // Function queue DLQ: stable ID from AMQP properties or body hash
-                    let id = delivery_stable_id(&delivery);
-
-                    let function_id = delivery
-                        .properties
-                        .headers()
-                        .as_ref()
-                        .and_then(|h| h.inner().get("function_id"))
-                        .and_then(|v| match v {
-                            lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
-
-                    let retries = delivery
-                        .properties
-                        .headers()
-                        .as_ref()
-                        .and_then(|h| h.inner().get("x-attempt"))
-                        .and_then(|v| match v {
-                            lapin::types::AMQPValue::LongUInt(n) => Some(*n),
-                            _ => None,
-                        })
-                        .unwrap_or(0);
-
-                    serde_json::json!({
-                        "id": id,
-                        "payload": payload,
-                        "error": format!("Function {} exhausted retries", function_id),
-                        "failed_at": 0,
-                        "retries": retries,
-                        "size_bytes": raw_data.len() as u64,
-                    })
-                } else {
-                    // Topic-based DLQ: wrapped payload with job/error/exhausted_at
-                    let id = payload
-                        .get("job")
-                        .and_then(|j| j.get("id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-
-                    let job_payload = payload
-                        .get("job")
-                        .and_then(|j| j.get("data"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-
-                    let error = payload
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-
-                    let failed_at = payload
-                        .get("exhausted_at")
-                        .and_then(|v| v.as_u64())
-                        .map(|ms| ms / 1000)
-                        .unwrap_or(0);
-
-                    let retries = payload
-                        .get("job")
-                        .and_then(|j| j.get("attempts_made"))
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-
-                    serde_json::json!({
-                        "id": id,
-                        "payload": job_payload,
-                        "error": error,
-                        "failed_at": failed_at,
-                        "retries": retries,
-                        "size_bytes": raw_data.len() as u64,
-                    })
-                };
-
-                results.push(dlq_value);
+        until: Option<Instant>,
+    ) -> anyhow::Result<Option<OwnedRwLockWriteGuard<()>>> {
+        let mut turn = std::pin::pin!(self.dlq_turn(dlq_name).write_owned());
+        loop {
+            let next = Instant::now() + TURN_CHECK;
+            let next = until.map_or(next, |until| until.min(next));
+            if let Ok(turn) = tokio::time::timeout_at(next, &mut turn).await {
+                return Ok(Some(turn));
             }
-
-            look.leave(&delivery).await?;
+            if self.looks_wait(dlq_name) {
+                return Err(takes_none());
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                return Ok(None);
+            }
         }
-        look.end().await;
-        Ok(results)
     }
 
-    /// Puts a dead letter back in line, its attempts counted anew.
-    async fn put_in_line(
+    /// Waits for the turn at a DLQ, and begins a pass over it. `None` when the
+    /// turn didn't come in time. Without `until` all of them go back in line,
+    /// also from a DLQ that takes none back: nothing is left there to write.
+    async fn begin_pass(
         &self,
-        channel: &Channel,
-        topic: &str,
-        delivery: &Delivery,
-        is_fn_queue: bool,
-        sub_id: Option<&str>,
-    ) -> anyhow::Result<()> {
-        if is_fn_queue {
-            // Raw data payload, with its headers and its id.
-            let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
-            let mut headers = delivery.properties.headers().clone().unwrap_or_default();
-            headers.insert("x-attempt".into(), lapin::types::AMQPValue::LongUInt(0));
-            let mut properties = lapin::BasicProperties::default()
-                .with_content_type("application/json".into())
-                .with_delivery_mode(2)
-                .with_headers(headers);
-            if let Some(mid) = delivery.properties.message_id() {
-                properties = properties.with_message_id(mid.clone());
-            }
-            let confirmation = channel
-                .basic_publish(
-                    &FnQueueNames::new(queue_name).exchange(),
-                    queue_name,
-                    BasicPublishOptions::default(),
-                    &delivery.data,
-                    properties,
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))?
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to confirm republish: {}", e))?;
-            anyhow::ensure!(confirmation.is_ack(), "RabbitMQ refused the message");
-        } else {
-            // Wrapped payload with job/error/exhausted_at.
-            let mut dlq_payload: Value = serde_json::from_slice(&delivery.data)
-                .map_err(|e| anyhow::anyhow!("Failed to parse DLQ message: {}", e))?;
-            let job = dlq_payload
-                .get_mut("job")
-                .ok_or_else(|| anyhow::anyhow!("DLQ message missing 'job' field"))?;
-            let mut job: Job = serde_json::from_value(job.take())
-                .map_err(|e| anyhow::anyhow!("Failed to parse job: {}", e))?;
-            job.attempts_made = 0;
-            self.publisher
-                .redrive(topic, &job, sub_id)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to republish message: {}", e))?;
-        }
-        Ok(())
-    }
-
-    async fn passive_queue_count(&self, queue_name: &str) -> u64 {
-        let Ok(channel) = self.operation_channel("queue inspection").await else {
-            return 0;
+        target: Target,
+        operation: &str,
+        until: Option<Instant>,
+    ) -> anyhow::Result<Option<Pass>> {
+        let Some(turn) = self.wait_for_turn(&target.dlq_name, until).await? else {
+            return Ok(None);
         };
-        match channel
-            .queue_declare(
-                queue_name,
-                lapin::options::QueueDeclareOptions {
-                    passive: true,
-                    ..Default::default()
-                },
-                lapin::types::FieldTable::default(),
-            )
+        if until.is_some() {
+            self.refusals.check(&target.dlq_name)?;
+        }
+        let begin = self.open_pass(&target, operation);
+        let taker = match until {
+            None => begin.await?,
+            Some(until) => {
+                let begin = tokio::time::timeout_at(until + BROKER_DEADLINE, begin);
+                begin.await.map_err(|_| no_answer())??
+            }
+        };
+        Ok(Some(Pass {
+            target,
+            taker,
+            turn,
+            line: None,
+        }))
+    }
+
+    async fn open_pass(&self, target: &Target, operation: &str) -> anyhow::Result<Taker> {
+        let dlq_name = target.dlq_name.as_str();
+        let channel = self.operation_channel(operation).await?;
+        let here = messages_in(&channel, dlq_name).await.map_err(|e| {
+            let no_queue = is_not_found(&e).then_some(NoSuchQueue);
+            let said = format!("Failed to get DLQ info: {e}");
+            match no_queue {
+                Some(no_queue) => anyhow::Error::new(no_queue).context(said),
+                None => anyhow::anyhow!(said),
+            }
+        })?;
+        self.dlq_counted(dlq_name, here);
+        let (leaves, writes) = self.how_it_leaves(target).await?;
+        // A connection of its own only where it can write.
+        let connection = match leaves {
+            Leaves::InPlace => &self.ops,
+            Leaves::Returned | Leaves::Written => &self.looks,
+        };
+        let channel = self.channel_on(connection, operation).await?;
+        channel
+            .confirm_select(ConfirmSelectOptions::default())
+            .await?;
+        let way = target.way.clone();
+        let mut taker = Taker::new(channel, dlq_name.to_string(), way, here, leaves);
+        if !writes {
+            taker.never_writes();
+        }
+        Ok(taker)
+    }
+
+    /// Settles what a pass holds, and lets the next one begin once the broker
+    /// counts `left` in the DLQ: until then it neither counts nor gives what is
+    /// missing, so the next pass would say of a message that it is not there.
+    /// That can take a busy broker seconds, which the answer of this pass does
+    /// not wait for. After an error the channel is gone, and the broker takes
+    /// everything back by itself, but for [`TookNoneBack`]: then all is settled.
+    async fn end_pass(&self, pass: Pass, left: u64) -> anyhow::Result<()> {
+        let Pass {
+            target,
+            mut taker,
+            turn,
+            line: _,
+        } = pass;
+        self.dlq_counted(&target.dlq_name, left);
+        let settle = async {
+            taker.take_the_returned().await?;
+            taker.settle().await
+        };
+        tokio::time::timeout(SETTLE_DEADLINE, settle)
             .await
-        {
-            Ok(info) => info.message_count() as u64,
-            Err(_) => 0,
+            .unwrap_or_else(|_| Err(no_answer()))
+            .map_err(|e| self.or_alarm(&target.dlq_name, e))?;
+        let refusals = Arc::clone(&self.refusals);
+        let refused = match taker.refused() {
+            true => {
+                refusals.note(&target.dlq_name);
+                refusals.check(&target.dlq_name)
+            }
+            false => Ok(()),
+        };
+        let (tell, back) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let done = async {
+                taker.turn_round().await?;
+                taker.until_counted(left).await?;
+                anyhow::Ok(())
+            };
+            let done = tokio::time::timeout(TURN_DEADLINE, done).await;
+            if let Err(e) = done.unwrap_or_else(|_| Err(no_answer())) {
+                tracing::warn!(queue = %target.dlq_name, error = ?e, "A look at the dead letters did not end well");
+            }
+            if taker.refused() {
+                refusals.note(&target.dlq_name);
+            }
+            drop(turn);
+            let _ = tell.send(());
+            // Acks go one by one when messages go back in line, and the ones
+            // past 32 on their way wait in the channel. Nothing says when they
+            // are through, as the broker doesn't count what is out.
+            tokio::time::sleep(LINGER).await;
+            drop(taker);
+        });
+        let _ = tokio::time::timeout(HAND_BACK_WAIT, back).await;
+        Ok(refused?)
+    }
+
+    /// A search whose turn at the DLQ didn't come: it looked at none.
+    fn not_begun(&self, dlq_name: &str) -> LookedAt {
+        let counts = self
+            .dlq_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        LookedAt {
+            looked_at: 0,
+            of: counts.get(dlq_name).map_or(0, |(count, _)| *count),
         }
     }
 
-    /// Scan a DLQ for a specific message by ID, and take it out: back in line
-    /// (`redrive`) or for good. The others are held until the search is over:
-    /// one handed back at once would be the next to come, again and again.
-    ///
-    /// CONCURRENCY NOTE: taking and handing back is not atomic. Under
-    /// concurrent DLQ operations, messages may be reordered or missed. The
-    /// iteration is bounded by the queue depth snapshot.
-    async fn take_dlq_message(
+    /// Take the dead letters with these ids out of a name's DLQs, each in one
+    /// pass, and put them back in line or discard them, in the order of
+    /// `asked`. Answers the ones that were there.
+    async fn settle_dlq_messages(
+        &self,
+        topic: &str,
+        asked: &[String],
+        settle: Settle,
+        within: std::time::Duration,
+    ) -> anyhow::Result<Found<String>> {
+        let until = Instant::now() + within;
+        let mut there: Found<String> = Vec::new().into();
+        for target in self.dlq_targets(topic).await {
+            let left: Vec<&String> = asked
+                .iter()
+                .filter(|id| !there.found.contains(id))
+                .collect();
+            if left.is_empty() {
+                break;
+            }
+            let (settled, short, failure) =
+                match self.settle_in(topic, target, &left, settle, until).await {
+                    Ok(done) => done,
+                    Err(e) => (Vec::new(), None, Some(e)),
+                };
+            there.found.extend(settled);
+            there.short = further(there.short, short);
+            match failure {
+                None => {}
+                Some(e) if there.found.is_empty() => return Err(e),
+                Some(e) => {
+                    return Err(e.context(format!(
+                        "{} of {} were settled before this",
+                        there.found.len(),
+                        asked.len()
+                    )));
+                }
+            }
+        }
+        Ok(there)
+    }
+
+    /// The same in one DLQ: the ones it settled, how far it came when it didn't
+    /// find them all, and what went wrong.
+    async fn settle_in(
+        &self,
+        topic: &str,
+        target: Target,
+        asked: &[&String],
+        settle: Settle,
+        until: Instant,
+    ) -> anyhow::Result<(Vec<String>, Option<LookedAt>, Option<anyhow::Error>)> {
+        let dlq_name = target.dlq_name.clone();
+        let pass = self.begin_pass(target, "DLQ message lookup", Some(until));
+        let Some(mut pass) = pass.await? else {
+            return Ok((Vec::new(), Some(self.not_begun(&dlq_name)), None));
+        };
+        let mut found = HashMap::new();
+        let search = pass.search(asked, until, |_, _, id, delivery| {
+            found.insert(id, delivery);
+        });
+        let search = search.await.map_err(|e| self.or_alarm(&dlq_name, e));
+        let Searched { rest, short } = search?;
+
+        let mut settled = Vec::new();
+        let mut failure = None;
+        for id in asked {
+            if failure.is_some() {
+                break;
+            }
+            let Some(delivery) = found.remove(id.as_str()) else {
+                continue;
+            };
+            match settle {
+                Settle::Redrive => failure = self.put_back(&mut pass, topic, delivery).await.err(),
+                Settle::Discard => pass.taker.held.out(delivery.delivery_tag),
+            }
+            if failure.is_none() {
+                settled.push(id.to_string());
+            }
+        }
+        for delivery in found.into_values() {
+            pass.taker.leave(delivery);
+        }
+        let gone = settled.len() as u64 + pass.taker.held.unconfirmed_count();
+        if let Err(e) = self.end_pass(pass, rest.all.saturating_sub(gone)).await {
+            match settle {
+                // The ones it found are settled, and it looked no further.
+                _ if e.is::<TookNoneBack>() => {
+                    let all = settled.len() == asked.len();
+                    failure = failure.or((!all).then_some(e));
+                }
+                // What went back in line did, and is out of the DLQ.
+                Settle::Redrive => {
+                    tracing::warn!(topic = %topic, error = ?e, "A pass did not end well")
+                }
+                Settle::Discard => {
+                    settled.clear();
+                    failure = Some(e.context("Failed to ack target message"));
+                }
+            }
+        }
+        Ok((settled, short, failure))
+    }
+
+    /// The same for one, where there is room for a yes or a no only: that it
+    /// was not found in time is an error.
+    async fn settle_dlq_message(
         &self,
         topic: &str,
         message_id: &str,
-        redrive: bool,
+        settle: Settle,
     ) -> anyhow::Result<bool> {
-        for (dlq_name, is_fn_queue, sub_id) in self.dlq_targets(topic).await {
-            let mut look = self.look("DLQ message lookup", &dlq_name).await?;
-            while let Some(delivery) = look
-                .next()
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to get message from DLQ: {}", e))?
-            {
-                // Determine if this is the target message.
-                // Function queue DLQ: stable ID from AMQP message_id or body hash
-                // Topic DLQ: ID is in the JSON payload at job.id
-                let is_target = if is_fn_queue {
-                    delivery_stable_id(&delivery) == message_id
-                } else {
-                    let dlq_payload: Value =
-                        serde_json::from_slice(&delivery.data).unwrap_or(Value::Null);
-                    dlq_payload
-                        .get("job")
-                        .and_then(|j| j.get("id"))
-                        .and_then(|id| id.as_str())
-                        == Some(message_id)
-                };
-
-                if !is_target {
-                    look.leave(&delivery).await?;
-                    continue;
-                }
-
-                let done = match redrive {
-                    true => {
-                        let channel = look.channel();
-                        self.put_in_line(channel, topic, &delivery, is_fn_queue, sub_id.as_deref())
-                            .await
-                    }
-                    false => Ok(()),
-                };
-                let taken = match done {
-                    Ok(()) => delivery.ack(BasicAckOptions::default()).await.map(|_| true),
-                    Err(_) => look.leave(&delivery).await.map(|()| true),
-                };
-                look.end().await;
-                done?;
-                return taken.map_err(|e| anyhow::anyhow!("Failed to ack target message: {}", e));
-            }
-            look.end().await;
+        let asked = [message_id.to_string()];
+        let settled = self.settle_dlq_messages(topic, &asked, settle, LOOK);
+        let Found { found, short } = settled.await?;
+        if let (true, Some(LookedAt { looked_at, of })) = (found.is_empty(), short) {
+            anyhow::bail!(
+                "looked at {looked_at} of about {of} dead letters and didn't find it yet: \
+                 it may still be there"
+            );
         }
+        Ok(!found.is_empty())
+    }
 
-        Ok(false)
+    /// Send a dead letter back in line and, once the broker has it there, take
+    /// it out of its DLQ. An error says which of the two is true: it stays
+    /// where it was, or nobody knows yet. Then it waits outside the DLQ for
+    /// the broker's word, which settles it: neither lost nor there twice.
+    async fn put_back(
+        &self,
+        pass: &mut Pass,
+        topic: &str,
+        delivery: Delivery,
+    ) -> anyhow::Result<()> {
+        // It says so to whoever published once. What is sent now would only
+        // wait with the rest, and go when nobody expects it any more.
+        let asks = self.asks.lock().await.as_ref().is_some_and(|c| c.blocked());
+        if asks || self.connection.status().blocked() {
+            pass.taker.leave(delivery);
+            anyhow::bail!("RabbitMQ takes no messages now: it is low on memory or disk");
+        }
+        // After one that failed the next has another: what the broker still
+        // says on this one is not about it.
+        let line = match pass.line.take() {
+            Some(line) => line,
+            None => match self.open_line().await {
+                Ok(line) => line,
+                Err(e) => {
+                    pass.taker.leave(delivery);
+                    return Err(e);
+                }
+            },
+        };
+        let tag = delivery.delivery_tag;
+        let (answer, mut answered) = oneshot::channel();
+        let (channel, publisher) = (Arc::clone(&line.channel), Arc::clone(&line.publisher));
+        let topic = topic.to_string();
+        let target = pass.target.clone();
+        let leaves = pass.taker.leaves();
+        // Its channel stays open for as long as the dead letter is not settled.
+        let dlq = pass.taker.channel().clone();
+        let refusals = Arc::clone(&self.refusals);
+        tokio::spawn(async move {
+            let done =
+                republish_dead_letter(&channel, &publisher, &topic, &delivery, &target).await;
+            if let Err((delivery, done)) = answer.send((delivery, done)) {
+                settle_late(&dlq, &target, leaves, delivery, done, &refusals).await;
+            }
+        });
+        let answer = match tokio::time::timeout(CONFIRM_DEADLINE, &mut answered).await {
+            Ok(answer) => answer.ok(),
+            Err(_) => {
+                answered.close();
+                // It may have come in the last moment.
+                answered.try_recv().ok()
+            }
+        };
+        match answer {
+            Some((delivery, Ok(()))) => {
+                pass.line = Some(line);
+                take_out(&delivery).await
+            }
+            Some((delivery, Err(e))) => {
+                pass.taker.leave(delivery);
+                Err(e)
+            }
+            None => {
+                pass.taker.held.unconfirmed(tag);
+                anyhow::bail!("the broker didn't confirm; it may still go back")
+            }
+        }
+    }
+
+    /// Not on the connection of the consumers, which would be made again when
+    /// the way to the line is gone, nor on the one of the looks, where it would
+    /// wait with them for the end of an alarm.
+    async fn open_line(&self) -> anyhow::Result<Line> {
+        let channel = Arc::new(self.channel_on(&self.asks, "redrive").await?);
+        let confirms = channel.confirm_select(ConfirmSelectOptions::default());
+        tokio::time::timeout(CONFIRM_DEADLINE, confirms)
+            .await
+            .map_err(|_| no_answer())??;
+        let publisher = Arc::new(Publisher::new(Arc::clone(&channel)));
+        Ok(Line { channel, publisher })
+    }
+
+    /// Puts back all that is in one DLQ. How many went, and what stopped it.
+    async fn redrive_all_in(&self, topic: &str, target: Target) -> (u64, Option<anyhow::Error>) {
+        let mut pass = match self.begin_pass(target, "DLQ redrive", None).await {
+            Ok(Some(pass)) => pass,
+            Ok(None) => return (0, Some(anyhow::anyhow!("no turn at the DLQ"))),
+            Err(e) => return (0, Some(e)),
+        };
+        let here = pass.taker.here();
+        let mut went: HashSet<String> = HashSet::new();
+        let mut count: u64 = 0;
+        let mut failure = None;
+        loop {
+            let next = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.next()).await;
+            let message = match next.unwrap_or_else(|_| Err(no_answer())) {
+                Ok(Some(message)) => message,
+                Ok(None) => break,
+                Err(e) => {
+                    failure = Some(failed_to_get(e));
+                    break;
+                }
+            };
+            let id = dead_letter_id(&message, pass.target.is_fn_queue);
+            // It went back and gave up again while the others went: it had its
+            // turn, or this would never end. Two may have one id where
+            // it is made of what they hold, so not before all had theirs.
+            if count >= here && id.as_ref().is_some_and(|id| went.contains(id)) {
+                pass.taker.leave(message);
+                break;
+            }
+            if let Err(e) = self.put_back(&mut pass, topic, message).await {
+                tracing::error!(error = ?e, "Failed to republish DLQ message");
+                failure = Some(e);
+                break;
+            }
+            count += 1;
+            went.extend(id);
+        }
+        if failure.is_none() {
+            // It is empty: whoever looks next sees whether it takes them now.
+            self.refusals.forget(&pass.target.dlq_name);
+        }
+        let rest = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.pause()).await;
+        let ended = match rest.unwrap_or_else(|_| Err(no_answer())) {
+            Ok(rest) => {
+                let gone = count + pass.taker.held.unconfirmed_count();
+                self.end_pass(pass, rest.all.saturating_sub(gone)).await
+            }
+            Err(e) => {
+                self.dlq_counted(&pass.target.dlq_name, here.saturating_sub(count));
+                Err(failed_to_get(e))
+            }
+        };
+        // One that came again and gave up again was left there. The others went.
+        let ended = ended.err().filter(|e| !e.is::<TookNoneBack>());
+        (count, failure.or(ended))
+    }
+
+    /// The first `upto` messages of one DLQ but for the first `offset`, left
+    /// in place, in the order the broker has them.
+    async fn peek_dlq(&self, target: Target, offset: u64, upto: u64) -> anyhow::Result<Vec<Value>> {
+        let until = Instant::now() + PEEK_DEADLINE;
+        let dlq_name = target.dlq_name.clone();
+        let mut pass = match self.begin_pass(target, "DLQ browse", Some(until)).await {
+            Ok(Some(pass)) => pass,
+            Ok(None) => anyhow::bail!("the dead letters are being gone through: try again"),
+            Err(e) if e.downcast_ref::<NoSuchQueue>().is_some() => return Ok(vec![]),
+            Err(e) => return Err(e),
+        };
+        pass.taker.at_most(upto);
+        let mut results = Vec::new();
+        let Pass { target, taker, .. } = &mut pass;
+        let look = async {
+            let mut looked_at = 0;
+            while let Some(delivery) = taker.next().await? {
+                if looked_at >= offset {
+                    results.push(target.dead_letter(&delivery));
+                }
+                looked_at += 1;
+                taker.leave(delivery);
+            }
+            taker.pause().await
+        };
+        let rest = tokio::time::timeout_at(until, look).await;
+        let rest = rest.unwrap_or_else(|_| Err(no_answer()));
+        let rest = rest.map_err(|e| self.or_alarm(&dlq_name, failed_to_get(e)))?;
+        self.end_pass(pass, rest.all).await?;
+        Ok(results)
+    }
+
+    /// How many dead letters a name has in all its DLQs, and when they were
+    /// counted: the longest ago. `None` when the broker has none of the DLQs.
+    async fn dlq_depth_of(&self, topic: &str) -> anyhow::Result<Option<(u64, Counted)>> {
+        let mut all: Option<(u64, Counted)> = None;
+        for target in self.dlq_targets(topic).await {
+            let Some((count, counted)) = self.dlq_depth(&target.dlq_name).await? else {
+                continue;
+            };
+            let (sum, oldest) = all.unwrap_or((0, Counted::Now));
+            all = Some((sum + count, oldest.or_older(counted)));
+        }
+        Ok(all)
     }
 
     pub async fn new(config: RabbitMQConfig, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
@@ -581,6 +1153,8 @@ impl RabbitMQAdapter {
             connection,
             lost,
             ops: Mutex::new(None),
+            looks: Mutex::new(None),
+            asks: Mutex::new(None),
             publisher,
             retry_handler,
             topology,
@@ -593,6 +1167,11 @@ impl RabbitMQAdapter {
             function_consumer_counter: AtomicU64::new(1),
             function_consumer_tasks: RwLock::new(Vec::new()),
             function_queue_configs: RwLock::new(HashMap::new()),
+            dlq_turns: std::sync::Mutex::default(),
+            dlq_counts: std::sync::Mutex::default(),
+            dlq_quorum: std::sync::Mutex::default(),
+            counts_nacks: OnceCell::new(),
+            refusals: Arc::default(),
             shutdown_drain: SHUTDOWN_DRAIN,
         })
     }
@@ -631,6 +1210,456 @@ fn delivery_stable_id(delivery: &Delivery) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     delivery.data.hash(&mut hasher);
     format!("dlq-{:016x}", hasher.finish())
+}
+
+/// The broker has no queue with the name of the DLQ.
+#[derive(Debug)]
+struct NoSuchQueue;
+
+impl std::fmt::Display for NoSuchQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("there is no such queue")
+    }
+}
+
+impl std::error::Error for NoSuchQueue {}
+
+/// One of the DLQs a name covers.
+#[derive(Debug, Clone)]
+struct Target {
+    dlq_name: String,
+    /// How a message gets there.
+    way: Way,
+    is_fn_queue: bool,
+    /// Whose it is, for a topic.
+    subscriber: Option<String>,
+    /// The topic has other subscribers here.
+    one_of_many: bool,
+}
+
+/// What is between a job's id and its subscriber's.
+const AT: char = '@';
+
+impl Target {
+    /// The id a dead letter is shown by. All subscribers of a topic get one job
+    /// with one id, and it can give up at several: then it says at which.
+    fn shown_id(&self, id: String) -> String {
+        match &self.subscriber {
+            Some(subscriber) if self.one_of_many => format!("{id}{AT}{subscriber}"),
+            _ => id,
+        }
+    }
+
+    /// The id a dead letter has here that is asked for by `asked`: a shown one,
+    /// or a job's own, which means the first subscriber's that has it.
+    fn id_of<'a>(&self, asked: &'a str) -> &'a str {
+        let subscriber = self.subscriber.as_deref();
+        let own = subscriber.and_then(|id| asked.strip_suffix(id)?.strip_suffix(AT));
+        own.unwrap_or(asked)
+    }
+
+    /// A dead letter as this adapter answers it.
+    fn dead_letter(&self, delivery: &Delivery) -> Value {
+        let mut dead = dead_letter(delivery, self.is_fn_queue);
+        if let Some(Value::String(id)) = dead.get_mut("id") {
+            *id = self.shown_id(std::mem::take(id));
+        }
+        dead
+    }
+}
+
+/// A turn at a DLQ. What it takes out nobody else sees or counts until it is
+/// handed back, so passes over one DLQ take turns
+/// ([`RabbitMQAdapter::dlq_turns`]).
+struct Pass {
+    target: Target,
+    taker: Taker,
+    turn: OwnedRwLockWriteGuard<()>,
+    /// What it puts back goes through here, see [`RabbitMQAdapter::put_back`].
+    line: Option<Line>,
+}
+
+/// A channel for the messages that one pass puts back, on which one at a time
+/// is out. When no queue takes a message the broker returns it, and lapin
+/// gives it to the next confirm that comes on the channel, whichever message
+/// that confirms: with others on their way there, one that went nowhere would
+/// pass for one that arrived, and be deleted.
+struct Line {
+    channel: Arc<Channel>,
+    publisher: Arc<Publisher>,
+}
+
+/// What a search knows of its DLQ.
+struct Searched {
+    rest: Rest,
+    /// How far it came, when the time was over before it had them all.
+    short: Option<LookedAt>,
+}
+
+impl Pass {
+    /// Looks for the ones with these ids, until it has them all, there is no
+    /// more, or the time is over.
+    ///
+    /// The broker gives a queue's messages from its head, and a message handed
+    /// back goes to its old place there. So the ones that are not asked for
+    /// are held until the pass is over: handed back one by one, the same one
+    /// would come again and again. Of those only the tags stay in memory.
+    /// `found` gets each one with the id that was asked for, in the order of
+    /// the queue, and settles it or leaves it.
+    async fn search<T: AsRef<str>>(
+        &mut self,
+        asked: &[T],
+        until: Instant,
+        mut found: impl FnMut(&Target, &mut Taker, String, Delivery),
+    ) -> anyhow::Result<Searched> {
+        let Self { target, taker, .. } = self;
+        let search = async {
+            let ids = asked.iter().map(AsRef::as_ref);
+            let mut wanted: HashMap<&str, &str> = ids.map(|id| (target.id_of(id), id)).collect();
+            taker.until(until);
+            while !wanted.is_empty() {
+                let Some(delivery) = taker.next().await? else {
+                    break;
+                };
+                let id = dead_letter_id(&delivery, target.is_fn_queue);
+                match id.and_then(|id| wanted.remove(id.as_str())) {
+                    Some(asked) => found(target, taker, asked.to_string(), delivery),
+                    None => taker.leave(delivery),
+                }
+            }
+            let rest = taker.pause().await?;
+            let short = !rest.whole && !wanted.is_empty();
+            anyhow::Ok(Searched {
+                rest,
+                short: short.then_some(LookedAt {
+                    looked_at: rest.given,
+                    of: rest.all,
+                }),
+            })
+        };
+        // The broker client has no deadline of its own.
+        tokio::time::timeout_at(until + BROKER_DEADLINE, search)
+            .await
+            .map_err(|_| no_answer())?
+            .map_err(failed_to_get)
+    }
+}
+
+fn no_answer() -> anyhow::Error {
+    anyhow::anyhow!("RabbitMQ didn't answer in time")
+}
+
+fn failed_to_get(e: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!("Failed to get message from DLQ: {e:#}")
+}
+
+/// How far a search came in two places.
+fn further(one: Option<LookedAt>, other: Option<LookedAt>) -> Option<LookedAt> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(LookedAt {
+            looked_at: one.looked_at + other.looked_at,
+            of: one.of + other.of,
+        }),
+        (one, other) => one.or(other),
+    }
+}
+
+/// What a pass does to the dead letters it was asked for.
+#[derive(Debug, Clone, Copy)]
+enum Settle {
+    Redrive,
+    Discard,
+}
+
+/// The id `dlq_peek` shows a dead letter by: a function queue's is in its AMQP
+/// properties (or the body's hash), a topic's in the job its body wraps.
+fn dead_letter_id(delivery: &Delivery, is_fn_queue: bool) -> Option<String> {
+    if is_fn_queue {
+        return Some(delivery_stable_id(delivery));
+    }
+    let payload: Value = serde_json::from_slice(&delivery.data).ok()?;
+    Some(payload.get("job")?.get("id")?.as_str()?.to_string())
+}
+
+async fn take_out(delivery: &Delivery) -> anyhow::Result<()> {
+    delivery
+        .ack(BasicAckOptions { multiple: false })
+        .await
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("Failed to ack target message: {}", e))
+}
+
+/// The broker's word on a dead letter came after its pass was over.
+async fn settle_late(
+    dlq: &Channel,
+    target: &Target,
+    leaves: Leaves,
+    delivery: Delivery,
+    done: anyhow::Result<()>,
+    refusals: &Refusals,
+) {
+    let dlq_name = target.dlq_name.as_str();
+    let hand_back = async |delivery: &Delivery| {
+        let requeue = true;
+        let multiple = false;
+        let back = delivery.nack(BasicNackOptions { requeue, multiple });
+        back.await.map(|_| ()).map_err(anyhow::Error::from)
+    };
+    let settled = match (&done, leaves) {
+        (Ok(()), _) => take_out(&delivery).await,
+        (Err(_), Leaves::Written) => {
+            let all = std::slice::from_ref(&delivery);
+            match write_again(dlq, &target.way, all, Some(0)).await {
+                Ok(refused) if refused.is_empty() => Ok(()),
+                Ok(_) => {
+                    refusals.note(dlq_name);
+                    hand_back(&delivery).await
+                }
+                Err(e) => Err(e),
+            }
+        }
+        (Err(_), Leaves::InPlace | Leaves::Returned) => hand_back(&delivery).await,
+    };
+    match (done, settled) {
+        (Ok(()), Ok(())) => {
+            tracing::info!(queue = %dlq_name, "A dead letter went back in line after its deadline")
+        }
+        (Err(e), Ok(())) => {
+            tracing::warn!(queue = %dlq_name, error = ?e, "A dead letter did not go back in line")
+        }
+        // Its channel is gone, and the broker has it in the DLQ again.
+        (_, Err(e)) => {
+            tracing::warn!(queue = %dlq_name, error = ?e, "A dead letter was not settled")
+        }
+    }
+}
+
+/// A dead letter as this adapter answers it: the fields the engine's
+/// `DlqMessage` struct carries, as a JSON object.
+fn dead_letter(delivery: &Delivery, is_fn_queue: bool) -> Value {
+    let raw_data = &delivery.data;
+    let payload: Value = serde_json::from_slice(raw_data).unwrap_or(Value::Null);
+
+    if is_fn_queue {
+        // Function queue DLQ: stable ID from AMQP properties or body hash
+        let id = delivery_stable_id(delivery);
+
+        let function_id = delivery
+            .properties
+            .headers()
+            .as_ref()
+            .and_then(|h| h.inner().get("function_id"))
+            .and_then(|v| match v {
+                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let retries = delivery
+            .properties
+            .headers()
+            .as_ref()
+            .and_then(|h| h.inner().get("x-attempt"))
+            .and_then(|v| match v {
+                lapin::types::AMQPValue::LongUInt(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or(0);
+
+        serde_json::json!({
+            "id": id,
+            "payload": payload,
+            "error": format!("Function {} exhausted retries", function_id),
+            "failed_at": gave_up_at(delivery),
+            "retries": retries,
+            "size_bytes": raw_data.len() as u64,
+        })
+    } else {
+        // Topic-based DLQ: wrapped payload with job/error/exhausted_at
+        let id = payload
+            .get("job")
+            .and_then(|j| j.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let job_payload = payload
+            .get("job")
+            .and_then(|j| j.get("data"))
+            .cloned()
+            .unwrap_or(Value::Null);
+
+        let error = payload
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let failed_at = payload
+            .get("exhausted_at")
+            .and_then(|v| v.as_u64())
+            .map(|ms| ms / 1000)
+            .unwrap_or(0);
+
+        let retries = payload
+            .get("job")
+            .and_then(|j| j.get("attempts_made"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+
+        let sent_at = payload
+            .get("job")
+            .and_then(|j| j.get("created_at"))
+            .and_then(|v| v.as_u64());
+
+        serde_json::json!({
+            "id": id,
+            "payload": job_payload,
+            "error": error,
+            "failed_at": failed_at,
+            "retries": retries,
+            "size_bytes": raw_data.len() as u64,
+            "sent_at": sent_at,
+        })
+    }
+}
+
+/// The oldest first: a quorum queue doesn't take back what was looked at in
+/// the order it had.
+fn in_order_of_giving_up(dead: &mut [Value]) {
+    dead.sort_by_key(|dead| dead["failed_at"].as_u64());
+}
+
+/// The headers the broker writes on a message each time it dead-letters it.
+const BROKER_DEATHS: [&str; 3] = ["x-death", "x-first-death-", "x-last-death-"];
+
+/// Publish a dead letter to its queue again, its attempts counted anew, and
+/// wait until the broker has it.
+async fn republish_dead_letter(
+    channel: &Channel,
+    publisher: &Publisher,
+    topic: &str,
+    delivery: &Delivery,
+    target: &Target,
+) -> anyhow::Result<()> {
+    if !target.is_fn_queue {
+        // Topic queue: parse job, reset attempts, republish via Publisher
+        let dlq_payload: Value = serde_json::from_slice(&delivery.data)
+            .map_err(|e| anyhow::anyhow!("Failed to parse DLQ message: {}", e))?;
+        let job = dlq_payload
+            .get("job")
+            .ok_or_else(|| anyhow::anyhow!("DLQ message missing 'job' field"))?;
+        let mut job: Job = serde_json::from_value(job.clone())
+            .map_err(|e| anyhow::anyhow!("Failed to parse job: {}", e))?;
+        job.attempts_made = 0;
+        return publisher
+            .redrive(topic, &job, target.subscriber.as_deref())
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to republish message: {}", e));
+    }
+
+    // Function queue: republish raw data to the function queue exchange,
+    // with its headers, its id, its priority and a fresh attempt counter.
+    let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
+    let mut headers = lapin::types::FieldTable::default();
+    if let Some(had) = delivery.properties.headers() {
+        // Not the broker's own on how it gave up: it would keep the first time.
+        for (name, value) in had.inner() {
+            if !BROKER_DEATHS.iter().any(|of| name.as_str().starts_with(of)) {
+                headers.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    headers.insert("x-attempt".into(), lapin::types::AMQPValue::LongUInt(0));
+    let mut properties = lapin::BasicProperties::default()
+        .with_content_type("application/json".into())
+        .with_delivery_mode(2)
+        .with_headers(headers);
+    if let Some(message_id) = delivery.properties.message_id() {
+        properties = properties.with_message_id(message_id.clone());
+    }
+    if let Some(priority) = delivery.properties.priority() {
+        properties = properties.with_priority(*priority);
+    }
+    let confirmation = channel
+        .basic_publish(
+            &FnQueueNames::new(queue_name).exchange(),
+            queue_name,
+            BasicPublishOptions {
+                mandatory: true,
+                ..Default::default()
+            },
+            &delivery.data,
+            properties,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))?
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to confirm republish: {}", e))?;
+    // The dead letter goes only when a queue has the other one.
+    confirmation
+        .ack_or_err()
+        .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))
+}
+
+/// When a function queue's message gave up, epoch seconds: the broker writes
+/// the time of each dead-lettering in its headers. 0 when it doesn't say.
+fn gave_up_at(delivery: &Delivery) -> u64 {
+    use lapin::types::AMQPValue;
+    let headers = delivery.properties.headers().as_ref();
+    let Some(AMQPValue::FieldArray(deaths)) = headers.and_then(|h| h.inner().get("x-death")) else {
+        return 0;
+    };
+    deaths
+        .as_slice()
+        .iter()
+        .filter_map(|death| match death {
+            AMQPValue::FieldTable(death) => match death.inner().get("time") {
+                Some(AMQPValue::Timestamp(at)) => Some(*at),
+                _ => None,
+            },
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The broker answered that there is no such queue.
+fn is_not_found(error: &lapin::Error) -> bool {
+    answered(error, 404)
+}
+
+/// The broker answered that this user may not.
+fn is_refused(error: &lapin::Error) -> bool {
+    answered(error, 403)
+}
+
+fn answered(error: &lapin::Error, code: u16) -> bool {
+    matches!(error.kind(), lapin::ErrorKind::ProtocolError(e) if e.get_id() == code)
+}
+
+/// A look that has to write can't, as the broker takes nothing.
+fn takes_none() -> anyhow::Error {
+    anyhow::anyhow!(
+        "RabbitMQ takes no messages now, it is low on memory or disk: \
+         a look at this queue has to write them again"
+    )
+}
+
+/// A look that has to write can't: where to, for whoever gives the rights.
+fn may_not_write(way: &Way, error: anyhow::Error) -> anyhow::Error {
+    let exchange = match way.exchange.as_str() {
+        "" => "amq.default",
+        exchange => exchange,
+    };
+    let refused = error.downcast_ref().is_some_and(is_refused);
+    error.context(match refused {
+        true => format!(
+            "a look at this queue has to write its messages again, and this \
+             RabbitMQ user may not write to the exchange '{exchange}'"
+        ),
+        false => "a look at this queue has to write its messages again".to_string(),
+    })
 }
 
 #[async_trait]
@@ -852,81 +1881,117 @@ impl QueueAdapter for RabbitMQAdapter {
     }
 
     async fn redrive_dlq(&self, topic: &str) -> anyhow::Result<u64> {
-        let mut count: u64 = 0;
-
-        for (dlq_name, is_fn_queue, sub_id) in self.dlq_targets(topic).await {
-            // Bounded by the depth now: a job that fails again lands back in
-            // this DLQ and must not keep the redrive running.
-            let mut look = self.look("DLQ redrive", &dlq_name).await?;
-            while let Some(delivery) = look
-                .next()
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to get message from DLQ: {}", e))?
-            {
-                let channel = look.channel();
-                let put = self
-                    .put_in_line(channel, topic, &delivery, is_fn_queue, sub_id.as_deref())
-                    .await;
-                if let Err(e) = put {
-                    look.leave(&delivery).await?;
-                    look.end().await;
-                    return Err(e);
-                }
-                delivery
-                    .ack(BasicAckOptions { multiple: false })
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to ack message: {}", e))?;
-                count += 1;
+        let mut count = 0;
+        for target in self.dlq_targets(topic).await {
+            let (went, failure) = self.redrive_all_in(topic, target).await;
+            count += went;
+            match failure {
+                None => {}
+                Some(e) if count == 0 => return Err(e),
+                Some(e) => return Err(e.context(format!("{count} went back before this"))),
             }
-            look.end().await;
         }
-
         Ok(count)
     }
 
     async fn redrive_dlq_message(&self, topic: &str, message_id: &str) -> anyhow::Result<bool> {
-        self.take_dlq_message(topic, message_id, true).await
+        self.settle_dlq_message(topic, message_id, Settle::Redrive)
+            .await
     }
 
     async fn discard_dlq_message(&self, topic: &str, message_id: &str) -> anyhow::Result<bool> {
-        self.take_dlq_message(topic, message_id, false).await
+        self.settle_dlq_message(topic, message_id, Settle::Discard)
+            .await
+    }
+
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: std::time::Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.settle_dlq_messages(topic, message_ids, Settle::Redrive, within)
+            .await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: std::time::Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.settle_dlq_messages(topic, message_ids, Settle::Discard, within)
+            .await
+    }
+
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: std::time::Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        let until = Instant::now() + within;
+        let mut left: Vec<&String> = message_ids.iter().collect();
+        let mut there: Found<Value> = Vec::new().into();
+        for target in self.dlq_targets(topic).await {
+            if left.is_empty() {
+                break;
+            }
+            let dlq_name = target.dlq_name.clone();
+            let pass = self.begin_pass(target, "DLQ message lookup", Some(until));
+            let mut pass = match pass.await {
+                Ok(Some(pass)) => pass,
+                Ok(None) => {
+                    there.short = further(there.short, Some(self.not_begun(&dlq_name)));
+                    continue;
+                }
+                Err(e) if e.downcast_ref::<NoSuchQueue>().is_some() => continue,
+                Err(e) => return Err(e),
+            };
+            let mut found = HashSet::new();
+            let search = pass.search(&left, until, |target, taker, id, delivery| {
+                there.found.push(target.dead_letter(&delivery));
+                found.insert(id);
+                // At once, or it would go behind the ones after it.
+                taker.leave(delivery);
+            });
+            let search = search.await.map_err(|e| self.or_alarm(&dlq_name, e));
+            let Searched { rest, short } = search?;
+            left.retain(|id| !found.contains(id.as_str()));
+            there.short = further(there.short, short);
+            self.end_pass(pass, rest.all).await?;
+        }
+        in_order_of_giving_up(&mut there.found);
+        Ok(there)
     }
 
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {
-        // Function queues use FnQueueNames (e.g., __fn_queue::orders -> ::dlq.queue),
-        // while topic-based queues use RabbitNames (e.g., user.created -> .dlq).
-        let mut total = 0;
-        for (dlq_name, _is_fn_queue, _) in self.dlq_targets(topic).await {
-            let channel = self.operation_channel("DLQ count").await?;
-            let queue = channel
-                .queue_declare(
-                    &dlq_name,
-                    lapin::options::QueueDeclareOptions {
-                        passive: true,
-                        ..Default::default()
-                    },
-                    lapin::types::FieldTable::default(),
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to get DLQ info: {}", e))?;
-            total += queue.message_count() as u64;
+        match self.dlq_depth_of(topic).await? {
+            Some((_, Counted::Never)) => {
+                anyhow::bail!("the dead letters are being gone through and can't be counted now")
+            }
+            Some((count, _)) => Ok(count),
+            None => anyhow::bail!("Failed to get DLQ info: RabbitMQ has no queue for '{topic}'"),
         }
-        Ok(total)
     }
 
     /// Merges the engine's separate `dlq_messages`/`dlq_peek` methods (see
-    /// the module doc) into this trait's single paginated shape, building
-    /// the same fields the engine's `DlqMessage` struct carries as a JSON
-    /// object per entry instead of a dedicated type.
+    /// the module doc) into this trait's single paginated shape.
     async fn dlq_peek(&self, topic: &str, offset: u64, limit: u64) -> anyhow::Result<Vec<Value>> {
-        let mut all = Vec::new();
-        for (dlq_name, is_fn_queue, _) in self.dlq_targets(topic).await {
-            all.extend(
-                self.peek_dlq(&dlq_name, is_fn_queue, offset.saturating_add(limit))
-                    .await?,
-            );
+        let upto = offset.saturating_add(limit);
+        let mut targets = self.dlq_targets(topic).await;
+        if targets.len() == 1 {
+            let mut page = self.peek_dlq(targets.remove(0), offset, upto).await?;
+            in_order_of_giving_up(&mut page);
+            return Ok(page);
         }
-        Ok(all
+        // The first of all are among the first of each.
+        let mut first = Vec::new();
+        for target in targets {
+            first.extend(self.peek_dlq(target, 0, upto).await?);
+        }
+        in_order_of_giving_up(&mut first);
+        Ok(first
             .into_iter()
             .skip(offset as usize)
             .take(limit as usize)
@@ -1152,6 +2217,7 @@ impl QueueAdapter for RabbitMQAdapter {
                                 consumer_id,
                                 queue_name: task_queue_name.clone(),
                                 delivery,
+                                stage: StdMutex::default(),
                                 operation: Mutex::new(()),
                                 settled: AtomicBool::new(false),
                             }),
@@ -1289,6 +2355,15 @@ impl QueueAdapter for RabbitMQAdapter {
         delivery.settled.store(true, Ordering::Release);
         self.delivery_map.write().await.remove(&delivery_id);
         Ok(())
+    }
+
+    async fn note_stage(&self, _queue_name: &str, delivery_id: u64, stage: Stage) {
+        if let Some(delivery) = self.delivery_map.read().await.get(&delivery_id) {
+            *delivery
+                .stage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(stage);
+        }
     }
 
     async fn release_function_queue(
@@ -1474,52 +2549,37 @@ impl QueueAdapter for RabbitMQAdapter {
     async fn topic_stats(&self, topic: &str) -> anyhow::Result<TopicStats> {
         let is_configured_function_queue =
             self.function_queue_configs.read().await.contains_key(topic);
-        if !is_configured_function_queue && !topic.starts_with("__fn_queue::") {
+        let queues = if let Some(name) = topic.strip_prefix("__fn_queue::") {
+            vec![FnQueueNames::new(name).queue()]
+        } else if is_configured_function_queue {
+            vec![FnQueueNames::new(topic).queue()]
+        } else {
             // A topic's jobs sit in its subscriptions' queues (waiting, or in
             // the retry queue for a backoff) and dead-letter into their DLQs.
-            let ids: Vec<String> = self
-                .subscriptions
-                .read()
-                .await
-                .keys()
-                .filter(|(t, _)| t == topic)
-                .map(|(_, id)| id.clone())
-                .collect();
-            if !ids.is_empty() {
-                let names = RabbitNames::new(topic);
-                let (mut depth, mut dlq_depth) = (0, 0);
-                for id in &ids {
-                    depth += self.passive_queue_count(&names.subscriber_queue(id)).await
-                        + self.passive_queue_count(&names.subscriber_retry(id)).await;
-                    dlq_depth += self.passive_queue_count(&names.subscriber_dlq(id)).await;
-                }
-                return Ok(TopicStats {
-                    depth,
-                    dlq_depth,
-                    delivered: 0,
-                    failed: 0,
-                });
-            }
-        }
-        let (queue_name, dlq_name) = if let Some(name) = topic.strip_prefix("__fn_queue::") {
-            let names = FnQueueNames::new(name);
-            (names.queue(), names.dlq())
-        } else if is_configured_function_queue {
-            let names = FnQueueNames::new(topic);
-            (names.queue(), names.dlq())
-        } else {
             let names = RabbitNames::new(topic);
-            (names.queue(), names.dlq())
+            let ids = self.subscribers_of(topic).await;
+            let each = |id: &String| [names.subscriber_queue(id), names.subscriber_retry(id)];
+            match ids.is_empty() {
+                true => vec![names.queue()],
+                false => ids.iter().flat_map(each).collect(),
+            }
         };
-
-        let depth = self.passive_queue_count(&queue_name).await;
-        let dlq_depth = self.passive_queue_count(&dlq_name).await;
+        let mut depth = 0;
+        for queue_name in &queues {
+            depth += self.passive_queue_count(queue_name).await?.unwrap_or(0);
+        }
+        if is_configured_function_queue || topic.starts_with("__fn_queue::") {
+            depth += self.held_here(topic).await;
+        }
+        let dlq = self.dlq_depth_of(topic).await?;
+        let (dlq_depth, dlq_counted) = dlq.unwrap_or((0, Counted::Now));
 
         Ok(TopicStats {
             depth,
             dlq_depth,
             delivered: 0,
             failed: 0,
+            dlq_counted,
         })
     }
 
@@ -1545,11 +2605,9 @@ impl QueueAdapter for RabbitMQAdapter {
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 topics.entry(queue_name.clone())
             {
-                let depth = self
-                    .topic_stats(&format!("__fn_queue::{queue_name}"))
-                    .await?
-                    .depth;
-                entry.insert(depth);
+                let queue = FnQueueNames::new(&queue_name).queue();
+                let depth = self.passive_queue_count(&queue).await?;
+                entry.insert(depth.unwrap_or(0) + self.held_here(&queue_name).await);
             }
         }
         Ok(topics
@@ -1698,6 +2756,26 @@ async fn requeue_rabbitmq_deliveries(
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_that_took_none_back_is_let_alone_for_a_while() {
+        let refusals = Refusals::default();
+        refusals.check("a").unwrap();
+        refusals.note("a");
+        refusals.note("b");
+        refusals.check("c").unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(60 * 28 + 1)).await;
+        let error = refusals.check("a").unwrap_err().to_string();
+        assert!(
+            error.contains("'a'") && error.contains("for 2 min"),
+            "{error}"
+        );
+        refusals.forget("b");
+        refusals.check("b").unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(120)).await;
+        refusals.check("a").unwrap();
+        assert!(refusals.all().is_empty());
+    }
+
     #[test]
     fn ops_connection_is_replaced_after_an_error_before_channel_ids_wrap() {
         assert!(
@@ -1707,6 +2785,33 @@ mod tests {
         assert!(!replace_due(true, 1022, 2047));
         assert!(replace_due(true, 1023, 2047));
         assert!(replace_due(true, 4, 8));
+    }
+
+    #[test]
+    fn a_dead_letter_says_whose_it_is_when_a_topic_has_several() {
+        let target = |subscriber: &str, one_of_many| Target {
+            dlq_name: "iii.paid.dlq".into(),
+            way: Way {
+                exchange: String::new(),
+                key: "iii.paid.dlq".into(),
+            },
+            is_fn_queue: false,
+            subscriber: Some(subscriber.into()),
+            one_of_many,
+        };
+        let (alone, billing) = (target("@billing", false), target("@billing", true));
+        assert_eq!(alone.shown_id("j-1".into()), "j-1");
+        assert_eq!(billing.shown_id("j-1".into()), "j-1@@billing");
+        // As it was shown, before and after another one came, and bare.
+        for asked in ["j-1@@billing", "j-1"] {
+            assert_eq!(alone.id_of(asked), "j-1");
+            assert_eq!(billing.id_of(asked), "j-1");
+        }
+        assert_eq!(
+            target("mail", true).id_of("j-1@@billing"),
+            "j-1@@billing",
+            "somebody else's"
+        );
     }
 
     #[test]

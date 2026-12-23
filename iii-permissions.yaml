@@ -37,6 +37,10 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
+  # The same from Voice's page: a check that asks the service, and a voice that
+  # says its sentence, may be paid by the person.
+  - '!voice::choices::check'
+  - '!voice::voices::sample'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -99,6 +103,16 @@ rules:
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # iii::durable::publish under the queue worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says. The other
+  # queue::* functions have no rule, as engine::queue::* and iii::queue::* have
+  # none: they ask.
+  - '!queue::publish'
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # settings offer.
+  - '!queue::native-ui'
+  - '!queue::options'
   # judge-typesafe's and judge-openai's own secrets::on-changed observers (drop
   # a rotated key).
   - '!judge-typesafe::on-secret-change'
@@ -584,6 +598,11 @@ rules:
   - router::models::budget
   - router::models::supports
   - router::provider::list
+  # Who writes what the person says and who reads aloud, and what is missing:
+  # reads, with no key. Choosing, bringing and removing are asked.
+  - voice::choices::list
+  - voice::voices::list
+  - voice::doctor
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:

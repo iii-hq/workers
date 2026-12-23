@@ -83,9 +83,13 @@ export async function readConfig(iii: ExtensionIii): Promise<JsonObject> {
 
 const pendingConfigWrites = new Map<string, Promise<JsonObject>>()
 
-/** Serialize Voice page edits so each patch reads the result of the preceding write. */
-export async function patchConfig(iii: ExtensionIii, patch: (current: JsonObject) => JsonObject): Promise<JsonObject> {
-  const id = await resolveConfigurationId(iii, 'voice')
+/** Serialize Voice page edits so each patch reads the result of the preceding write. `entry`: another worker's. */
+export async function patchConfig(
+  iii: ExtensionIii,
+  patch: (current: JsonObject) => JsonObject,
+  entry?: string,
+): Promise<JsonObject> {
+  const id = entry ?? (await resolveConfigurationId(iii, 'voice'))
   const applyPatch = async () => {
     const response = await iii.call<{ value?: JsonValue }>('configuration::get', { id, raw: true })
     const next = patch(asObject(response?.value))
@@ -137,4 +141,5 @@ export const DEFAULTS = {
   maxAudioBytes: 10 * 1024 * 1024,
   maxSessions: 8,
   sessionIdleSecs: 120,
+  unloadAfterMinutes: 5,
 } as const

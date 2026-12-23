@@ -56,7 +56,7 @@ func ValidateShare(share []string) error {
 		case len(w) > 256 || !functionPattern.MatchString(w):
 			return fmt.Errorf("function %q cannot be shared: not a function id", w)
 		case !Bridgeable(w):
-			return fmt.Errorf("function %q cannot be shared: %s functions never leave a machine", w, strings.Join(deniedPrefixes, ", "))
+			return fmt.Errorf("function %q cannot be shared: %s functions never leave a machine", w, strings.Join(slices.Concat(deniedPrefixes, deniedIDs), ", "))
 		}
 	}
 	return nil
