@@ -6,7 +6,7 @@
 
 import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
 import { isLost, once, openUrl, write } from './actions'
-import { type Deployment, type Env, list, obj, readDeployments, str, time } from './model/api'
+import { type Deployment, type Env, list, obj, readDeployments, rows, str, time } from './model/api'
 import { type Config, draftMark, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
 import {
@@ -40,7 +40,7 @@ export const setKey = (env: Pick<Env, 'id'>, name: string): string => `set ${env
 
 /** Whether it is no longer as it was on the screen: set at the same moment, or still by nobody. */
 async function moved(env: Env, name: string, seen: Seen): Promise<boolean> {
-  const all = list(obj(await cloud(`${envPath(env)}/variables`))?.variables).map(obj)
+  const all = sure((raw) => rows(obj(raw)?.variables, (v) => v), await cloud(`${envPath(env)}/variables`))
   const v = all.find((x) => str(x?.name) === name)
   const set = v?.status === 'set'
   return set !== seen.set || (set && time(v?.updated_at) !== seen.at)

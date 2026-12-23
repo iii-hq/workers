@@ -218,6 +218,20 @@ describe('giving a secret', () => {
     expect(called(host, SAVE)).toEqual([])
     expect(said()).toEqual([`Somebody changed ${NAME} meanwhile. Nothing was sent.`])
   })
+  it('sends nothing where whether somebody set it can’t be read', async () => {
+    const w = insideWorker()
+    const api = w.more['iii-cloud::api']
+    let blind = false
+    w.more['iii-cloud::api'] = (p, h) =>
+      blind && String(p.path).endsWith('/variables') ? { status: 200, body: {} } : api(p, h)
+    await open(undefined, undefined, undefined, w)
+    await host.type('value-field', VALUE)
+    blind = true
+    await hold(host, 'give')
+    await host.tick(300)
+    expect(called(host, SAVE)).toEqual([])
+    expect(said()).toEqual([`shop production didn’t get ${NAME}: iii cloud answered something this version can’t read`])
+  })
   it('never repeats the value, whatever the answer says of it', async () => {
     const w = insideWorker()
     w.more[SAVE] = () => ({
