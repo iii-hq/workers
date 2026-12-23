@@ -3,7 +3,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { HTTP, lasts, SOCKET, WHO } from '../src/model/became'
-import { CASES, type Case, lossy, plain, WRITE } from './changes'
+import { CASES, type Case, later, lossy, plain, WRITE } from './changes'
 import { app, called, hold, type Worker, worker } from './fake'
 import { hand, mended, withHands } from './hands'
 import { giveInside, inside } from './inside'
@@ -54,7 +54,7 @@ describe.each(Object.entries(CASES))('%s', (_, c) => {
     take()
     await host.tick(61_000)
     expect([said().filter((t) => t.includes('didn’t go through')), w.cloud.writes.length]).toEqual([[], 1])
-    expect(said().at(-1)).toBe(`It went through. ${c.done}`)
+    expect(said().at(-1)).toBe(later(c, `It went through. ${c.done}`))
   })
   it('whose answer is lost twice is one, and is said to have been done', async () => {
     const w = c.make ? c.make() : plain()()
@@ -71,7 +71,7 @@ describe.each(Object.entries(CASES))('%s', (_, c) => {
       new Set(same.map((p) => p.idempotency_key)).size,
     ]).toEqual([1, 1])
     expect(said().filter((t) => t.includes('didn’t go through'))).toEqual([])
-    expect(said()).toContain(`It went through. ${c.done}`)
+    expect(said()).toContain(later(c, `It went through. ${c.done}`))
   })
 })
 
@@ -97,7 +97,7 @@ describe('what makes one more each time', () => {
     await host.tick(500)
     expect(waits('restart')).toEqual([[LOOKING, false]])
     await host.tick(lasts())
-    expect(said().at(-1)).toBe('Couldn’t restart app: it didn’t go through')
+    expect(said().at(-1)).toBe('shop production: Couldn’t restart app: it didn’t go through')
     expect(did).toEqual([])
   })
   it('is another one under another name', async () => {
@@ -128,7 +128,7 @@ describe('a second try', () => {
     expect(said().at(-1)).toBe(`${c.not}: You are offline`)
     take()
     await host.tick(61_000)
-    expect(said().at(-1)).toBe(`It went through. ${c.done}`)
+    expect(said().at(-1)).toBe(later(c, `It went through. ${c.done}`))
   })
   it('of a value may have been another one, and that is said', async () => {
     const w = giveInside(worker(world()), inside())
@@ -179,6 +179,6 @@ describe('a second try', () => {
     }
     await host.tick(lasts() + 60_000)
     expect([given, said().filter((t) => t.includes('didn’t go through'))]).toEqual([2, []])
-    expect(said().at(-1)).toBe('It went through. It may act on production now')
+    expect(said().at(-1)).toBe('courier production: It went through. It may act on production now')
   })
 })

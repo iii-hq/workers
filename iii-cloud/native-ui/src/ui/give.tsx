@@ -29,6 +29,7 @@ import {
 import { isBusy, isLooking, sendAgain, sendKey } from '../actions'
 import { GENERATE, type Give, give, restart, restartKey, SAVE, type Seen, setKey, takeValue } from '../actions-inside'
 import type { Deployment, Env } from '../model/api'
+import { asksMore } from '../model/deploys'
 import { missingOf } from '../model/needs'
 import { awayText, does, lateText, type Row as Named, type Plate, type Reads, thenText, tookAt } from '../model/plates'
 import { shortName } from '../model/text'
@@ -401,17 +402,26 @@ export function GiveIt(props: {
         </Show>
         <Show when={waiting()}>
           {(d) => (
-            <HoldButton
-              testTag="send-again"
-              production={w().env.production}
-              loading={isBusy(sendKey(w().env))}
-              looking={isLooking(sendKey(w().env))}
-              what={[w().env, d()]}
-              send={sendAgain}
-              onSent={(as, env) => as?.id && openDeploy(env, as.id)}
+            <Show
+              when={!asksMore(d())}
+              fallback={
+                <Button testTag="see-asks" kind="outline" onPress={() => openDeploy(w().env, d().id)}>
+                  {`See what #${d().number} asks`}
+                </Button>
+              }
             >
-              {`Hold to send #${d().number} again`}
-            </HoldButton>
+              <HoldButton
+                testTag="send-again"
+                production={w().env.production}
+                loading={isBusy(sendKey(w().env))}
+                looking={isLooking(sendKey(w().env))}
+                what={[w().env, d()]}
+                send={sendAgain}
+                onSent={(as, env) => as?.id && openDeploy(env, as.id)}
+              >
+                {`Hold to send #${d().number} again`}
+              </HoldButton>
+            </Show>
           )}
         </Show>
       </Column>

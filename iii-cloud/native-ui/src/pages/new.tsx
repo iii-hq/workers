@@ -48,7 +48,7 @@ import { and, many, TOO_OLD, why } from '../model/words'
 import { again, FN, reposAsk, useReads, useWorld, type World } from '../store'
 import { mayBegin, teamsOf } from '../ui/begin'
 import { Centered } from '../ui/centered'
-import { Field } from '../ui/field'
+import { Field, usePressed } from '../ui/field'
 import { FirstFoot, FirstView, useFirst } from '../ui/first'
 import { column, FrameView } from '../ui/frame'
 import { Gate } from '../ui/gate'
@@ -389,6 +389,22 @@ function EnvName(props: {
   onProduction: (is: boolean) => void
 }) {
   const [other, setOther] = createSignal(!ENVS.some((e) => e === props.name))
+  const { press, pressed } = usePressed()
+  const Named = () => {
+    const cursor = pressed()
+    return (
+      <Field
+        testTag="name"
+        a11yLabel="The name of its first environment"
+        placeholder="Its name"
+        autofocus={cursor}
+        autocorrect={false}
+        mono
+        value={props.name}
+        onChange={props.onName}
+      />
+    )
+  }
   return (
     <Column gap={12} testTag="env-name">
       <Row gap={8} wrap>
@@ -410,21 +426,14 @@ function EnvName(props: {
           text="Another name"
           selected={other()}
           onPress={() => {
+            press()
             setOther(true)
             props.onName('')
           }}
         />
       </Row>
       <Show when={other()}>
-        <Field
-          testTag="name"
-          a11yLabel="The name of its first environment"
-          placeholder="Its name"
-          autocorrect={false}
-          mono
-          value={props.name}
-          onChange={props.onName}
-        />
+        <Named />
         <Small tone={props.name && envWrong(props.name) ? 'warning' : 'muted'}>{envWrong(props.name) ?? ''}</Small>
       </Show>
       <Switch

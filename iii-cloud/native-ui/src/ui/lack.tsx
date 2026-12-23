@@ -11,7 +11,7 @@ import type { Env } from '../model/api'
 import { anyTextWorks, type Values } from '../model/values'
 import { and } from '../model/words'
 import { FN, useRead, valuesAsk, type World } from '../store'
-import { Field } from './field'
+import { Field, usePressed } from './field'
 import { HoldOr } from './give'
 import { useKept } from './kept'
 
@@ -40,6 +40,11 @@ export function Lack(props: {
     if (k) return (f ? [f] : (props.envs ?? [])).find((e) => k.copies.includes(e.id)) ?? null
     return f && source().value?.values.some((v) => v.name === props.name && v.had === 'set') ? f : null
   })
+  const { press, pressed } = usePressed()
+  const type = () => {
+    press()
+    setTyping(true)
+  }
   const busy = () => isBusy(setKey(props.to, props.name))
   const ready = () => !busy() && iii.env.online
   const may = () => props.world.can(SAVE) && there().value?.save === 'ok'
@@ -101,7 +106,7 @@ export function Lack(props: {
                   />
                 )}
               </Show>
-              <Button testTag={`type:${props.name}`} kind="outline" enabled={ready()} onPress={() => setTyping(true)}>
+              <Button testTag={`type:${props.name}`} kind="outline" enabled={ready()} onPress={type}>
                 Type it
               </Button>
             </>
@@ -132,6 +137,23 @@ export function Lack(props: {
       </Row>
     </Show>
   )
+  const Typed = () => {
+    const cursor = pressed()
+    return (
+      <Field
+        testTag={`field:${props.name}`}
+        a11yLabel={`The value of ${props.name} on ${props.to.name}`}
+        keyboard="password"
+        leadingIcon="lock"
+        placeholder={`A value for ${props.to.name}`}
+        imeAction="done"
+        autofocus={cursor}
+        value={typed()}
+        enabled={!busy()}
+        onChange={setTyped}
+      />
+    )
+  }
   /** Beside its name there is room for the ways, not for a field. */
   const beside = () => props.wide && may() && !typing()
   return (
@@ -151,17 +173,7 @@ export function Lack(props: {
       </Row>
       <Show when={!beside()}>
         <Show when={may() && typing()}>
-          <Field
-            testTag={`field:${props.name}`}
-            a11yLabel={`The value of ${props.name} on ${props.to.name}`}
-            keyboard="password"
-            leadingIcon="lock"
-            placeholder={`A value for ${props.to.name}`}
-            imeAction="done"
-            value={typed()}
-            enabled={!busy()}
-            onChange={setTyped}
-          />
+          <Typed />
         </Show>
         <Ways />
       </Show>

@@ -728,23 +728,39 @@ function body(w: World, path: string, query: Json): unknown {
   return undefined
 }
 
-/** What iii cloud writes down of a restart, a start and a stop: the only place that shows them at once. */
-export function writeDown(w: World, path: string): void {
-  const [, env, what] = /\/environments\/([^/]+)\/machines\/(.+)$/.exec(path) ?? []
-  const [, group] = /^groups\/(.+)\/restart$/.exec(what ?? '') ?? []
-  const type = group
-    ? 'group.restart'
-    : { 'engine/restart': 'engine.restart', start: 'environment.start', stop: 'environment.stop' }[what ?? '']
-  if (!type) return
+/** Who asks: Leo's requests have a key that says so, and every other is of Ana, who is signed in here. */
+export const whoAsks = (key: unknown): string => (String(key).startsWith('leo') ? 'Leo' : 'Ana')
+/** By the end of the request: the entry's type and its sentence, where `$1` is a part of the address and `ENV` its environment. */
+const WRITTEN: readonly [RegExp, string, string][] = [
+  [/^POST machines\/groups\/(.+)\/restart$/, 'group.restart', 'Restarted group $1 of ENV.'],
+  [/^PATCH machines\/groups\/(.+)$/, 'group.update', 'Changed group $1 of ENV.'],
+  [/^POST machines\/engine\/restart$/, 'engine.restart', 'Restarted the engine of ENV.'],
+  [/^POST machines\/start$/, 'environment.start', 'Asked to start ENV.'],
+  [/^POST machines\/stop$/, 'environment.stop', 'Asked to stop ENV.'],
+  [/^POST deployments\/.+-(\d+)\/cancel$/, 'deployment.cancel', 'Canceled deployment $1.'],
+  [/^PATCH $/, 'environment.update', 'Changed the settings of ENV.'],
+  [
+    /^POST resources\/[^/]+\/rotate-credentials$/,
+    'resource.rotate',
+    'Started rotating the login of a database in ENV.',
+  ],
+  [/^DELETE variables\/(.+)$/, 'secret.delete', 'Deleted the secret $1 in ENV.'],
+]
+/** What iii cloud writes down of a change, in the same step: for a restart, a start and a stop the only place that shows them at once. */
+export function writeDown(w: World, path: string, method = 'POST', key: unknown = null): void {
+  const [, env, what = ''] = /\/environments\/([^/]+)(?:\/(.+))?$/.exec(path) ?? []
+  const [form, type, says] = WRITTEN.find(([end]) => env && end.test(`${method} ${what}`)) ?? []
+  if (!form || !type || !says) return
   const name = env.endsWith('prod') ? 'production' : 'staging'
+  const who = whoAsks(key)
   w.did.unshift({
     id: `did-${w.did.length}`,
     // After what was set just now.
     at: iso(NOW + (w.did.length + 1) * 1000),
-    actor: { type: 'user', id: 'user-ana', name: 'Ana' },
+    actor: { type: 'user', id: `user-${who.toLowerCase()}`, name: who },
     type,
     environment_id: env,
-    summary: group ? `Restarted group ${group} of ${name}.` : `Asked for ${what} of ${name}.`,
+    summary: `${method} ${what}`.replace(form, says).replace('ENV', name),
   })
 }
 
@@ -758,7 +774,7 @@ export function answer(w: World, method: string, path: string, query: Json = {},
     // As iii cloud: the same key is the same change.
     if (!w.writes.some((x) => x.key === key)) {
       w.writes.push(change)
-      writeDown(w, path)
+      writeDown(w, path, method, key)
       const again = /\/environments\/([^/]+)\/deployments$/.exec(path)
       if (again) {
         const [, env] = again
@@ -772,7 +788,7 @@ export function answer(w: World, method: string, path: string, query: Json = {},
           n: Math.max(...all.map((d) => Number(d.number))) + 1,
           env,
           asked: NOW,
-          by: 'Ana',
+          by: whoAsks(key),
           sha,
           message: String((same?.commit as Json | undefined)?.message ?? known?.[1] ?? 'A commit').split('\n')[0],
           status: 'in_progress',
@@ -794,7 +810,7 @@ export function answer(w: World, method: string, path: string, query: Json = {},
             n: number,
             env,
             asked: NOW,
-            by: 'Ana',
+            by: whoAsks(key),
             sha: String(commit.sha),
             message: String(commit.message),
             status: 'in_progress',
@@ -819,7 +835,7 @@ export function answer(w: World, method: string, path: string, query: Json = {},
           n: Math.max(...all.map((d) => Number(d.number))) + 1,
           env: retry[1],
           asked: NOW,
-          by: 'Ana',
+          by: whoAsks(key),
           sha: String(commit.sha),
           message: String(commit.message).split('\n')[0],
           status: 'in_progress',

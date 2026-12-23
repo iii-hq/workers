@@ -48,6 +48,7 @@ import {
   stopAgent,
   stopKey,
 } from '../actions'
+import { named } from '../change'
 import {
   type Acted,
   actNote,
@@ -79,7 +80,7 @@ import { called, grouped, HOUR, why } from '../model/words'
 import { FN, feedAsk, now, toast, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
-import { Field } from './field'
+import { Field, usePressed } from './field'
 import { FIX_THERE, HandButton, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
 import { Dated, Each, Heading, HoldButton, low, room, Small } from './parts'
 
@@ -142,7 +143,7 @@ function StopIt(props: { of: Hand; world: World; numbered: Numbered; small?: boo
         small={props.small}
         weight={props.weight}
         loading={isBusy(stopKey(props.of))}
-        onPress={() => void stopAgent(props.of, props.numbered)}
+        onPress={() => void stopAgent(props.of, props.numbered, whereOf(props.world, props.of))}
       >
         Stop it
       </Button>
@@ -150,6 +151,10 @@ function StopIt(props: { of: Hand; world: World; numbered: Numbered; small?: boo
   )
 }
 
+const whereOf = (world: World, h: Hand): string | undefined => {
+  const env = world.env(h.environmentId)
+  return env && called(env)
+}
 /** The hour, and the day of what isn't today's. */
 export const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
 
@@ -260,11 +265,12 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
   })
   const go = async (reach: Reach, of: Hand) => {
     setGoing(reach)
-    const came = await setReach(of, reach)
+    const on = called(props.env)
+    const came = await setReach(of, reach, on)
     if (!came) return
     const says = came.is === 'done' ? str(came.gave?.note) : came.says
     // Nobody reads the sheet any more: it is said in passing.
-    if (!here) return void toast(says || came.says, came.is === 'done' ? 'success' : 'error')
+    if (!here) return void toast(named(on, says || came.says), came.is === 'done' ? 'success' : 'error')
     setNote(says)
     if (came.is === 'not_known')
       void came.later.then((x) => x && note() === says && (x.is === 'done' ? close() : setNote(x.says)))
@@ -396,18 +402,15 @@ export function useAnswers(): Answers {
     all.set(id, one)
     return one
   }
-  let asked = false
+  const { press, pressed } = usePressed()
   return Object.assign(of, {
     writing,
     write: (one: { id: string; i: number } | null) => {
-      asked = !!one
+      if (one) press()
+      else pressed()
       setWriting(one)
     },
-    asked: () => {
-      const was = asked
-      asked = false
-      return was
-    },
+    asked: pressed,
   })
 }
 
@@ -493,6 +496,7 @@ export function Ask(props: {
           <Questions
             id={id}
             of={h()}
+            on={whereOf(props.world, h())}
             hue={props.hue}
             brief={props.brief}
             onPicked={props.onPicked}
@@ -511,6 +515,8 @@ export const ANSWER = 'It needs an answer to go on'
 function Questions(props: {
   id: string
   of: Hand
+  /** Where it works. */
+  on: string | undefined
   hue: Hue
   brief?: boolean
   onPicked?: (label: string | null) => void
@@ -643,7 +649,7 @@ function Questions(props: {
             weight={1}
             enabled={ready()}
             loading={isBusy(answerKey(props.of))}
-            onPress={() => void sendAnswer(props.of, props.id, answers())}
+            onPress={() => void sendAnswer(props.of, props.id, answers(), props.on)}
           >
             {answerText(answers())}
           </Button>

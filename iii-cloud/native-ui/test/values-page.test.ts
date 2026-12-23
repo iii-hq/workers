@@ -312,6 +312,31 @@ describe('giving a secret', () => {
     expect(w.cloud.writes.map((x) => x.path)).toEqual(['/teams/team-acme/environments/supp-prod/deployments'])
     // It goes up as another one, and there it is.
     expect(host.deck.at(-1)).toMatchObject({ name: 'deploy', params: { env: 'supp-prod', id: 'dep-supp-prod-89' } })
+    // It asked for nothing else, and nobody said yes to anything.
+    expect(host.toasts.at(-1)?.text).toBe('It has what it waited for. It goes up as #89')
+  })
+  it('leads to what the version asks where that is more than values: no yes is given to what isn’t shown', async () => {
+    const w = giveInside(worker(world()), inside())
+    ;(w.cloud.deployments['supp-prod'][0].plan_issues as Json[]).push({
+      code: 'RESOURCE_CONFIRMATION_REQUIRED',
+      severity: 'block',
+      kind: 'resolve_here',
+      location: { file: 'worker-compose.yaml', path: 'containers.search', resource: 'search' },
+    })
+    host = await app(w, {})
+    await host.mount('values', { id: 'supp-prod' })
+    await host.tick(400)
+    await host.press('missing-one')
+    await host.type('value-field', VALUE)
+    await hold(host, 'give')
+    await host.tick(300)
+    expect([there('send-again'), host.prop('see-asks', 'text')]).toEqual([false, 'See what #88 asks'])
+    await host.press('see-asks')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'deploy', params: { env: 'supp-prod', id: 'dep-supp-prod-88' } })
+    expect([w.cloud.writes, host.toasts.map((t) => t.text).join(' ')]).toEqual([
+      [],
+      expect.not.stringContaining('approved'),
+    ])
   })
 })
 

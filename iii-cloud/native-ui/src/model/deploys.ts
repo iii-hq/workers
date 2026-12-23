@@ -98,15 +98,19 @@ export function cameTo(next: Deployment): string {
   if (end) return `was sent as #${next.number}, which ${end}`
   return `${isGoing(next) ? 'goes' : 'went'} up as #${next.number}`
 }
+/** Whether it asks for more than values: a yes to that is given only where all of it is said. */
+export const asksMore = (d: Deployment): boolean => d.asks.some((a) => a.code !== 'SECRET_MISSING')
 /** `It was approved and went up as #89`. That it was is known only where iii cloud says what it became, and what it asked. */
 export function nextSays(d: Deployment, next: NonNullable<Turn['next']>): string {
   if (!next.same) return `#${next.d.number} took its place before it went live`
+  // It asks again: whether anybody said yes to the first one nobody can say.
+  if (asksMore(d) && next.d.status === 'needs_action') return `It ${cameTo(next.d)}`
   const how =
     !d.replacedBy || !d.asks.length
       ? 'It was sent again'
-      : d.asks.every((a) => a.code === 'SECRET_MISSING')
-        ? 'It got what it waited for'
-        : 'It was approved'
+      : asksMore(d)
+        ? 'It was approved'
+        : 'It got what it waited for'
   return `${how} and ${cameTo(next.d)}`
 }
 

@@ -413,7 +413,7 @@ function Uneven(props: {
   const envs = createMemo(() => props.cells.filter((e): e is Env => e !== null))
   const able = () => props.world.can(FN.values) && envs().length > 1
   const wanted = () => able() && (props.at || asked().has(id()))
-  const kept = useReads<Values>(() => (wanted() ? envs().map(valuesAsk) : []))
+  const kept = useReads<Values>(() => (wanted() ? envs().map((e) => valuesAsk(e)) : []))
   const of = (env: string) => kept().get(`values ${env}`)?.value
   const read = createMemo(() => unevenOf(envs(), of))
   const failed = createMemo(() => envs().filter((e) => kept().get(`values ${e.id}`)?.error))

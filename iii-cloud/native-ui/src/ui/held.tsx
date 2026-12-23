@@ -7,6 +7,7 @@
 import { Button, Column, createMemo, For, Icon, iii, type JSX, Row, Show, Text } from '@iii-dev/native-ui'
 import { giveKey, given, giveValue, isBusy, isLooking, sendAgain, sendKey } from '../actions'
 import type { Deployment, Env } from '../model/api'
+import { asksMore } from '../model/deploys'
 import { missingOf } from '../model/needs'
 import { asksYes } from '../model/up'
 import { notFromHere } from '../model/words'
@@ -88,9 +89,7 @@ export function Held(props: {
   const waits = useWait(() => full() && answerOf(plan()) === undefined && d().id)
   /** A yes to something is given where all of it is said, and not from a card. */
   const more = () =>
-    d().asks.some((a) => a.code !== 'SECRET_MISSING') ||
-    (missing().length === 0 && given(d()).size === 0) ||
-    asksYes(plan().value ?? null).length > 0
+    asksMore(d()) || (missing().length === 0 && given(d()).size === 0) || asksYes(plan().value ?? null).length > 0
   const canSend = () => full() && !more()
   return (
     <Column gap={10} testTag={`held-by:${d().id}`}>

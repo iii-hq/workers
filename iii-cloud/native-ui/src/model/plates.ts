@@ -88,8 +88,9 @@ const unread = (acts: readonly Act[], env: string, groups: readonly string[], at
 /** The last time each name was set in each environment, by both: a sentence is taken apart once, and not for every plate. */
 function settersOf(acts: readonly Act[]): ReadonlyMap<string, Act> {
   const out = new Map<string, Act>()
+  // A value the team may read is written down as a variable.
   for (const a of acts)
-    if (a.type.startsWith('secret.'))
+    if (/^(secret|variable)\./.test(a.type))
       for (const word of a.summary.split(/\W+/)) {
         const key = `${a.environmentId} ${word}`
         if (!out.has(key)) out.set(key, a)

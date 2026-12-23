@@ -574,14 +574,20 @@ export function Figure(props: { value: string; label: string; tone?: Tone; testT
 /** What is said beside something bigger. */
 export const Small = (props: Parameters<typeof Text>[0]) => <Text role="small" tone="muted" {...props} />
 
-/** A small heading over a part of a page. */
+/**
+ * How wide each of `n` is that stand side by side where a row breaks: a dp less
+ * than its share, for a screen rounds every one of them up, and gaps too.
+ */
+export const apiece = (width: number, n: number, gap: number): number => Math.floor((width - gap * (n - 1)) / n) - 1
+
+/** A small heading over a part of a page. In large text what is beside it goes under it, whole. */
 export function Heading(props: { title: string; aside?: string }) {
   return (
-    <Row gap={12} align="center">
+    <Row gap={12} align="center" justify="spaceBetween" wrap>
       <Text role="micro" tone="muted" maxLines={2}>
         {props.title}
       </Text>
-      <Small maxLines={1} weight={1} align="end" visible={!!props.aside}>
+      <Small maxLines={2} visible={!!props.aside}>
         {props.aside ?? ''}
       </Small>
     </Row>

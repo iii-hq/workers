@@ -1,4 +1,4 @@
-/** What is drawn with a letter: the one measure an iPhone needs reaches each of them, and each has its words. */
+/** What is drawn with a letter: the one measure a phone needs reaches each of them, and each has its words. */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TestHost } from '@iii-dev/native-ui/testing'
@@ -76,25 +76,27 @@ it('is written in one file only', () => {
 })
 
 describe.each(Object.keys(PAGES))('on the page of %s', (page) => {
-  it.each(['ios', 'ipados'])('a letter is as tall on %s as elsewhere', async (platform) => {
-    const env = platform === 'ios' ? PHONE : DESK
-    const usual = await drawn(page, { ...env, platform: 'android' })
+  it.each(['ios', 'ipados', 'android'])('a letter is as tall on %s as on a computer', async (platform) => {
+    const env = platform === 'ipados' ? DESK : PHONE
+    const usual = await drawn(page, { ...env, platform: 'macos' })
     const here = await drawn(page, { ...env, platform })
     expect(usual.length).toBeGreaterThan(0)
     expect(here).toHaveLength(usual.length)
     here.forEach((l, i) => {
       const than = usual[i]
       const big = (than.size ?? 0) >= 32
-      // Elsewhere a big one is cut at its line, 1.1 of its size; an iPhone draws all of it, 1.32.
+      // There a big one is cut at its line, 1.1 of its size; a phone draws all of it, 1.32.
       expect(l.size === undefined ? undefined : l.size * (big ? 1.32 : 1.1)).toEqual(
         than.size === undefined ? undefined : expect.closeTo(than.size * 1.1, 5),
       )
-      expect([than.over, l.over]).toEqual([0, big ? Math.round(0.183 * (l.size as number)) : 0])
+      // Android makes the line of one that stands alone as tall as it is; an iPhone draws over it.
+      const [over, line] = platform === 'android' ? [0, 1.32] : [Math.round(0.183 * (l.size as number)), 1.1]
+      expect([than.over, l.over]).toEqual([0, big ? over : 0])
       if (big) {
         // One line of it: with two, the next covers the dot of the first.
         expect(l.text).not.toContain('\n')
         // What is drawn and what is left over it stay inside its row.
-        if (l.row) expect(l.over + 1.1 * (l.size as number)).toBeLessThanOrEqual(l.row)
+        if (l.row) expect(l.over + line * (l.size as number)).toBeLessThanOrEqual(l.row)
       }
     })
   })

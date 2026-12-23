@@ -70,7 +70,7 @@ describe('a version that another one took over', () => {
       'It was approved and was sent as #89, which failed',
     ])
     host.dispose()
-    expect((await after('needs_action'))[1]).toBe('It was approved and was sent as #89, which waits')
+    expect((await after('needs_action'))[1]).toBe('It was sent as #89, which waits')
     host.dispose()
     expect((await after('canceled'))[1]).toBe('It was approved and was sent as #89, which was canceled')
   })

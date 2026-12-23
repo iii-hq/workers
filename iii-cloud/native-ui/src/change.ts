@@ -7,9 +7,10 @@
  */
 
 import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
-import { isHere, isNo, isSilent, lasts } from './model/became'
+import { isHere, isNo, isSilent, lasts, Meanwhile } from './model/became'
+import { sameList } from './model/same'
 import { MINUTE, SECOND, why } from './model/words'
-import { answered, ask, FN, toast } from './store'
+import { answered, ask, FN, inFront, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
 
@@ -107,6 +108,8 @@ export interface Change<T> {
   what?: string
   /** It makes one more each time it is asked: not again until it is known what became of it, by what `isLooking` is asked. */
   alone?: string
+  /** Where it is: said with what became of it, once the person may be looking at something else. */
+  on?: string
   /** What it is, after `No answer about`: `going back to #56`. */
   about: string
   /** What is so when it wasn't done, before the reason: `Couldn’t go back to #56`. */
@@ -119,8 +122,8 @@ export interface Change<T> {
   done: (gave: T) => string
   /** Said after it where another try may have sent something else, and nobody can tell which of them it was. */
   either?: string
-  /** Whether it was done, by a new reading: what it gave, false when it wasn't, null where that can't be told yet. */
-  look?: () => Promise<T | false | null>
+  /** Whether it was done, by a new reading: what it gave, false when it wasn't, null where that can't be told yet, and what somebody else did instead. */
+  look?: () => Promise<T | false | null | Meanwhile>
   /** How long after it was sent a reading without it means that it wasn't done. */
   sure?: number
   /** Where a person sees it, where no reading here can tell. */
@@ -146,10 +149,12 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
   once(c.key, async (): Promise<Came<T> | null> => {
     if (c.alone && untrack(looking).has(c.alone)) return null
     let [what, asked] = [c.what ?? c.key, 0]
+    const [from, pressed] = [untrack(inFront), Date.now()]
+    const stays = () => Date.now() - pressed < STAYS && sameList(from, untrack(inFront))
     const say = (said: string, ok = false) => {
       const text = ok || !c.among ? said : c.among(said)
       if (c.own === 'all') return ok ? text : ended(text)
-      if (!ok || !c.own) toast(text, ok ? 'success' : 'error')
+      if (!ok || !c.own) toast(stays() ? text : named(c.on, text), ok ? 'success' : 'error')
       return text
     }
     let sent = false
@@ -192,6 +197,11 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
     }
   })
 
+/** For so long who pressed a button looks at what it does. */
+const STAYS = 5 * SECOND
+/** What is said of a place by who may look at another one. */
+export const named = (on: string | undefined, text: string): string =>
+  !on || text.includes(on) ? text : `${on}: ${text}`
 /** On a page a reason is a sentence among others; in passing it stands alone, and ends without a dot. */
 export const ended = (text: string): string => text.replace(/\.?$/, '.')
 
@@ -216,17 +226,18 @@ async function follow<T>(
     // Once just when it is sure, and not up to a minute later.
     await new Promise<void>((on) => void setTimeout(on, left > 0 && left < wait ? left : wait))
     if (over()) return null
-    const gave = again() ? null : (((await it.look?.().catch(() => null)) ?? null) as T | false | null)
+    const gave = again() ? null : (((await it.look?.().catch(() => null)) ?? null) as T | false | null | Meanwhile)
     if (over()) return null
-    if (again() || gave === null || (gave === false && Date.now() < sure)) continue
-    end(gave === false)
+    const no = gave === false || gave instanceof Meanwhile
+    if (again() || gave === null || (no && Date.now() < sure)) continue
+    end(no)
     c.read?.()
     const did = () => `It went through. ${c.done(gave as T)}${c.either && it.tries > 1 ? `. ${c.either}` : ''}`
-    const says = gave === false ? `${c.not}: it didn’t go through` : did()
-    toast(says, gave === false ? 'error' : 'success')
-    return gave === false ? { is: 'refused', error: null, says: ended(says) } : { is: 'done', gave, says }
+    const says = gave === false ? `${c.not}: it didn’t go through` : gave instanceof Meanwhile ? gave.says : did()
+    toast(named(c.on, says), no ? 'error' : 'success')
+    return no ? { is: 'refused', error: null, says: ended(says) } : { is: 'done', gave: gave as T, says }
   }
   end()
-  toast(`Still no answer about ${c.about}. Look at it before you try again.`, 'error')
+  toast(named(c.on, `Still no answer about ${c.about}. Look at it before you try again.`), 'error')
   return null
 }

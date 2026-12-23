@@ -5,7 +5,7 @@
  * (ui/release.tsx), and the edge is a picture of the same size.
  */
 
-import { Box, Card, Column, Divider, For, iii, Row, Show, Text } from '@iii-dev/native-ui'
+import { Box, Card, Column, createMemo, Divider, For, iii, Row, Show, Text } from '@iii-dev/native-ui'
 import { type Frame, type House, heard, houseLine, STEM, type Stem, stemEdge, stemOf } from '../model/begin'
 import { stripes } from './bricks'
 import { Boxes, Ink } from './ink'
@@ -60,20 +60,35 @@ function Mark(props: { stem: Stem; up: boolean }) {
 function HouseView(props: { house: House; up: ReadonlySet<string>; wide: number }) {
   const stems = () => props.house.stems
   const across = () => Math.max(1, Math.min(stems().length, Math.floor(props.wide / cell())))
+  /** Counted here and not by the screen: that one rounds each cell up, and then the last of five has no room. */
+  const rows = createMemo(() =>
+    Array.from({ length: Math.ceil(stems().length / across()) }, (_, i) =>
+      stems().slice(i * across(), (i + 1) * across()),
+    ),
+  )
   return (
     <Column width={across() * cell()} gap={6}>
-      <Row wrap align="end">
-        <For each={stems()}>
-          {(s) => (
-            <Column width={cell()} align="center" gap={6} testTag={`stem:${s.name}`}>
-              <Mark stem={s} up={props.up.has(s.name)} />
-              <Text role="codeSmall" align="center" maxLines={2} tone={props.up.has(s.name) ? 'default' : 'secondary'}>
-                {s.name}
-              </Text>
-            </Column>
-          )}
-        </For>
-      </Row>
+      <For each={rows()}>
+        {(row) => (
+          <Row align="end">
+            <For each={row}>
+              {(s) => (
+                <Column width={cell()} align="center" gap={6} testTag={`stem:${s.name}`}>
+                  <Mark stem={s} up={props.up.has(s.name)} />
+                  <Text
+                    role="codeSmall"
+                    align="center"
+                    maxLines={2}
+                    tone={props.up.has(s.name) ? 'default' : 'secondary'}
+                  >
+                    {s.name}
+                  </Text>
+                </Column>
+              )}
+            </For>
+          </Row>
+        )}
+      </For>
       <Show when={houseLine(props.house)}>
         {(line) => (
           <>
