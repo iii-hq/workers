@@ -15,6 +15,22 @@ const SECRETS_READS: &[&str] = &[
     "secrets::detect",
 ];
 
+/// What only the person does in iii cloud: give an agent its work, its words or its power there, deploy, and write
+/// (`PERSONS` in `iii-cloud/src/power.rs`). A guest's call carries no agent's mark, so iii-cloud would take it for a
+/// screen's.
+const IIICLOUD_PERSONS: &[&str] = &[
+    "iii-cloud::handoff",
+    "iii-cloud::handoff::reach",
+    "iii-cloud::handoff::bind",
+    "iii-cloud::handoff::stop",
+    "iii-cloud::agent::send",
+    "iii-cloud::agent::answer",
+    "iii-cloud::deploy",
+    "iii-cloud::promote",
+    "iii-cloud::api::write",
+    "iii-cloud::values::save",
+];
+
 fn validate_function(function_id: &str) -> Result<(), String> {
     // Match the harness agent-call boundary. Scope guards on private state do
     // not authenticate the caller, and `internal` metadata is not authorization.
@@ -27,6 +43,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
+        || IIICLOUD_PERSONS.contains(&function_id)
         // Another harness's turn controls (a message typed into its running
         // turn included), release, the adoption of a session and the list of
         // its agent's sessions, its background shells and monitors (read and

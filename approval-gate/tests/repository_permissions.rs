@@ -81,8 +81,16 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
     ] {
         for id in [
             "iii-cloud::deploy",
+            "iii-cloud::promote",
             "iii-cloud::api::write",
             "iii-cloud::secret::provide",
+            // How far an agent goes in an environment, and the words it takes for the person's.
+            "iii-cloud::handoff",
+            "iii-cloud::handoff::reach",
+            "iii-cloud::handoff::bind",
+            "iii-cloud::handoff::stop",
+            "iii-cloud::agent::send",
+            "iii-cloud::agent::answer",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",
@@ -105,9 +113,15 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::values",
             "iii-cloud::watch",
             "iii-cloud::status",
-            // The agent's two powers check the hand-off themselves; `deploy` and `values::save` stay denied.
+            "iii-cloud::handoffs",
+            // What an agent does in an environment checks the hand-off itself; `deploy` and `values::save` stay denied.
             "iii-cloud::auto::deploy",
             "iii-cloud::auto::fill",
+            "iii-cloud::auto::rollback",
+            "iii-cloud::auto::retry",
+            "iii-cloud::auto::cancel",
+            "iii-cloud::auto::restart",
+            "iii-cloud::auto::set",
         ] {
             assert!(
                 matches!(

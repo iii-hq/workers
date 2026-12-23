@@ -131,7 +131,7 @@ async fn runs(ctx: &Ctx, sel: &Selected, d: &Value) -> Res<u64> {
     let mut d = d.clone();
     for _ in 0..8 {
         match d.get("rollback_of").and_then(Value::as_str) {
-            Some(of) => d = deployment(ctx, sel, &of.to_string()).await?,
+            Some(of) => d = deployment(ctx, sel, of).await?,
             None => return Ok(number(&d)),
         }
     }
