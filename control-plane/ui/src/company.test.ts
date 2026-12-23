@@ -388,10 +388,6 @@ describe('somebody else asks to receive what a channel sends (D-81)', () => {
     expect(askingOf(config)).toMatchObject({ who: 'Slack', what: 'was set to #ops. What needs you goes there only if you accept.' })
     expect(rowNote(item, [telegram()])).toBe(`Telegram sends to Ana (@ana) until you accept. ${ALSO_DECIDES}`)
     expect(rowNote(item, [telegram({ sends_to: null })])).toBe(`Telegram sends to nobody now. ${ALSO_DECIDES}`)
-    // Asked before the person disconnected it: the yes brings the channel back, and says so before it does.
-    const off = telegram({ sends_to: null, awaits_connect: true })
-    expect(rowNote(item, [off])).toBe(`You disconnected Telegram. Accepting connects it again. ${ALSO_DECIDES}`)
-    expect(swapWords(off, request)).toEqual({ title: 'Send to Bob (@bob)?', description: 'You disconnected Telegram. Accepting connects it again. Bob (@bob), 7421003, gets what waits for you, and can approve what your agents ask for.' })
     // The channels are not read yet: the machine's own sentence, and never without the consequence.
     expect(rowNote(item)).toBe(`${item.description} ${ALSO_DECIDES}`)
   })
@@ -417,5 +413,8 @@ describe('somebody else asks to receive what a channel sends (D-81)', () => {
     expect(closedWords(item, { state: 'resolved', ...by('user') })).toEqual(doneWords(item, 'accept'))
     expect(closedWords(item, { state: 'dismissed', ...by('user') })).toEqual(doneWords(item, 'refuse'))
     expect(closedWords(item, { state: 'resolved', ...by('system') })).toBeNull()
+    // The person's Disconnect closed it: neither accepted nor refused.
+    const gone = { state: 'resolved', resolved_by: { type: 'system', reason: 'channel_disconnected' } }
+    expect(closedWords(item, gone)).toEqual({ text: 'no longer waits: you disconnected the channel', chip: 'Disconnected' })
   })
 })

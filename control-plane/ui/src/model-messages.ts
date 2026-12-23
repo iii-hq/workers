@@ -5,7 +5,7 @@
  * Every field the control plane may not send yet is read as absent.
  */
 
-import { askingOf, channelState, channelWord, ticketKey } from './company'
+import { askingOf, channelState, channelWord, CLOSED_BY_DISCONNECT, ticketKey } from './company'
 import { type DotTone, minutesWord, nameIn, type RowKind, rowKindIn, statusOf } from './model-work'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
@@ -77,6 +77,7 @@ function settledAlone(item: Pick<AttentionItem, 'kind' | 'resolved_by'>): string
   const reason = item.resolved_by?.reason
   if (reason === 'activity_ended' || item.kind === 'orphan') return 'It ended'
   if (reason === 'live_again') return 'It came back'
+  if (reason === CLOSED_BY_DISCONNECT) return 'Closed when you disconnected the channel'
   return 'Closed on its own'
 }
 

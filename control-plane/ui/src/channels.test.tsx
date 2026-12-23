@@ -179,19 +179,43 @@ describe('who receives on a channel (D-81)', () => {
     expect(refresh).toHaveBeenCalled()
   })
 
-  it('offers only Connect on a channel the person disconnected, not a yes to who asked before (D-81)', async () => {
-    const change_requests = [ask('a'), ask('b', { who: 'Eve (@eve)', state: 'refused' })] as never
+  it('offers only Connect on a channel the person disconnected, not a yes to who they had refused (D-81)', async () => {
+    // The machine closed who waited; who was refused stays refused.
+    const change_requests = [ask('b', { who: 'Eve (@eve)', state: 'refused' })] as never
     rows = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: true, change_requests })]
     await show()
     await act(async () => box.querySelector<HTMLButtonElement>('.cp-ch-main[aria-expanded=false]')?.click())
     expect(box.textContent).toContain('Nobody can connect it until you press Connect.')
     expect([...box.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent).filter((n) => /Accept|Refuse|Change/.test(n ?? ''))).toEqual([])
     expect(button('Connect…')).toBeDefined()
-    // Connect was pressed: they are there again.
+    // Connect was pressed: who was refused can be accepted, as before.
     rows = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: false, change_requests })]
     await show()
-    expect(button('Accept Bob (@bob)')).toBeDefined()
     expect(button('Accept Eve (@eve)')).toBeDefined()
+  })
+
+  it('says before a Disconnect that who asks has to ask again, and nothing of it when nobody does (D-81)', async () => {
+    for (const [change_requests, says] of [[[ask('a')], true], [[], false], [[ask('a', { by: 'config' })], false]] as const) {
+      rows = [telegram({ change_requests: change_requests as never })]
+      await show()
+      if (!button('Disconnect')) await act(async () => box.querySelector<HTMLButtonElement>('.cp-ch-main[aria-expanded=false]')?.click())
+      confirm.mockClear()
+      await press('Disconnect')
+      const { description } = confirm.mock.calls[0]?.[0] as { description: string }
+      expect(description.includes('Who asks to receive has to ask again after that.')).toBe(says)
+      expect(description).toContain('Nobody can connect it again until you press Connect.')
+    }
+  })
+
+  it('changes nothing on a channel disconnected meanwhile, and says why (D-81)', async () => {
+    rows = [telegram({ change_requests: [ask('a')] as never })]
+    await show()
+    const why = 'You disconnected Telegram, and that closed this request. After Connect, whoever wants to receive asks again.'
+    answer = failing('not_found', why)
+    fresh = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: true, change_requests: [] })]
+    await press('Accept Bob (@bob)')
+    expect(box.querySelector('[role=alert]')?.textContent).toBe(`Couldn't change that: ${why}`)
+    expect(button('Retry')).toBeUndefined()
   })
 
   const failing = (code: string, message: string) => () => Promise.reject(Object.assign(new Error(message), { code }))

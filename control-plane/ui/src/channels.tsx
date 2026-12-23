@@ -283,9 +283,9 @@ function ChangeDialog({ host, id, row, onClose, onChanged }: { host: Host; id: C
       <DialogContent className="cp-sh-dialog">
         <DialogTitle>{done ? `${label} sends to ${done.to} now` : `Change who receives on ${label}`}</DialogTitle>
         <DialogDescription>
-          {done ? `What still waits for you goes there too.${done.from === done.to ? '' : ` ${done.from} gets nothing more, and can't answer.`}` : `It sends to ${from} now. ${ALSO_DECIDES}`}
+          {done ? `What still waits for you goes there too.${done.from === done.to ? '' : ` ${done.from} gets nothing more, and can't answer.`}` : row.awaits_connect ? waitsLine(row) : `It sends to ${from} now. ${ALSO_DECIDES}`}
         </DialogDescription>
-        {!done && (
+        {!done && !row.awaits_connect && (
           <>
             <section className="cp-ch-sec" aria-label="Who asks">
               {way.ask && <p className="cp-ch-p">{way.ask}</p>}
@@ -402,13 +402,13 @@ function ChannelItem({
     }
   }
   const disconnect = async () => {
-    if (await confirm({ title: `Disconnect ${label}?`, description: disconnectLine(id), confirmLabel: 'Disconnect', tone: 'danger' })) await cut()
+    if (await confirm({ title: `Disconnect ${label}?`, description: disconnectLine(id, waiting.some((r) => r.by !== 'config')), confirmLabel: 'Disconnect', tone: 'danger' })) await cut()
   }
   const status = state === 'error' ? errorLine(row, label) : channelStatus(row, label)
   const expandable = row != null && state !== 'not_installed'
   const leaves = leavesFor(label)
   const kinds = row?.kinds ?? []
-  // One the person disconnected comes back by Connect alone: who asked before that is there again after it.
+  // One the person disconnected comes back by Connect alone: until then nobody can be accepted, nor who they had refused.
   const { waiting, refused } = asksOf(row?.awaits_connect ? undefined : row)
   const asks = { onAnswered: onChanged, onProblem: setError }
   return (

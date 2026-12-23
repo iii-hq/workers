@@ -8,3 +8,11 @@ it('History counts what stopped with something else, when the command has it sav
   // The machine saves the preview's id and hash alone: no number is made up.
   expect(stopped()).toBeUndefined()
 })
+
+it('History says what the person disconnected and who was waiting there, not that they refused them (D-81)', () => {
+  const cut = (...who: string[]) => commandOf({ command_id: 'c', action: 'channel.disconnect', status: 'completed', created_at: 1, target: { id: 'telegram', closed: who.map((w) => ({ who: w })) } })
+  expect(cut()).toMatchObject({ word: 'Disconnected Telegram', detail: null })
+  expect(cut('Bob (@bob)')?.detail).toBe('Bob (@bob) was waiting for your answer. That request closed with it.')
+  expect(cut('Bob (@bob)', '#ops')?.detail).toBe('Bob (@bob) and #ops were waiting for your answer. Those requests closed with it.')
+  expect(cut('a', 'b', 'c', 'd', 'e')?.detail).toBe('a, b, c and 2 more were waiting for your answer. Those requests closed with it.')
+})

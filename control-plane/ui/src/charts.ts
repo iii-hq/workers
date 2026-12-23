@@ -177,6 +177,9 @@ export interface TimelineCommand {
   status: string
   activity_id: string | null
   project_id: string | null
+  /** What it says, when its action alone doesn't: "Disconnected Telegram", and what went with it. */
+  word?: string
+  detail?: string | null
   /** What the command did, from the preview it confirmed. */
   counts: { stopped: number; kept: number; skipped: number } | null
 }
@@ -366,7 +369,7 @@ export function buildTimeline({ activities, history, commands, now, by, projectN
   for (const c of commands) {
     const a = c.activity_id ? byId.get(c.activity_id) : undefined
     const lane = laneOf(a, c.project_id)
-    addMarker(lane.key, lane.label, { id: `c${c.id}`, at: c.at, shape: 'round', tone: c.status === 'failed' ? 'fail' : 'ink', word: commandWord(c.action), activity_id: c.activity_id, origin: c.origin, command: c })
+    addMarker(lane.key, lane.label, { id: `c${c.id}`, at: c.at, shape: 'round', tone: c.status === 'failed' ? 'fail' : 'ink', word: c.word ?? commandWord(c.action), activity_id: c.activity_id, origin: c.origin, command: c })
   }
   const lanes: Lane[] = [...bars.entries()]
     .map(([key, v]) => {

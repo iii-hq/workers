@@ -7,6 +7,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { fetchPolicies, fetchResourcesView, type ResourcesView } from './api'
 import type { Cell, TimelineCommand, TreeInput } from './charts'
+import { channelWord } from './company'
 import type { ActivitySummary, HistoryEntry, HistoryPage, Lease, PoliciesResponse, PolicyConfig, ProjectUse, ResourcesSummary, UsagePoint } from './types'
 
 // --- Resources ------------------------------------------------------------------
@@ -186,9 +187,19 @@ interface CommandJson {
   origin?: string | null
   action?: string | null
   status?: string | null
-  target?: { activity_id?: string; project_id?: string; root_id?: string } | null
+  target?: { activity_id?: string; project_id?: string; root_id?: string; id?: string; closed?: { who: string }[] } | null
   preview?: { counts?: { will_apply?: number; stops_with?: number; kept_shared?: number; skipped?: number } } | null
   created_at?: number | null
+}
+
+const NAMED = 3
+
+/** The person's Disconnect, and who waited for their answer there: those requests closed, and nobody refused them. */
+function disconnected({ id, closed = [] }: { id?: string; closed?: { who: string }[] }): Pick<TimelineCommand, 'word' | 'detail'> {
+  const names = closed.slice(0, NAMED).map((c) => c.who)
+  if (closed.length > NAMED) names.push(`${closed.length - NAMED} more`)
+  const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+  return { word: `Disconnected ${channelWord(id ?? 'a channel')}`, detail: who ? `${who} ${closed.length > 1 ? 'were' : 'was'} waiting for your answer. ${closed.length > 1 ? 'Those requests' : 'That request'} closed with it.` : null }
 }
 
 export function commandOf(c: CommandJson): TimelineCommand | null {
@@ -198,6 +209,7 @@ export function commandOf(c: CommandJson): TimelineCommand | null {
     id: c.command_id,
     at: c.created_at,
     action: c.action ?? 'command',
+    ...(c.action === 'channel.disconnect' && disconnected(c.target ?? {})),
     origin: c.origin ?? 'local',
     status: c.status ?? 'working',
     activity_id: c.target?.activity_id ?? c.target?.root_id ?? null,

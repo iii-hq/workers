@@ -320,6 +320,7 @@ describe('the result of a resolved message', () => {
     const asks = { id: 'control-plane:channel-request:r1', kind: 'action_required', title: 'Bob (@bob) wants to receive what needs you on Telegram.', activity_id: null, resolved_by: { origin: 'local', actor: { type: 'user' } } }
     expect(resultText({ ...asks, state: 'resolved' }, [])).toBe('Accepted by you')
     expect(resultText({ ...asks, state: 'dismissed' }, [])).toBe('Refused by you')
+    expect(resultText({ ...asks, state: 'resolved', resolved_by: { type: 'system', reason: 'channel_disconnected' } }, [])).toBe('Closed when you disconnected the channel')
   })
   it('names the channel of a thread that is no longer listed', () => {
     const activity_id = 'default:messages:message.thread:slack:0123456789abcdef'

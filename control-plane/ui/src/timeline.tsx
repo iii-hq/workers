@@ -133,6 +133,7 @@ export function MarkerCard({ marker, activity, onClose, onOpen }: { marker: Mark
           <X size={16} />
         </Button>
       </div>
+      {c?.detail && <p className="cp-ui-desc">{c.detail}</p>}
       {c?.counts && (
         <div className="cp-ui-hrow">
           <span className="cp-ui-token">
