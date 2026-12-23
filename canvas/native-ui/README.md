@@ -15,6 +15,10 @@ pnpm --dir canvas/native-ui build   # dist/native.js, which the worker serves
 `test/world.ts` is the worker in memory, with made-up canvases: the tests run on
 it, and so can a page of the web preview.
 
+No test depends on how busy the machine is. Timers and dates go by the clock
+that `host.tick` moves, and the 250 ms a step may take, by the work the script
+does in it (`test/clock.ts`).
+
 ## Known
 
 - **The size of the person's letters isn't told to a native UI** (`iii.env` has

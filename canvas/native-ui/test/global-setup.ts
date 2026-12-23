@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildNativeUi } from '@iii-dev/native-ui/build'
 import type { TestProject } from 'vitest/node'
+import { byWork } from './clock'
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -14,6 +15,8 @@ declare module 'vitest' {
 
 export default async function setup(project: TestProject) {
   const dir = mkdtempSync(join(tmpdir(), 'canvas-native-ui-'))
+  // The smoke run has the same watchdog.
+  const wall = byWork()
   try {
     const outfile = join(dir, 'native.js')
     const result = await buildNativeUi({
@@ -25,6 +28,7 @@ export default async function setup(project: TestProject) {
     project.provide('bundle', readFileSync(outfile, 'utf8'))
     project.provide('bundleBytes', result.bytes)
   } finally {
+    wall()
     rmSync(dir, { recursive: true, force: true })
   }
 }

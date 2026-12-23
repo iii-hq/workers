@@ -1,4 +1,5 @@
 /** The app over a world, in the test host. */
+import { limits } from '@iii-dev/native-ui/catalog.json'
 import { createTestHost, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
 import { madeUp, refusal } from './schemas'
@@ -75,6 +76,8 @@ export async function app(
     bundle: inject('bundle'),
     ns: 'canvas',
     now: NOW,
+    // The phone's, on every machine: by the clock of clock.ts there is no slow one to make up for.
+    stepBudgetMs: limits.stepBudgetMs,
     ...options,
     env: { timeZone: SAO_PAULO, width: 390, height: 844, ...options.env },
     calls: {

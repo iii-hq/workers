@@ -638,17 +638,16 @@ describe('nothing takes the height of what is under it, nor floats wider than it
     ['a book', { ...FOLD, posture: 'book', hinge: { at: 353.5, size: 0 } }],
   ] as const
   for (const [where, env] of [...PLACES, ...POSTURES])
-    it(`on ${where}`, async () => {
-      for (const stage of ['draft', 'done', 'sent', 'born'] as const)
-        for (const [page, params] of PAGES) {
-          host = await app(world({ canvases: [...acme(stage), repair('done')] }), { env })
-          await host.mount(page, params as never)
-          await host.tick(300)
-          expect([stage, page, ...endless(host.tree() as Node)]).toEqual([stage, page])
-          expect([stage, page, ...floating(host.tree() as Node)]).toEqual([stage, page])
-          calm(host)
-          host.dispose()
-        }
+    it.each(['draft', 'done', 'sent', 'born'] as const)(`on ${where}, with a canvas that is: %s`, async (stage) => {
+      for (const [page, params] of PAGES) {
+        host = await app(world({ canvases: [...acme(stage), repair('done')] }), { env })
+        await host.mount(page, params as never)
+        await host.tick(300)
+        expect([page, ...endless(host.tree() as Node)]).toEqual([page])
+        expect([page, ...floating(host.tree() as Node)]).toEqual([page])
+        calm(host)
+        host.dispose()
+      }
       host = await app(world())
     })
   it('and one that did would be found', () => {
