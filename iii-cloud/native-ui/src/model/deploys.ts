@@ -98,7 +98,15 @@ export function fewer(b: Bars, most: number): Bars {
   if (each < 2) return b
   const join = (all: readonly number[]) =>
     Array.from({ length: Math.ceil(all.length / each) }, (_, i) => sum(all.slice(i * each, (i + 1) * each)))
-  return { ...b, every: b.every * each, requests: join(b.requests), errors: join(b.errors), timed: null, quick: null, within: undefined }
+  return {
+    ...b,
+    every: b.every * each,
+    requests: join(b.requests),
+    errors: join(b.errors),
+    timed: null,
+    quick: null,
+    within: undefined,
+  }
 }
 /** How many came, and how many of them failed. */
 export const countOf = (b: Bars | null): { requests: number; errors: number } | null =>

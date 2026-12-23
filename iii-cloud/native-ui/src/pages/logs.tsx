@@ -70,6 +70,7 @@ export function LogsPage(props: { params: JsonObject }) {
             onPlace={(p, s) => {
               stream = s
               setPlace(p)
+              if (typeof props.params.worker === 'string') p.ask({ worker: props.params.worker })
             }}
           />
         </Column>

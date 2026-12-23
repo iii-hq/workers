@@ -21,6 +21,7 @@ import {
   Scroll,
   Segmented,
   Show,
+  Spacer,
   usePage,
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
@@ -36,9 +37,12 @@ const TABS = [
   { id: 'deploys', name: 'Deploys', page: 'env' },
   { id: 'logs', name: 'Logs', page: 'logs' },
   { id: 'values', name: 'Values', page: 'values' },
+  { id: 'machines', name: 'Machines', page: 'machines' },
 ] as const
 export type Tab = (typeof TABS)[number]['id']
 const WIDE = 92
+/** Where every one of them has to stand beside the project's name. */
+const NARROW = 78
 /** As many as stand side by side on a phone; past them they scroll. */
 const SIDE_BY_SIDE = 4
 
@@ -85,7 +89,6 @@ export function EnvFrame(props: {
       onSelect={pick}
     />
   )
-  const inBar = () => room() === 'desk' || (wide() && TABS.length <= SIDE_BY_SIDE)
   return (
     <Page
       testTag={props.testTag}
@@ -94,8 +97,8 @@ export function EnvFrame(props: {
       onShortcut={props.onShortcut}
       actions={
         <>
-          <Show when={at() >= 0 && inBar() && env()}>
-            <Tabs width={WIDE * TABS.length} />
+          <Show when={at() >= 0 && wide() && env()}>
+            <Tabs width={(room() === 'desk' || TABS.length <= SIDE_BY_SIDE ? WIDE : NARROW) * TABS.length} />
           </Show>
           {props.actions}
           <Show when={at() < 0 && !props.alone && env()}>
@@ -121,7 +124,7 @@ export function EnvFrame(props: {
       top={
         <Column>
           <Silence world={props.world} />
-          <Show when={at() >= 0 && !inBar() && env()}>
+          <Show when={at() >= 0 && !wide() && env()}>
             <Show
               when={TABS.length > SIDE_BY_SIDE}
               fallback={
@@ -130,10 +133,12 @@ export function EnvFrame(props: {
                 </Column>
               }
             >
-              <Scroll axis="horizontal">
+              {/* It rests at one end or the other, and opens at the one where the tab chosen is in sight. */}
+              <Scroll testTag="tabs-scroll" axis="horizontal" snap="start" at={2 * at() >= TABS.length ? 1 : 0}>
                 <Row padding={[4, 16, 8, 16]}>
                   <Tabs width={WIDE * TABS.length} />
                 </Row>
+                <Spacer size={0} />
               </Scroll>
             </Show>
           </Show>

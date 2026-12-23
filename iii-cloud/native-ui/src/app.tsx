@@ -21,6 +21,7 @@ import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
 import { LogsPage } from './pages/logs'
 import { RequestPage } from './pages/logs-request'
+import { MachinePage, MachinesPage } from './pages/machines'
 import { RootPage } from './pages/root'
 import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
@@ -35,6 +36,8 @@ defineApp({
     request: screen(RequestPage),
     values: screen(ValuesPage),
     config: screen(ConfigPage),
+    machines: screen(MachinesPage),
+    machine: screen(MachinePage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     agent: screen(AgentPage),

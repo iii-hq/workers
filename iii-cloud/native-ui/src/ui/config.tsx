@@ -17,7 +17,6 @@ import {
   Icon,
   type JsonValue,
   ListRow,
-  onCleanup,
   Row,
   Scroll,
   Segmented,
@@ -50,11 +49,12 @@ import {
   same,
 } from '../model/config'
 import { clean } from '../model/logs'
-import { and, DAY, MINUTE, many, Refusal, SECOND, why } from '../model/words'
+import { and, DAY, MINUTE, many, Refusal, why } from '../model/words'
 import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
 import { HoldOr } from './give'
 import { Each, Heading } from './parts'
 import { Release, type ReleaseState } from './release'
+import { useSoon } from './soon'
 
 const sure = <T,>(value: T | null): T => {
   if (value === null) throw new Refusal('unreadable', 'iii cloud answered something this app doesn’t know')
@@ -114,19 +114,7 @@ export function ConfigView(props: {
   const config = () => kept().value
   const versions = () => history().value ?? []
   const pending = createMemo(() => versions().find((v) => v.status === 'pending') ?? null)
-  createEffect(() => {
-    if (!pending()) return
-    const id = env().id
-    let next: ReturnType<typeof setTimeout>
-    const wait = () => {
-      next = setTimeout(() => {
-        againConfig(id)
-        wait()
-      }, 5 * SECOND)
-    }
-    wait()
-    onCleanup(() => clearTimeout(next))
-  })
+  useSoon(pending, () => againConfig(env().id))
   const recent = createMemo(() => versions().slice(-SHOWN))
   const next = () => Math.max(config()?.version ?? 0, versions()[versions().length - 1]?.number ?? 0) + 1
   const activity = useRead<readonly Act[]>(() => appliedAsk(env()))
