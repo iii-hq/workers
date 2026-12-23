@@ -28,6 +28,9 @@ a quiet app
 a log that is 4 minutes late
   NotSeen 4.5 to 6.5, 0 of 14 requests failed (before: 0 of 360), all of the log [TookLonger] It took 4 minutes to show the first time. [Rare] It went about 3 minutes without showing. [LateLog] The newest line of the log was 4 minutes old. Next: 60.
   NotSeen 4.5 to 56, 0 of 314 requests failed (before: 0 of 360) [LateLog] The newest line of the log was 4 minutes old.
+a log that is 3 minutes late, and it comes back in 5
+  CameBack 3.5 to 5, 0 of 14 requests failed. The log said the same once.
+  CameBack 3.5 to 5, 0 of 14 requests failed. The log said the same once.
 it took 26 minutes, and was there once
   NotSeen 1.1 to 32, 0 of 164 requests failed (before: 0 of 360), all of the log [Rare] It was said once. Next: 60.
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
@@ -69,7 +72,17 @@ it is down
   CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
 a second change, and the first problem stays away
   CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
+  NotSeen 1.1 to 9.6, 0 of 14 requests failed (before: 0 of 360), all of the log Next: 60.
   NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
 a second change, and the first problem is back
   CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
   CameBack 1.1 to 4. The log said the same once.
+  CameBack 1.1 to 4. The log said the same once.
+it took 26 minutes, was back in 2, and a second change
+  CameBack 1.1 to 2. The log said the same once.
+  NotSeen 1.1 to 34.5, 0 of 164 requests failed (before: 0 of 360), all of the log Next: 60.
+  NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360)
+an error that the first change brought, and a second change
+  CameBack 1.1 to 12.1, 0 of 44 requests failed (before: 0 of 360), all of the log. orders and mail are not ready.
+  NotSeen 1.1 to 9.6, 0 of 14 requests failed (before: 0 of 360), all of the log [NewError] mail has a new error, said 9 times: “no letter for the parcel”. Next: 60.
+  NotSeen 1.1 to 59.5, 0 of 314 requests failed (before: 0 of 360) [NewError] mail has a new error, said 9 times: “no letter for the parcel”.

@@ -731,6 +731,18 @@ fn what_a_person_reads() {
             }),
         ),
         (
+            "a log that is 3 minutes late, and it comes back in 5",
+            Town::empty(Of::Line, at(0.0), at(30.0), at(60.0)).with(|t| {
+                t.late = 180.0;
+                t.up(t.live);
+                t.up(t.change);
+                t.chat(20);
+                t.used(10);
+                t.each(4, 3);
+                t.sign(at(65.0));
+            }),
+        ),
+        (
             "it took 26 minutes, and was there once",
             new(Of::Line).with(|t| t.each(26, 60)),
         ),
@@ -796,17 +808,44 @@ fn what_a_person_reads() {
         let [first, last] = t.says();
         told += &format!("{what}\n  {first}\n  {last}\n");
     }
-    // Its first change took it down, and what it goes by now is that. The second one is looked at for all of it.
-    for (what, signs) in [
-        ("a second change, and the first problem stays away", &[][..]),
-        ("a second change, and the first problem is back", &[4.0][..]),
-    ] {
-        let mut t = new(Of::Line).with(|t| t.down.push((at(60.0), at(75.0))));
+    // Its first change took it down, or brought it back at once, and what it goes by now is that. The second one is looked
+    // at for all that was known before the first: the problem, how long it took, and which errors were there.
+    let down = |t: &mut Town| t.down.push((at(60.0), at(75.0)));
+    let again: [(&str, Town, &[f64]); 4] = [
+        (
+            "a second change, and the first problem stays away",
+            new(Of::Line).with(down),
+            &[],
+        ),
+        (
+            "a second change, and the first problem is back",
+            new(Of::Line).with(down),
+            &[4.0],
+        ),
+        (
+            "it took 26 minutes, was back in 2, and a second change",
+            new(Of::Line).with(|t| {
+                t.each(26, 60);
+                t.sign(at(62.0));
+            }),
+            &[],
+        ),
+        (
+            "an error that the first change brought, and a second change",
+            new(Of::Line).with(|t| {
+                down(t);
+                let all: Vec<_> = (2..60).map(f64::from).collect();
+                t.says_new("mail", "no letter for the parcel", &all);
+            }),
+            &[],
+        ),
+    ];
+    for (what, mut t, signs) in again {
         let mut l = t.handoff();
         let [first, _] = t.goes_on(&mut l);
         t.again(&mut l, 10.0, signs);
-        let [_, last] = t.goes_on(&mut l);
-        told += &format!("{what}\n  {first}\n  {last}\n");
+        let [then, last] = t.goes_on(&mut l);
+        told += &format!("{what}\n  {first}\n  {then}\n  {last}\n");
     }
     let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/what_a_person_reads.txt");
     if std::env::var_os("UPDATE_GOLDENS").is_some() {
