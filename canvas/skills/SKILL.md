@@ -43,7 +43,8 @@ difference between screens somebody accepts and screens somebody shows around.
    decides the type, the colours and the idea; the others follow it.
 4. **Look at it.** `canvas::look` shows the picture and what measures wrong.
    Look as somebody who has never seen it, fix, and look again. Nothing you
-   haven't looked at is done, however sure you are of the HTML.
+   haven't looked at is done. If there are no pictures, tell the person: their
+   canvas has a button that brings the browser.
 5. **Draw the others**, two or three at a time, looking at each. Then look at
    all of them together: they are one product.
 6. **End with `canvas::rounds::finish`** and a `summary` of one or two plain
@@ -57,8 +58,7 @@ person's words before you change a screen.
 
 1. `canvas::notes::read` gives each note with its screen, a picture of the
    place, and what is under the point: a selector and the piece of HTML.
-2. Read them all before you touch anything. Two notes often ask for one thing,
-   and one may undo another.
+2. Read them all first: two may ask for one thing, or one undo another.
 3. **From the note to the element**: search for the class, the id or the words
    of that piece in `canvas::board::read`, then change exactly it with
    `canvas::board::edit`, whose `old` is the text as the file has it. In a page
