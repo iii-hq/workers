@@ -27,6 +27,7 @@ import { headline, needsOfAll } from '../model/needs'
 import { many } from '../model/words'
 import { again, useWaiting, useWorld, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
+import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { Gate } from '../ui/gate'
@@ -53,21 +54,22 @@ export function RootPage() {
   }
   const menu = async () => {
     const who = world.look().value?.who
-    const items = [
-      [world.projects().length > 0, 'Who changed what', 'history', () => iii.nav.push('activity')],
-      [
-        world.look().value?.sign === 'in' && !world.look().value?.key,
-        'Computers',
-        'monitor',
-        () => iii.nav.push('computers'),
-      ],
-      [true, 'Read it again', 'refresh-cw', () => again()],
-    ].filter(([has]) => has) as [boolean, string, IconName, () => unknown][]
+    type Item = readonly [string, IconName, () => unknown]
+    const items: readonly Item[] = [
+      ...(mayBegin(world) ? [['New project', 'plus', openNew] satisfies Item] : []),
+      ...(world.projects().length
+        ? [['Who changed what', 'history', () => iii.nav.push('activity')] satisfies Item]
+        : []),
+      ...(world.look().value?.sign === 'in' && !world.look().value?.key
+        ? [['Computers', 'monitor', () => iii.nav.push('computers')] satisfies Item]
+        : []),
+      ['Read it again', 'refresh-cw', () => again()],
+    ]
     const i = await iii.ui.actionMenu(more, {
       ...(who ? { title: `Signed in as ${who}` } : {}),
-      actions: items.map(([, label, icon]) => ({ label, icon })),
+      actions: items.map(([label, icon]) => ({ label, icon })),
     })
-    await items[i]?.[3]()
+    await items[i]?.[2]()
   }
   const actions = (): JSX.Element => (
     <>

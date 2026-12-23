@@ -52,6 +52,8 @@ pub struct Group {
     pub source: String,
     pub worker: Option<String>,
     pub level: Level,
+    /// Of some of them the level is told by the line itself: iii cloud gave it none.
+    pub raised: bool,
     pub count: u64,
     /// Of those, the ones `since` said yes to.
     pub since: u64,
@@ -155,6 +157,7 @@ pub fn groups_until(
                     source: line.source.clone(),
                     worker: line.worker.clone(),
                     level: entry.level,
+                    raised: false,
                     count: 0,
                     since: 0,
                     first: line.at,
@@ -175,6 +178,7 @@ pub fn groups_until(
         let (group, places) = &mut groups[at];
         let new = u64::from(since(line));
         group.count += 1;
+        group.raised |= line.raised;
         group.since += new;
         group.first = group.first.min(line.at);
         if line.at >= group.last {
@@ -499,6 +503,7 @@ mod tests {
             group: None,
             deployment: None,
             level: Level::Info,
+            raised: false,
             text: text.into(),
             trace: None,
         }

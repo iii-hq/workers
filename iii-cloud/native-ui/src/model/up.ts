@@ -6,6 +6,7 @@
 
 import type { StepItem } from '@iii-dev/native-ui'
 import { type Commit, type Env, each, type Json, obj, type Project, readAsks, str, strs } from './api'
+import { type Frame, frameOf } from './begin'
 import { bringsOf, hostOf, type Plan, readPlan } from './settings'
 import { inOrder, type Ready } from './versions'
 import { and, many, Refusal, why } from './words'
@@ -82,6 +83,8 @@ export interface Review extends Plan {
   /** What else stands in its way. */
   blocks: readonly string[]
   replaces: readonly Replaced[]
+  /** Its workers, their machines, and what is made for them. */
+  frame: Frame
 }
 
 const SETTING: Record<string, string> = {
@@ -118,10 +121,12 @@ export function readReview(raw: unknown): Review | null {
   const readers = new Map(each(inside.variables, (v) => (str(v.name) ? [String(v.name), strs(v.required_by)] : null)))
   const asks = readAsks(inside.issues)
   const names = new Set(asks.flatMap((a) => (a.code === 'SECRET_MISSING' && a.name ? [a.name] : [])))
+  const lacks = [...names].map((name) => ({ name, readers: readers.get(name) ?? [] }))
   return {
     ...plan,
     mark: str(o?.fingerprint),
-    lacks: [...names].map((name) => ({ name, readers: readers.get(name) ?? [] })),
+    lacks,
+    frame: frameOf(inside, lacks),
     blocks: [
       ...new Set(
         each(inside.issues, (i) => {

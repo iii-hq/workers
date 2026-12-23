@@ -67,7 +67,7 @@ export interface Look {
   /** The environment the worker's own page works in: some of its functions take no other. Never changed here. */
   inUse: { projectId: string; environmentId: string | null } | null
   /** The code of the browser's sign-in, while one waits. */
-  code: { code: string; url: string } | null
+  code: { code: string; url: string; until: number | null } | null
 }
 
 const SIGN: Record<string, SignIn> = {
@@ -106,7 +106,7 @@ export function readLook(raw: unknown): Look {
     free: each(o.production, readFree),
     folders,
     inUse: projectId ? { projectId, environmentId: str(obj(project?.environment)?.id) } : null,
-    code: code && url ? { code, url } : null,
+    code: code && url ? { code, url, until: time(device?.expires_at) } : null,
   }
 }
 

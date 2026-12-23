@@ -135,8 +135,14 @@ pub struct CloneRequest {
     /// `owner/name` on GitHub.
     pub repository: String,
     /// The folder to clone into, under the home folder: absolute, or starting with `~/`. Its
-    /// parent must exist; the folder itself must not, or be empty.
+    /// parent must exist; the folder itself must not, or be empty. With `cloud_project_id` it may
+    /// also be the repository already: then nothing is cloned.
     pub path: String,
+    /// The cloud project whose code this is: the folder is remembered as its folder here, so that an
+    /// agent can work on it. The project in use stays as it is. Its repository in iii cloud must be
+    /// `repository`.
+    #[serde(default)]
+    pub cloud_project_id: Option<String>,
 }
 
 /// The folder `iii-cloud::clone` made.
@@ -144,6 +150,9 @@ pub struct CloneRequest {
 pub struct Cloned {
     /// Absolute.
     pub path: String,
+    /// The repository was there already: nothing was cloned, and nothing in it changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_there: bool,
 }
 
 /// `iii-cloud::project::resolve` input.

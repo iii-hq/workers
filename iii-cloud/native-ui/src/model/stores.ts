@@ -140,7 +140,12 @@ export function readStores(raw: unknown, env: string): Store[] | null {
   return [...all.values()]
 }
 
-const KIND: Record<Store['kind'], string> = { database: 'Postgres', storage: 'Files', queue: 'Queue', state: 'Redis' }
+export const KIND: Record<Store['kind'], string> = {
+  database: 'Postgres',
+  storage: 'Files',
+  queue: 'Queue',
+  state: 'Redis',
+}
 /** `Postgres`; with its own name where there are two of a kind. */
 export const storeName = (s: Store, all: readonly Store[]): string =>
   all.filter((x) => x.kind === s.kind).length > 1 ? `${KIND[s.kind]} ${s.alias}` : KIND[s.kind]

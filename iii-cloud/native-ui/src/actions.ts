@@ -14,6 +14,7 @@ import {
   type Json,
   num,
   obj,
+  type Project,
   readDeployment,
   readDeployments,
   str,
@@ -339,7 +340,7 @@ export const sendUp = (way: Ready, sha: string, review: Review): Promise<string 
     let sent = false
     try {
       const [newest] = readDeployments(await cloud(path))
-      if ((newest?.id ?? null) !== (to.latest ?? to.current)?.id) {
+      if ((newest?.id ?? null) !== ((to.latest ?? to.current)?.id ?? null)) {
         toast(`${called(to)} got #${newest?.number} meanwhile. Nothing was sent.`, 'error')
         return null
       }
@@ -361,6 +362,49 @@ export const sendUp = (way: Ready, sha: string, review: Review): Promise<string 
       return null
     } finally {
       againEnv(to.id)
+    }
+  })
+
+// ── A new project ───────────────────────────────────────────────────────────
+
+export interface NewProject {
+  teamId: string
+  repositoryId: number
+  /** `owner/name`. */
+  repository: string
+  file: string
+  env: string
+  production: boolean
+}
+export const newKey = (p: Pick<NewProject, 'repositoryId'>): string => `new ${p.repositoryId}`
+
+/** Makes the project and its first environment, and runs nothing. The environment, or null and why was said. */
+export const makeProject = (p: NewProject): Promise<{ project: string; env: string } | null> =>
+  once(newKey(p), async () => {
+    try {
+      const made = obj(
+        await write(
+          `new ${p.teamId} ${p.repositoryId} ${p.file} ${p.env} ${p.production}`,
+          `/teams/${p.teamId}/projects`,
+          { repository_id: p.repositoryId, manifest: p.file, environment_name: p.env, production: p.production },
+        ),
+      )
+      const [project, env] = [str(obj(made?.project)?.id), str(obj(made?.environment)?.id)]
+      if (!project || !env) throw new Refusal('UNREADABLE', 'iii cloud gave no answer this version can read')
+      return { project, env }
+    } catch (e) {
+      const code = (e as { code?: unknown }).code
+      toast(
+        isLost(e)
+          ? `No answer about it. Look whether ${p.repository} is among your projects before you try again.`
+          : code === 'PROJECT_NAME_TAKEN' || code === 'CONFLICT'
+            ? `${p.repository} has a project in this team already`
+            : `Couldn’t make the project: ${why(e)}`,
+        'error',
+      )
+      return null
+    } finally {
+      again((k) => k.startsWith('summary') || k.startsWith('repos'))
     }
   })
 
@@ -578,11 +622,17 @@ export function suggestedPath(folders: readonly string[], repository: string): s
   return `${parent || '~'}/${name}`
 }
 
-/** Brings the code here; the folder it is in, or why not. */
-export async function clone(repository: string, path: string): Promise<{ path: string } | { failed: string }> {
+/** Brings the code of a project here, or takes the folder that has it; the folder it is in, or why not. */
+export async function clone(
+  project: Pick<Project, 'id'>,
+  repository: string,
+  path: string,
+): Promise<{ path: string; there: boolean } | { failed: string }> {
   try {
-    const answer = obj(await iii.call(FN.clone, { repository, path }, { timeoutMs: 120_000 }))
-    return { path: str(answer?.path) ?? path }
+    // With its project, the folder is known as that project's from now on, and an agent can work on it.
+    const asked = { repository, path, cloud_project_id: project.id }
+    const answer = obj(await iii.call(FN.clone, asked, { timeoutMs: 120_000 }))
+    return { path: str(answer?.path) ?? path, there: answer?.already_there === true }
   } catch (e) {
     if ((e as { code?: unknown }).code === 'timeout') {
       return { failed: 'It takes longer than two minutes. It may still be on its way: look in that folder in a while' }
@@ -593,7 +643,7 @@ export async function clone(repository: string, path: string): Promise<{ path: s
 
 // ── Signing in ──────────────────────────────────────────────────────────────
 
-/** Opens the browser's sign-in; the code to type there comes with the next reading. */
+/** Asks for a code, a new one each time; it comes with the next reading, and the person types it in the browser. */
 export const signIn = (): Promise<boolean | null> =>
   once('sign in', async () => {
     try {

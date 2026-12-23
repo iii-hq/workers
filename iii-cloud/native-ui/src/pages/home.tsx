@@ -1,6 +1,6 @@
 /** The first page on a phone: what needs me, what is on its way, then every project. */
 
-import { Column, createMemo, type Hue, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
+import { Button, Column, createMemo, type Hue, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Project } from '../model/api'
 import { isCounted, lastHours, sum } from '../model/day'
 import { goingOf, headline, needsOfAll } from '../model/needs'
@@ -9,6 +9,7 @@ import { inOrder } from '../model/versions'
 import { many } from '../model/words'
 import type { World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
+import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { GoingCard, NeedCard } from '../ui/need'
@@ -57,6 +58,13 @@ export function Home(props: {
         <Each of={w().projects()} id={(p) => p.id} first={4} step={2}>
           {(p) => <ProjectBlock project={p()} world={w()} hue={props.hue(p().id)} />}
         </Each>
+        <Show when={mayBegin(w())}>
+          <Row>
+            <Button testTag="new-project" kind="ghost" icon="plus" onPress={openNew}>
+              New project
+            </Button>
+          </Row>
+        </Show>
       </Column>
     </Scroll>
   )

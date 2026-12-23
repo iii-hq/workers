@@ -57,30 +57,34 @@ export function CodePage(props: { params: JsonObject }) {
     )
   const [since, setSince] = createSignal<number | null>(null)
   const [failed, setFailed] = createSignal('')
-  const [here, setHere] = createSignal<string | null>(null)
+  const [here, setHere] = createSignal<{ path: string; there: boolean } | null>(null)
   const [came, setCame] = createSignal<Passed | null>(null)
   const [refused, setRefused] = createSignal<NotPassed | null>(null)
 
   const goOn = async () => {
     const e = env()
     if (!e || !problem) return
+    setFailed('')
     const said = await hand(e, problem, reach)
-    if (said === null || said === 'no folder') return void setFailed('Its folder isn’t known yet. Hand it over again')
+    if (said === null) return
+    // It was there a moment ago: moved, or let go of, while the agent was called.
+    if (said === 'no folder')
+      return void setFailed('The code came, and its folder isn’t known any more. No agent was started.')
     if ('failed' in said) return void setRefused(said)
     if (said.note || said.draft) return void setCame(said)
     iii.nav.pop(me)
     openAgent(said.id)
   }
   const bring = async () => {
-    const repo = repository()
+    const [of, repo] = [project(), repository()]
     const to = path().trim()
-    if (!repo || !to || since() !== null) return
+    if (!of || !repo || !to || since() !== null) return
     setFailed('')
     setSince(Date.now())
-    const answer = await clone(repo, to)
+    const answer = await clone(of, repo, to)
     setSince(null)
     if ('failed' in answer) return void setFailed(answer.failed)
-    setHere(answer.path)
+    setHere(answer)
     await goOn()
   }
   return (
@@ -95,8 +99,8 @@ export function CodePage(props: { params: JsonObject }) {
               title={`${env()?.project ?? 'This project'} has no folder on this computer`}
               description={
                 repository()
-                  ? 'An agent works in the project’s own folder. Open that folder on the iii cloud page of this computer’s iii, then hand it over again.'
-                  : 'An agent works in the project’s own folder, and this project has no repository to bring it from.'
+                  ? 'An agent works in the project’s own folder, and the iii-cloud worker on this computer is too old to bring it here.'
+                  : 'An agent works in the project’s own folder, and this project has no repository to bring it from: its code is sent by your CI. A question needs no folder.'
               }
             />
           }
@@ -111,7 +115,7 @@ export function CodePage(props: { params: JsonObject }) {
               value={path()}
               onChange={setTyped}
               keyboard="url"
-              enabled={since() === null}
+              enabled={since() === null && !here()}
             />
             <Show when={since()}>
               {(at) => (
@@ -120,6 +124,13 @@ export function CodePage(props: { params: JsonObject }) {
                   <Text weight={1}>Copying from GitHub</Text>
                   <Timestamp at={at()} style="elapsed" role="code" tone="muted" />
                 </Row>
+              )}
+            </Show>
+            <Show when={here()}>
+              {(at) => (
+                <Text testTag="is-here" maxLines={3}>
+                  {at().there ? `It was already in ${at().path}. Nothing in it changed.` : `It is in ${at().path}.`}
+                </Text>
               )}
             </Show>
             <Show when={failed()}>
@@ -132,15 +143,16 @@ export function CodePage(props: { params: JsonObject }) {
               {(e) => <Refused of={refused() as NotPassed} env={e()} world={world} onSee={() => iii.nav.pop(me)} />}
             </Show>
             <Row gap={8} wrap visible={!came()}>
+              {/* It came, and the agent didn't start: only that is tried again. */}
               <Button
-                testTag="bring"
+                testTag={here() ? 'start' : 'bring'}
                 kind="primary"
-                icon="download"
-                loading={since() !== null}
-                enabled={!!path().trim() && iii.env.online && !here()}
-                onPress={() => void bring()}
+                icon={here() ? undefined : 'download'}
+                loading={since() !== null || (!!here() && isBusy(handKey({ id })))}
+                enabled={!!path().trim() && iii.env.online}
+                onPress={() => void (here() ? goOn() : bring())}
               >
-                Bring it here
+                {here() ? 'Start the agent' : 'Bring it here'}
               </Button>
               <Button
                 testTag="without"

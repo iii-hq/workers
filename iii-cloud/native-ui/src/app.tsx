@@ -25,6 +25,7 @@ import { EnvPage } from './pages/env'
 import { LogsPage } from './pages/logs'
 import { RequestPage } from './pages/logs-request'
 import { MachinePage, MachinesPage } from './pages/machines'
+import { NewPage } from './pages/new'
 import { RootPage } from './pages/root'
 import { DomainsPage, SettingsPage } from './pages/settings'
 import { SpeedPage } from './pages/speed'
@@ -52,6 +53,7 @@ defineApp({
     deploy: screen(DeployPage),
     back: screen(BackPage),
     up: screen(UpPage),
+    new: screen(NewPage),
     activity: screen(ActivityPage),
     computers: screen(ComputersPage),
     'computer-new': { component: screen(NewComputerPage), modal: true },

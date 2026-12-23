@@ -10,7 +10,7 @@ use super::sentence::{Said, Sentence, sentence_of};
 use super::words;
 
 /// Two lines of one entry are at most this far apart.
-const GAP: i64 = 2_000_000_000;
+pub(crate) const GAP: i64 = 2_000_000_000;
 /// Lines of a body kept to be shown.
 const BODY: usize = 60;
 
@@ -54,6 +54,8 @@ pub struct Line {
     pub group: Option<String>,
     pub deployment: Option<String>,
     pub level: Level,
+    /// iii cloud gave it none: `crash` tells it is an error.
+    pub raised: bool,
     pub text: String,
     pub trace: Option<String>,
 }
@@ -299,7 +301,7 @@ impl Machine<'_> {
         let current = stream.current;
         let reason = stream.waiting.iter().position(|w| {
             let inside = !first && current == Some(w.draft);
-            (inside || w.level == line.level)
+            (inside || w.level == line.level || line.raised)
                 && match w.wait {
                     Wait::Exception | Wait::Another => {
                         shape == Shape::Plain && (inside || exceptional(bare))
@@ -350,10 +352,9 @@ impl Machine<'_> {
         let causing = stream.causing.take();
         match shape {
             Shape::Opens | Shape::LastWords => {
-                let again = stream
-                    .waiting
-                    .iter()
-                    .position(|w| w.wait == Wait::Another && w.level == line.level);
+                let again = stream.waiting.iter().position(|w| {
+                    w.wait == Wait::Another && (w.level == line.level || line.raised)
+                });
                 if let Some(at) = again.filter(|_| shape == Shape::Opens) {
                     stream.waiting[at].wait = Wait::Exception;
                     let draft = stream.touch(at, line.at);
@@ -909,7 +910,7 @@ fn shape<'a>(text: &str, bare: &'a str, traced: bool, go: bool) -> Shape<'a> {
 }
 
 /// A line without the box Python draws around a group of exceptions.
-fn inner(bare: &str) -> &str {
+pub(super) fn inner(bare: &str) -> &str {
     if bare.starts_with(['|', '+']) {
         bare.trim_start_matches(['|', '+', '-', ' '])
     } else {
@@ -919,7 +920,7 @@ fn inner(bare: &str) -> &str {
 
 /// `KeyError: 'weight'`, `django.db.utils.OperationalError: …`, `Error [ERR_X]: …`,
 /// `KeyboardInterrupt`: the name of an exception, and what it says. Not `Order: 57`, nor `INFO: …`.
-fn exceptional(bare: &str) -> bool {
+pub(super) fn exceptional(bare: &str) -> bool {
     const ENDS: [&str; 14] = [
         "Error",
         "Exception",
@@ -1005,6 +1006,7 @@ mod tests {
             group: None,
             deployment: None,
             level: Level::Error,
+            raised: false,
             text: text.into(),
             trace: None,
         }

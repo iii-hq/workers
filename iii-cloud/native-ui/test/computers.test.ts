@@ -139,8 +139,8 @@ describe('the computers', () => {
   })
   it('is opened from the first page, project or none', async () => {
     for (const [projects, at] of [
-      [world().projects, 1],
-      [[], 0],
+      [world().projects, 2],
+      [[], 1],
     ] as const) {
       host = await app(giveComputers(worker(world({ projects: [...projects] }))), { ui: { actionMenu: () => at } })
       await host.mount('root')

@@ -279,8 +279,28 @@ describe('handing it to an agent', () => {
     w.more = {}
     await host.press('bring')
     await host.tick(300)
-    expect(called(host, 'iii-cloud::clone')).toEqual([{ repository: 'acme/courier', path }])
+    expect(called(host, 'iii-cloud::clone')).toEqual([
+      { repository: 'acme/courier', path, cloud_project_id: expect.any(String) },
+    ])
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(2)
+    expect(host.deck.map((p) => p.name)).toEqual(['env', 'agent'])
+  })
+  it('says where the code is when the agent didn’t start, and tries only that again', async () => {
+    const w = able({ without: new Set(), more: { ...NO_FOLDER } })
+    await open('cour-prod', w, {})
+    await host.press('hand')
+    await host.press('hand:look')
+    await host.tick(200)
+    w.more['iii-cloud::clone'] = () => ({ path: '/home/ana/code/courier', already_there: true })
+    await host.press('bring')
+    await host.tick(300)
+    expect(read(host, 'is-here')).toEqual(['It was already in /home/ana/code/courier. Nothing in it changed.'])
+    expect(read(host, 'clone-failed')[0]).toContain('No agent was started')
+    expect(there('bring')).toBe(false)
+    w.more = {}
+    await host.press('start')
+    await host.tick(300)
+    expect(called(host, 'iii-cloud::clone')).toHaveLength(1)
     expect(host.deck.map((p) => p.name)).toEqual(['env', 'agent'])
   })
   it('says why the code didn’t come, in the page, and keeps the folder typed', async () => {
