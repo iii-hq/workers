@@ -182,7 +182,7 @@ export interface Chat {
    * Opens a conversation by its session id; false when there is none, on any
    * other error of the engine, when it hasn't answered within 10 s, or when
    * the person left the page before it did: then nothing moves later either.
-   * Over a Sheet, and from a widget: as `start`.
+   * Over a Sheet, from a widget, and by a page that isn't on screen: as `start`.
    */
   open(session: string): Promise<boolean>
 }

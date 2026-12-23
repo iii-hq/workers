@@ -145,7 +145,7 @@ api-call
 
 \`iii.nav.push(page, params)\` stacks a page of \`defineApp\` and resolves with what it leaves with: \`usePage().pop(result)\`, or \`null\` after Back. \`usePage().replace(name, params)\` swaps the page's card for another page, \`iii.nav.popToRoot()\` goes home (\`iii.nav.pop(page, result)\` and \`iii.nav.replace(page, name, params)\` take the page explicitly). A page declared \`modal\` shows an X instead of the chevron.
 
-A page keeps its place: left for another tab, or under a page it pushed, it comes back with every Scroll, List and DataGrid where it was, and with what the script changed meanwhile. Don't move it to the top when \`iii.env.visible\` turns true.
+A page keeps its place: left for another tab, or under a page it pushed, it comes back with every Scroll, List and DataGrid where it was, and with what the script changed meanwhile (from the iii app that draws catalogue 6 on). Don't move it to the top when \`iii.env.visible\` turns true.
 
 \`\`\`tsx
 const picked = await iii.nav.push('pick', { from: 'today' })
@@ -165,7 +165,7 @@ api-nav
 
 - \`iii.ui.toast(text, kind?)\`: a notice; \`kind\` is \`info\`, \`success\` or \`error\`. It sits above the [Page](/page)'s \`bottom\` (or a Sheet's fixed end) and above the keyboard, never on them.
 - \`iii.ui.toast(text, { kind?, action })\` (catalogue 3): a toast with a button, which is a question: it resolves \`true\` when the person taps the action (Undo), \`false\` when the toast goes away.
-- \`iii.ui.actionMenu(anchor, { title?, subtitle?, actions })\`: an action sheet on a phone, a menu at the \`anchor\` node (a \`ref\`) on a desktop; each action has a \`label\` and optionally an \`icon\`, \`hint\`, \`checked\` or \`destructive\`. Resolves with the index tapped, or -1 when it was dismissed or went with its page.
+- \`iii.ui.actionMenu(anchor, { title?, subtitle?, actions })\`: an action sheet on a phone, a menu at the \`anchor\` node (a \`ref\`) on a desktop; each action has a \`label\` and optionally an \`icon\`, \`hint\`, \`checked\` or \`destructive\`. Resolves with the index tapped, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page.
 - \`iii.ui.confirm({ title, message?, confirm, destructive? })\` resolves \`true\` or \`false\`; \`iii.ui.prompt({ title, message?, initial?, placeholder?, confirm, keyboard?, mono? })\` with the text, or \`null\`.
 - \`iii.ui.focus(ref, focused?)\` gives a TextField the focus (or takes it away).
 - **A question listens once the hand has rested.** \`confirm\`, \`prompt\`, \`actionMenu\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` (which asks on a computer only) and the app's own question about the microphone come at once, over a Sheet too, which stays as it was, but take no press and no key until 500 ms have gone by with none. Until then their buttons are dimmed. So the second tap of a double tap, or a Return meant for a field, answers nothing. It is so from the iii app that draws catalogue 6 on, for a worker's app of any catalogue, and the script does nothing for it.
