@@ -612,7 +612,7 @@ Only entries whose `status` is `active` (or absent) apply. Voice fetches
 in the background on startup and configuration reload, then on use after
 30 seconds. The cache can serve the previous list until the background
 refresh checks ownership. A reload drops the old list. A request or dictation still
-using the previous configuration gets no new dictionary words. Restart
+using the previous configuration loses access to the dictionary. Restart
 dictation to use the new settings. Work already sent cannot be recalled.
 A missing function, failed ownership check or change of worker ID clears
 the old list on refresh. Only the same verified worker can keep its last
@@ -1003,12 +1003,14 @@ which the engine keeps on its machine, for 30 days unless `iii-observability`
 says otherwise. This worker never records them, whatever
 `III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
 error names the field it refuses instead of repeating it, and of a speech
-service's error it keeps the status, type, code and field, not the message,
-which may repeat the text. What a speech command prints is left out as soon as a
+service's error it keeps the status and only known diagnostic types, codes
+and field names. Even with the dictionary off, the message and unfamiliar
+codes are omitted because they can repeat the input. What a speech command prints is left out as soon as a
 word of its input is in it; the error then names the setting it ran with
 (`voice`, the model) and the command to run by hand on this machine.
 
-Other workers still record what this one sends them. `voice::doctor` says what
+Other workers can record what this one sends them, including dictionary
+hints in an llm-router transcription prompt. `voice::doctor` says what
 that comes to for a dictation, as the worker is configured now:
 
 ```json
