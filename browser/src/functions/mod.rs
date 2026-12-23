@@ -3038,10 +3038,21 @@ async fn get_cookies(
     cookies::check_engine(session.engine(), urls.as_deref()).map_err(handler_err)?;
     let result = session
         .page
-        .execute(cdp_network::GetCookiesParams { urls })
+        .execute(cdp_network::GetCookiesParams { urls: urls.clone() })
         .await
         .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-    Ok(result.result.cookies)
+    let found = result.result.cookies;
+    if let Some(urls) = urls
+        && !found
+            .iter()
+            .all(|c| cookies::covered(&urls, &c.domain, &c.path))
+    {
+        return Err(handler_err(
+            "this browser answered with cookies the urls would not send, so it does not \
+             support urls; nothing was listed or deleted",
+        ));
+    }
+    Ok(found)
 }
 
 /// Delete only the cookies returned by `get_cookies`. Regular tabs share a

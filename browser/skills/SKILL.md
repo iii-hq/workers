@@ -167,11 +167,6 @@ on navigation; re-snapshot before acting after any page change.
   tab is on; other sites stay signed in, except on Obscura, where every
   site's cookies go. `browser::clear-browser-data` wipes the whole profile
   (every tab signed out).
-- `browser::cookies::list` / `browser::cookies::set` /
-  `browser::cookies::clear` — read, import or delete the session's cookies.
-  List and clear cover the current page and its frames; on Chromium, pass
-  `urls` for other paths or sites. On Obscura they always cover the whole
-  profile, and `urls` is refused.
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and

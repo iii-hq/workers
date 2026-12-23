@@ -3,6 +3,7 @@
 //! parsed list (the console reads a JSON or Netscape file into it). List and
 //! clear use the same scope, either the engine's default or explicit URLs.
 
+use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -158,6 +159,35 @@ pub fn check_engine(engine: BrowserEngine, urls: Option<&[String]>) -> Result<()
     ))
 }
 
+/// Whether a request to one of `urls` could send a cookie with this domain and
+/// path (RFC 6265, 5.1.3 and 5.1.4). An attached browser counts as Chromium
+/// without proof, and an engine that ignores `urls` answers with every cookie it
+/// has: this tells before any of them is listed or deleted. Paths are compared
+/// decoded, since Chromium and the `url` crate escape different characters; an
+/// escaped slash then counts as a slash, which only accepts more.
+pub fn covered(urls: &[String], domain: &str, path: &str) -> bool {
+    let path: Vec<u8> = percent_decode_str(path).collect();
+    urls.iter()
+        .filter_map(|raw| url::Url::parse(raw).ok())
+        .any(|url| {
+            let host = url.host_str().unwrap_or_default();
+            let in_domain = match domain.strip_prefix('.') {
+                Some(parent) => {
+                    host == parent
+                        || host
+                            .strip_suffix(parent)
+                            .is_some_and(|rest| rest.ends_with('.'))
+                }
+                None => host == domain,
+            };
+            let url_path: Vec<u8> = percent_decode_str(url.path()).collect();
+            let on_path = url_path.strip_prefix(path.as_slice()).is_some_and(|rest| {
+                rest.is_empty() || path.ends_with(b"/") || rest.starts_with(b"/")
+            });
+            in_domain && on_path
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -249,6 +279,43 @@ mod tests {
             assert!(error.contains(engine.as_str()), "{error}");
             assert!(!error.contains("hunter2"), "{error}");
         }
+    }
+
+    #[test]
+    fn only_cookies_the_urls_would_send_are_covered() {
+        let one = |url: &str, domain: &str, path: &str| covered(&[url.to_string()], domain, path);
+        let app = "https://app.example.com/auth/refresh?x=1";
+        for (domain, path) in [
+            ("app.example.com", "/"),
+            (".app.example.com", "/auth"),
+            (".example.com", "/auth/"),
+            (".example.com", "/auth/refresh"),
+        ] {
+            assert!(one(app, domain, path), "{domain} {path}");
+        }
+        for (domain, path) in [
+            ("example.com", "/"),
+            ("other.example.com", "/"),
+            (".ample.com", "/"),
+            (".other.test", "/"),
+            ("app.example.com", "/aut"),
+            ("app.example.com", "/auth/refresh/more"),
+        ] {
+            assert!(!one(app, domain, path), "{domain} {path}");
+        }
+        for (url, path) in [
+            ("https://a.test/a|b/x", "/a%7Cb"),
+            ("https://a.test/c%2ed/x", "/c.d"),
+            ("https://a.test/c%2ed/x", "/c%2ed"),
+            ("https://a.test/\u{e9}/x", "/%C3%A9"),
+        ] {
+            assert!(one(url, "a.test", path), "{url} {path}");
+        }
+        assert!(one("http://127.0.0.1:8080/", "127.0.0.1", "/"));
+        assert!(one("http://[::1]:8080/", "[::1]", "/"));
+        let both = ["https://a.test/".to_string(), "https://b.test/".to_string()];
+        assert!(covered(&both, "b.test", "/"));
+        assert!(!covered(&[], "b.test", "/"));
     }
 
     /// The schema's `maxItems` is a literal (schemars takes no constant);

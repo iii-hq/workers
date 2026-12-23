@@ -473,7 +473,9 @@ inline edits, the design panel backing), and `browser::sessions::list` /
 takes them. Cookie values are credentials (a logged-in session, an attached
 profile's logins), so both functions are registered with `observable: false`:
 observing either fails with `NOT_OBSERVABLE`. `browser::cookies::clear` can be
-observed, `urls` included, so leave tokens out of those.
+observed, `urls` included, as `browser::navigate` can. Only the scheme, host
+and path of a URL decide which cookies it gets, so leave out its query and
+anything secret.
 
 Without `urls`, `browser::cookies::list` and `browser::cookies::clear` cover
 the current page and its frames. On Obscura they cover **the whole profile**.
@@ -491,7 +493,9 @@ non-`Secure` cookies ignore the scheme, and a `Domain=` cookie is sent to
 every host under its domain, so a URL the policy allows can return cookies
 that a denied port, scheme or other host of that domain set, as a page at
 that URL would receive them. URLs with a user or password are refused, and a
-refused URL is named by its index, not repeated.
+refused URL is named by its index, not repeated. An attached browser is taken
+to be Chromium: if it answers with a cookie whose domain and path match none of
+the URLs, the call fails and nothing is listed or deleted.
 
 File transfer functions:
 
