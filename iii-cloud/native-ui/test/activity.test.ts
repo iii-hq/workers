@@ -121,9 +121,15 @@ describe('who changed what', () => {
     expect(said()[1]).toBe('#57 went live')
   })
   it('says so where nobody did anything', async () => {
-    await open({ record: [] }, { project: 'docs' })
-    expect(there('no-acts') || said().length > 0).toBe(true)
-    expect(there('people')).toBe(false)
+    const w = worker(world())
+    w.cloud.deployments['docs-prod'] = []
+    for (const e of w.cloud.projects.find((p) => p.id === 'docs')?.envs ?? [])
+      Object.assign(e, { latest_deployment: null, current_deployment: null })
+    host = await app(giveInside(w, { ...inside(), record: [] }))
+    await host.mount('activity', { project: 'docs' })
+    await host.tick(600)
+    expect(read(host, 'activity-title')).toEqual(['Nobody changed anything yet'])
+    expect([there('people'), there('the-end'), said()]).toEqual([false, false, []])
   })
   it('is another project’s with the button, and says when one isn’t here', async () => {
     await open({}, undefined, {}, { actionMenu: () => 1 })
@@ -167,6 +173,11 @@ describe('on a desk', () => {
   it('has the projects down the side, and who changed what beside the thread', async () => {
     await open({}, {}, DESK)
     expect(there('projects')).toBe(true)
+    // The one that fails, since nobody said which.
+    expect(host.prop('activity', 'title')).toBe('courier')
+    await host.press('project:shop')
+    await host.tick(600)
+    expect(host.prop('activity', 'title')).toBe('shop')
     await host.press('project:courier')
     await host.tick(600)
     expect(there('hours')).toBe(true)

@@ -407,9 +407,15 @@ export function headOf(
       trouble: null,
     }
   }
-  const fresh = all.filter((e) => e.at !== null && now - e.at < DAY).length
+  // One on its way, or that never got there, changed nothing.
+  const did = all.filter((e) => e.what !== 'coming' && e.what !== 'failed')
+  const fresh = did.filter((e) => e.at !== null && now - e.at < DAY).length
   const known = envs.every((e) => !['unread', 'failing'].includes(state(e)))
-  const title = fresh ? `${many(fresh, 'change')} in the last day` : 'Nothing was changed in the last day'
+  const title = fresh
+    ? `${many(fresh, 'change')} in the last day`
+    : all.length
+      ? 'Nothing was changed in the last day'
+      : 'Nobody changed anything yet'
   return { title, text: known ? 'Nothing broke.' : 'Not every environment could be read.', trouble: null }
 }
 

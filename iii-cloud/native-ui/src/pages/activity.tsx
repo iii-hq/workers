@@ -62,7 +62,13 @@ export function ActivityPage(props: { params: JsonObject }) {
   const world = useWorld()
   const [id, setId] = createSignal(String(props.params.project ?? ''))
   const hue = createMemo(() => huesOf(world.projects()))
-  const project = createMemo(() => world.projects().find((p) => p.id === id()) ?? (id() ? null : world.projects()[0]))
+  // Without one asked for it begins with the one that fails, and stays there.
+  createEffect(() => {
+    const all = world.projects()
+    if (id() || !all.length) return
+    setId((all.find((p) => p.envs.some((e) => world.state(e) === 'failing')) ?? all[0]).id)
+  })
+  const project = createMemo(() => world.projects().find((p) => p.id === id()) ?? null)
   let switcher: NodeRef | null = null
   const change = async () => {
     const all = world.projects()
@@ -277,28 +283,26 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
                 </For>
               </Row>
             </Show>
+            <Show when={shown().some((e) => !isOld(e))}>
+              <Column gap={12}>
+                <Heading title="THE LAST 24 HOURS" />
+                <Rows of={shown().filter((e) => !isOld(e))} dated={false} />
+              </Column>
+            </Show>
+            <Show when={shown().some(isOld)}>
+              <Column gap={12}>
+                <Heading title="BEFORE THAT" />
+                <Rows of={shown().filter(isOld)} dated />
+              </Column>
+            </Show>
             <Show
-              when={shown().length}
+              when={read()?.next}
               fallback={
-                <Text tone="muted" testTag="no-acts">
-                  Nobody changed anything here yet.
-                </Text>
+                <Small testTag="the-end" visible={shown().length > 0}>
+                  That is all iii cloud keeps of it.
+                </Small>
               }
             >
-              <Show when={shown().some((e) => !isOld(e))}>
-                <Column gap={12}>
-                  <Heading title="THE LAST 24 HOURS" />
-                  <Rows of={shown().filter((e) => !isOld(e))} dated={false} />
-                </Column>
-              </Show>
-              <Show when={shown().some(isOld)}>
-                <Column gap={12}>
-                  <Heading title="BEFORE THAT" />
-                  <Rows of={shown().filter(isOld)} dated />
-                </Column>
-              </Show>
-            </Show>
-            <Show when={read()?.next} fallback={<Small testTag="the-end">That is all iii cloud keeps of it.</Small>}>
               <Row gap={12} align="center">
                 <Button
                   testTag="older"
