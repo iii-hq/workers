@@ -90,9 +90,19 @@ export function join(a: readonly LogLine[], b: readonly LogLine[]): LogLine[] {
 
 export type LogRow =
   | { kind: 'minute'; key: string; at: number }
-  | { kind: 'line'; key: string; line: LogLine; times: number; text: string; until: number; named: boolean }
+  | {
+      kind: 'line'
+      key: string
+      line: LogLine
+      times: number
+      text: string
+      until: number
+      named: boolean
+      /** It is where the trouble began. */
+      broke: boolean
+    }
   | { kind: 'murmur'; key: string; at: number; lines: number; who: string[]; each: number[] }
-  | { kind: 'note'; key: string; at: number; text: string; tone: 'faint' | 'warning' }
+  | { kind: 'note'; key: string; at: number; text: string; tone: 'secondary' | 'warning' }
 
 /** What isn't there: lines that got lost on the way, or that were too many to read. */
 export interface Hole {
@@ -111,6 +121,28 @@ const FEW = 3
 /** A worker that speaks so often a minute and then not at all for so long has gone quiet. */
 const TALKS = 5
 const SILENCE = 20 * SECOND
+/** An error after so long without one is a new trouble. */
+const CALM = MINUTE
+/** The newest lines begin anywhere: an error counts as the first after so long without one in sight. */
+const SEEN = 10 * SECOND
+
+/**
+ * The lines trouble began with: the first error after a while without any.
+ * `opened`: a person went to the moment these begin at, and they begin right
+ * before what went wrong.
+ */
+export function brokeOf(lines: readonly LogLine[], opened: boolean): ReadonlySet<string> {
+  const out = new Set<string>()
+  let last: number | null = null
+  for (const l of lines) {
+    if (l.level !== 'error') continue
+    if (last === null ? opened || l.at - lines[0].at >= SEEN : l.at - last >= CALM) out.add(l.key)
+    last = l.at
+  }
+  return out
+}
+
+const NONE: ReadonlySet<string> = new Set()
 
 /** The first line's words, with `…` where the others differ. */
 function common(first: string, others: readonly string[]): string {
@@ -132,12 +164,18 @@ export function rowsOf(
     open,
     holes = [],
     whole = true,
+    broke = NONE,
+    column = false,
   }: {
     folded: boolean
     open: ReadonlySet<string>
     holes?: readonly Hole[]
     /** Every line of these voices is here: only then is a silence one. */
     whole?: boolean
+    /** The lines trouble began with (`brokeOf`). */
+    broke?: ReadonlySet<string>
+    /** They are one voice of several side by side: its silence stands where it began. */
+    column?: boolean
   },
 ): LogRow[] {
   const out: LogRow[] = []
@@ -150,7 +188,7 @@ export function rowsOf(
     }
   const span = lines.length ? Math.max(MINUTE, lines[lines.length - 1].at - lines[0].at) : MINUTE
   const usual = (l: LogLine) => folded && !wrong(l.level) && (shapes.get(l.shape) ?? 0) >= USUAL
-  const last = new Map<string, number>()
+  const last = new Map<string, LogLine>()
   /** The rows still taking lines of their shape. */
   const runs = new Map<string, { row: LogRow & { kind: 'line' }; texts: string[]; last: number }>()
   let murmur: LogLine[] = []
@@ -159,7 +197,16 @@ export function rowsOf(
   let hole = 0
 
   const line = (l: LogLine) => {
-    out.push({ kind: 'line', key: l.key, line: l, times: 1, text: l.text, until: l.at, named: l.who !== voice })
+    out.push({
+      kind: 'line',
+      key: l.key,
+      line: l,
+      times: 1,
+      text: l.text,
+      until: l.at,
+      named: l.who !== voice,
+      broke: broke.has(l.key),
+    })
     voice = l.who
   }
   const hush = () => {
@@ -201,15 +248,17 @@ export function rowsOf(
     }
     if (folded && whole) {
       const before = last.get(l.who)
-      last.set(l.who, l.at)
-      if (before !== undefined && l.at - before > SILENCE && (talk.get(l.who) ?? 0) / (span / MINUTE) >= TALKS) {
+      last.set(l.who, l)
+      // One that broke and then says nothing is the story, however little it speaks.
+      const talks = before?.level === 'error' || (talk.get(l.who) ?? 0) / (span / MINUTE) >= TALKS
+      if (before && l.at - before.at > SILENCE && talks) {
         hush()
         out.push({
           kind: 'note',
           key: `quiet ${l.key}`,
-          at: l.at - 1,
-          text: `${l.who} said nothing for ${lasting(l.at - before)}`,
-          tone: 'faint',
+          at: column ? before.at + 1 : l.at - 1,
+          text: `${l.who} said nothing for ${lasting(l.at - before.at)}`,
+          tone: 'secondary',
         })
         voice = ''
       }
@@ -265,7 +314,8 @@ const isWrong = (r: LogRow | null): boolean =>
  * The same rows, a column for each voice and one clock for all: what one says
  * and what another answers are read across. What went wrong begins a moment of
  * its own, so that its cause and what came of it stand together. It is in
- * order, not to scale: a silence is said in its own column.
+ * order, not to scale: a silence is said in its own column, beside what the
+ * others say while it lasts.
  */
 export function slotsOf(
   lines: readonly LogLine[],
@@ -276,36 +326,56 @@ export function slotsOf(
     .flatMap((who, column) =>
       rowsOf(
         lines.filter((l) => l.who === who),
-        { ...opts, holes: column ? [] : opts.holes },
+        { ...opts, holes: column ? [] : opts.holes, column: true },
       ).flatMap((row) => (row.kind === 'minute' ? [] : [{ row, column, at: rowAt(row) }])),
     )
     .sort((a, b) => a.at - b.at)
   const out: ReturnType<typeof slotsOf> = []
   let slot: Slot | null = null
   let minute = -1
-  for (const { row, column, at } of all) {
+  /** The silences that wait for a moment with room in their column. */
+  let quiet: typeof all = []
+  const begin = (row: LogRow, at: number): Slot => {
+    const s: Slot = { kind: 'slot', key: `slot ${row.key}`, at, cells: voices.map(() => null) }
+    out.push(s)
+    return s
+  }
+  const alone = () => {
+    if (!quiet.length) return
+    const s = begin(quiet[0].row, quiet[0].at)
+    for (const q of quiet) s.cells[q.column] = q.row
+    quiet = []
+  }
+  for (const one of all) {
+    const { row, column, at } = one
+    if (row.kind === 'note' && row.key.startsWith('quiet ')) {
+      quiet.push(one)
+      continue
+    }
     const m = Math.floor(at / MINUTE)
     if (m !== minute) {
+      alone()
       out.push({ kind: 'minute', key: `m ${m}`, at: m * MINUTE })
       minute = m
       slot = null
     }
     const breaks = isWrong(row) && !slot?.cells.some(isWrong)
     if (!slot || breaks || slot.cells[column] || at - slot.at > BESIDE) {
-      slot = { kind: 'slot', key: `slot ${row.key}`, at, cells: voices.map(() => null) }
-      out.push(slot)
+      // Nobody else spoke before it did again.
+      if (quiet.some((q) => q.column === column)) alone()
+      slot = begin(row, at)
+      for (const q of quiet) slot.cells[q.column] = q.row
+      quiet = []
     }
     slot.cells[column] = row
   }
+  alone()
   return out
 }
 
-/** `29 usual lines from api and notify`; in half a page, only how many: the bar beside it has their colours. */
-export const murmurText = (r: LogRow & { kind: 'murmur' }, half = false): string => {
-  const most = half ? 1 : 2
-  const who = r.who.length > most ? (half ? '' : ` from ${r.who.length} voices`) : ` from ${r.who.join(' and ')}`
-  return `${grouped(r.lines)} usual lines${who}`
-}
+/** `29 usual lines from api and notify`: what the bar of a murmur stands for. */
+export const murmurText = (r: LogRow & { kind: 'murmur' }): string =>
+  `${grouped(r.lines)} usual lines from ${r.who.length > 2 ? `${r.who.length} voices` : r.who.join(' and ')}`
 
 // ── How it went, above the lines ────────────────────────────────────────────
 
@@ -356,6 +426,14 @@ export type Hour = ReturnType<typeof tallies>
 export function troubles(h: Hour): number[] {
   const of = h.error.some((n) => n) ? h.error : h.warn
   return of.flatMap((n, i) => (n && !of[i - 1] ? [i] : []))
+}
+/** `FATAL ERROR:` and the like say how bad it is, not what it was. */
+const LOUD = /^(?:(?:fatal error|error|fatal|panic|uncaught)\s*:\s*)+/i
+/** What went wrong, in few words: a worker out of memory is said as that, anything else in its own words. */
+export function wrongText(l: Pick<LogLine, 'who' | 'text' | 'source'>): string {
+  if (l.source !== 'worker') return l.text
+  if (/\bout of memory\b|\bheap limit\b/i.test(l.text)) return `${l.who} ran out of memory`
+  return `${l.who}: ${l.text.replace(LOUD, '') || l.text}`
 }
 /** `27 errors, 4 warnings and 214 other lines`. */
 export function countsText(h: Hour, i: number): string {

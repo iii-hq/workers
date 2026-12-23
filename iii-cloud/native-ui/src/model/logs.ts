@@ -340,6 +340,28 @@ export function says(s: Pick<Sentence, 'say'>, text: string): boolean {
 
 // ── What the page says ──────────────────────────────────────────────────────
 
+const NTH = ['', 'first', '2nd', '3rd']
+/** `6th`. */
+export const nth = (n: number): string =>
+  NTH[n] ?? `${grouped(n)}${n % 100 > 10 && n % 100 < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')}`
+/**
+ * `the 6th time`, for what was said at a moment: only where it was said once
+ * in that stretch, so that nobody counts wrong. What a version before said
+ * too is counted within the hours that were read.
+ */
+export function timeText(
+  s: Sentence,
+  log: { from: number; to: number; capped: Capped | null },
+  at: number,
+): string | null {
+  const n = s.buckets.length
+  if (!n || log.capped || at < log.from || at >= log.to) return null
+  const i = Math.floor((at - log.from) / ((log.to - log.from) / n))
+  if (s.buckets[i] !== 1) return null
+  const time = `the ${nth(s.buckets.slice(0, i + 1).reduce((a, x) => a + x, 0))} time`
+  return s.state === 'new' ? time : `${time} in ${lasting(log.to - log.from)}`
+}
+
 export const wrong = (level: Level): boolean => level === 'warn' || level === 'error'
 /** `#57`, or what it is called without a number. */
 export const nameOf = (c: Compared | null): string => (c?.number ? `#${c.number}` : 'this version')

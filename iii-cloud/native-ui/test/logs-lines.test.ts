@@ -1,6 +1,7 @@
 /** Every line of a log as a person reads it: what repeats once, what is routine as a murmur, a silence noticed. */
 import { describe, expect, it } from 'vitest'
 import {
+  brokeOf,
   countsText,
   isTrace,
   join,
@@ -113,19 +114,35 @@ describe('the rows', () => {
     expect(told(all)).toEqual(['minute', '6 usual lines from api', 'odd', 'GET /parcels/9 200 in 9 ms'])
     expect(told(rows([...usual, line(6000, 'odd')], { open: new Set([all[1].key]) }))).toHaveLength(8)
     const m = { ...(all[1] as LogRow & { kind: 'murmur' }), lines: 1041 }
-    const said = (who: string[], half?: boolean) => murmurText({ ...m, who }, half)
+    const said = (who: string[]) => murmurText({ ...m, who })
     expect([said(['api', 'iii']), said(['api', 'iii', 'notify'])]).toEqual([
       '1,041 usual lines from api and iii',
       '1,041 usual lines from 3 voices',
-    ])
-    expect([said(['api'], true), said(['api', 'iii'], true)]).toEqual([
-      '1,041 usual lines from api',
-      '1,041 usual lines',
     ])
     const bad = usual.map((l) => ({ ...l, level: 'error' as const }))
     expect(told(rows(bad)).join()).not.toContain('usual')
     // Where a person looks for something, each line is there.
     expect(told(rows(usual, { folded: false }))).toHaveLength(7)
+  })
+  it('make the line that broke it bigger than its neighbours: the first after a while without any', () => {
+    const fell = (ms: number, text = 'FATAL ERROR') => line(ms, text, { level: 'error', worker: 'tracker' })
+    const big = (lines: LogLine[], opened: boolean) =>
+      rowsOf(lines, { folded: true, open: NONE, broke: brokeOf(lines, opened) }).flatMap((r) =>
+        r.kind === 'line' && r.broke ? [r.line.at - T] : [],
+      )
+    const all = [line(0, 'fine'), fell(1000), fell(3000, 'and so on'), fell(200_000, 'again')]
+    expect(big(all, true)).toEqual([1000, 200_000])
+    // The newest lines may begin in the middle of it: what came before them isn't known.
+    expect(big(all, false)).toEqual([200_000])
+    expect(big([line(0, 'busy', { level: 'warn' })], true)).toEqual([])
+  })
+  it('tell of a silence after an error, however seldom that voice speaks', () => {
+    const lines = [
+      line(0, 'FATAL ERROR', { level: 'error', worker: 'tracker' }),
+      line(1000, 'GET /a 503', { level: 'error' }),
+      line(29_600, 'started', { worker: 'tracker' }),
+    ]
+    expect(told(rows(lines)).slice(-2)).toEqual(['tracker said nothing for 30 seconds', 'started'])
   })
   it('notice a voice that went quiet, and only one that speaks often', () => {
     const talks = Array.from({ length: 10 }, (_, i) => line(i * 1000, `beat ${'abcdefghij'[i]}`, { worker: 'tracker' }))
@@ -187,11 +204,34 @@ describe('side by side', () => {
       ['started', null, null],
     ])
   })
+  it('tells a silence in its own column, beside what the others say while it lasts', () => {
+    const talks = Array.from({ length: 10 }, (_, i) => line(i * 1000, `beat ${'abcdefghij'[i]}`, { worker: 'tracker' }))
+    const fell = line(9500, 'FATAL ERROR', { worker: 'tracker', level: 'error' })
+    const back = line(39_500, 'started', { worker: 'tracker' })
+    const said = (...others: LogLine[]) =>
+      slotsOf([...talks, fell, ...others, back], ['tracker', 'api'], { folded: true, open: NONE })
+        .slice(-3)
+        .map((s) => (s.kind === 'slot' ? s.cells.map((c) => (c && 'text' in c ? c.text : null)) : 'minute'))
+    expect(said(line(10_000, 'GET /a 503', { level: 'error' }), line(11_000, 'GET /b 200'))).toEqual([
+      ['FATAL ERROR', 'GET /a 503'],
+      ['tracker said nothing for 30 seconds', 'GET /b 200'],
+      ['started', null],
+    ])
+    // With nobody else to hear it stands alone, before the voice comes back.
+    expect(said()).toEqual([
+      ['FATAL ERROR', null],
+      ['tracker said nothing for 30 seconds', null],
+      ['started', null],
+    ])
+  })
   it('says no more than what each of them says alone', () => {
     const voices = ['api', 'notify', 'tracker', 'iii']
     const slots = slotsOf(page(), voices, { folded: true, open: NONE }).filter((s): s is Slot => s.kind === 'slot')
     voices.forEach((who, i) => {
-      const alone = rows(page().filter((l) => l.who === who)).filter((r) => r.kind !== 'minute')
+      const alone = rows(
+        page().filter((l) => l.who === who),
+        { column: true },
+      ).filter((r) => r.kind !== 'minute')
       expect(slots.flatMap((s) => s.cells[i] ?? [])).toEqual(alone)
       // Two murmurs of one voice never stand one under the other within a minute.
       const kinds = rows(page().filter((l) => l.who === who)).map((r) => r.kind)
