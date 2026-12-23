@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeKeys, ageWords, chatPanelState, gatesOf, keyAction, keyLine, sendsTo, volumeLine } from './channels-model'
+import { activeKeys, ageWords, browserName, chatPanelState, gatesOf, keyAction, keyLine, sendsTo, volumeLine } from './channels-model'
 import type { ChannelRow } from './types'
 
 const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, kinds: ['approval'], sends_to: { label: 'me' }, ...over })
@@ -34,6 +34,18 @@ describe('ages and keys', () => {
       description: 'It can no longer chat with this machine or read the names of your work. You can allow it again here.',
       blocked: true,
     })
+  })
+
+  it('tells a browser from another of the same name, in the question too (D-114)', () => {
+    const now = 10 * 86_400_000
+    const key = (id: string, ago: number, over = {}) => ({ id, label: 'Chrome on Linux', created_at: now - ago * 60_000, blocked_at: null, fingerprint: `${id}123456789abcdef`, ...over })
+    const [a, b, late] = [key('0', 31), key('1', 180), key('2', 180)]
+    expect(browserName(a, [a, key('3', 5, { label: 'Safari on iPhone' })], now)).toBe('Chrome on Linux')
+    expect(keyAction(a, browserName(a, [a, b], now)).title).toBe('Block Chrome on Linux, allowed 31 min ago?')
+    // Both of the same time: the key, as its row shows it.
+    expect(browserName(b, [a, b, late], now)).toBe('Chrome on Linux, key 1123 4567 89ab cdef')
+    const blocked = key('4', 200, { blocked_at: now - 2 * 86_400_000 })
+    expect(keyAction(blocked, browserName(blocked, [a, blocked], now)).title).toBe('Allow Chrome on Linux, blocked 2 d ago?')
   })
 
   it('turns the chat on and off by its own switch', () => {

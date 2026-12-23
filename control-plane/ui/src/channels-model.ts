@@ -1,6 +1,6 @@
 /** Pure rules of the Channels and Chat from iii cloud panels (empresa.md §4). */
 
-import { channelState, channelWord, type ChannelState, NAMELESS } from './company'
+import { channelState, channelWord, type ChannelState, fingerprintText, NAMELESS } from './company'
 import type { ChangeRequest, ChannelRow, ChatKey, Federation } from './types'
 
 const MIN = 60_000
@@ -105,21 +105,33 @@ export function activeKeys(keys: readonly ChatKey[] | undefined): ChatKey[] {
   return (keys ?? []).filter((k) => !k.blocked_at)
 }
 
+/** "allowed 31 min ago": how a browser came to be as it is. */
+const sinceOf = (key: ChatKey, now: number): string => (key.blocked_at ? `blocked ${ageWords(now - key.blocked_at)} ago` : key.created_at ? `allowed ${ageWords(now - key.created_at)} ago` : '')
+
+/** A browser's name, with what tells it from another one of the same name: since when, or its key when they are of the same time. */
+export function browserName(key: ChatKey, keys: readonly ChatKey[], now: number): string {
+  const twins = keys.filter((k) => k.id !== key.id && k.label === key.label)
+  if (twins.length === 0) return key.label
+  const since = sinceOf(key, now)
+  const which = key.fingerprint && (!since || twins.some((k) => sinceOf(k, now) === since)) ? `key ${fingerprintText(key.fingerprint)}` : since
+  return which ? `${key.label}, ${which}` : key.label
+}
+
 /** "Key xxxx xxxx xxxx xxxx · allowed n d ago · last chat n min ago", leaving out what is absent. */
 export function keyLine(key: ChatKey, fingerprint: string, now: number): string {
   const parts: string[] = []
   if (fingerprint) parts.push(`Key ${fingerprint}`)
-  if (key.blocked_at) parts.push(`blocked ${ageWords(now - key.blocked_at)} ago`)
-  else if (key.created_at) parts.push(`allowed ${ageWords(now - key.created_at)} ago`)
+  const since = sinceOf(key, now)
+  if (since) parts.push(since)
   if (key.last_chat_at) parts.push(`last chat ${ageWords(now - key.last_chat_at)} ago`)
   return parts.join(' · ')
 }
 
 /** What the person can do about a browser: block it, or allow it again. The question says all that changes. */
-export function keyAction(key: Pick<ChatKey, 'label' | 'blocked_at'>): { label: string; title: string; description: string; blocked: boolean } {
+export function keyAction(key: Pick<ChatKey, 'label' | 'blocked_at'>, name = key.label): { label: string; title: string; description: string; blocked: boolean } {
   if (key.blocked_at)
-    return { label: 'Allow', title: `Allow ${key.label}?`, description: 'It can chat with this machine and read the names of your work again, with the same key.', blocked: false }
-  return { label: 'Block', title: `Block ${key.label}?`, description: 'It can no longer chat with this machine or read the names of your work. You can allow it again here.', blocked: true }
+    return { label: 'Allow', title: `Allow ${name}?`, description: 'It can chat with this machine and read the names of your work again, with the same key.', blocked: false }
+  return { label: 'Block', title: `Block ${name}?`, description: 'It can no longer chat with this machine or read the names of your work. You can allow it again here.', blocked: true }
 }
 
 export type ChatPanelState = 'off' | 'on'

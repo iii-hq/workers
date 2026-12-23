@@ -37,6 +37,7 @@ import {
   chatPanelState,
   errorLine,
   gatesOf,
+  browserName,
   keyAction,
   keyLine,
   OPEN_BUTTON,
@@ -681,7 +682,7 @@ export function ChatFromCloudPanel({ federation: f, apply, shown, onShown }: { h
     if (text) setError({ text, again: () => void run(change) })
   }
   const change = async (key: ChatKey) => {
-    const { label, title, description, blocked } = keyAction(key)
+    const { label, title, description, blocked } = keyAction(key, browserName(key, keys, Date.now()))
     if (await confirm({ title, description, confirmLabel: label, tone: blocked ? 'danger' : 'default' })) await run({ chat_key: { id: key.id, blocked } })
   }
   return (
@@ -707,7 +708,7 @@ export function ChatFromCloudPanel({ federation: f, apply, shown, onShown }: { h
                 <strong>{k.label}</strong>
                 <span className="cp-ui-meta cp-ui-mono">{keyLine(k, fingerprintText(k.fingerprint), now)}</span>
               </span>
-              <Button acts size="sm" variant="secondary" aria-label={`${keyAction(k).label} ${k.label}`} onClick={() => void change(k)}>
+              <Button acts size="sm" variant="secondary" aria-label={`${keyAction(k).label} ${browserName(k, keys, now)}`} onClick={() => void change(k)}>
                 {!k.blocked_at && <Ban size={16} />}
                 {keyAction(k).label}
               </Button>
