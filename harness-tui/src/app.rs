@@ -300,6 +300,43 @@ pub(crate) enum Decision {
     Deny,
 }
 
+/// Send the answer to one hold and say what came of it. The rule for the rest
+/// of the session (`always`) is saved only once that answer counted: a card
+/// whose hold is over allows no later call either.
+async fn settle<F, Fut>(
+    call: F,
+    decision: Decision,
+    function_id: &str,
+    resolve: Value,
+    always: Value,
+) -> Result<String, String>
+where
+    F: Fn(&'static str, Value) -> Fut,
+    Fut: Future<Output = anyhow::Result<Value>>,
+{
+    let answer = call("approval::resolve", resolve).await.map_err(err)?;
+    if answer["resolved"] == false {
+        return Err(format!(
+            "Nothing was decided: {function_id} was already answered, or changed since you read it"
+        ));
+    }
+    Ok(match decision {
+        Decision::Allow => format!("Allowed {function_id}"),
+        Decision::AllowForSession => {
+            call("approval::approve-always", always)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Allowed {function_id} once: the rule for this session was not saved: {}",
+                        err(e)
+                    )
+                })?;
+            format!("Allowed {function_id} for this session")
+        }
+        Decision::Deny => format!("Denied {function_id}: tell the agent what to do instead"),
+    })
+}
+
 /// A live approval event, kept while an `approval::list-pending` read is in
 /// flight and replayed over its snapshot, which may predate it.
 enum ApprovalEvent {
@@ -769,51 +806,6 @@ fn outgoing_message_id(key: Option<String>) -> String {
 /// `fs_scope`).
 fn session_init(cwd: &str) -> Value {
     json!({ "metadata": { "surface": "tui", "fs_scope": { "root": cwd } } })
-}
-
-/// Give the gate the person's decision and say what came of it. "For this
-/// session" becomes a rule only once the decision counted: a card that is no
-/// longer the one waiting allows nothing.
-async fn answer<F>(
-    call: impl Fn(&'static str, Value) -> F,
-    approval: &Approval,
-    decision: Decision,
-) -> Result<String, String>
-where
-    F: Future<Output = anyhow::Result<Value>>,
-{
-    let (session_id, function_id) = (&approval.session_id, &approval.function_id);
-    let mut resolve = json!({
-        "session_id": session_id,
-        "function_call_id": approval.function_call_id,
-        "decision": if decision == Decision::Deny { "deny" } else { "allow" },
-    });
-    // The hold on the card: the gate settles no other.
-    if let Some(pending_at) = approval.pending_at {
-        resolve["pending_at"] = json!(pending_at);
-    }
-    let answer = call("approval::resolve", resolve).await.map_err(err)?;
-    if answer["resolved"] == false {
-        return Err(format!(
-            "Nothing was decided: {function_id} was already answered, or changed since you read it"
-        ));
-    }
-    match decision {
-        Decision::Allow => Ok(format!("Allowed {function_id}")),
-        Decision::Deny => Ok(format!(
-            "Denied {function_id}: tell the agent what to do instead"
-        )),
-        Decision::AllowForSession => {
-            let rule = json!({ "session_id": session_id, "function_id": function_id });
-            match call("approval::approve-always", rule).await {
-                Ok(_) => Ok(format!("Allowed {function_id} for this session")),
-                Err(e) => Err(format!(
-                    "Allowed {function_id} this once; the rule was not saved: {}",
-                    err(e)
-                )),
-            }
-        }
-    }
 }
 
 fn err(error: anyhow::Error) -> String {
@@ -1350,10 +1342,25 @@ impl App {
         let key = approval_key(&approval);
         self.record_approval_event(ApprovalEvent::Decided(key.clone()));
         self.deciding.insert(key.clone());
+        let mut resolve = json!({
+            "session_id": approval.session_id,
+            "function_call_id": approval.function_call_id,
+            "decision": if decision == Decision::Deny { "deny" } else { "allow" },
+        });
+        // The hold on the card: the gate settles no other.
+        if let Some(pending_at) = approval.pending_at {
+            resolve["pending_at"] = json!(pending_at);
+        }
+        let always =
+            json!({ "session_id": approval.session_id, "function_id": approval.function_id });
+        let function_id = approval.function_id;
         let engine = self.engine.clone();
         self.spawn(async move {
-            let call = |function_id, payload| engine.call(function_id, payload);
-            let result = answer(call, &approval, decision).await;
+            let call = |id: &'static str, payload| {
+                let engine = engine.clone();
+                async move { engine.call(id, payload).await }
+            };
+            let result = settle(call, decision, &function_id, resolve, always).await;
             Reply::Decided { key, result }
         });
     }
@@ -4065,7 +4072,8 @@ mod tests {
             };
             async move { answer.map_err(|e| anyhow::anyhow!("{e}")) }
         };
-        let said = answer(call, &approval("s", "c1"), Decision::AllowForSession).await;
+        let session = Decision::AllowForSession;
+        let said = settle(call, session, "shell::exec", Value::Null, Value::Null).await;
         (said, called.into_inner())
     }
 
@@ -4089,7 +4097,7 @@ mod tests {
         let (said, _) = allow_for_session(ok(), Err("state down")).await;
         assert_eq!(
             said.unwrap_err(),
-            "Allowed shell::exec this once; the rule was not saved: state down"
+            "Allowed shell::exec once: the rule for this session was not saved: state down"
         );
     }
 
@@ -4484,6 +4492,34 @@ mod tests {
         assert_eq!(left(&mut app, own), 0);
         held(&mut app, 1_900);
         assert_eq!(left(&mut app, json!({ "resolved_at": 1_950 })), 0);
+    }
+
+    /// An answer that decided nothing allows the function for later calls no
+    /// more than it allowed this one.
+    #[tokio::test]
+    async fn allow_for_the_session_on_a_hold_that_is_over_saves_no_rule() {
+        // The gate holds the call since 1800: the card since 1700 is an old one.
+        for (read, said, called) in [
+            (1_700, "Nothing was decided", vec!["approval::resolve"]),
+            (
+                1_800,
+                "Allowed shell::exec for this session",
+                vec!["approval::resolve", "approval::approve-always"],
+            ),
+        ] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let gate = |id: &'static str, payload: Value| {
+                calls.borrow_mut().push(id);
+                async move { Ok(json!({ "resolved": payload["pending_at"] == 1_800 })) }
+            };
+            let resolve = json!({ "pending_at": read });
+            let decision = Decision::AllowForSession;
+            let result = settle(gate, decision, "shell::exec", resolve, Value::Null).await;
+            assert_eq!(result.is_ok(), read == 1_800);
+            let text = result.unwrap_or_else(|e| e);
+            assert!(text.starts_with(said), "{text}");
+            assert_eq!(calls.into_inner(), called);
+        }
     }
 
     #[tokio::test]
