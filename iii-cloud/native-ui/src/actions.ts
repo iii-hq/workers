@@ -25,7 +25,7 @@ import { giveProduction } from './model/reach'
 import { asksYes, type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, cloneWhy, Refusal, why } from './model/words'
-import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
+import { again, againEnv, answered, cloud, envPath, FN, sure, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
 
@@ -112,7 +112,7 @@ export const goBack = (env: Env, seen: Back): Promise<boolean | null> =>
     const [to, from] = [`#${seen.target.number}`, `#${seen.serving.number}`]
     let sent = false
     try {
-      const now = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      const now = sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
       const moved = movedOn(seen, now)
       if (moved) {
         toast(`${moved}. Nothing was sent.`, 'error')
@@ -212,7 +212,7 @@ export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): P
     const held = seen.status === 'needs_action'
     let sent = false
     try {
-      const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      const [newest] = sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
       if (newest?.id !== seen.id || newest.status !== seen.status) {
         toast(
           newest?.id === seen.id
@@ -349,7 +349,7 @@ export const sendUp = (way: Ready, sha: string, review: Review): Promise<string 
     const [{ to }, path] = [way, `${envPath(way.to)}/deployments`]
     let sent = false
     try {
-      const [newest] = readDeployments(await cloud(path))
+      const [newest] = sure(readDeployments, await cloud(path))
       if ((newest?.id ?? null) !== ((to.latest ?? to.current)?.id ?? null)) {
         toast(`${called(to)} got #${newest?.number} meanwhile. Nothing was sent.`, 'error')
         return null

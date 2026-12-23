@@ -55,6 +55,11 @@ export function wayBack(all: readonly Deployment[], id?: string): Back | null {
 export const beforeIt = (all: readonly Deployment[], d: Deployment): Deployment | null =>
   wentLive(all).find((x) => x.id !== d.id && (x.finishedAt as number) <= (d.startedAt ?? d.createdAt)) ?? null
 
+/** iii cloud gives so many at once. */
+const PAGE = 20
+/** Whether these are all there ever were: only then is one that isn't among them one that never was. */
+export const isWhole = (all: readonly Deployment[]): boolean => all.length < PAGE || all[all.length - 1].number === 1
+
 /** The one before a version that is known by its id. */
 export const versionBefore = (all: readonly Deployment[], id: string | undefined): Deployment | null => {
   const it = all.find((d) => d.id === id)

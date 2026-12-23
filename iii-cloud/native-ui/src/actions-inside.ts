@@ -22,7 +22,7 @@ import {
 } from './model/settings'
 import { type Login, linkOf, readStores, type Store } from './model/stores'
 import { and, called, Refusal, why } from './model/words'
-import { again, againEnv, cloud, envPath, toast, type World } from './store'
+import { again, againEnv, cloud, envPath, sure, toast, type World } from './store'
 
 export const SAVE = 'iii-cloud::values::save'
 export const GENERATE = 'iii-cloud::secret::generate'
@@ -417,7 +417,7 @@ export const deployAgain = (env: Env, serves: Deployment): Promise<boolean | nul
     env,
     settingsKey(env),
     async () => {
-      const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      const [newest] = sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
       return newest?.id === serves.id ? null : `#${newest?.number ?? 0} is newer than #${serves.number}`
     },
     () => write(`deploy ${env.id} ${serves.id}`, `${envPath(env)}/deployments`, { commit: serves.sha }),
