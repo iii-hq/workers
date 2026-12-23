@@ -4445,6 +4445,23 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
         after["messages"].as_array().unwrap().last().unwrap()["by"],
         "cloud"
     );
+    // It is written to and stays answered: nothing asks the person again (D-143).
+    assert_eq!(after["item_id"], Value::Null, "{after}");
+    let open = call(
+        &w.person,
+        "control-plane::attention::list",
+        json!({ "state": "open" }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        open["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["activity_id"] != thread.as_str()),
+        "{open}"
+    );
     // A transcript read through the chat carries the same ids as the thread.
     let (msg, _) = w.chat("read", json!({ "conversation": thread })).await;
     let frames = w.reply(&a, &msg).await;
