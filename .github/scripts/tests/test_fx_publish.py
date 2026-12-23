@@ -704,7 +704,7 @@ def test_each_archive_and_the_capture_get_the_interface_of_the_fx_check() -> Non
 
 
 def test_the_build_of_the_branch_installs_the_alpha_of_iii_fx() -> None:
-    assert workflow("build.yml")["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.0-alpha.4"
+    assert workflow("build.yml")["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.1-alpha.1"
 
 
 FAKE_TRAIN = """import json, os, sys

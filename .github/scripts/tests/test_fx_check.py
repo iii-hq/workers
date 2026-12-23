@@ -532,7 +532,7 @@ def test_ci_runs_the_fx_check_only_when_fx_targets_names_a_worker() -> None:
 
 def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
     fx = workflow("_fx-check.yml")
-    assert fx["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.0-alpha.4"
+    assert fx["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.1-alpha.1"
     vm, jail = fx["jobs"]["fx-check"], fx["jobs"]["fx-check-jail"]
     assert vm["runs-on"] == "ubuntu-24.04" and jail["runs-on"] == "ubuntu-24.04-arm"
     assert vm["if"] == "inputs.targets != '[]' || inputs.relink != '[]' || inputs.publish != ''"
