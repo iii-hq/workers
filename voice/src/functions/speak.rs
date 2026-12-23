@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use base64::Engine as _;
 
 use super::AppState;
-use crate::config::TtsBackend;
+use crate::config::{TtsBackend, WorkerConfig};
+use crate::problem::Side;
 use crate::tts::Spoken;
 
 pub const ID: &str = "voice::speak";
@@ -68,13 +69,39 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     let cfg = state.cfg.read().await.clone();
     check_speed(req.speed)?;
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
+    let say = Say {
+        text: &text,
+        voice: req.voice.as_deref(),
+        language: req.language.as_deref(),
+        speed: req.speed,
+        rate_wpm: req.rate_wpm,
+    };
+    say_with(state, &cfg, say).await
+}
+
+/// One text, ready to be read.
+pub(super) struct Say<'a> {
+    pub text: &'a str,
+    pub voice: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub speed: Option<f64>,
+    pub rate_wpm: Option<u32>,
+}
+
+/// Read it with the voice that `cfg` names.
+pub(super) async fn say_with(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    req: Say<'_>,
+) -> Result<Spoken, String> {
+    let text = req.text;
     if cfg.tts.backend == TtsBackend::Router {
         let opts = crate::router::SpeakOptions {
-            voice: req.voice.as_deref(),
-            language: req.language.as_deref(),
+            voice: req.voice,
+            language: req.language,
             speed: req.speed,
         };
-        let (audio, mime, _model) = crate::router::speak(&state.iii, &cfg, &text, opts).await?;
+        let (audio, mime, _model) = crate::router::speak(&state.iii, cfg, text, opts).await?;
         return Ok(Spoken {
             duration_secs: crate::audio::encoded_secs(&audio),
             backend: "router".into(),
@@ -87,14 +114,14 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     }
     let cfg = match cfg.tts.backend {
         TtsBackend::Piper => {
-            let language = crate::language_choice::tag(req.language.as_deref())?;
-            crate::language_choice::reader(&cfg, req.voice.as_deref(), language.as_deref())?
+            let language = crate::language_choice::tag(req.language)?;
+            crate::language_choice::reader(cfg, req.voice, language.as_deref())?
         }
-        _ => cfg.as_ref().clone(),
+        _ => crate::address::with_key(&state.iii, cfg, Side::Reading).await?,
     };
     state
         .speaker
-        .speak(&cfg, &text, req.voice.as_deref(), req.rate_wpm)
+        .speak(&cfg, text, req.voice, req.rate_wpm)
         .await
 }
 

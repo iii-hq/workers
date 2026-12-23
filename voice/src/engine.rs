@@ -8,12 +8,15 @@
 //! costs a couple of milliseconds and is decoded inline. A large offline
 //! transducer then re-decodes each finished utterance for the final text,
 //! with punctuation and casing, in about a tenth of real time. The second
-//! pass is optional: while its model is still downloading, the streaming
-//! text stands.
+//! pass is optional: while its model is not here, the streaming text stands.
+//!
+//! No model is downloaded by being used: a missing one is refused by name and
+//! size. A loaded one leaves memory after a while without use.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sherpa_onnx::{
     OfflineModelConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig,
@@ -24,7 +27,10 @@ use tokio::sync::Mutex;
 
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{SttBackend, WorkerConfig};
+use crate::language_choice;
 use crate::models::{self, ModelKind, ModelSpec, ProgressSink};
+use crate::problem::{Problem, Side};
+use crate::utterance::{Detector, Span};
 
 /// Samples fed ahead of the first real audio of every stream. A streaming
 /// zipformer needs a second or so of context before its first words come out
@@ -36,6 +42,11 @@ const FILE_CHUNK: usize = 1_600;
 /// Audio kept around an utterance for the second pass, in samples: a little
 /// before the first token and after the last so clipped consonants survive.
 const REFINE_PAD_SAMPLES: usize = 4_000;
+/// Loudest 20 ms a recording needs for its audio to be written when the
+/// volume never opened an utterance: a quiet microphone, not an open one.
+pub(crate) const FAINT_SPEECH: f32 = 0.0015;
+/// What the second pass reads at once of such a recording.
+const FAINT_CHUNK: usize = TARGET_SAMPLE_RATE as usize * 30;
 
 /// One committed stretch of speech.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -221,6 +232,48 @@ impl FinalLoaded {
         tokio::task::spawn_blocking(move || Ok(decode_final(loaded.cpu()?, &samples)))
             .await
             .map_err(|e| format!("second pass task failed: {e}"))?
+    }
+
+    /// Transcribe a whole buffer without the live model: the volume cuts it
+    /// into sentences, as in a dictation without live words.
+    async fn transcribe(
+        self: &Arc<Self>,
+        cfg: &WorkerConfig,
+        samples: &[f32],
+    ) -> Result<Transcript, String> {
+        let mut detector = Detector::new(cfg);
+        let mut spans = detector.feed(samples);
+        spans.extend(detector.finish());
+        if spans.is_empty() && !samples.is_empty() && detector.loudest() >= FAINT_SPEECH {
+            // Too faint to tell its sentences apart, all of it is heard.
+            let whole = |start| Span {
+                start,
+                end: (start + FAINT_CHUNK).min(samples.len()),
+            };
+            spans.extend((0..samples.len()).step_by(FAINT_CHUNK).map(whole));
+        }
+        let mut segments = Vec::with_capacity(spans.len());
+        for span in spans {
+            let start = span.start.saturating_sub(REFINE_PAD_SAMPLES);
+            let end = span.end.min(samples.len());
+            let text = self.refine(&samples[start..end]).await?;
+            if text.is_empty() {
+                continue;
+            }
+            let (start, end) = span.secs();
+            segments.push(Segment {
+                segment: segments.len() as u32,
+                text,
+                start_secs: Some(start),
+                end_secs: Some(end),
+            });
+        }
+        Ok(Transcript {
+            text: join_segments(&segments),
+            segments,
+            duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+            detected_language: None,
+        })
     }
 
     /// Re-decode every segment of a streaming transcript, keeping its
@@ -555,7 +608,8 @@ pub enum FinalState {
     Off,
     /// Named in the configuration but not on disk yet, and no download running.
     Missing,
-    /// Downloading in the background; streaming text stands meanwhile.
+    /// Somebody asked for it and it is on its way; streaming text stands
+    /// meanwhile.
     Downloading,
     /// On disk, loads on next use.
     Installed,
@@ -574,7 +628,39 @@ pub struct Engine {
     #[cfg(voice_accelerator)]
     accelerator: Option<Arc<crate::sherpa_accel::Backend>>,
     load_lock: Mutex<()>,
-    final_download: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Models on their way, by id.
+    downloading: std::sync::Mutex<HashSet<&'static str>>,
+    /// When a local recognizer was last asked for or still held.
+    used: std::sync::Mutex<Instant>,
+}
+
+/// Takes a model off the list of those on their way, however that ends.
+struct OnItsWay<'a>(&'a Engine, &'static str);
+
+impl Drop for OnItsWay<'_> {
+    fn drop(&mut self) {
+        locked(&self.0.downloading).remove(self.1);
+    }
+}
+
+/// What it guards is whole after any panic.
+fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Gives the pages of a freed model back to the system: glibc keeps them for
+/// the next allocation, and the point is that the computer has them.
+fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's own function, safe from any thread.
+        unsafe { malloc_trim(0) };
+    }
 }
 
 impl Default for Engine {
@@ -592,7 +678,8 @@ impl Engine {
             #[cfg(voice_accelerator)]
             accelerator: None,
             load_lock: Mutex::new(()),
-            final_download: Mutex::new(None),
+            downloading: std::sync::Mutex::default(),
+            used: std::sync::Mutex::new(Instant::now()),
         }
     }
 
@@ -603,27 +690,144 @@ impl Engine {
         self
     }
 
-    /// Prepare optional acceleration while the setup downloads model weights.
-    pub(crate) async fn prepare_final_device(
-        &self,
-        spec: &ModelSpec,
-        dir: &Path,
-        progress: &ProgressSink,
-    ) {
+    /// Bytes the graphics card of this computer still needs to run `spec`:
+    /// a program, and weights of its own for some cards.
+    pub(crate) async fn accelerator_bytes(&self, spec: &ModelSpec, dir: &Path) -> Option<u64> {
         #[cfg(voice_accelerator)]
         if spec.kind == ModelKind::OfflineNemoTransducer
             && let Some(accelerator) = &self.accelerator
-            && let Err(error) = accelerator.prepare(spec, dir, progress).await
         {
-            tracing::debug!(%error, "optional speech accelerator setup did not complete");
+            return accelerator.missing_bytes(spec, dir).await;
         }
         #[cfg(not(voice_accelerator))]
-        let _ = (spec, dir, progress);
+        let _ = (spec, dir);
+        None
+    }
+
+    /// Install `spec` and what makes it fast here, all in the size a person
+    /// said yes to. Without the second part it works on the processor.
+    pub(crate) async fn install(
+        &self,
+        spec: &'static ModelSpec,
+        models_dir: &Path,
+        progress: &ProgressSink,
+    ) -> Result<u64, String> {
+        locked(&self.downloading).insert(spec.id);
+        let _on_its_way = OnItsWay(self, spec.id);
+        let bytes = models::download(spec, models_dir, Some(progress.clone())).await?;
+        #[cfg(voice_accelerator)]
+        if spec.kind == ModelKind::OfflineNemoTransducer
+            && let Some(accelerator) = &self.accelerator
+        {
+            let dir = spec.dir(models_dir);
+            let missing = accelerator.missing_bytes(spec, &dir).await.is_some();
+            match accelerator.prepare(spec, &dir, progress).await {
+                // The next use loads it again, on the graphics card.
+                Ok(()) if missing => *self.final_loaded.lock().await = None,
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(model = spec.id, %error, "the speech accelerator did not come; the model runs on the processor");
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// The refusal of a missing model, with the whole size of its download.
+    pub(crate) async fn with_whole_size(&self, mut problem: Problem, models_dir: &Path) -> Problem {
+        let spec = problem.model.as_ref().and_then(|m| models::find(&m.id));
+        if let Some(spec) = spec
+            && let Some(extra) = self.accelerator_bytes(spec, &spec.dir(models_dir)).await
+        {
+            problem.size_bytes = Some(spec.size_bytes() + extra);
+            problem.message.push_str(&format!(
+                ", and {} MB for this computer's graphics card",
+                language_choice::megabytes(extra)
+            ));
+        }
+        problem
+    }
+
+    /// Who listens and who writes now, or what is missing for it.
+    pub async fn plan(
+        &self,
+        cfg: &WorkerConfig,
+        language: Option<&str>,
+    ) -> Result<language_choice::Plan, String> {
+        match language_choice::plan(cfg, language) {
+            Ok(plan) => Ok(plan),
+            Err(problem) => Err(self
+                .with_whole_size(problem, &cfg.models_path())
+                .await
+                .into()),
+        }
+    }
+
+    fn touch(&self) {
+        *locked(&self.used) = Instant::now();
+    }
+
+    /// Ids of the models in memory; a Whisper file of the person's own by its
+    /// file name.
+    pub async fn in_memory(&self) -> Vec<String> {
+        let live = self.current().await.map(|loaded| loaded.key.model.clone());
+        let last = self.current_final().await;
+        let last = last.map(|loaded| loaded.key.model.clone());
+        [live, last, self.whisper.in_memory()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Let the models nobody used for `after` leave memory, the accelerator's
+    /// helper too. A dictation that is open holds its own.
+    pub async fn unload_idle(&self, after: Duration) -> Vec<String> {
+        let mut left: Vec<String> = Vec::new();
+        {
+            let mut live = self.loaded.lock().await;
+            let mut last = self.final_loaded.lock().await;
+            let held = live.as_ref().is_some_and(|m| Arc::strong_count(m) > 1)
+                || last.as_ref().is_some_and(|m| Arc::strong_count(m) > 1);
+            if held {
+                self.touch();
+            } else if locked(&self.used).elapsed() >= after {
+                left.extend(live.as_ref().map(|loaded| loaded.key.model.clone()));
+                left.extend(last.as_ref().map(|loaded| loaded.key.model.clone()));
+                let models = (live.take(), last.take());
+                // Freeing hundreds of megabytes takes a moment.
+                let _ = tokio::task::spawn_blocking(move || drop(models)).await;
+            }
+        }
+        left.extend(self.whisper.unload_idle(after).await);
+        if !left.is_empty() {
+            let _ = tokio::task::spawn_blocking(give_memory_back).await;
+            tracing::info!(models = ?left, "speech models left memory after a while without use");
+        }
+        left
+    }
+
+    /// Free the models as their time comes, whatever the setting is by then.
+    pub fn spawn_unload(
+        self: &Arc<Self>,
+        cfg: crate::configuration::ConfigCell,
+    ) -> tokio::task::JoinHandle<()> {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(10));
+            loop {
+                tick.tick().await;
+                let minutes = cfg.read().await.unload_after_minutes;
+                if minutes > 0 {
+                    engine.unload_idle(Duration::from_secs(minutes * 60)).await;
+                }
+            }
+        })
     }
 
     /// The streaming recognizer if it is loaded for exactly this
     /// configuration.
     pub async fn loaded_for(&self, cfg: &WorkerConfig) -> Option<Arc<Loaded>> {
+        self.touch();
         let key = LoadKey::from_config(cfg);
         self.loaded
             .lock()
@@ -639,6 +843,7 @@ impl Engine {
         if cfg.stt.final_model.trim().is_empty() {
             return None;
         }
+        self.touch();
         let key = FinalKey::from_config(cfg);
         self.final_loaded
             .lock()
@@ -678,27 +883,17 @@ impl Engine {
         if spec.is_installed(&cfg.models_path()) {
             return FinalState::Installed;
         }
-        let downloading = self
-            .final_download
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|h| !h.is_finished());
-        if downloading {
+        if locked(&self.downloading).contains(spec.id) {
             FinalState::Downloading
         } else {
             FinalState::Missing
         }
     }
 
-    /// Load the configured streaming model, downloading it first when it is
-    /// missing. Concurrent callers wait for one load rather than each
+    /// Load the configured streaming model; a missing one is refused, never
+    /// downloaded. Concurrent callers wait for one load rather than each
     /// starting their own.
-    pub async fn ensure_loaded(
-        &self,
-        cfg: &WorkerConfig,
-        progress: Option<ProgressSink>,
-    ) -> Result<Arc<Loaded>, String> {
+    pub async fn ensure_loaded(&self, cfg: &WorkerConfig) -> Result<Arc<Loaded>, String> {
         if let Some(loaded) = self.loaded_for(cfg).await {
             return Ok(loaded);
         }
@@ -720,8 +915,7 @@ impl Engine {
         }
         let models_dir = cfg.models_path();
         if !spec.is_installed(&models_dir) {
-            tracing::info!(model = spec.id, dir = %models_dir.display(), "downloading speech model");
-            models::download(spec, &models_dir, progress).await?;
+            return Err(language_choice::missing("speech model writes", "en", spec).into());
         }
         let key = LoadKey::from_config(cfg);
         let model_dir = spec.dir(&models_dir);
@@ -744,18 +938,16 @@ impl Engine {
             model_dir,
             load_ms,
         });
+        self.touch();
         *self.loaded.lock().await = Some(loaded.clone());
         Ok(loaded)
     }
 
-    /// The second-pass recognizer when it can be had without waiting: loaded
-    /// already, or on disk and loadable now. A missing model starts one
-    /// background download and answers `None` until it lands, so dictation
-    /// never blocks on hundreds of megabytes.
+    /// The second-pass recognizer: loaded already, or on disk and loaded now.
+    /// `None` without one, configured or on disk.
     pub async fn ensure_final_loaded(
         &self,
         cfg: &WorkerConfig,
-        progress: Option<ProgressSink>,
     ) -> Result<Option<Arc<FinalLoaded>>, String> {
         if cfg.stt.final_model.trim().is_empty() {
             return Ok(None);
@@ -777,7 +969,6 @@ impl Engine {
         }
         let models_dir = cfg.models_path();
         if !spec.is_installed(&models_dir) {
-            self.start_final_download(spec, models_dir, progress).await;
             return Ok(None);
         }
         let _guard = self.load_lock.lock().await;
@@ -789,10 +980,7 @@ impl Engine {
         let started = Instant::now();
         #[cfg(voice_accelerator)]
         let accelerator = if let Some(accelerator) = &self.accelerator {
-            match accelerator
-                .start(spec, &load_dir, key.num_threads, false, None)
-                .await
-            {
+            match accelerator.start(spec, &load_dir, key.num_threads).await {
                 Ok(accelerator) => accelerator,
                 Err(error) => {
                     tracing::warn!(model = spec.id, %error, "accelerated speech model could not load; using CPU");
@@ -831,69 +1019,31 @@ impl Engine {
             "second-pass speech model loaded"
         );
         let loaded = Arc::new(loaded);
+        self.touch();
         *self.final_loaded.lock().await = Some(loaded.clone());
-        #[cfg(voice_accelerator)]
-        if loaded.device() == "cpu"
-            && let Some(backend) = self.accelerator.clone()
-        {
-            let threads = loaded.key.num_threads;
-            let loaded = Arc::downgrade(&loaded);
-            tokio::spawn(async move {
-                match backend
-                    .start(spec, &load_dir, threads, true, progress.as_ref())
-                    .await
-                {
-                    Ok(Some(recognizer)) => {
-                        if let Some(loaded) = loaded.upgrade() {
-                            let mut slot = loaded.accelerator.lock().await;
-                            let device = recognizer.device;
-                            let _ = loaded.accelerator_device.set(device);
-                            *slot = Some(recognizer);
-                            tracing::info!(model = spec.id, device, "speech accelerator ready");
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::debug!(model = spec.id, %error, "optional speech accelerator setup did not complete");
-                    }
-                }
-            });
-        }
         Ok(Some(loaded))
-    }
-
-    async fn start_final_download(
-        &self,
-        spec: &'static ModelSpec,
-        models_dir: PathBuf,
-        progress: Option<ProgressSink>,
-    ) {
-        let mut slot = self.final_download.lock().await;
-        if slot.as_ref().is_some_and(|h| !h.is_finished()) {
-            return;
-        }
-        tracing::info!(model = spec.id, dir = %models_dir.display(), "downloading second-pass speech model in the background");
-        *slot = Some(tokio::spawn(async move {
-            match models::download(spec, &models_dir, progress).await {
-                Ok(bytes) => {
-                    tracing::info!(model = spec.id, bytes, "second-pass speech model installed")
-                }
-                Err(e) => {
-                    tracing::warn!(model = spec.id, error = %e, "second-pass speech model download failed")
-                }
-            }
-        }));
     }
 
     /// Transcribe a whole buffer on the configured backend: streaming pass
     /// for boundaries, second pass for the text when its model is present.
+    /// `language` as the caller sent it: with a local model it is a tag, and
+    /// picks the model as a dictation does.
     pub async fn transcribe(
         &self,
         cfg: &WorkerConfig,
         samples: Vec<f32>,
         language: Option<&str>,
     ) -> Result<(Transcript, &'static str, String), String> {
+        let plan;
+        let (cfg, live) = if cfg.stt.backend == SttBackend::Local {
+            let tag = language_choice::tag(language)?;
+            plan = self.plan(cfg, tag.as_deref()).await?;
+            (&plan.cfg, plan.live)
+        } else {
+            (cfg, false)
+        };
         match cfg.stt.backend {
+            SttBackend::Off => Err(Problem::off(Side::Listening).into()),
             SttBackend::Router => Err(
                 "the router engine is served by voice::transcribe, not the local engine"
                     .to_string(),
@@ -902,9 +1052,15 @@ impl Engine {
                 let transcript = self.whisper.transcribe(cfg, samples, language).await?;
                 Ok((transcript, "whisper_cpp", cfg.stt.whisper_cpp.model.clone()))
             }
+            SttBackend::Local if !live => {
+                let refiner = self.ensure_final_loaded(cfg).await?;
+                let refiner = refiner.ok_or("the speech model is no longer on disk")?;
+                let transcript = refiner.transcribe(cfg, &samples).await?;
+                Ok((transcript, "local", refiner.key.model.clone()))
+            }
             SttBackend::Local => {
-                let loaded = self.ensure_loaded(cfg, None).await?;
-                let refiner = self.ensure_final_loaded(cfg, None).await?;
+                let loaded = self.ensure_loaded(cfg).await?;
+                let refiner = self.ensure_final_loaded(cfg).await?;
                 let model = match &refiner {
                     Some(r) => r.key.model.clone(),
                     None => loaded.key.model.clone(),
@@ -971,27 +1127,18 @@ pub async fn remote_transcribe(
         crate::config::check_bearer_transport(&remote.base_url, api_key)?;
         request = request.bearer_auth(api_key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
+    let server = crate::address::Server::of(cfg, Side::Listening);
+    let offline = |e: reqwest::Error| crate::address::unreachable(&server, &e);
+    let response = request.send().await.map_err(offline)?;
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| format!("read {url}: {e}"))?;
+    let body = response.text().await.map_err(offline)?;
     if !status.is_success() {
         let settings = format!(
             "stt.openai.base_url and stt.openai.model (`{}`)",
             remote.model
         );
-        return Err(crate::refusal::service_error(
-            &url,
-            status,
-            body.as_bytes(),
-            "",
-            &settings,
-        ));
+        let detail = crate::refusal::service_error(&url, status, body.as_bytes(), "", &settings);
+        return Err(crate::address::refused(&server, status, body.as_bytes(), &detail).into());
     }
     parse_remote_transcript(&body, duration_secs)
 }
@@ -1202,7 +1349,7 @@ mod tests {
         assert_eq!(engine.final_state(&cfg).await, FinalState::Off);
         cfg.stt.final_model = "nope".into();
         assert_eq!(engine.final_state(&cfg).await, FinalState::Unknown);
-        assert!(engine.ensure_final_loaded(&cfg, None).await.is_err());
+        assert!(engine.ensure_final_loaded(&cfg).await.is_err());
     }
 
     #[cfg(voice_accelerator)]

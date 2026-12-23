@@ -1180,8 +1180,10 @@ impl Machine {
     }
 
     fn error(&mut self, error: String) {
+        let (error, problem) = crate::problem::told(&error);
         self.push(CallEvent {
             error: Some(error),
+            problem,
             ..CallEvent::default()
         });
     }

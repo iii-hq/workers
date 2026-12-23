@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::engine::Segment;
-use crate::session::SessionSummary;
+use crate::problem::Problem;
+use crate::session::{SessionSummary, Written};
 
 pub const START_ID: &str = "voice::dictation::start";
 pub const START_DESC: &str = "Open a dictation session. Transcript events (partial, final, closed) are \
@@ -41,8 +42,9 @@ pub struct StartRequest {
     #[serde(default)]
     pub sample_rate: Option<u32>,
     /// BCP-47 language of the speech, such as `en` or `pt-BR`. Refused, with
-    /// the model to download, when no installed model writes it. Absent, the
-    /// configured models write whatever they hear.
+    /// the model to download and its size, when no installed model writes it;
+    /// nothing is downloaded by itself. Absent, the configured models write
+    /// whatever they hear, as English.
     #[serde(default)]
     pub language: Option<String>,
 }
@@ -150,11 +152,19 @@ pub struct StopResponse {
     /// Why part of the speech has no text, in a dictation without live words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What a person can do about it. Without `error`: the service that writes
+    /// failed, and `text` has the live words in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
 }
 
 pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, String> {
     let reason = if req.discard { "discarded" } else { "stopped" };
-    let (transcript, error) = state
+    let Written {
+        transcript,
+        error,
+        problem,
+    } = state
         .sessions
         .stop(&req.session_id, req.discard, reason)
         .await?;
@@ -202,6 +212,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         cleanup_model,
         cleanup_error,
         error,
+        problem,
     })
 }
 

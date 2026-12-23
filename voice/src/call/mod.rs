@@ -232,6 +232,10 @@ pub struct CallEvent {
     /// Something failed and the call goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The same as an object, when there is something the person can do about
+    /// it: a service that failed, a model that is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<crate::problem::Problem>,
     /// With `ended`: why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<EndReason>,

@@ -27,6 +27,8 @@ static EMBEDDED_INFERENCE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(
 pub(crate) struct Runtime {
     cli_inference: Arc<Semaphore>,
     loaded: Arc<Mutex<Option<LoadedModel>>>,
+    /// When a transcription last began or ended.
+    used: Arc<Mutex<Instant>>,
 }
 
 struct LoadedModel {
@@ -88,6 +90,15 @@ impl Cancellation {
     }
 }
 
+/// Notes the end of a transcription, however it ends.
+struct Used(Arc<Mutex<Instant>>);
+
+impl Drop for Used {
+    fn drop(&mut self) {
+        Runtime::touch(&self.0);
+    }
+}
+
 struct CancelOnDrop(Arc<Cancellation>);
 
 impl Drop for CancelOnDrop {
@@ -101,7 +112,36 @@ impl Runtime {
         Self {
             cli_inference: Arc::new(Semaphore::new(1)),
             loaded: Arc::new(Mutex::new(None)),
+            used: Arc::new(Mutex::new(Instant::now())),
         }
+    }
+
+    fn touch(used: &Mutex<Instant>) {
+        if let Ok(mut used) = used.lock() {
+            *used = Instant::now();
+        }
+    }
+
+    /// The model in memory: its id, or the name of a file of the person's own.
+    pub(crate) fn in_memory(&self) -> Option<String> {
+        let loaded = self.loaded.lock().ok()?;
+        let file = loaded.as_ref()?.file.path.file_name()?.to_str()?.to_owned();
+        let known = models::catalog()
+            .iter()
+            .find(|spec| spec.kind == ModelKind::WhisperGgml && spec.files[0].name == file);
+        Some(known.map_or(file, |spec| spec.id.to_owned()))
+    }
+
+    /// Free the weights when nobody used them for `after`. A transcription on
+    /// its way holds the slot, and keeps them.
+    pub(crate) async fn unload_idle(&self, after: Duration) -> Option<String> {
+        let _slot = EMBEDDED_INFERENCE.clone().try_acquire_owned().ok()?;
+        let idle = self.used.lock().ok()?.elapsed() >= after;
+        let model = self.in_memory().filter(|_| idle)?;
+        let loaded = self.loaded.lock().ok()?.take();
+        // Freeing hundreds of megabytes takes a moment.
+        let _ = tokio::task::spawn_blocking(move || drop(loaded)).await;
+        Some(model)
     }
 
     pub(crate) async fn readiness(&self, cfg: &WorkerConfig) -> Readiness {
@@ -198,10 +238,13 @@ impl Runtime {
                 return transcribe_cli(cfg, &samples, language, &command, &model).await;
             }
             let loaded = self.loaded.clone();
+            let used = self.used.clone();
+            Self::touch(&used);
             let language = language.to_owned();
             tokio::task::spawn_blocking(move || {
                 // Keep the slot until native code returns, even if the caller times out.
                 let _permit = permit;
+                let _used = Used(used);
                 if cancellation.should_abort() {
                     return Err(timeout_error());
                 }
@@ -272,6 +315,15 @@ pub fn command_path(command: &str) -> Option<PathBuf> {
         return which::which(iii_worker_paths::resolve_path(command)).ok();
     }
     which::which(command).ok()
+}
+
+/// Whether a Whisper model can run here, with the program set or the one that
+/// comes with this worker.
+pub(crate) fn runs(cfg: &WorkerConfig) -> bool {
+    match external_command(cfg) {
+        Some(name) => resolve_command(name).is_ok(),
+        None => check_embedded_cpu().is_ok(),
+    }
 }
 
 /// Resolve a catalog GGML id under models_dir, or preserve a custom model path.

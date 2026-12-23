@@ -858,7 +858,10 @@ async fn follow(
                 match event.kind {
                     TranscriptKind::Partial => machine.words(event.text),
                     TranscriptKind::Final => machine.said(&event.text, heard.began(&event)),
-                    TranscriptKind::Error => machine.unheard(event.reason.unwrap_or_default()),
+                    TranscriptKind::Error => {
+                        let problem = event.problem.map(String::from);
+                        machine.unheard(problem.or(event.reason).unwrap_or_default());
+                    }
                     TranscriptKind::Closed => machine.flushed(),
                 }
             }
@@ -1426,6 +1429,7 @@ mod tests {
                 segment: 0,
                 timestamp_ms: 0,
                 reason: None,
+                problem: None,
                 began,
             });
         }

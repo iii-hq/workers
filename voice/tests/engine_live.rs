@@ -51,7 +51,7 @@ async fn the_local_engine_loads_and_transcribes() {
     };
     let engine = Engine::new();
     let loaded = engine
-        .ensure_loaded(&cfg, None)
+        .ensure_loaded(&cfg)
         .await
         .expect("model downloads and loads");
     assert!(loaded.load_ms < 30_000);
@@ -160,7 +160,7 @@ async fn embedded_whisper_transcribes_portuguese_without_cli() {
     if voice::models::find(&cfg.stt.model).is_some_and(|spec| spec.is_installed(&cfg.models_path()))
     {
         engine
-            .ensure_loaded(&cfg, None)
+            .ensure_loaded(&cfg)
             .await
             .expect("streaming recognizer and Whisper load in the same process");
     }
@@ -218,7 +218,7 @@ async fn a_sentence_after_a_long_silence_is_not_cut_at_its_first_word() {
         models_dir: dir.to_string_lossy().into_owned(),
         ..WorkerConfig::default()
     };
-    let loaded = Engine::new().ensure_loaded(&cfg, None).await.unwrap();
+    let loaded = Engine::new().ensure_loaded(&cfg).await.unwrap();
     // 25 s is more than a sentence may take (max_utterance_secs, 20).
     let silence = vec![0.0; 25 * 16_000];
     let mut audio = silence.clone();

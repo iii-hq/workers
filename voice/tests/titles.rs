@@ -31,11 +31,13 @@ async fn every_public_function_has_a_title() {
             cfg: cfg.clone(),
             engine,
             emitter,
+            desk: Arc::default(),
         });
         events::register(&iii);
         driver::register(&iii, state.calls.clone());
         functions::register_all(&iii, &state);
         voice::ui::register(&iii);
+        functions::choices::watch(&iii, &state);
         configuration::observe_config_changes(&iii, cfg, Arc::new(|_| {}));
         state
     })

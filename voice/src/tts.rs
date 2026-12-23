@@ -8,11 +8,21 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::process::Command;
 
+use crate::address::program_missing;
 use crate::config::{PiperDevice, TtsBackend, WorkerConfig};
 use crate::events::Emitter;
+use crate::problem::{Problem, Side, WayOut};
 
 const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SYNTHESIS_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What to do about a machine that cannot speak by itself.
+pub const HOST_MISSING: &str = if cfg!(target_os = "macos") {
+    "This computer's `say` command was not found, so it cannot read aloud by itself."
+} else {
+    "Install espeak-ng on the engine's machine to use the computer's own voice."
+};
+pub const PIPER_MISSING: &str = "Piper is not installed: install piper-tts on the engine's machine, and set tts.piper.command when it is not on the PATH.";
 
 /// The host command this platform speaks with, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,16 +138,23 @@ async fn local_speech(
 }
 
 /// Resolve both executable and installed weights without silently falling back to eSpeak.
-pub fn piper_paths(cfg: &WorkerConfig) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+pub fn piper_paths(
+    cfg: &WorkerConfig,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), Problem> {
     let command = which::which(&cfg.tts.piper.command)
-        .map_err(|_| "Piper is not installed; install piper-tts and set tts.piper.command to its executable path".to_string())?;
+        .map_err(|_| program_missing(Side::Reading, PIPER_MISSING))?;
     let model = crate::models::find(&cfg.tts.piper.model)
         .filter(|m| m.kind == crate::models::ModelKind::PiperOnnx)
-        .ok_or("Choose a Piper voice from Voice → Models")?;
+        .ok_or_else(|| {
+            let message = "Choose a Piper voice to read aloud.";
+            Problem::new("voice_gone", message, &[WayOut::Voice, WayOut::Choose])
+        })?;
     if !model.is_installed(&cfg.models_path()) {
-        return Err(format!(
-            "Piper voice {} is missing; download it in Voice → Models",
-            model.id
+        let language = model.languages.first().copied().unwrap_or("en");
+        return Err(crate::language_choice::missing(
+            "Piper voice reads",
+            language,
+            model,
         ));
     }
     Ok((
@@ -330,15 +347,10 @@ impl Speaker {
         let text = clip_text(text, cfg.tts.max_speak_chars)?;
         let speech_id = format!("s_{}", uuid::Uuid::new_v4().simple());
         match cfg.tts.backend {
-            TtsBackend::Off => Err("read-aloud is disabled (tts.backend is off)".to_string()),
+            TtsBackend::Off => Err(Problem::off(Side::Reading).into()),
             TtsBackend::Host => {
-                let command = host_command().ok_or_else(|| {
-                    if cfg!(target_os = "macos") {
-                        "no `say` command on PATH".to_string()
-                    } else {
-                        "no `espeak-ng` or `espeak` command on PATH; install one or set tts.backend to openai".to_string()
-                    }
-                })?;
+                let command =
+                    host_command().ok_or_else(|| program_missing(Side::Reading, HOST_MISSING))?;
                 let setting = voice_setting(voice, "tts.voice", &cfg.tts.voice);
                 let voice = voice.unwrap_or(&cfg.tts.voice);
                 let rate = rate_wpm.unwrap_or(cfg.tts.rate_wpm);
@@ -441,10 +453,9 @@ async fn remote_speech(
         crate::config::check_bearer_transport(&remote.base_url, api_key)?;
         request = request.bearer_auth(api_key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
+    let server = crate::address::Server::of(cfg, Side::Reading);
+    let offline = |e: reqwest::Error| crate::address::unreachable(&server, &e);
+    let response = request.send().await.map_err(offline)?;
     let status = response.status();
     let mime = response
         .headers()
@@ -455,19 +466,15 @@ async fn remote_speech(
         .next()
         .unwrap_or("audio/mpeg")
         .to_string();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("read {url}: {e}"))?;
+    let bytes = response.bytes().await.map_err(offline)?;
     if !status.is_success() {
         let settings = format!(
             "tts.openai.base_url, tts.openai.model (`{}`) and {}",
             remote.model,
             voice_setting(asked, "tts.openai.voice", &remote.voice)
         );
-        return Err(crate::refusal::service_error(
-            &url, status, &bytes, text, &settings,
-        ));
+        let detail = crate::refusal::service_error(&url, status, &bytes, text, &settings);
+        return Err(crate::address::refused(&server, status, &bytes, &detail).into());
     }
     Ok((bytes.to_vec(), mime))
 }
@@ -695,6 +702,7 @@ mod tests {
         assert!(
             piper_paths(&cfg)
                 .unwrap_err()
+                .message
                 .contains("Piper is not installed")
         );
     }
@@ -710,11 +718,14 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        assert!(piper_paths(&cfg).unwrap_err().contains("download it"));
+        let missing = piper_paths(&cfg).unwrap_err();
+        assert_eq!(missing.code, "model_missing");
+        assert!(missing.size_bytes.is_some());
         cfg.tts.piper.model = "whisper-tiny".into();
         assert!(
             piper_paths(&cfg)
                 .unwrap_err()
+                .message
                 .contains("Choose a Piper voice")
         );
     }
@@ -741,6 +752,6 @@ mod tests {
             .speak(&cfg, "hello", None, None)
             .await
             .unwrap_err();
-        assert!(err.contains("disabled"));
+        assert!(err.contains("reading_off"), "{err}");
     }
 }

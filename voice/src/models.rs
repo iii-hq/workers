@@ -1,15 +1,14 @@
 //! The built-in model catalog and the download that installs one.
 //!
-//! Nothing ships inside the binary: the first `voice::dictation::start` or
-//! `voice::transcribe` on the `local` backend downloads the configured
-//! models into `models_dir`, one file at a time, verifying every file's
-//! SHA-256 before it is trusted. A second worker instance racing on the same
+//! Nothing ships inside the binary, and nothing is downloaded by itself: a
+//! person says yes to a model with its size on the screen, and it comes into
+//! `models_dir`, one file at a time, verifying every file's SHA-256 before it
+//! is trusted. A second worker instance racing on the same
 //! directory sees the same verified files, because a file is renamed into
 //! place only after its hash matched.
 //!
 //! The catalog includes streaming and offline ONNX transducers, plus GGML
-//! weights for Whisper. GGML models download only
-//! when explicitly requested; the whisper.cpp backend never fetches weights.
+//! weights for Whisper.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -464,6 +463,13 @@ pub struct Progress {
 
 pub type ProgressSink = Arc<dyn Fn(Progress) + Send + Sync>;
 
+/// Bytes of `spec` still to come into `models_dir`.
+pub fn missing_bytes(spec: &ModelSpec, models_dir: &Path) -> u64 {
+    let dir = spec.dir(models_dir);
+    let missing = spec.files.iter().filter(|file| !file.is_installed_in(&dir));
+    missing.map(|file| file.size_bytes).sum()
+}
+
 /// Install every missing file of `spec` under `models_dir`. Files already
 /// present with the right size are kept. Returns the bytes written.
 pub async fn download(
@@ -475,10 +481,7 @@ pub async fn download(
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+    let client = download_client().map_err(|e| format!("http client: {e}"))?;
     let mut written = 0u64;
     for file in spec.files {
         let target = dir.join(file.name);
@@ -495,8 +498,8 @@ pub async fn download(
     Ok(written)
 }
 
-#[cfg(voice_accelerator)]
-pub(crate) fn accelerator_download_client() -> Result<reqwest::Client, reqwest::Error> {
+/// It gives up on a server that says nothing: a person waits for this.
+pub(crate) fn download_client() -> Result<reqwest::Client, reqwest::Error> {
     use std::time::Duration;
 
     reqwest::Client::builder()
@@ -520,7 +523,7 @@ pub(crate) async fn download_accelerator_weights(
     {
         return Ok(());
     }
-    let client = accelerator_download_client().map_err(|e| format!("http client: {e}"))?;
+    let client = download_client().map_err(|e| format!("http client: {e}"))?;
     let result = download_one(&client, spec, file, &target, progress).await;
     report_download_error(spec, file, progress, &result);
     result.map(|_| ())

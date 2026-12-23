@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::call::CallEvent;
 use crate::hotkey::HotkeyEvent;
 use crate::models::Progress;
+use crate::problem::{Problem, Side};
 
 pub const ON_TRANSCRIPT_FN: &str = "voice::on-transcript";
 pub const ON_SESSION_STARTED_FN: &str = "voice::on-session-started";
@@ -28,6 +29,7 @@ pub const ON_SESSION_STOPPED_FN: &str = "voice::on-session-stopped";
 pub const ON_CALL_FN: &str = "voice::on-call";
 pub const ON_MODEL_PROGRESS_FN: &str = "voice::on-model-progress";
 pub const ON_HOTKEY_FN: &str = "voice::on-hotkey";
+pub const ON_CHOICE_FN: &str = "voice::on-choice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
@@ -37,6 +39,7 @@ pub enum EventKind {
     Call,
     ModelProgress,
     Hotkey,
+    Choice,
 }
 
 impl EventKind {
@@ -49,10 +52,11 @@ impl EventKind {
             EventKind::Call => ON_CALL_FN,
             EventKind::ModelProgress => ON_MODEL_PROGRESS_FN,
             EventKind::Hotkey => ON_HOTKEY_FN,
+            EventKind::Choice => ON_CHOICE_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 6] {
+    pub fn all() -> [EventKind; 7] {
         [
             EventKind::Transcript,
             EventKind::SessionStarted,
@@ -60,6 +64,7 @@ impl EventKind {
             EventKind::Call,
             EventKind::ModelProgress,
             EventKind::Hotkey,
+            EventKind::Choice,
         ]
     }
 }
@@ -92,6 +97,10 @@ pub struct TranscriptEvent {
     pub timestamp_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What a person can do about it: with an `error`, or with a `final` whose
+    /// live words had to stand for those of a service that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
     /// When the words of a `final` began to be said, for the calls of this
     /// worker: they are written a while later.
     #[serde(skip)]
@@ -112,6 +121,40 @@ pub struct SessionStoppedEvent {
     pub session_id: String,
     /// One of `stopped`, `discarded`, `idle`, `shutdown`.
     pub reason: String,
+    pub timestamp_ms: i64,
+}
+
+/// What became of a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceState {
+    /// Its download is on the way.
+    Getting,
+    /// It is the one in use now.
+    Chosen,
+    /// It did not come; the one before goes on.
+    Failed,
+    /// Somebody stopped its download.
+    Cancelled,
+    /// What there is to choose changed: a provider came, went, or got its key.
+    Options,
+}
+
+/// `voice::on-choice` — who listens or reads aloud changed, or is about to.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChoiceEvent {
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    /// The option, as `voice::choices::list` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    pub state: ChoiceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
     pub timestamp_ms: i64,
 }
 
@@ -163,6 +206,15 @@ pub fn register(iii: &IIIClient) {
         "The fn (globe) key on macOS, which browsers never see: action down, up, or chord \
          when another key was pressed while it was held. The console dictates while it \
          is held. Needs Input Monitoring for the app running iii; see voice::doctor.",
+    );
+    register_source::<ChoiceEvent>(
+        iii,
+        ON_CHOICE_FN,
+        "Who listens or reads aloud changed",
+        "Who listens or reads aloud: getting while its download comes (at most once a second), \
+         then chosen, failed (with problem) or cancelled; options when there is something else to \
+         choose from. Filter on input.for, and read voice::choices::list again on anything but \
+         getting.",
     );
 }
 
@@ -331,6 +383,7 @@ mod tests {
                 "voice::on-call",
                 "voice::on-model-progress",
                 "voice::on-hotkey",
+                "voice::on-choice",
             ]
         );
     }
@@ -386,6 +439,7 @@ mod tests {
             segment: 0,
             timestamp_ms: 7,
             reason: None,
+            problem: None,
             began: Some(Instant::now()),
         };
         let value = serde_json::to_value(&event).unwrap();

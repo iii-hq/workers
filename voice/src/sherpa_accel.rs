@@ -88,6 +88,8 @@ pub(crate) struct Backend {
     executable: PathBuf,
     runtime_cache: PathBuf,
     runtimes: OnceCell<Vec<platform::Runtime>>,
+    /// The first probe, whatever came of it: a chooser asks often.
+    offered: OnceCell<Vec<platform::Runtime>>,
     install_lock: Mutex<()>,
 }
 
@@ -113,6 +115,7 @@ impl Backend {
             executable,
             runtime_cache: iii_worker_paths::project_path("data/voice/runtime"),
             runtimes: OnceCell::new(),
+            offered: OnceCell::new(),
             install_lock: Mutex::new(()),
         }
     }
@@ -144,69 +147,97 @@ impl Backend {
         }
     }
 
-    async fn prepare_runtime(
-        &self,
-        runtime: platform::Runtime,
-        spec: &ModelSpec,
-        model_dir: &Path,
-        progress: Option<&ProgressSink>,
-    ) -> Result<PathBuf> {
-        let _guard =
-            tokio::time::timeout(Duration::from_secs(120), self.install_lock.lock()).await?;
-        let dir = install_runtime(&self.runtime_cache, runtime.archive()).await?;
-        if let Some(file) = runtime.weights(spec) {
-            models::download_accelerator_weights(spec, &file, model_dir, progress)
-                .await
-                .map_err(anyhow::Error::msg)?;
+    /// What the graphics card of this computer still needs for `spec`, in
+    /// bytes to download. `None`: there is none, or everything is there.
+    pub(crate) async fn missing_bytes(&self, spec: &ModelSpec, model_dir: &Path) -> Option<u64> {
+        let offered = self
+            .offered
+            .get_or_init(|| async {
+                self.runtimes()
+                    .await
+                    .map(<[_]>::to_vec)
+                    .inspect_err(|error| tracing::debug!(%error, "no speech accelerator"))
+                    .unwrap_or_default()
+            })
+            .await;
+        // One runtime that is there is enough, whichever it is.
+        if offered
+            .iter()
+            .any(|&runtime| self.is_ready(runtime, spec, model_dir))
+        {
+            return None;
         }
-        Ok(dir)
+        let first = *offered.first()?;
+        let archive = first.archive();
+        let runtime = match files_present(&self.runtime_cache.join(&archive.stem), archive.files) {
+            true => 0,
+            false => archive.size,
+        };
+        let weights = first
+            .weights(spec)
+            .filter(|file| !file.is_installed_in(model_dir));
+        Some(runtime + weights.map_or(0, |file| file.size_bytes))
     }
 
+    fn is_ready(&self, runtime: platform::Runtime, spec: &ModelSpec, model_dir: &Path) -> bool {
+        let archive = runtime.archive();
+        files_present(&self.runtime_cache.join(&archive.stem), archive.files)
+            && runtime
+                .weights(spec)
+                .is_none_or(|file| file.is_installed_in(model_dir))
+    }
+
+    /// Download what [`Self::missing_bytes`] counted, and nothing else: that
+    /// size is the one the person said yes to.
     pub(crate) async fn prepare(
         &self,
         spec: &ModelSpec,
         model_dir: &Path,
         progress: &ProgressSink,
     ) -> Result<()> {
-        let mut last_error = None;
-        for &version in self.runtimes().await? {
-            match self
-                .prepare_runtime(version, spec, model_dir, Some(progress))
-                .await
-            {
-                Ok(_) => return Ok(()),
-                Err(error) => last_error = Some(error),
-            }
+        if self.missing_bytes(spec, model_dir).await.is_none() {
+            return Ok(());
         }
-        last_error.map_or(Ok(()), Err)
+        let Some(&runtime) = self.offered.get().and_then(|offered| offered.first()) else {
+            return Ok(());
+        };
+        let _guard =
+            tokio::time::timeout(Duration::from_secs(120), self.install_lock.lock()).await?;
+        let archive = runtime.archive();
+        let (file, total) = (archive.stem.clone(), archive.size);
+        let received = |bytes: u64| {
+            progress(models::Progress {
+                id: spec.id.to_string(),
+                file: file.clone(),
+                received_bytes: bytes,
+                total_bytes: total,
+                done: bytes == total,
+                error: None,
+            });
+        };
+        install_runtime(&self.runtime_cache, archive, &received).await?;
+        if let Some(file) = runtime.weights(spec) {
+            models::download_accelerator_weights(spec, &file, model_dir, Some(progress))
+                .await
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
     }
 
-    /// Try installed runtimes first. Only a background caller may set `download`.
+    /// Start a runtime that is there. It never downloads one.
     pub(crate) async fn start(
         &self,
         spec: &ModelSpec,
         dir: &Path,
         threads: usize,
-        download: bool,
-        progress: Option<&ProgressSink>,
     ) -> Result<Option<Recognizer>> {
         let mut last_error = None;
         for &version in self.runtimes().await? {
-            let artifact = version.archive();
-            let cache_path = self.runtime_cache.join(&artifact.stem);
-            let ready = files_present(&cache_path, artifact.files)
-                && version
-                    .weights(spec)
-                    .is_none_or(|file| file.is_installed_in(dir));
-            if !download && !ready {
+            if !self.is_ready(version, spec, dir) {
                 continue;
             }
             let result = async {
-                let runtime = if ready {
-                    cache_path
-                } else {
-                    self.prepare_runtime(version, spec, dir, progress).await?
-                };
+                let runtime = self.runtime_cache.join(version.archive().stem);
                 let mut recognizer =
                     Recognizer::spawn(&self.executable, Some((version, &runtime)))?;
                 tokio::time::timeout(
@@ -300,7 +331,13 @@ fn files_present(dir: &Path, files: &[&str]) -> bool {
     files.iter().all(|name| dir.join(name).is_file())
 }
 
-async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
+/// `on_bytes` hears of every megabyte, and of the last byte.
+async fn install_runtime(
+    cache: &Path,
+    artifact: Archive,
+    on_bytes: &(dyn Fn(u64) + Sync),
+) -> Result<PathBuf> {
+    const REPORT_EVERY: u64 = 1_000_000;
     let Archive {
         url,
         stem,
@@ -341,7 +378,7 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
     let archive = staging.path().join("runtime.archive");
     #[cfg(any(target_os = "linux", windows))]
     let gzip = url.ends_with(".tar.gz");
-    let client = models::accelerator_download_client()?;
+    let client = models::download_client()?;
     let mut stream = client
         .get(url)
         .send()
@@ -351,9 +388,14 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
     let mut out = tokio::fs::File::create(&archive).await?;
     let mut hasher = Sha256::new();
     let mut received = 0;
+    let mut reported = 0;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         received += chunk.len() as u64;
+        if received - reported >= REPORT_EVERY && received < size {
+            reported = received;
+            on_bytes(received);
+        }
         ensure!(
             received <= size,
             "speech accelerator runtime archive is larger than expected"
@@ -367,6 +409,7 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
         received == size && format!("{:x}", hasher.finalize()) == digest,
         "speech accelerator runtime archive checksum mismatch"
     );
+    on_bytes(size);
 
     let dest = dir.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -522,10 +565,16 @@ mod tests {
         let model = models::find(models::DEFAULT_FINAL_MODEL).unwrap();
         assert!(
             backend
-                .start(model, cache.path(), 2, false, None)
+                .start(model, cache.path(), 2)
                 .await
                 .unwrap()
                 .is_none()
+        );
+        // What it lacks has a size, to be said before anybody says yes.
+        let missing = backend.missing_bytes(model, cache.path()).await;
+        assert!(
+            missing.is_some_and(|bytes| bytes > 1_000_000),
+            "{missing:?}"
         );
         assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
     }

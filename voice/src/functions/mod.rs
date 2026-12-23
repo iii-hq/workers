@@ -8,12 +8,14 @@
 
 pub mod call;
 pub mod catalog;
+pub mod choices;
 pub mod dictation;
 pub mod doctor;
 pub mod setup;
 pub mod speak;
 pub mod speech_prepare;
 pub mod transcribe;
+pub mod voices;
 
 use std::sync::Arc;
 
@@ -29,6 +31,7 @@ use crate::session::Sessions;
 use crate::tts::Speaker;
 
 /// Everything a handler can reach.
+#[derive(Clone)]
 pub struct AppState {
     pub iii: Arc<IIIClient>,
     pub cfg: ConfigCell,
@@ -37,6 +40,7 @@ pub struct AppState {
     pub calls: Arc<Calls>,
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
+    pub desk: Arc<choices::Desk>,
 }
 
 /// One entry of the wire surface: what a caller sees for one function.
@@ -114,6 +118,25 @@ pub fn catalog() -> Vec<FunctionSpec> {
             catalog::REMOVE_DESC,
         ),
         spec::<doctor::Request, doctor::Response>(doctor::ID, doctor::DESC),
+        spec::<choices::ListRequest, choices::ListResponse>(choices::LIST_ID, choices::LIST_DESC),
+        spec::<choices::SetRequest, choices::SetResponse>(choices::SET_ID, choices::SET_DESC),
+        spec::<choices::CheckRequest, choices::CheckResponse>(
+            choices::CHECK_ID,
+            choices::CHECK_DESC,
+        ),
+        spec::<choices::CancelRequest, choices::CancelResponse>(
+            choices::CANCEL_ID,
+            choices::CANCEL_DESC,
+        ),
+        spec::<choices::RemoveRequest, choices::RemoveResponse>(
+            choices::REMOVE_ID,
+            choices::REMOVE_DESC,
+        ),
+        spec::<voices::ListRequest, voices::ListResponse>(voices::LIST_ID, voices::LIST_DESC),
+        spec::<voices::SampleRequest, voices::SampleResponse>(
+            voices::SAMPLE_ID,
+            voices::SAMPLE_DESC,
+        ),
     ]
 }
 
@@ -138,7 +161,7 @@ macro_rules! register {
 
 /// Functions no worker may observe: they get or answer sound, or the token
 /// that lets its holder speak in a call.
-const SEALED: [&str; 7] = [
+const SEALED: [&str; 9] = [
     dictation::PUSH_ID,
     transcribe::ID,
     speak::ID,
@@ -146,6 +169,8 @@ const SEALED: [&str; 7] = [
     call::PUSH_ID,
     call::CUT_ID,
     call::STOP_ID,
+    choices::CHECK_ID,
+    voices::SAMPLE_ID,
 ];
 
 /// Metadata of a function: what a person calls it (`docs/sops/new-worker.md`).
@@ -305,6 +330,62 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         doctor::handle,
         title("See if it can listen and read aloud")
     );
+    register!(
+        iii,
+        state,
+        choices::LIST_ID,
+        choices::LIST_DESC,
+        choices::list,
+        title("List who can listen and read aloud")
+    );
+    register!(
+        iii,
+        state,
+        choices::SET_ID,
+        choices::SET_DESC,
+        choices::set,
+        title("Choose who listens or reads aloud")
+    );
+    register!(
+        iii,
+        state,
+        choices::CHECK_ID,
+        choices::CHECK_DESC,
+        choices::check,
+        title("See what a speech key may do")
+    );
+    register!(
+        iii,
+        state,
+        choices::CANCEL_ID,
+        choices::CANCEL_DESC,
+        choices::cancel,
+        title("Stop the download of a choice")
+    );
+    register!(
+        iii,
+        state,
+        choices::REMOVE_ID,
+        choices::REMOVE_DESC,
+        choices::remove,
+        title("Take a speech service out")
+    );
+    register!(
+        iii,
+        state,
+        voices::LIST_ID,
+        voices::LIST_DESC,
+        voices::list,
+        title("List the voices of a speech service")
+    );
+    register!(
+        iii,
+        state,
+        voices::SAMPLE_ID,
+        voices::SAMPLE_DESC,
+        voices::sample,
+        title("Hear how a voice sounds")
+    );
 }
 
 #[cfg(test)]
@@ -314,7 +395,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 18);
+        assert_eq!(ids.len(), 25);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

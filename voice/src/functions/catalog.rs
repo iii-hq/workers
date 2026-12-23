@@ -17,7 +17,9 @@ pub const LIST_DESC: &str = "List the speech models the local backend can run, w
 
 pub const DOWNLOAD_ID: &str = "voice::models::download";
 pub const DOWNLOAD_DESC: &str = "Download a local speech model (the active one when id is omitted), \
-                                 verifying every file's checksum. Progress arrives as calls of \
+                                 verifying every file's checksum, with the program that runs it on \
+                                 this computer's graphics card, when there is one (faster_bytes in \
+                                 voice::models::list). Progress arrives as calls of \
                                  voice::on-model-progress.";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -39,6 +41,10 @@ pub struct ModelEntry {
     pub source: String,
     pub size_bytes: u64,
     pub installed: bool,
+    /// What a download brings besides, for this computer's graphics card, in
+    /// bytes. Absent when there is nothing more to bring.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faster_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -66,23 +72,26 @@ pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, S
     })
     .await
     .map_err(|e| format!("Cannot list custom voice models: {e}"))?;
+    let mut entries = Vec::new();
+    for spec in models::catalog() {
+        let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
+        entries.push(ModelEntry {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            kind: spec.kind,
+            languages: spec.languages.iter().map(|l| l.to_string()).collect(),
+            license: spec.license.to_string(),
+            author: spec.author.to_string(),
+            source: spec.source.to_string(),
+            size_bytes: spec.size_bytes(),
+            installed: spec.is_installed(&dir),
+            faster_bytes,
+        });
+    }
     Ok(ListResponse {
         active: cfg.stt.model.clone(),
         models_dir: dir.to_string_lossy().into_owned(),
-        models: models::catalog()
-            .iter()
-            .map(|m| ModelEntry {
-                id: m.id.to_string(),
-                name: m.name.to_string(),
-                kind: m.kind,
-                languages: m.languages.iter().map(|l| l.to_string()).collect(),
-                license: m.license.to_string(),
-                author: m.author.to_string(),
-                source: m.source.to_string(),
-                size_bytes: m.size_bytes(),
-                installed: m.is_installed(&dir),
-            })
-            .collect(),
+        models: entries,
         whisper_languages: (0..=whisper_rs::get_lang_max_id())
             .filter_map(whisper_rs::get_lang_str)
             .collect(),
@@ -160,11 +169,7 @@ pub async fn download(state: &AppState, req: DownloadRequest) -> Result<Download
     let spec = models::find(&id).ok_or(UNKNOWN_MODEL)?;
     let dir = cfg.models_path();
     let progress = progress_sink(state);
-    let bytes = models::download(spec, &dir, Some(progress.clone())).await?;
-    state
-        .engine
-        .prepare_final_device(spec, &spec.dir(&dir), &progress)
-        .await;
+    let bytes = state.engine.install(spec, &dir, &progress).await?;
     Ok(DownloadResponse {
         id: spec.id.to_string(),
         installed: spec.is_installed(&dir),
@@ -184,8 +189,8 @@ pub fn progress_sink(state: &AppState) -> ProgressSink {
 }
 
 pub const REMOVE_ID: &str = "voice::models::remove";
-pub const REMOVE_DESC: &str = "Delete a downloaded local model from models_dir. Configured ONNX transcription \
-     models may download on use; Whisper and Piper models require an explicit download.";
+pub const REMOVE_DESC: &str = "Delete a downloaded local model from models_dir. Nothing downloads it again by \
+     itself: voice::models::download or voice::choices::set does, when somebody asks.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RemoveRequest {

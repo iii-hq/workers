@@ -7,6 +7,7 @@ use super::AppState;
 use crate::audio;
 use crate::config::SttBackend;
 use crate::engine::Segment;
+use crate::problem::Side;
 
 pub const ID: &str = "voice::transcribe";
 pub const DESC: &str = "Transcribe a WAV file to text with timestamped segments. Pass a path on the \
@@ -25,7 +26,8 @@ pub struct Request {
     /// The WAV file itself, base64.
     #[serde(default)]
     pub audio_base64: Option<String>,
-    /// Language hint (ISO 639-1) for Whisper or a remote backend.
+    /// Language of the speech, as a BCP-47 tag: it picks the installed model
+    /// that writes it, and goes to Whisper or a service as a hint.
     #[serde(default)]
     pub language: Option<String>,
 }
@@ -89,6 +91,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
                 .await?;
         (transcript, "router", model)
     } else {
+        let cfg = crate::address::with_key(&state.iii, &cfg, Side::Listening).await?;
         state
             .engine
             .transcribe(&cfg, decoded.samples, req.language.as_deref())

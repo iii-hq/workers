@@ -100,6 +100,25 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
+/// The settings as they are written: a `${NAME}` stays one.
+pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
+    let payload = json!({ "id": config_id(), "raw": true });
+    call_configuration_with_retry(iii, "configuration::get", payload)
+        .await
+        .map(|mut reply| reply["value"].take())
+        .map_err(|_| "the settings of voice could not be read".to_string())
+}
+
+/// Keep `value` whole. The error does not repeat it: an old setting may hold a
+/// key in clear.
+pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
+    let payload = json!({ "id": config_id(), "value": value });
+    call_configuration_with_retry(iii, "configuration::set", payload)
+        .await
+        .map(|_| ())
+        .map_err(|_| "the settings of voice could not be saved".to_string())
+}
+
 /// Swap the config snapshot under the write lock.
 pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
     *cell.write().await = Arc::new(cfg);

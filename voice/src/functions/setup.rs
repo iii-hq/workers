@@ -4,11 +4,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AppState, catalog};
-use crate::{audio, models, whisper_cpp};
+use crate::problem::WayOut;
+use crate::{audio, language_choice, models, whisper_cpp};
 
 pub const ID: &str = "voice::setup::detect_language";
-pub const DESC: &str = "Detect spoken language from a short 16 kHz mono PCM16 sample. Downloads \
-                        Whisper tiny if needed. Uses embedded Whisper and leaves settings alone.";
+pub const DESC: &str = "Detect spoken language from a short 16 kHz mono PCM16 sample, with embedded \
+                        Whisper tiny. Without that model it refuses with its size, unless download \
+                        is true. Leaves settings alone.";
 
 const MODEL: &str = "whisper-tiny";
 const SAMPLE_RATE: usize = audio::TARGET_SAMPLE_RATE as usize;
@@ -18,6 +20,9 @@ const MAX_SAMPLE_BYTES: usize = 10 * SAMPLE_RATE * size_of::<i16>();
 pub struct Request {
     /// Two to ten seconds of little-endian 16 kHz mono PCM16, encoded as base64.
     pub pcm16_base64: String,
+    /// The person's yes to downloading Whisper tiny when it is not there.
+    #[serde(default)]
+    pub download: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -35,12 +40,21 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
     whisper_cpp::check_embedded_cpu()?;
 
     let model = models::find(MODEL).ok_or("Whisper tiny is missing from the model catalog")?;
-    models::download(
-        model,
-        &cfg.models_path(),
-        Some(catalog::progress_sink(state)),
-    )
-    .await?;
+    let dir = cfg.models_path();
+    if !model.is_installed(&dir) {
+        if !req.download {
+            let mut missing = language_choice::missing("model tells", "auto", model);
+            missing.message = format!(
+                "Finding out your language takes {} ({} MB).",
+                model.name,
+                language_choice::megabytes(model.size_bytes())
+            );
+            missing.ways_out = vec![WayOut::Download];
+            return Err(missing.into());
+        }
+        let progress = catalog::progress_sink(state);
+        state.engine.install(model, &dir, &progress).await?;
+    }
     cfg.stt.whisper_cpp.command.clear();
     cfg.stt.whisper_cpp.model = model.id.to_owned();
     let transcript = state
@@ -91,7 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_silence_before_downloading_the_detection_model() {
+    fn rejects_silence_before_asking_for_the_detection_model() {
         let silence = STANDARD.encode(vec![0_u8; MAX_SAMPLE_BYTES]);
         assert!(
             speech_sample(&silence, MAX_SAMPLE_BYTES)

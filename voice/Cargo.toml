@@ -47,6 +47,8 @@ sha2 = "0.10"
 hound = "3"
 tempfile = "3"
 which = "8"
+# Free memory of the machine, for the note beside a model that takes more.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
 

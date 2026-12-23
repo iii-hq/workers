@@ -201,6 +201,23 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             final_device: None,
             final_load_ms: None,
         },
+        SttBackend::Off => SttReport {
+            backend: "off".into(),
+            model: String::new(),
+            installed: false,
+            loaded: false,
+            whisper_device: None,
+            live_model: live_model.clone(),
+            live_installed,
+            live_loaded,
+            load_ms: None,
+            models_dir: dir.to_string_lossy().into_owned(),
+            problem: None,
+            final_model: String::new(),
+            final_state: FinalState::Off,
+            final_device: None,
+            final_load_ms: None,
+        },
         SttBackend::Openai => SttReport {
             backend: "openai".into(),
             model: cfg.stt.openai.model.clone(),
@@ -239,7 +256,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             }
         }
         TtsBackend::Piper => {
-            let problem = tts::piper_paths(&cfg).err();
+            let problem = tts::piper_paths(&cfg).err().map(|problem| problem.message);
             TtsReport {
                 backend: "piper".into(),
                 command: Some(cfg.tts.piper.command.clone()),

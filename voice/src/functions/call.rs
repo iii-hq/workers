@@ -203,7 +203,9 @@ async fn check_voice(
     let (reader, problem) = match cfg.tts.backend {
         TtsBackend::Piper => {
             let cfg = language_choice::reader(cfg, voice, language)?;
-            let problem = crate::tts::piper_paths(&cfg).err();
+            let problem = crate::tts::piper_paths(&cfg)
+                .err()
+                .map(|problem| problem.message);
             (Some(cfg.tts.piper.model), problem)
         }
         TtsBackend::Off => (

@@ -200,6 +200,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         calls: calls.clone(),
         speaker: speaker.clone(),
         emitter,
+        desk: Arc::default(),
     });
 
     driver::register(&iii, calls.clone());
@@ -221,16 +222,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         });
     });
 
-    sessions
-        .set_progress_sink(functions::catalog::progress_sink(&state))
-        .await;
     let sweep = sessions.spawn_sweep();
+    let unload = engine.spawn_unload(cell.clone());
 
+    let options = functions::choices::watch(&iii, &state);
     let reload_engine = engine.clone();
     configuration::observe_config_changes(
         &iii,
         cell.clone(),
         Arc::new(move |cfg| {
+            // Another screen may have changed who listens or reads.
+            options.tell();
             let engine = reload_engine.clone();
             tokio::spawn(async move {
                 if let Some(loaded) = engine.current().await
@@ -249,6 +251,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     wait_for_shutdown().await?;
     sweep.abort();
+    unload.abort();
     calls.stop_all().await;
     sessions.stop_all().await;
     speaker.stop(None).await;

@@ -3,13 +3,13 @@
 //! A caller that names a language gets that language or a refusal it can act
 //! on: a model that never learned Portuguese answers Portuguese speech with
 //! invented English words, and a voice of another language reads it so that
-//! nobody understands. Nothing here downloads: the refusal names the model
-//! and its size, and the client offers `voice::models::download`.
-
-use serde::Serialize;
+//! nobody understands. Nothing here downloads, for a caller without a
+//! language either: the refusal names the model and its size, and the client
+//! offers `voice::models::download`.
 
 use crate::config::{SttBackend, WorkerConfig};
 use crate::models::{self, ModelKind, ModelSpec};
+use crate::problem::{ModelOffer, Problem, WayOut};
 
 /// Whisper weights to use when several are installed, best trade first.
 const WHISPER_ORDER: [&str; 5] = [
@@ -25,14 +25,6 @@ const WHISPER_OFFER: &str = "whisper-small";
 const FINAL_OFFER: &str = "parakeet-tdt-0.6b-v3";
 const MAX_TAG_CHARS: usize = 35;
 
-/// A model to install, as a refusal names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ModelOffer {
-    pub id: String,
-    pub name: String,
-    pub size_bytes: u64,
-}
-
 impl From<&ModelSpec> for ModelOffer {
     fn from(spec: &ModelSpec) -> Self {
         Self {
@@ -43,57 +35,35 @@ impl From<&ModelSpec> for ModelOffer {
     }
 }
 
-/// Why a language cannot be served. [`Refusal::to_string`] is the error a
-/// function answers: one JSON object, so a client reads `code` and offers
-/// `model` for download, and an agent still reads the sentence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Refusal {
-    /// `model_missing` when a download solves it, else `language_unsupported`.
-    pub code: &'static str,
-    pub message: String,
-    pub language: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<ModelOffer>,
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&serde_json::to_string(self).unwrap_or_else(|_| self.message.clone()))
-    }
-}
-
-impl From<Refusal> for String {
-    fn from(refusal: Refusal) -> Self {
-        refusal.to_string()
-    }
-}
-
-fn megabytes(bytes: u64) -> u64 {
+pub(crate) fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1_000_000)
 }
 
-fn missing(what: &str, language: &str, spec: &ModelSpec) -> Refusal {
+pub(crate) fn missing(what: &str, language: &str, spec: &ModelSpec) -> Problem {
     let model = ModelOffer::from(spec);
-    Refusal {
-        code: "model_missing",
-        message: format!(
-            "no installed {what} `{language}`; download {} ({} MB) with voice::models::download \
-             {{ \"id\": \"{}\" }}",
-            model.name,
-            megabytes(model.size_bytes),
-            model.id
-        ),
+    let message = format!(
+        "no installed {what} `{language}`; download {} ({} MB) with voice::models::download \
+         {{ \"id\": \"{}\" }}",
+        model.name,
+        megabytes(model.size_bytes),
+        model.id
+    );
+    Problem {
         language: language.to_string(),
+        size_bytes: Some(model.size_bytes),
         model: Some(model),
+        ..Problem::new(
+            "model_missing",
+            message,
+            &[WayOut::Download, WayOut::Choose],
+        )
     }
 }
 
-fn unsupported(message: String, language: &str) -> Refusal {
-    Refusal {
-        code: "language_unsupported",
-        message,
+fn unsupported(message: String, language: &str) -> Problem {
+    Problem {
         language: language.to_string(),
-        model: None,
+        ..Problem::new("language_unsupported", message, &[WayOut::Choose])
     }
 }
 
@@ -123,7 +93,7 @@ pub fn primary(tag: &str) -> String {
 }
 
 /// How well `languages` answers `tag`: 2 the same tag, 1 the same language.
-fn closeness(languages: &[&str], tag: &str) -> u8 {
+pub(crate) fn closeness(languages: &[&str], tag: &str) -> u8 {
     if languages.iter().any(|l| l.eq_ignore_ascii_case(tag)) {
         return 2;
     }
@@ -131,7 +101,87 @@ fn closeness(languages: &[&str], tag: &str) -> u8 {
     u8::from(languages.iter().any(|l| primary(l) == wanted))
 }
 
-fn whisper_writes(language: &str) -> bool {
+/// What listens and what writes in one dictation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// The live model shows words as they are said.
+    pub live: bool,
+    /// The configuration whose engine writes the final text: another model
+    /// than the configured one when only that one is here, and no second pass
+    /// (`stt.final_model` empty) when the live model writes alone.
+    pub cfg: WorkerConfig,
+}
+
+/// Who writes `language` with what is on disk; a caller without one speaks
+/// what the default models know, English.
+pub fn plan(cfg: &WorkerConfig, language: Option<&str>) -> Result<Plan, Problem> {
+    let dir = cfg.models_path();
+    plan_among(cfg, language, &|spec| spec.is_installed(&dir))
+}
+
+pub(crate) fn plan_among(
+    cfg: &WorkerConfig,
+    language: Option<&str>,
+    installed: &dyn Fn(&ModelSpec) -> bool,
+) -> Result<Plan, Problem> {
+    const DETECTOR: &str = "whisper-tiny";
+    let local = cfg.stt.backend == SttBackend::Local;
+    let live_alone = local && cfg.stt.final_model.trim().is_empty();
+    let live = (cfg.stt.live_words || live_alone)
+        && models::find(&cfg.stt.model)
+            .is_some_and(|spec| spec.kind == ModelKind::StreamingTransducer && installed(spec))
+        && language.is_none_or(|tag| has_live_words(cfg, tag));
+    if !matches!(cfg.stt.backend, SttBackend::Local | SttBackend::WhisperCpp) || live && live_alone
+    {
+        return Ok(Plan {
+            live,
+            cfg: cfg.clone(),
+        });
+    }
+    let tag = language.unwrap_or("en");
+    let writer = writer_among(cfg, tag, installed).and_then(|writer| {
+        // The smallest Whisper is here to tell languages apart. It writes what
+        // nothing else can, never English in place of a model for it.
+        let detector = local
+            && writer.stt.backend == SttBackend::WhisperCpp
+            && writer.stt.whisper_cpp.model == DETECTOR
+            && primary(tag) == "en";
+        if detector {
+            writer_among(cfg, tag, |spec| spec.id != DETECTOR && installed(spec))
+        } else {
+            Ok(writer)
+        }
+    });
+    match writer {
+        Ok(cfg) => Ok(Plan { live, cfg }),
+        Err(_) if live => {
+            let mut cfg = cfg.clone();
+            cfg.stt.backend = SttBackend::Local;
+            cfg.stt.final_model.clear();
+            Ok(Plan { live, cfg })
+        }
+        Err(mut problem) => {
+            let nobody_chose = !listening_is_set(cfg)
+                && (language.is_none() || plan_among(cfg, None, installed).is_err());
+            if nobody_chose {
+                problem.ways_out = vec![WayOut::Choose];
+            }
+            Err(problem)
+        }
+    }
+}
+
+/// Somebody said which local model writes: here, in the setup of an older
+/// version, or in the settings.
+pub(crate) fn listening_is_set(cfg: &WorkerConfig) -> bool {
+    cfg.stt.backend != SttBackend::Local
+        || cfg.stt.chosen
+        || cfg.setup_completed
+        || cfg.stt.model != models::DEFAULT_MODEL
+        || cfg.stt.final_model != models::DEFAULT_FINAL_MODEL
+}
+
+pub(crate) fn whisper_writes(language: &str) -> bool {
     whisper_rs::get_lang_id(&primary(language)).is_some()
 }
 
@@ -145,20 +195,20 @@ pub fn has_live_words(cfg: &WorkerConfig, tag: &str) -> bool {
 
 /// The configuration that writes `tag`: the configured engine when it knows
 /// the language, else another installed model that does.
-pub fn writer(cfg: &WorkerConfig, tag: &str) -> Result<WorkerConfig, Refusal> {
+pub fn writer(cfg: &WorkerConfig, tag: &str) -> Result<WorkerConfig, Problem> {
     let dir = cfg.models_path();
     writer_among(cfg, tag, |spec| spec.is_installed(&dir))
 }
 
-fn writer_among(
+pub(crate) fn writer_among(
     cfg: &WorkerConfig,
     tag: &str,
     installed: impl Fn(&ModelSpec) -> bool,
-) -> Result<WorkerConfig, Refusal> {
+) -> Result<WorkerConfig, Problem> {
     const WHAT: &str = "speech model writes";
     match cfg.stt.backend {
-        // The service knows its own languages.
-        SttBackend::Router | SttBackend::Openai => Ok(cfg.clone()),
+        // The service knows its own languages; nobody writes for `off`.
+        SttBackend::Router | SttBackend::Openai | SttBackend::Off => Ok(cfg.clone()),
         SttBackend::WhisperCpp => {
             if !whisper_writes(tag) {
                 return Err(unsupported(format!("Whisper does not write `{tag}`"), tag));
@@ -197,7 +247,9 @@ fn writer_among(
                     return Ok(cfg);
                 }
             }
+            // The default nobody picked is not what a chooser offers.
             let offer = configured
+                .filter(|spec| cfg.stt.chosen || spec.id != models::DEFAULT_FINAL_MODEL)
                 .or_else(|| models::find(FINAL_OFFER).filter(writes))
                 .or_else(|| models::find(WHISPER_OFFER).filter(|_| whisper_writes(tag)));
             Err(match offer {
@@ -218,7 +270,7 @@ pub fn reader(
     cfg: &WorkerConfig,
     voice: Option<&str>,
     language: Option<&str>,
-) -> Result<WorkerConfig, Refusal> {
+) -> Result<WorkerConfig, Problem> {
     let dir = cfg.models_path();
     reader_among(cfg, voice, language, |spec| spec.is_installed(&dir))
 }
@@ -228,7 +280,7 @@ fn reader_among(
     voice: Option<&str>,
     language: Option<&str>,
     installed: impl Fn(&ModelSpec) -> bool,
-) -> Result<WorkerConfig, Refusal> {
+) -> Result<WorkerConfig, Problem> {
     const WHAT: &str = "Piper voice reads";
     let with = |spec: &ModelSpec| {
         let mut cfg = cfg.clone();
@@ -241,7 +293,7 @@ fn reader_among(
             return Ok(with(spec));
         }
         let language = language.or(spec.languages.first().copied());
-        return Err(Refusal {
+        return Err(Problem {
             message: format!(
                 "Piper voice {} is missing; download it ({} MB) with voice::models::download \
                  {{ \"id\": \"{}\" }}",
@@ -322,6 +374,89 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_of_today_goes_on_with_what_it_has() {
+        let with = |ids: &'static [&'static str], language| {
+            let plan = plan_among(&cfg(), language, &only(ids))?;
+            let stt = plan.cfg.stt;
+            let writer = match stt.backend {
+                SttBackend::WhisperCpp => stt.whisper_cpp.model,
+                _ => stt.final_model,
+            };
+            Ok::<_, Problem>((plan.live, writer))
+        };
+        let all = &[
+            "zipformer-en-20m",
+            "parakeet-tdt-0.6b-v2",
+            "parakeet-tdt-0.6b-v3",
+        ];
+        for (ids, language, live, writer) in [
+            (&all[..], None, true, "parakeet-tdt-0.6b-v2"),
+            (&all[..], Some("pt-BR"), false, "parakeet-tdt-0.6b-v3"),
+            (&["zipformer-en-20m"], None, true, ""),
+            (&["zipformer-en-20m"], Some("en"), true, ""),
+            // A model that only tells languages apart does not take over.
+            (&["zipformer-en-20m", "whisper-tiny"], None, true, ""),
+            (
+                &["parakeet-tdt-0.6b-v2"],
+                None,
+                false,
+                "parakeet-tdt-0.6b-v2",
+            ),
+            (
+                &["parakeet-tdt-0.6b-v3"],
+                Some("en"),
+                false,
+                "parakeet-tdt-0.6b-v3",
+            ),
+            (&["whisper-small"], None, false, "whisper-small"),
+            (&["whisper-tiny"], Some("pt"), false, "whisper-tiny"),
+        ] {
+            let plan = with(ids, language).unwrap();
+            assert_eq!(plan, (live, writer.to_string()), "{ids:?} {language:?}");
+        }
+
+        // With nothing there nothing comes by itself, in English either.
+        for language in [None, Some("en"), Some("pt-BR")] {
+            let refusal = with(&[], language).unwrap_err();
+            assert_eq!(refusal.code, "model_missing");
+            assert_eq!(refusal.model.unwrap().id, "parakeet-tdt-0.6b-v3");
+            assert_eq!(refusal.size_bytes, Some(670_576_784));
+            assert_eq!(refusal.ways_out, [WayOut::Choose], "nobody chose yet");
+        }
+        assert_eq!(with(&["whisper-tiny"], None).unwrap_err().language, "en");
+        // Somebody dictates in English here: Portuguese is one download away.
+        let refusal = with(&["zipformer-en-20m"], Some("pt")).unwrap_err();
+        assert_eq!(refusal.ways_out, [WayOut::Download, WayOut::Choose]);
+    }
+
+    #[test]
+    fn a_service_needs_no_model_and_shows_live_words_only_when_left_on() {
+        let live_model = &["zipformer-en-20m"];
+        for (backend, live_words, ids, live) in [
+            (SttBackend::Router, true, &live_model[..], true),
+            (SttBackend::Router, false, &live_model[..], false),
+            (SttBackend::Openai, true, &[], false),
+        ] {
+            let mut cfg = cfg();
+            cfg.stt.backend = backend;
+            cfg.stt.live_words = live_words;
+            let plan = plan_among(&cfg, None, &only(ids)).unwrap();
+            assert_eq!((plan.live, plan.cfg.stt.backend), (live, backend));
+        }
+        // The light model alone is live words: there is nothing to turn off.
+        let mut cfg = cfg();
+        cfg.stt.final_model.clear();
+        cfg.stt.live_words = false;
+        let plan = plan_among(
+            &cfg,
+            None,
+            &only(&["zipformer-en-20m", "parakeet-tdt-0.6b-v3"]),
+        );
+        let plan = plan.unwrap();
+        assert!(plan.live && plan.cfg.stt.final_model.is_empty());
+    }
+
+    #[test]
     fn an_installed_model_of_the_language_writes_it() {
         let found = writer_among(&cfg(), "pt-BR", only(&["parakeet-tdt-0.6b-v3"])).unwrap();
         assert_eq!(found.stt.final_model, "parakeet-tdt-0.6b-v3");
@@ -370,7 +505,7 @@ mod tests {
         let mut cfg = cfg();
         cfg.tts.piper.model = "piper-en-us-amy-medium".into();
         let both = only(&["piper-en-us-amy-medium", "piper-pt-br-faber-medium"]);
-        let model = |cfg: Result<WorkerConfig, Refusal>| cfg.unwrap().tts.piper.model;
+        let model = |cfg: Result<WorkerConfig, Problem>| cfg.unwrap().tts.piper.model;
 
         assert_eq!(
             model(reader_among(

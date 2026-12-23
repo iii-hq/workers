@@ -29,6 +29,13 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::models::download",
             "voice::models::remove",
             "voice::doctor",
+            "voice::choices::list",
+            "voice::choices::set",
+            "voice::choices::check",
+            "voice::choices::cancel",
+            "voice::choices::remove",
+            "voice::voices::list",
+            "voice::voices::sample",
         ]
     );
 }
@@ -48,6 +55,7 @@ fn the_event_functions_are_pinned() {
             "voice::on-call",
             "voice::on-model-progress",
             "voice::on-hotkey",
+            "voice::on-choice",
         ]
     );
 }

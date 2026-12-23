@@ -6,8 +6,8 @@
 //! streaming recognizer ends an utterance, that audio goes through the
 //! second-pass model (when it is loaded) and the `final` event carries the
 //! refined text; the streaming text stands otherwise. A session in a language
-//! the streaming model does not write has no live words: the volume ends its
-//! utterances and only the second pass writes them. A second pass that hears
+//! the streaming model does not write, or without that model, has no live
+//! words: the volume ends its utterances and only the second pass writes them. A second pass that hears
 //! nothing has the last word too: the utterance was a noise. Events carry a
 //! per-session sequence number so a receiver can drop anything it already
 //! saw. A session that goes quiet for `session_idle_secs` is closed by the
@@ -23,13 +23,13 @@ use tokio::sync::{Mutex, mpsc};
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
-use crate::engine::{self, Engine, FinalLoaded, Segment, Step, Stream, Transcript};
+use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
 use crate::events::{
     Emitter, EventKind, SessionStartedEvent, SessionStoppedEvent, TranscriptEvent, TranscriptKind,
 };
 use crate::language_choice;
 use crate::line::Line;
-use crate::models::ProgressSink;
+use crate::problem::{Problem, Side};
 use crate::utterance::{self, Detector, Span};
 
 /// Bytes accepted per push, decoded. 64 KiB is two seconds of 16 kHz PCM.
@@ -49,9 +49,6 @@ const LIVE_ONSET_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 2;
 /// How much later than the live model the volume closes a sentence that the
 /// model wrote nothing of.
 const MISSED_GRACE_SECS: f64 = 0.4;
-/// Loudest 20 ms a session needs for its audio to be written when the volume
-/// never opened an utterance: a quiet microphone, not an open one.
-const FAINT_SPEECH: f32 = 0.0015;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -60,10 +57,10 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Where a finished utterance goes for its final text. Live words always
-/// come from the local streaming model; the second pass follows the
-/// configured engine, so the model a person picked is the one that writes
-/// the transcript.
+/// Where a finished utterance goes for its final text. Live words come from
+/// the local streaming model, when it is here and left on; the second pass
+/// follows the configured engine, so the model or the service a person picked
+/// is the one that writes the transcript.
 pub enum Refiner {
     Local(Arc<FinalLoaded>),
     WhisperCpp {
@@ -119,12 +116,15 @@ impl Refiner {
                 .await
                 .map(|(transcript, _)| transcript.text),
                 SttBackend::Openai => refine_within(
-                    engine::remote_transcribe(cfg, &audio, language.as_deref()),
+                    async {
+                        let cfg = crate::address::with_key(iii, cfg, Side::Listening).await?;
+                        engine::remote_transcribe(&cfg, &audio, language.as_deref()).await
+                    },
                     REFINE_TIMEOUT_MS,
                 )
                 .await
                 .map(|transcript| transcript.text),
-                SttBackend::Local | SttBackend::WhisperCpp => Ok(String::new()),
+                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => Ok(String::new()),
             },
         }
     }
@@ -137,7 +137,7 @@ impl Refiner {
                 SttBackend::Router if cfg.stt.router.model.trim().is_empty() => "router".into(),
                 SttBackend::Router => cfg.stt.router.model.trim().to_string(),
                 SttBackend::Openai => cfg.stt.openai.model.clone(),
-                SttBackend::Local | SttBackend::WhisperCpp => String::new(),
+                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => String::new(),
             },
         }
     }
@@ -389,6 +389,8 @@ pub struct Session {
     stream: Ears,
     /// Why an utterance has no text, once one could not be written.
     failure: Option<String>,
+    /// Why the live words had to stand for the chosen service's.
+    stood_in: Option<Problem>,
     refiner: Option<Arc<Refiner>>,
     seq: u64,
     last_push_seq: Option<u64>,
@@ -429,6 +431,7 @@ impl Session {
             segment: self.stream.segment(),
             timestamp_ms: now_ms(),
             reason,
+            problem: None,
             began: None,
         }
     }
@@ -551,13 +554,20 @@ impl Session {
         let mut events = Vec::new();
         for (index, pass) in self.queue.settle(index, pass) {
             let mut lost = None;
+            let mut problem = None;
             match pass {
                 Pass::Heard(text) => self.segments[index].text = text,
-                Pass::Failed(error) if self.segments[index].text.trim().is_empty() => {
-                    self.failure = Some(error.clone());
-                    lost = Some(error);
+                Pass::Failed(error) => {
+                    let (words, known) = crate::problem::told(&error);
+                    problem = known;
+                    if self.segments[index].text.trim().is_empty() {
+                        self.failure = Some(error);
+                        lost = Some(words);
+                    } else {
+                        self.stood_in = problem.clone().or(self.stood_in.take());
+                    }
                 }
-                Pass::Failed(_) | Pass::Absent => {}
+                Pass::Absent => {}
             }
             let text = self.segments[index].text.clone();
             let segment = self.segments[index].segment;
@@ -567,6 +577,7 @@ impl Session {
             };
             let mut event = self.event(kind, text, lost);
             event.segment = segment;
+            event.problem = problem;
             event.began = Some(self.begins[index]);
             events.push(event);
         }
@@ -593,6 +604,16 @@ impl Session {
     }
 }
 
+/// What a dictation came to.
+pub struct Written {
+    pub transcript: Transcript,
+    /// Why part of the speech has no text.
+    pub error: Option<String>,
+    /// What a person can do about it, or about a service that failed while the
+    /// live words stood in.
+    pub problem: Option<Problem>,
+}
+
 /// Summary of an open session for `voice::dictation::list`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct SessionSummary {
@@ -610,7 +631,6 @@ pub struct Sessions {
     engine: Arc<Engine>,
     emitter: Arc<Emitter>,
     cfg: ConfigCell,
-    progress: Mutex<Option<ProgressSink>>,
 }
 
 impl Sessions {
@@ -626,13 +646,7 @@ impl Sessions {
             engine,
             emitter,
             cfg,
-            progress: Mutex::new(None),
         }
-    }
-
-    /// Where background model downloads report progress.
-    pub async fn set_progress_sink(&self, sink: ProgressSink) {
-        *self.progress.lock().await = Some(sink);
     }
 
     pub async fn config(&self) -> Arc<WorkerConfig> {
@@ -702,25 +716,22 @@ impl Sessions {
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
-        // Without a language, or in one the live model writes, nothing
-        // changes: words arrive as they are said.
-        let live = language
-            .as_deref()
-            .is_none_or(|tag| language_choice::has_live_words(&cfg, tag));
-        let cfg = match language.as_deref() {
-            Some(tag) if !live => Arc::new(language_choice::writer(&cfg, tag)?),
-            _ => cfg,
-        };
-        let progress = self.progress.lock().await.clone();
+        if cfg.stt.backend == SttBackend::Off {
+            return Err(Problem::off(Side::Listening).into());
+        }
+        let language_choice::Plan { live, cfg } =
+            self.engine.plan(&cfg, language.as_deref()).await?;
+        let cfg = Arc::new(cfg);
         let loaded = if live {
-            Some(self.engine.ensure_loaded(&cfg, progress.clone()).await?)
+            Some(self.engine.ensure_loaded(&cfg).await?)
         } else {
             None
         };
         // The recognizers know a language by its first subtag.
         let hint = language.as_deref().map(language_choice::primary);
         let refiner = match cfg.stt.backend {
-            SttBackend::Local => match self.engine.ensure_final_loaded(&cfg, progress).await {
+            SttBackend::Off => None,
+            SttBackend::Local => match self.engine.ensure_final_loaded(&cfg).await {
                 Ok(refiner) => refiner.map(Refiner::Local),
                 Err(e) if !live => return Err(e),
                 Err(e) => {
@@ -764,6 +775,7 @@ impl Sessions {
                 None => Ears::Volume(Box::new(Detector::new(&cfg))),
             },
             failure: None,
+            stood_in: None,
             refiner,
             seq: 0,
             last_push_seq: None,
@@ -836,14 +848,8 @@ impl Sessions {
         })
     }
 
-    /// Close a session, flushing the recognizer unless `discard`. Answers
-    /// the transcript and why part of the speech has no text, if so.
-    pub async fn stop(
-        &self,
-        id: &str,
-        discard: bool,
-        reason: &str,
-    ) -> Result<(Transcript, Option<String>), String> {
+    /// Close a session, flushing the recognizer unless `discard`.
+    pub async fn stop(&self, id: &str, discard: bool, reason: &str) -> Result<Written, String> {
         if !discard {
             // The last words may still be on their way in.
             let line = self.get(id).await?.lock().await.line.clone();
@@ -856,7 +862,10 @@ impl Sessions {
             .remove(id)
             .ok_or("no dictation session with this session_id")?;
         let transcript = self.close(&handle, discard, reason).await;
-        let failure = handle.lock().await.failure.clone().filter(|_| !discard);
+        let (failure, stood_in) = {
+            let session = handle.lock().await;
+            (session.failure.clone(), session.stood_in.clone())
+        };
         self.emitter
             .emit(
                 EventKind::SessionStopped,
@@ -867,7 +876,18 @@ impl Sessions {
                 },
             )
             .await;
-        Ok((transcript, failure))
+        let (error, problem) = match failure.filter(|_| !discard) {
+            Some(failure) => {
+                let (words, problem) = crate::problem::told(&failure);
+                (Some(words), problem)
+            }
+            None => (None, stood_in.filter(|_| !discard)),
+        };
+        Ok(Written {
+            transcript,
+            error,
+            problem,
+        })
     }
 
     /// Flush a session, or drop its text with `discard`, and say it closed.
@@ -1240,7 +1260,9 @@ pub(crate) mod tests {
         for (seq, chunk) in audio.chunks(1_600).enumerate() {
             sessions.push(&id, seq as u64, &pcm(chunk)).await.unwrap();
         }
-        let (transcript, error) = sessions.stop(&id, false, "stopped").await.unwrap();
+        let Written {
+            transcript, error, ..
+        } = sessions.stop(&id, false, "stopped").await.unwrap();
         assert_eq!(transcript.text, "Bom dia. Bom dia.");
         assert_eq!(error, None);
         let first = &transcript.segments[0];
@@ -1303,7 +1325,11 @@ pub(crate) mod tests {
             }
         }
         // The stop comes with the last ones still on their way.
-        let (transcript, _) = sessions.stop(&id, false, "stopped").await.unwrap();
+        let transcript = sessions
+            .stop(&id, false, "stopped")
+            .await
+            .unwrap()
+            .transcript;
         while let Some(pushed) = pushes.join_next().await {
             assert_eq!(pushed.unwrap(), Ok(100));
         }
@@ -1467,7 +1493,9 @@ pub(crate) mod tests {
         let id = handle.lock().await.id.clone();
         let audio = spoken(1.0, 0.0);
         sessions.push(&id, 1, &pcm(&audio)).await.unwrap();
-        let (transcript, error) = sessions.stop(&id, false, "stopped").await.unwrap();
+        let Written {
+            transcript, error, ..
+        } = sessions.stop(&id, false, "stopped").await.unwrap();
         assert_eq!(transcript.text, "");
         assert!(error.unwrap().contains("timed out"));
         let events = transcripts(&recorder);

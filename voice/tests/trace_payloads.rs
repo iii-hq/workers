@@ -310,6 +310,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         ("voice::models::download", json!({ "id": WORDS }), "`id`"),
         ("voice::models::remove", json!({ "id": WORDS }), "`id`"),
         (
+            "voice::choices::set",
+            json!({ "for": "reading", "option": WORDS }),
+            "`option`",
+        ),
+        (
             "voice::speak",
             json!({ "text": "Hi", "text_format": WORDS }),
             "`text_format` is not valid",
@@ -371,7 +376,13 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         assert_ne!(registered["voice::speak"]["metadata"]["trace_hidden"], true);
         // Who observes a function gets its sound, or the token of a call.
         let sealed = |id: &str| registered[id]["observable"] == false;
-        for id in ["dictation::push", "transcribe", "speak"] {
+        for id in [
+            "dictation::push",
+            "transcribe",
+            "speak",
+            "choices::check",
+            "voices::sample",
+        ] {
             assert!(sealed(&format!("voice::{id}")), "{id}");
         }
         for id in ["start", "push", "cut", "stop"] {
