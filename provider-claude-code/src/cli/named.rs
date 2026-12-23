@@ -23,6 +23,8 @@ const AFTER_END: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(5
 pub struct Named {
     title: Option<String>,
     summary: Option<String>,
+    /// The title of a call that failed, for the next one.
+    owed: Option<String>,
     /// The person's last prompt, which Claude Code writes as the summary of a
     /// turn until it has one.
     prompt: Option<String>,
@@ -87,9 +89,11 @@ impl Worker {
             .and_then(|(bg, claude)| summary(&config_dir, bg, claude));
         let payload = self.with(id, |s| {
             let mut payload = json!({ "session_id": id });
-            if let Some(title) = title.filter(|t| s.named.title.as_deref() != Some(t)) {
-                s.named.title = Some(title.to_string());
+            let owed = s.named.owed.take();
+            let title = title.map(str::to_string).or(owed);
+            if let Some(title) = title.filter(|t| s.named.title.as_ref() != Some(t)) {
                 payload["title"] = json!(title);
+                s.named.title = Some(title);
             }
             let prompt = s.named.prompt.as_deref();
             let summary = summary
@@ -104,13 +108,14 @@ impl Worker {
         let Some(Some(payload)) = payload else {
             return;
         };
-        if let Err(error) = self.call(AGENT_NAMED, payload, 5_000).await {
+        if let Err(error) = self.call(AGENT_NAMED, payload.clone(), 5_000).await {
             // Given again at the next one; a harness from before the function
             // keeps the title it has.
             tracing::debug!(session = %id, %error, "the harness did not take Claude Code's name for the conversation");
             self.with(id, |s| {
                 s.named.title = None;
                 s.named.summary = None;
+                s.named.owed = payload["title"].as_str().map(str::to_string);
             });
         }
     }
@@ -217,14 +222,24 @@ mod tests {
         );
     }
 
+    // Prevents: a provisional title for good when the harness was away for the
+    // last one, as the calls after a turn's end give no title.
     #[tokio::test]
     async fn one_the_harness_did_not_take_goes_out_again() {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());
         tests_support::reply(&w, AGENT_NAMED, |_| json!({"__error": "not found"}));
+        let named = (
+            AGENT_NAMED.to_string(),
+            json!({"session_id": "s1", "title": "Retry delays"}),
+        );
         w.pass_name("s1", Some("Retry delays")).await;
-        w.pass_name("s1", Some("Retry delays")).await;
-        assert_eq!(tests_support::calls(&w).len(), 2);
+        w.pass_name("s1", None).await;
+        assert_eq!(tests_support::calls(&w), [named.clone(), named.clone()]);
+        tests_support::reply(&w, AGENT_NAMED, |_| json!({}));
+        w.pass_name("s1", None).await;
+        w.pass_name("s1", None).await;
+        assert_eq!(tests_support::calls(&w).len(), 3);
     }
 
     #[tokio::test]
