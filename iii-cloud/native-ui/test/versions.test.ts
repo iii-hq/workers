@@ -1,7 +1,7 @@
 /** What is where: every commit of a project across its environments. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, PHONE, read, tagged, type Worker, worker } from './fake'
 import { item, valuesOf } from './values'
 import { type Json, world } from './world'
 
@@ -184,6 +184,23 @@ describe('on a desk', () => {
       'https://wh-test.acme.example',
       'https://wh-test.acme.example',
     ])
+  })
+  it('has a column as wide as the name over it, on a phone and on a fold', async () => {
+    for (const [env, least] of [
+      [PHONE, 74],
+      [FOLD, 100],
+    ] as const) {
+      host = await app(worker(world()), { env })
+      await host.mount('versions')
+      await host.tick(300)
+      const widths = ((host.find('commit:51ad9c0').slots?.children ?? []) as { props?: Json }[])
+        .map((c) => Number(c.props?.width))
+        .filter((w) => w > 0)
+      expect(widths).toHaveLength(3)
+      expect(Math.min(...widths)).toBeGreaterThanOrEqual(least)
+      host.dispose()
+    }
+    host = await app(worker(world()))
   })
   it('has no panel when production lacks nothing', async () => {
     const w = worker(world())

@@ -233,6 +233,9 @@ const SHOWN = 12
 /** On a desk: a commit in one line with who wrote it and when, and its columns right after it. */
 const COMMIT = 460
 const CELL = 148
+/** Elsewhere: as wide as `staging` with its edge, wider where there is room; past three on a phone only the first letters fit. */
+const cellOf = (n: number, width: number): number =>
+  Math.min(108, Math.max(n > 3 ? 48 : 74, Math.floor((width * 0.45) / Math.max(1, n))))
 /** The names of a project that are said before `And 3 more`. */
 const NAMES = 6
 
@@ -261,7 +264,7 @@ function Board(props: {
   const between = useCrossings(() => (ready() && p().repository ? [ready() as Ready] : []))
   /** One line for a commit, and room beside its mark for the version and its time. */
   const wide = () => room() === 'desk' && cells().length <= 5
-  const cell = () => (wide() ? CELL : cells().length > 3 ? 48 : 64)
+  const cell = () => (wide() ? CELL : cellOf(cells().length, iii.env.width))
   /** The commit has what the columns leave, and never so much that the eye loses its row. */
   const commit = () =>
     wide() ? { width: Math.min(COMMIT, Math.max(220, boardWidth() - cells().length * CELL)) } : { weight: 1 }

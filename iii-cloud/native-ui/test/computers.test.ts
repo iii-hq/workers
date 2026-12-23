@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { computer, type Farm, farm, giveComputers, sizes } from './computers'
-import { app, called, DESK, hold, read, tagged, worker } from './fake'
+import { app, called, DESK, hold, PHONE, read, TURNED, tagged, worker } from './fake'
 import { at, iso, NOW, world } from './world'
 
 let host: TestHost
@@ -80,6 +80,8 @@ describe('the computers', () => {
     expect(host.findAll('ssh')).toHaveLength(1)
     await host.press('copy')
     expect(host.clipboard.at(-1)).toBe('ssh studio-acme@ssh.acme.example')
+    // Whether this person gave one isn't the worker's to know: it is said to all of them.
+    expect(read(host, 'ssh-key')).toEqual(['It asks for your SSH key at iii cloud.'])
   })
   it('says why one didn’t start, and turns it on again', async () => {
     const failure = { code: 'COMPUTER_START_FAILED', message: 'It did not come up in time.', fix: 'Start it again.' }
@@ -174,6 +176,23 @@ describe('a new computer', () => {
     await host.press('make')
     await host.tick(300)
     expect(writes(w)).toEqual([['POST', 'computers', { name: 'ana-box', size: 'large', disk_gib: 60, access: 'team' }]])
+  })
+  it('is in reach while its name is typed, says what comes next, and leads to its card', async () => {
+    await open({}, { env: PHONE })
+    await host.press('new')
+    await host.tick(300)
+    // Under what scrolls, where the keyboard leaves it: at the end of the page it would be behind it.
+    expect(read(host, 'foot').at(-1)).toBe('It starts by itself, and its files stay when it is off.')
+    expect(JSON.stringify(host.findAll({ type: 'Scroll' }))).not.toContain('"make"')
+    await host.type({ type: 'TextField' }, 'workshop')
+    await host.press('make')
+    await host.tick(300)
+    expect(host.deck.map((c) => c.name)).toEqual(['computers'])
+    expect(tagged(host, 'computer:')[0]).toBe('pc-workshop')
+    expect(texts('workshop')).toContain('Starting')
+    host.dispose()
+    await open({}, { env: TURNED, page: 'computer-new' })
+    expect(JSON.stringify(host.findAll({ type: 'Scroll' }))).toContain('"make"')
   })
   it('isn’t made with a name that can’t be, nor in a size that can’t be had', async () => {
     const full = { code: 'MACHINES_FULL', message: 'Every machine it may have is taken now.' }

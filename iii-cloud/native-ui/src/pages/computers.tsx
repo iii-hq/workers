@@ -8,6 +8,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Divider,
   EmptyState,
   For,
   Icon,
@@ -51,7 +52,7 @@ import { DAY, MINUTE, OWNER_ASKED, SECOND, why } from '../model/words'
 import { type Ask, again, cloud, now, sure, useCanWrite, useRead, useWorld } from '../store'
 import { roomOf, Tower } from '../ui/computer'
 import { Gate } from '../ui/gate'
-import { Choice, Each, Heading, HoldButton, room, Silence, Small } from '../ui/parts'
+import { Choice, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
 const computersAsk = (t: Team): Ask<Computers> => ({
@@ -266,19 +267,23 @@ function Unit(props: { c: Computer; team: Team; sizes: Sizes | null | undefined;
       </Show>
       <Show when={c().power === 'on' && c().opens && c().ssh}>
         {(ssh) => (
-          <Row gap={8} align="center">
-            <Text
-              role="codeSmall"
-              weight={1}
-              maxLines={1}
-              overflow="middle"
-              testTag="ssh"
-              onPress={() => void copy(ssh())}
-            >
-              {ssh()}
-            </Text>
-            <IconButton testTag="copy" icon="copy" label="Copy the command" onPress={() => void copy(ssh())} />
-          </Row>
+          <Column gap={4}>
+            <Row gap={8} align="center">
+              <Text
+                role="codeSmall"
+                weight={1}
+                maxLines={1}
+                overflow="middle"
+                testTag="ssh"
+                onPress={() => void copy(ssh())}
+              >
+                {ssh()}
+              </Text>
+              <IconButton testTag="copy" icon="copy" label="Copy the command" onPress={() => void copy(ssh())} />
+            </Row>
+            {/* Whether they gave one can't be read from here. */}
+            <Small testTag="ssh-key">It asks for your SSH key at iii cloud.</Small>
+          </Column>
         )}
       </Show>
       <Show when={props.can && c().turns}>
@@ -394,6 +399,39 @@ function Making(props: { team: Team; onDone: () => void }) {
     if (said) props.onDone()
   }
   const can = useCanWrite()
+  const phone = () => room() === 'phone'
+  /** In reach while the keyboard is open for its name. */
+  const Foot = () => (
+    <>
+      <Show when={!low()}>
+        <Divider />
+      </Show>
+      <Column gap={8} padding={low() ? [0, 20, 24, 20] : [12, 20]} testTag="foot">
+        <Show when={failed()}>
+          {(text) => (
+            <Text tone="danger" testTag="failed">
+              {text()}
+            </Text>
+          )}
+        </Show>
+        <Row>
+          <Button
+            testTag="make"
+            kind="primary"
+            weight={phone() ? 1 : undefined}
+            loading={making()}
+            enabled={can() && iii.env.online && !!typed() && !problem() && !!size() && !size()?.no}
+            onPress={() => void make()}
+          >
+            {typed() && !problem() ? `Make ${typed()}` : 'Make it'}
+          </Button>
+        </Row>
+        <Small testTag="then" align={phone() ? 'center' : 'start'}>
+          It starts by itself, and its files stay when it is off.
+        </Small>
+      </Column>
+    </>
+  )
   return (
     <Show
       when={sizes().value}
@@ -423,73 +461,55 @@ function Making(props: { team: Team; onDone: () => void }) {
           }
         >
           <Column weight={1}>
-            <Scroll weight={1}>
-              <Column gap={24} padding={20}>
-                <TextField
-                  testTag="name"
-                  role="title"
-                  value={typed()}
-                  placeholder="its-name"
-                  error={problem() ?? undefined}
-                  hint="Its address begins with it, and it never changes."
-                  autofocus
-                  autocorrect={false}
-                  keyboard="url"
-                  onChange={(text) => setTyped(nameOf(text))}
-                />
-                <Column gap={10}>
-                  <Heading title="ITS MEMORY" />
-                  <SizePicker sizes={s().all} picked={size()?.size ?? null} onPick={setPicked} />
-                  <Small testTag="size-said" tone={size()?.no ? 'warning' : 'muted'}>
-                    {sizeSaid(size())}
-                  </Small>
-                </Column>
-                <Column gap={6}>
-                  <Heading title="ITS DISK" />
-                  <Slider
-                    testTag="disk"
-                    a11yLabel="Its disk"
-                    min={s().disk.min}
-                    max={s().disk.max}
-                    step={10}
-                    value={gib()}
-                    label={`${gib()} GiB`}
-                    onChange={setDisk}
-                  />
-                  <Small>It is chosen here and never changes.</Small>
-                </Column>
-                <Column gap={10}>
-                  <Heading title="WHO GOES IN" />
-                  <Choice
-                    testTag="access"
-                    options={['Only me', 'The whole team']}
-                    selected={shared() ? 1 : 0}
-                    onSelect={(i: number) => setShared(i === 1)}
-                  />
-                  <Small>
-                    {shared()
-                      ? 'Everybody who may change something in the team.'
-                      : 'An owner or an admin can turn it off, and never goes in.'}
-                  </Small>
-                </Column>
-                <Show when={failed()}>
-                  {(text) => (
-                    <Text tone="danger" testTag="failed">
-                      {text()}
-                    </Text>
-                  )}
-                </Show>
-                <Button
-                  testTag="make"
-                  kind="primary"
-                  loading={making()}
-                  enabled={can() && iii.env.online && !!typed() && !problem() && !!size() && !size()?.no}
-                  onPress={() => void make()}
-                >
-                  {typed() && !problem() ? `Make ${typed()}` : 'Make it'}
-                </Button>
+            <Footed foot={<Foot />} gap={24} padding={20}>
+              <TextField
+                testTag="name"
+                role="title"
+                value={typed()}
+                placeholder="its-name"
+                error={problem() ?? undefined}
+                hint="Its address begins with it, and it never changes."
+                autofocus
+                autocorrect={false}
+                keyboard="url"
+                onChange={(text) => setTyped(nameOf(text))}
+              />
+              <Column gap={10}>
+                <Heading title="ITS MEMORY" />
+                <SizePicker sizes={s().all} picked={size()?.size ?? null} onPick={setPicked} />
+                <Small testTag="size-said" tone={size()?.no ? 'warning' : 'muted'}>
+                  {sizeSaid(size())}
+                </Small>
               </Column>
-            </Scroll>
+              <Column gap={6}>
+                <Heading title="ITS DISK" />
+                <Slider
+                  testTag="disk"
+                  a11yLabel="Its disk"
+                  min={s().disk.min}
+                  max={s().disk.max}
+                  step={10}
+                  value={gib()}
+                  label={`${gib()} GiB`}
+                  onChange={setDisk}
+                />
+                <Small>It is chosen here and never changes.</Small>
+              </Column>
+              <Column gap={10}>
+                <Heading title="WHO GOES IN" />
+                <Choice
+                  testTag="access"
+                  options={['Only me', 'The whole team']}
+                  selected={shared() ? 1 : 0}
+                  onSelect={(i: number) => setShared(i === 1)}
+                />
+                <Small>
+                  {shared()
+                    ? 'Everybody who may change something in the team.'
+                    : 'An owner or an admin can turn it off, and never goes in.'}
+                </Small>
+              </Column>
+            </Footed>
           </Column>
         </Show>
       )}
