@@ -219,9 +219,12 @@ fn default_prompt_tells_a_persons_no_from_a_policys() {
         .expect("prompt is readable")
         .replace('\n', " ");
     for rule in [
-        "If your task requires a function your policy denies, the task has FAILED",
-        "A call the person denied is their decision, not a failure and not your policy",
-        "telling them, in the response language, that they denied it",
+        "If policy denies a function the task needs, the task FAILED",
+        "your final reply's FIRST line is `FAILED: <function> is denied by policy; needed to <purpose>`, then partial results",
+        "Never bury the denial",
+        "A call the person denied is their decision: no `FAILED:`",
+        "Start by telling them, in the response language, that they denied it, then what was left undone",
+        "Never reach that result another way unless their reason says how",
     ] {
         assert!(body.contains(rule), "{name} never says: {rule}");
     }
