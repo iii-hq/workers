@@ -2831,7 +2831,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
     assert!(
         brief
             .next_step
-            .contains("call `iii-cloud::handoff::push` with its `push`")
+            .contains("call `iii-cloud::handoff::push` with the arguments `{handoff_id, ")
             && brief
                 .next_step
                 .contains("production gets an assisted deploy")

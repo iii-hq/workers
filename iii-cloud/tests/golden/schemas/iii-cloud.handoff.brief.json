@@ -216,7 +216,7 @@
         "type": "object"
       },
       "BriefPush": {
-        "description": "The arguments of `iii-cloud::handoff::push` for the worktree as it is now, but the `message`.",
+        "description": "The arguments of `iii-cloud::handoff::push` for the worktree as it is now, but the `message`: copy each to the top of the call.",
         "properties": {
           "branch": {
             "type": "string"
@@ -548,7 +548,7 @@
           }
         ],
         "default": null,
-        "description": "The arguments of `iii-cloud::handoff::push` as the worktree is now. Add the `message`, and take out of the worktree any file here that is not of the fix."
+        "description": "The arguments of `iii-cloud::handoff::push` as the worktree is now: copy each to the top of the call, with a `message`, and take out of the worktree any file here that is not of the fix."
       },
       "pushes_directly": {
         "default": false,

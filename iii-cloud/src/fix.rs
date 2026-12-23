@@ -1311,6 +1311,8 @@ pub fn denied_to_send(messages: &[Value], since_ms: i64) -> Option<bool> {
     let results = messages.iter().rev().filter_map(|m| m.get("message"));
     results
         .filter(|m| m["role"] == "function_result")
+        // Refused before anybody was asked: it takes back no word of the person.
+        .filter(|m| m["details"]["error"] != "hook_denied")
         .filter(|m| m["timestamp"].as_i64().is_none_or(|at| at >= since_ms))
         .find_map(|m| {
             let details = &m["details"];
@@ -1380,13 +1382,17 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     };
     let then = match (unchanged, opens) {
         (true, _) => {
-            "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. If it is not, change nothing, and tell the person in one line what it is."
+            "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. If it is not, change nothing, and tell the person in one line what it is.".to_string()
         }
-        (false, true) => {
-            "Read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`: that one call sends what is missing, checks and runs the commit here, and opens the pull request."
-        }
-        (false, false) => {
-            "Read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`: that one call sends what is missing, and checks and runs the commit here."
+        (false, opens) => {
+            let does = match opens {
+                true => ", checks and runs the commit here, and opens the pull request",
+                false => ", and checks and runs the commit here",
+            };
+            format!(
+                "Read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` {}. That one call sends what is missing{does}.",
+                crate::push::ARGUMENTS
+            )
         }
     };
     Some(Lacks {

@@ -1445,6 +1445,10 @@ pub struct HandoffAllows {
     pub allowed: bool,
     /// The fix it is part of, when it is allowed.
     pub handoff_id: Option<String>,
+    /// Of a sending whose arguments the function can't read: what is wrong and how to write it, for
+    /// the agent. It would do nothing, so there is nothing to ask a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// What a hand-off with a `target` keeps besides the usual.
@@ -1605,7 +1609,8 @@ pub struct HandoffPushed {
     pub next: String,
 }
 
-/// The arguments of `iii-cloud::handoff::push` for the worktree as it is now, but the `message`.
+/// The arguments of `iii-cloud::handoff::push` for the worktree as it is now, but the `message`: copy
+/// each to the top of the call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BriefPush {
     pub handoff_id: String,
@@ -1621,8 +1626,8 @@ pub struct HandoffBriefResponse {
     #[serde(flatten)]
     pub brief: HandoffBrief,
     pub run_failure: Option<RunFailure>,
-    /// The arguments of `iii-cloud::handoff::push` as the worktree is now. Add the `message`, and
-    /// take out of the worktree any file here that is not of the fix.
+    /// The arguments of `iii-cloud::handoff::push` as the worktree is now: copy each to the top of the
+    /// call, with a `message`, and take out of the worktree any file here that is not of the fix.
     #[serde(default)]
     pub push: Option<BriefPush>,
 }

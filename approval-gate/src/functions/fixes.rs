@@ -9,6 +9,11 @@
 //! the fix to say (`iii-cloud`): the gate tells it which session calls, by
 //! what the harness says, and asks. No answer in time, an error or no such
 //! worker: the call holds, as it would without this.
+//!
+//! The same answer may say that the arguments of a [`SENDS`] can't be read.
+//! Such a call would do nothing, so whatever held it (`always_ask` and the
+//! policy included), it goes back to the agent with the reason, and no person
+//! is asked. That only ever turns a hold into a refusal.
 
 use std::time::{Duration, Instant};
 
@@ -19,6 +24,14 @@ use super::{Deps, gate};
 use crate::config::WorkerConfig;
 use crate::ladder::CallView;
 use crate::types::{Did, FixDid, HookInput, WithoutOk};
+
+/// What the worker says of a call that is about to ask a person.
+pub enum Answer {
+    /// A fix covers it: it goes on.
+    Covered(WithoutOk),
+    /// Its arguments can't be read, and why, in words for the agent.
+    Unreadable(String),
+}
 
 const ALLOWS: &str = "iii-cloud::handoff::allows";
 const SENDS: &str = "iii-cloud::handoff::push";
@@ -33,22 +46,25 @@ const CHANGES: [&str; 4] = [
 /// for a send, the chat.
 const ANSWER_BUDGET: Duration = Duration::from_secs(2);
 
-/// Why `call`, which nothing decided, goes on without a person; `None`: it asks.
-pub async fn pass(
+/// Why `call` asks no person; `None`: it asks. `undecided`: no rule, floor or
+/// policy says that a person decides it, so a fix may cover it.
+pub async fn ask(
     deps: &Deps,
     cfg: &WorkerConfig,
     input: &HookInput,
     call: &CallView<'_>,
+    undecided: bool,
     started: Instant,
-) -> Option<WithoutOk> {
+) -> Option<Answer> {
     let did = match call.function_id {
         SENDS => Did::SentByTheFix,
         function if CHANGES.contains(&function) => Did::FileChangedByTheFix,
         _ => return None,
     };
-    // Another namespace is another machine. A `rules` list that is not valid
-    // as a whole might have decided the call.
-    if call.namespace != call.implicit_namespace || cfg.rules_if_valid().is_none() {
+    // A `rules` list that is not valid as a whole might have decided the call.
+    let may_cover = undecided && cfg.rules_if_valid().is_some();
+    // Another namespace is another machine.
+    if call.namespace != call.implicit_namespace || !(may_cover || call.function_id == SENDS) {
         return None;
     }
     let budget = gate::time_left(started).min(ANSWER_BUDGET);
@@ -66,8 +82,13 @@ pub async fn pass(
     };
     let answer = tokio::time::timeout(budget, deps.iii.call(request)).await;
     let answer = answer.ok()?.ok()?;
+    if let Some(why) = answer["unreadable"].as_str()
+        && call.function_id == SENDS
+    {
+        return Some(Answer::Unreadable(why.to_owned()));
+    }
     let handoff_id = answer["handoff_id"].as_str()?.to_owned();
-    (answer["allowed"] == json!(true)).then_some(WithoutOk {
+    (may_cover && answer["allowed"] == json!(true)).then_some(Answer::Covered(WithoutOk {
         without_ok: FixDid { did, handoff_id },
-    })
+    }))
 }

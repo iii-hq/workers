@@ -183,6 +183,12 @@ whole asks. `never`, `always_ask`, a rule, the `policy` and what the person
 chose for the conversation come first; to be asked about each of these calls
 again, list its function in `always_ask`.
 
+**A sending that can't be read asks nobody.** The same worker may answer
+`unreadable` with a reason, when the arguments of `iii-cloud::handoff::push`
+are not what that function takes. The call would do nothing, so the hook denies
+it with that reason and the agent writes it again. It holds for a call that
+`always_ask` or the `policy` sends to a person too, and never lets a call go on.
+
 A call that goes on this way is what the fix did, not what the person
 approved: the hook answers `continue` with `annotations.without_ok`
 (`{ did, handoff_id }`), which the harness keeps with the result.

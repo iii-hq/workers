@@ -203,7 +203,9 @@ The other agents ask for everything: what they ask does not say, in a way this w
 
 The approval gate asks this worker about such a call only when nothing else decided it: `never`, `always_ask`, a rule, a
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
-from what the call says of itself. No answer, or one it is not sure of, means the call asks. These always ask:
+from what the call says of itself. No answer, or one it is not sure of, means the call asks. A sending whose arguments
+`iii-cloud::handoff::push` can't read asks nobody, `always_ask` or not: it would do nothing, so it goes back to the agent
+with what is wrong and how to write it. These always ask:
 
 - a command in the terminal, and any other function;
 - a file outside the copy, with every link followed; anything of `.git`; a whole folder; a file with a second name on the

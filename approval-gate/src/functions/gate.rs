@@ -166,20 +166,33 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             Ok(deny(&reason))
         }
         // 7. Nothing decided about it: it passes when it only reads, or when
-        //    the fix that a person began covers it.
-        Outcome::Hold(HoldCause::NoRule) => {
-            match reads::pass(deps, &cfg, &effective, &view).await {
-                Some(reads::Runs::AsSent) => Ok(HookOutput::Continue),
-                Some(reads::Runs::With(arguments)) => Ok(HookOutput::ContinueWith {
-                    mutations: ArgumentsMutation { arguments },
-                }),
-                None => match fixes::pass(deps, &cfg, &input, &view, started).await {
-                    Some(annotations) => Ok(HookOutput::ContinueFor { annotations }),
-                    None => Ok(hold(deps, &input, &call, started).await),
-                },
+        //    the fix that a person began covers it. Whatever holds it, nobody
+        //    is asked about a sending that can't be read.
+        Outcome::Hold(cause) => {
+            let undecided = cause == HoldCause::NoRule;
+            if undecided {
+                match reads::pass(deps, &cfg, &effective, &view).await {
+                    Some(reads::Runs::AsSent) => return Ok(HookOutput::Continue),
+                    Some(reads::Runs::With(arguments)) => {
+                        return Ok(HookOutput::ContinueWith {
+                            mutations: ArgumentsMutation { arguments },
+                        });
+                    }
+                    None => {}
+                }
+            }
+            match fixes::ask(deps, &cfg, &input, &view, undecided, started).await {
+                Some(fixes::Answer::Covered(annotations)) => {
+                    Ok(HookOutput::ContinueFor { annotations })
+                }
+                // One a person approved already runs, and fails by itself.
+                Some(fixes::Answer::Unreadable(why)) if !call.released => {
+                    retire_held(deps, &input.session_id, &call.id, &why).await;
+                    Ok(deny(&why))
+                }
+                _ => Ok(hold(deps, &input, &call, started).await),
             }
         }
-        Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
     }
 }
 

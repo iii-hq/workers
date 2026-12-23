@@ -982,7 +982,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     assert!(
         brief
             .next_step
-            .contains("call `iii-cloud::handoff::push` with its `push` and a commit `message`")
+            .contains("call `iii-cloud::handoff::push` with the arguments `{handoff_id, repository, branch, files, pull_request, message}`")
             && brief.next_step.contains("opens the pull request")
             && !brief.next_step.contains("gh pr create"),
         "{}",
