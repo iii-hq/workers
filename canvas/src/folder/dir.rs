@@ -3,8 +3,9 @@
 //! written whole or not at all.
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::names::{Rel, is_file_name};
 use crate::error::{Res, codes, disk, refuse};
@@ -47,6 +48,112 @@ impl Half {
         let landed = landed.land(&self.half, self.rel.name(), true);
         self.landed = landed.is_ok();
         landed.map(Stat::from).map_err(disk(self.rel.as_str()))
+    }
+}
+
+/// What somebody saved in a place between the moment it was read and the one
+/// it was written over. It has no other name on the disk.
+#[derive(Debug)]
+pub struct Theirs {
+    pub bytes: Vec<u8>,
+    held: Half,
+}
+
+/// How long somebody who writes a file in its place is waited for.
+const SETTLES: u32 = 10;
+const BETWEEN: Duration = Duration::from_millis(20);
+
+/// Whether a file was written to less than that ago.
+fn is_fresh(look: &Look) -> bool {
+    let ago = SystemTime::now()
+        .duration_since(UNIX_EPOCH + Duration::from_nanos(look.time.unsigned_abs()));
+    ago.is_ok_and(|ago| ago < BETWEEN)
+}
+
+impl Half {
+    /// Takes its place over the file whose sha256 is `seen`, or over none.
+    /// Anything else that was there is given back.
+    pub fn over(self, seen: Option<&str>) -> Res<Option<Theirs>> {
+        self.trade(seen, true)
+    }
+
+    fn trade(self, seen: Option<&str>, waits: bool) -> Res<Option<Theirs>> {
+        let folder = self.dir.made(&self.rel)?;
+        // From here on its name is the one of what was there, and that goes
+        // when this is dropped.
+        let there = folder.trade(&self.half, self.rel.name());
+        if !there.map_err(disk(self.rel.as_str()))? {
+            return Ok(None);
+        }
+        self.theirs(seen, waits)
+    }
+
+    /// What is in hand under this name, if it isn't `seen`. A link, or more
+    /// than a canvas can show, could be no screen.
+    fn theirs(self, seen: Option<&str>, waits: bool) -> Res<Option<Theirs>> {
+        let is_seen = |bytes: &[u8]| seen == Some(super::objects::sha256(bytes).as_str());
+        let mut found = self.in_hand()?;
+        // What was seen may have been half of what somebody is writing now.
+        if waits
+            && found
+                .as_ref()
+                .is_some_and(|(bytes, look)| is_seen(bytes) && is_fresh(look))
+        {
+            std::thread::sleep(BETWEEN);
+            found = self.in_hand()?;
+        }
+        let theirs = found.filter(|(bytes, _)| !is_seen(bytes));
+        Ok(theirs.map(|(bytes, _)| Theirs { bytes, held: self }))
+    }
+
+    fn in_hand(&self) -> Res<Option<(Vec<u8>, Look)>> {
+        let folder = self.dir.way(self.rel.folder(), false)?;
+        let read = folder.map(|folder| whole(&folder, &self.half, super::MAX_FILE));
+        Ok(read.and_then(|read| read.ok().flatten()))
+    }
+}
+
+/// All the bytes of a file, or an error past `max`.
+fn whole(folder: &Held, name: &str, max: u64) -> io::Result<Option<(Vec<u8>, Look)>> {
+    let Some((file, look)) = folder.file(name)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::with_capacity(usize::try_from(look.size.min(max)).unwrap_or(0));
+    // One byte more than it may have: the file can grow while it is read.
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    match bytes.len() as u64 > max {
+        true => Err(io::ErrorKind::FileTooLarge.into()),
+        false => Ok(Some((bytes, look))),
+    }
+}
+
+impl Theirs {
+    /// Its bytes, once whoever was in the middle of saving it is done.
+    pub fn whole(&self) -> Res<Vec<u8>> {
+        let mut last = self.bytes.clone();
+        for _ in 0..SETTLES {
+            std::thread::sleep(BETWEEN);
+            match self.held.in_hand()? {
+                Some((now, _)) if now != last => last = now,
+                _ => break,
+            }
+        }
+        Ok(last)
+    }
+
+    /// It gets its place back from `ours`, unless somebody saved something
+    /// newer there: then that one stays. What was given up is returned.
+    pub fn back(self, ours: &str) -> Res<Vec<Vec<u8>>> {
+        let mut older = Vec::new();
+        let (mut theirs, mut over) = (self, ours.to_string());
+        loop {
+            let own = super::objects::sha256(&theirs.bytes);
+            let Some(newer) = theirs.held.trade(Some(&over), false)? else {
+                return Ok(older);
+            };
+            older.push(theirs.bytes);
+            (theirs, over) = (newer, own);
+        }
     }
 }
 
@@ -103,21 +210,14 @@ impl Dir {
         let Some(folder) = self.way(rel.folder(), false)? else {
             return Ok(None);
         };
-        let Some((file, look)) = folder.file(rel.name()).map_err(disk(rel.as_str()))? else {
-            return Ok(None);
-        };
-        let mut bytes = Vec::with_capacity(usize::try_from(look.size.min(max)).unwrap_or(0));
-        // One byte more than it may have: the file can grow while it is read.
-        file.take(max + 1)
-            .read_to_end(&mut bytes)
-            .map_err(disk(rel.as_str()))?;
-        if bytes.len() as u64 > max {
-            return Err(refuse(
+        match whole(&folder, rel.name(), max) {
+            Ok(found) => Ok(found.map(|(bytes, look)| (bytes, look.into()))),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => Err(refuse(
                 codes::TOO_BIG,
                 format!("{rel} is over {max} bytes, the most it may have"),
-            ));
+            )),
+            Err(error) => Err(disk(rel.as_str())(error)),
         }
-        Ok(Some((bytes, look.into())))
     }
 
     /// Writes the file whole: whoever reads it finds what was there or all of
@@ -154,6 +254,27 @@ impl Dir {
             Err(error) if missing(&error) => Ok(false),
             Err(error) => Err(disk(rel.as_str())(error)),
         }
+    }
+
+    /// Takes a file away, the one whose sha256 is `seen`. Anything else that
+    /// was there is given back.
+    pub fn take(&self, rel: &Rel, seen: Option<&str>) -> Res<Option<Theirs>> {
+        let Some(folder) = self.way(rel.folder(), false)? else {
+            return Ok(None);
+        };
+        let half = format!("{HALF}{}", uuid::Uuid::new_v4().simple());
+        match folder.rename(rel.name(), &half) {
+            Ok(()) => {}
+            Err(error) if missing(&error) => return Ok(None),
+            Err(error) => return Err(disk(rel.as_str())(error)),
+        }
+        let gone = Half {
+            dir: self.clone(),
+            rel: rel.clone(),
+            half,
+            landed: false,
+        };
+        gone.theirs(seen, true)
     }
 
     /// The plain files of a folder of this one, by name. What isn't one, or
@@ -283,6 +404,39 @@ mod tests {
         assert!(dir.remove(&page).unwrap());
         assert!(!dir.remove(&page).unwrap());
         assert_eq!(dir.read(&page, 10).unwrap(), None);
+    }
+
+    #[test]
+    fn what_somebody_saved_meanwhile_is_given_back() {
+        let (_folder, dir) = dir();
+        let page = rel("boards/cart.html");
+        let sha = super::super::objects::sha256;
+        let now = || dir.read(&page, 100).unwrap().unwrap().0;
+        let over = |bytes: &[u8], seen: Option<&str>| {
+            let half = dir.half(&page, bytes).unwrap();
+            half.over(seen).unwrap()
+        };
+        assert!(over(b"one", None).is_none());
+        assert!(over(b"two", Some(&sha(b"one"))).is_none());
+        // Somebody saves it.
+        dir.write(&page, b"theirs").unwrap();
+        let theirs = over(b"three", Some(&sha(b"two"))).unwrap();
+        assert_eq!(
+            (now(), &theirs.bytes[..]),
+            (b"three".to_vec(), &b"theirs"[..])
+        );
+        assert!(theirs.back(&sha(b"three")).unwrap().is_empty());
+        assert_eq!(now(), b"theirs");
+        // And again before they get it back: what they saved last stays.
+        let theirs = over(b"four", Some(&sha(b"two"))).unwrap();
+        dir.write(&page, b"theirs, newer").unwrap();
+        assert_eq!(theirs.back(&sha(b"four")).unwrap(), [b"theirs"]);
+        assert_eq!(now(), b"theirs, newer");
+        let taken = dir.take(&page, Some(&sha(b"theirs"))).unwrap().unwrap();
+        assert_eq!(taken.bytes, b"theirs, newer");
+        drop(taken);
+        assert!(dir.take(&page, None).unwrap().is_none(), "it is gone");
+        assert!(dir.entries("boards").unwrap().is_empty(), "nothing is left");
     }
 
     #[cfg(unix)]

@@ -91,6 +91,9 @@ fn checked(size: Size) -> Res<Size> {
     Ok(size)
 }
 
+/// How often a change is made again on a page that others keep saving.
+const TRIES: usize = 5;
+
 impl Canvas<'_> {
     pub fn board(&self, id: &str) -> Res<&Board> {
         self.index(id).map(|index| &self.file.boards[index])
@@ -230,8 +233,9 @@ impl Canvas<'_> {
             .transpose()?;
         let section = draw.section.map(|named| self.section(&named)).transpose()?;
 
-        // From here on nothing is refused.
-        let was = self.scene();
+        // From here on nothing is refused, unless somebody saves the screen in
+        // this very moment.
+        let (was, before) = (self.scene(), self.before());
         let index = known.unwrap_or_else(|| {
             let away = self.file.away.iter().position(|board| board.id == id);
             let board = match away {
@@ -282,18 +286,31 @@ impl Canvas<'_> {
         // The bytes first, then the round with what was there, then the files:
         // a crash at any point leaves either screen whole, and a disk with no
         // room says so before anything changed.
-        objects::put(&self.dir, &draw.bytes)?;
+        let ours = objects::put(&self.dir, &draw.bytes)?;
         let mut halves = Vec::new();
         for (place, bytes) in assets {
-            objects::put(&self.dir, bytes)?;
-            halves.push(self.dir.half(&place, bytes)?);
+            let sha = objects::put(&self.dir, bytes)?;
+            halves.push((self.dir.half(&place, bytes)?, sha, before.sha(&place)));
         }
-        halves.push(self.dir.half(&place, &draw.bytes)?);
+        let page = self.dir.half(&place, &draw.bytes)?;
         self.room()?;
+        if draw.over.is_some() && self.is_saved(&place, &before)? {
+            return Err(self.changed_meanwhile(&id));
+        }
         self.drew(was, std::slice::from_ref(&id));
         self.save_rounds()?;
-        for half in halves {
-            half.land()?;
+        for (half, sha, seen) in halves {
+            if let Some(theirs) = half.over(seen)? {
+                self.keep(theirs, &sha)?;
+            }
+        }
+        if let Some(theirs) = page.over(before.sha(&place))? {
+            if draw.over.is_some() {
+                // This one was made for what was there before.
+                self.give_back(theirs, &ours)?;
+                return Err(self.changed_meanwhile(&id));
+            }
+            self.keep(theirs, &ours)?;
         }
         self.files_are_in();
         let old = old.filter(|old| *old != file);
@@ -315,7 +332,8 @@ impl Canvas<'_> {
         assets: &[(String, Vec<u8>)],
     ) -> Res<()> {
         if let Some(old) = old.and_then(board_place) {
-            self.dir.remove(&old)?;
+            let seen = self.file.boards[index].seen.as_ref();
+            self.clear(&old, seen.map(|seen| seen.sha.as_str()))?;
         }
         self.look_again(index)?;
         self.read_who_uses(assets, index)
@@ -366,14 +384,23 @@ impl Canvas<'_> {
 
     /// Changes pieces of a page, all of them or none.
     pub fn edit(&mut self, id: &str, edits: &[Edit], over: Option<String>) -> Res<(Board, usize)> {
-        let (page, changed) = apply(&self.page(id)?, edits)?;
-        let draw = Draw {
-            id: id.to_string(),
-            bytes: page.into_bytes(),
-            over,
-            ..Draw::default()
-        };
-        Ok((self.draw(draw)?, changed))
+        for _ in 0..TRIES {
+            let now = self.board(id)?.version.clone();
+            let (page, changed) = apply(&self.page(id)?, edits)?;
+            let draw = Draw {
+                id: id.to_string(),
+                bytes: page.into_bytes(),
+                over: over.clone().or(now),
+                ..Draw::default()
+            };
+            match self.draw(draw) {
+                // Somebody saved the page in this very moment: the same is
+                // changed in what they saved.
+                Err(refusal) if refusal.code == codes::CHANGED && over.is_none() => self.sync()?,
+                done => return Ok((done?, changed)),
+            }
+        }
+        Err(self.changed_meanwhile(id))
     }
 
     /// Takes screens off. Earlier rounds still have them.
@@ -398,7 +425,8 @@ impl Canvas<'_> {
         self.files_are_in();
         for board in self.file.boards.iter().filter(|board| leaves(board)) {
             if let Some(place) = board.file.as_deref().and_then(board_place) {
-                self.dir.remove(&place)?;
+                let seen = board.seen.as_ref().map(|seen| seen.sha.as_str());
+                self.clear(&place, seen)?;
             }
         }
         self.file.boards.retain(|board| !leaves(board));

@@ -134,6 +134,11 @@ scripts, JSON and fonts go in `assets/`, by hand or with `assets` in
 `canvas::board::write`, which also takes a file of the engine's machine by its
 `path`: [from where](#permissions-and-safety) depends on who asks.
 
+Save a screen in the very moment the worker writes it, and nothing is lost: an
+edit is made again on what you saved, and a change that was made for an older
+version is refused. A whole new screen takes the place, and the bytes of yours
+stay in `objects/` until a day after the round.
+
 A round keeps how every screen was when it began and when it ended. What the
 agent drew in between can be gone back to until a day after the round, and then
 it goes. `canvas::get` says how much the history takes once it is over 500 MB.

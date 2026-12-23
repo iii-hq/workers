@@ -511,10 +511,8 @@ async fn agree(worker: Arc<Worker>, ask: AgreeRequest) -> Res<AgreedResponse> {
     let session = Caller::now().session();
     let write = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
-        let mut text = match ask.text {
-            Some(text) => text,
-            None => canvas.agreed()?,
-        };
+        let was = canvas.agreed()?;
+        let mut text = ask.text.unwrap_or_else(|| was.clone());
         for gone in &ask.remove {
             let had = text.lines().count();
             let left = text.lines().filter(|line| bare(line) != bare(gone));
@@ -537,7 +535,7 @@ async fn agree(worker: Arc<Worker>, ask: AgreeRequest) -> Res<AgreedResponse> {
             }
             text.push_str(&format!("- {line}\n"));
         }
-        canvas.agree(&text)?;
+        canvas.agree(&was, &text)?;
         canvas.agreed().map(agreed_view)
     };
     worker.on(&ask.canvas_id, write).await

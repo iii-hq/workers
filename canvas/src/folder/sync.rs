@@ -302,7 +302,7 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    fn read_picture(&self, board: &mut Board, sha: &str) -> Res<Version> {
+    pub(super) fn read_picture(&self, board: &mut Board, sha: &str) -> Res<Version> {
         let bytes = objects::get(&self.dir, sha)?.unwrap_or_default();
         let picture = kind::picture(&bytes).ok_or_else(|| {
             crate::error::refuse(
@@ -317,7 +317,7 @@ impl Canvas<'_> {
         Ok(Version::of_picture(sha.to_string(), board.w, board.h))
     }
 
-    fn read_page(
+    pub(super) fn read_page(
         &mut self,
         board: &mut Board,
         sha: &str,

@@ -16,6 +16,9 @@ use crate::page::walk::{Turn, walk};
 use crate::page::whole::dropped;
 use crate::page::{asset, kind};
 
+/// Files that have only to take their places, each with its sha256.
+type Halves = BTreeMap<Rel, (Half, String)>;
+
 impl Canvas<'_> {
     /// The screens as they were after round `n`; before the first one for 0.
     pub fn scene_after(&mut self, n: u32) -> Res<Scene> {
@@ -73,7 +76,7 @@ impl Canvas<'_> {
     pub fn bring_back(&mut self, n: u32, only: Option<Vec<String>>, by: Option<By>) -> Res<Round> {
         let scene = self.scene_after(n)?;
         self.end_quiet_round()?;
-        let was = self.scene();
+        let (mut was, before) = (self.scene(), self.before());
         let mut chosen: Vec<&Shown> = scene
             .boards
             .iter()
@@ -129,19 +132,25 @@ impl Canvas<'_> {
             .flat_map(|board| board.uses.iter().cloned())
             .collect();
         // All of them are on the disk before any takes its place.
-        let mut halves: BTreeMap<Rel, Half> = BTreeMap::new();
+        let mut halves = Halves::new();
         for (shown, version) in &versions {
             let whole = only.is_none();
             leaving.extend(self.restore(shown, version, &kept, whole, &scene, &mut halves)?);
         }
         self.room()?;
         leaving.retain(|place| !halves.contains_key(place));
-        for half in halves.into_values() {
-            half.land()?;
+        for (place, (half, ours)) in halves {
+            if let Some(theirs) = half.over(before.sha(&place))? {
+                let theirs = self.keep(theirs, &ours)?;
+                self.was_saved(&mut was, &before, &place, &theirs)?;
+            }
         }
         self.files_are_in();
         for place in leaving {
-            let gone = self.dir.remove(&place).map(drop);
+            let gone = match self.clear(&place, before.sha(&place)) {
+                Ok(Some(theirs)) => self.was_saved(&mut was, &before, &place, &theirs),
+                gone => gone.map(drop),
+            };
             self.go_on(gone)?;
         }
         if only.is_none() {
@@ -204,7 +213,7 @@ impl Canvas<'_> {
         kept: &BTreeSet<String>,
         whole: bool,
         scene: &Scene,
-        halves: &mut BTreeMap<Rel, Half>,
+        halves: &mut Halves,
     ) -> Res<Option<Rel>> {
         let bytes = |sha: &str| objects::get(&self.dir, sha)?.ok_or_else(dropped);
         let mut source = bytes(version.source.sha())?;
@@ -256,7 +265,8 @@ impl Canvas<'_> {
                 bytes = point_at(&style, at.folder(), &moved).0.into_bytes();
             }
             if !halves.contains_key(&at) {
-                halves.insert(at.clone(), self.dir.half(&at, &bytes)?);
+                let half = self.dir.half(&at, &bytes)?;
+                halves.insert(at.clone(), (half, objects::sha256(&bytes)));
             }
         }
         if !moved.is_empty() && matches!(version.source, Source::Page(_)) {
@@ -304,7 +314,7 @@ impl Canvas<'_> {
             .unwrap_or_else(|| format!("{}.{ext}", shown.id));
         if let Some(place) = board_place(&file) {
             let half = self.dir.half(&place, &source)?;
-            halves.insert(place, half);
+            halves.insert(place, (half, objects::sha256(&source)));
         }
         let old = old.filter(|old| *old != file);
         let old = old.as_deref().and_then(board_place);

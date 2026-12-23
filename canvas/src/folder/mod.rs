@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod keep;
 pub mod layout;
 pub mod library;
+mod meanwhile;
 pub mod model;
 pub mod names;
 pub mod notes;
@@ -397,7 +398,8 @@ impl<'a> Canvas<'a> {
         }))
     }
 
-    pub fn agree(&mut self, text: &str) -> Res<()> {
+    /// `was` is what `text` was made of.
+    pub fn agree(&mut self, was: &str, text: &str) -> Res<()> {
         if text.len() as u64 > MAX_AGREED {
             return Err(refuse(
                 codes::TOO_BIG,
@@ -409,7 +411,18 @@ impl<'a> Canvas<'a> {
             self.dir.remove(&rel("agreed.md"))?;
         } else {
             let text = format!("{}\n", text.trim_end());
-            self.dir.write(&rel("agreed.md"), text.as_bytes())?;
+            let was = objects::sha256(was.as_bytes());
+            let half = self.dir.half(&rel("agreed.md"), text.as_bytes())?;
+            if let Some(theirs) = half.over(Some(&was))?
+                // Letters nobody can read were read as something else.
+                && objects::sha256(String::from_utf8_lossy(&theirs.bytes).as_bytes()) != was
+            {
+                theirs.back(&objects::sha256(text.as_bytes()))?;
+                return Err(refuse(
+                    codes::CHANGED,
+                    "somebody saved agreed.md right now, and nothing was written: read it again, then change it",
+                ));
+            }
         }
         self.files_are_in();
         self.changed(What::Agreed);

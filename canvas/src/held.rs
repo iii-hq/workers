@@ -54,7 +54,7 @@ mod open {
     use std::os::fd::OwnedFd;
 
     use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags};
-    use rustix::fs::{fstat, fsync, mkdirat, openat, renameat, statat, unlinkat};
+    use rustix::fs::{fstat, fsync, linkat, mkdirat, openat, renameat, statat, unlinkat};
 
     use super::*;
 
@@ -133,8 +133,33 @@ mod open {
             Ok(openat(&self.0, name, flags, Mode::from_raw_mode(0o666))?.into())
         }
 
-        pub(super) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
             Ok(renameat(&self.0, from, &self.0, to)?)
+        }
+
+        /// Each of the two takes the other's name, in one go.
+        pub(super) fn swap(&self, a: &str, b: &str) -> io::Result<()> {
+            #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+            {
+                use rustix::fs::{RenameFlags, renameat_with};
+                Ok(renameat_with(
+                    &self.0,
+                    a,
+                    &self.0,
+                    b,
+                    RenameFlags::EXCHANGE,
+                )?)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+            {
+                let _ = (a, b);
+                Err(ErrorKind::Unsupported.into())
+            }
+        }
+
+        /// A second name for a file.
+        pub(super) fn link(&self, name: &str, other: &str) -> io::Result<()> {
+            Ok(linkat(&self.0, name, &self.0, other, AtFlags::empty())?)
         }
 
         pub fn remove(&self, name: &str) -> io::Result<()> {
@@ -235,8 +260,16 @@ mod open {
             File::create_new(self.0.join(name))
         }
 
-        pub(super) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
             fs::rename(self.0.join(from), self.0.join(to))
+        }
+
+        pub(super) fn swap(&self, _: &str, _: &str) -> io::Result<()> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        pub(super) fn link(&self, name: &str, other: &str) -> io::Result<()> {
+            fs::hard_link(self.0.join(name), self.0.join(other))
         }
 
         pub fn remove(&self, name: &str) -> io::Result<()> {
@@ -367,6 +400,40 @@ impl Held {
     }
 }
 
+impl Held {
+    /// As [`Held::land`], and the file that was in the place isn't gone: it
+    /// has the name `half` had. `false` when there was none.
+    pub fn trade(&self, half: &str, name: &str) -> io::Result<bool> {
+        let traded = match self.look(name) {
+            // No file takes a folder's place.
+            Ok(look) if look.kind != Kind::Folder => match self.swap(half, name) {
+                Ok(()) => Ok(true),
+                // It went away right now, or this disk can't swap.
+                Err(_) => self.trade_by_link(half, name),
+            },
+            _ => self.rename(half, name).map(|()| false),
+        };
+        self.sync();
+        traded
+    }
+
+    /// In two steps, for disks that can't in one: who saves between the two is
+    /// written over.
+    fn trade_by_link(&self, half: &str, name: &str) -> io::Result<bool> {
+        let aside = format!("{HALF}{}", uuid::Uuid::new_v4().simple());
+        let had = self.link(name, &aside).is_ok();
+        let landed = self.rename(half, name);
+        match (had, landed) {
+            (true, Ok(())) => self.rename(&aside, half).map(|()| true),
+            (true, Err(error)) => {
+                let _ = self.remove(&aside);
+                Err(error)
+            }
+            (false, landed) => landed.map(|()| false),
+        }
+    }
+}
+
 fn stuck(place: &str, error: io::Error) -> crate::error::Refusal {
     match is_other(&error) {
         true => refuse(
@@ -401,6 +468,27 @@ mod tests {
         }
         assert!(Held::walk(Path::new("a/b"), false).is_err());
         assert!(Held::walk(&disk.join("a/../a"), false).is_err());
+    }
+
+    #[test]
+    fn what_was_in_the_place_is_in_hand() {
+        let disk = tempfile::tempdir().unwrap();
+        let held = Held::at(disk.path()).unwrap();
+        let read = |name: &str| std::fs::read_to_string(disk.path().join(name)).unwrap();
+        for trade in [Held::trade, Held::trade_by_link] {
+            let _ = held.remove("page");
+            let first = held.half(b"one", true).unwrap();
+            assert!(!trade(&held, &first, "page").unwrap(), "there was none");
+            let second = held.half(b"two", true).unwrap();
+            assert!(trade(&held, &second, "page").unwrap());
+            assert_eq!((read("page"), read(&second)), ("two".into(), "one".into()));
+            held.remove(&second).unwrap();
+            assert_eq!(held.names().unwrap(), ["page"]);
+        }
+        std::fs::create_dir(disk.path().join("folder")).unwrap();
+        let half = held.half(b"one", true).unwrap();
+        assert!(held.trade(&half, "folder").is_err());
+        assert!(disk.path().join("folder").is_dir());
     }
 
     #[test]

@@ -48,7 +48,9 @@ unsafe fn disable_trace_payloads() {
 }
 
 /// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket
-/// library's `trace`: whole messages, with the pages in them.
+/// library's `trace`: whole messages, with the pages in them. A line that
+/// can't be written, on a full disk, is let go: saying so on the same disk
+/// would end the task that wrote it.
 fn init_logs() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
@@ -56,6 +58,7 @@ fn init_logs() {
         filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .log_internal_errors(false)
         .finish()
         .with(no_messages)
         .init();
