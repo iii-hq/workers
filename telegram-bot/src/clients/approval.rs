@@ -24,6 +24,9 @@ pub struct ResolveRequest {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct ResolveResponse {
     pub resolved: bool,
+    /// The decision that came first, when the gate says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

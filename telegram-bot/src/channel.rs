@@ -662,7 +662,10 @@ async fn say(deps: &Deps, chat_id: i64, text: &str) {
 async fn refusal(deps: &Deps, reply: &ChannelReply) -> Result<Answered, Error> {
     match channel::reply(&deps.iii, reply).await {
         Ok(answer) if answer.result == "applied" => Ok(Answered::Applied),
-        Ok(answer) => Ok(refusal_of(answer.reason.as_deref())),
+        Ok(answer) => Ok(match channel::decided_before(answer.standing.as_deref()) {
+            Some(said) => Answered::Say(said.to_owned()),
+            None => refusal_of(answer.reason.as_deref()),
+        }),
         Err(error) if channel::unreachable(&error) => Err(not_taken(error)),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");

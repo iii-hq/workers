@@ -541,16 +541,13 @@ async fn handle_callback(
         let tapped = resolve_callback(deps, token, decision, always, &cfg).await;
         // Its buttons decide nothing any more; a newer message, if the call
         // is held for something else, keeps its own.
-        if let (Tapped::Nothing, Some(message)) = (&tapped, &cb.message) {
+        if let (Tapped::Nothing(_), Some(message)) = (&tapped, &cb.message) {
             let _ = telegram::edit_message_reply_markup(deps, chat_id, message.message_id).await;
         }
         let said = match tapped {
             Tapped::Decided => word.to_owned(),
             Tapped::DecidedOnce(unsaved) => format!("Approved. {unsaved}"),
-            Tapped::Nothing => {
-                "Nothing was decided: this request was already answered, or changed.".to_owned()
-            }
-            Tapped::Unanswered(why) => why.to_owned(),
+            Tapped::Nothing(why) | Tapped::Unanswered(why) => why.to_owned(),
         };
         telegram::answer_callback_query(deps, &cb.id, Some(&said)).await?;
         return Ok(());
@@ -560,6 +557,8 @@ async fn handle_callback(
     Ok(())
 }
 
+const NOTHING_LEFT: &str = "Nothing was decided: this request was already answered, or changed.";
+
 /// What came of a tap on a held call's button.
 enum Tapped {
     Decided,
@@ -567,8 +566,9 @@ enum Tapped {
     /// to say of it.
     DecidedOnce(&'static str),
     /// There is nothing left to decide, or the call is held for something else
-    /// than the message shows.
-    Nothing,
+    /// than the message shows: what to say, which is the decision that came
+    /// first when the gate knows it.
+    Nothing(&'static str),
     /// Nobody said it counted: what to say. The message keeps its buttons, to
     /// try again, and the end of its hold closes it if it did count.
     Unanswered(&'static str),
@@ -583,7 +583,7 @@ async fn resolve_callback(
 ) -> Tapped {
     let data = match kv::load_approval_callback(deps, token).await {
         Ok(Some(data)) => data,
-        Ok(None) => return Tapped::Nothing,
+        Ok(None) => return Tapped::Nothing(NOTHING_LEFT),
         Err(error) => {
             tracing::warn!(%error, "approval callback not read");
             return Tapped::Unanswered(channel::NOT_DECIDED);
@@ -607,8 +607,8 @@ async fn resolve_callback(
         cfg.timeout_ms,
     )
     .await;
-    let counted = match answer {
-        Ok(answer) => answer.resolved,
+    let answer = match answer {
+        Ok(answer) => answer,
         Err(error) => {
             tracing::warn!(%error, "approval resolve failed");
             return Tapped::Unanswered(channel::unanswered(&error));
@@ -616,8 +616,9 @@ async fn resolve_callback(
     };
     kv::delete_approval_callback(deps, token).await;
     // A tap that decided nothing allows no later call either.
-    if !counted {
-        return Tapped::Nothing;
+    if !answer.resolved {
+        let first = channel::decided_before(answer.standing.as_deref());
+        return Tapped::Nothing(first.unwrap_or(NOTHING_LEFT));
     }
     if approve_always
         && let Err(error) = approval::approve_always(

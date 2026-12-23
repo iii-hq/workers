@@ -187,6 +187,8 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
                 json!({ "result": "refused", "reason": "item_closed" })
             } else if data["given_in"] != "77" {
                 json!({ "result": "refused", "reason": "not_destination" })
+            } else if data["item_ref"] == "r_denied" {
+                json!({ "result": "refused", "reason": "item_closed", "standing": "denied" })
             } else {
                 json!({ "result": "applied" })
             }),
@@ -199,6 +201,10 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             },
             "approval::approve-always" => Ok(json!({})),
             "approval::list-pending" => Ok(json!({ "pending": bus.pending })),
+            // The call held since 1600 was approved already, and it ran.
+            "approval::resolve" if data["pending_at"] == 1_600 => {
+                Ok(json!({ "resolved": data["decision"] == "allow", "standing": "ran" }))
+            }
             // The gate holds the call since 1800.
             "approval::resolve" => {
                 Ok(json!({ "resolved": data["pending_at"].as_i64().is_none_or(|at| at == 1_800) }))
@@ -624,6 +630,16 @@ async fn a_closed_item_is_told_so_without_naming_it() {
     assert_eq!(answered_with(&rig), "That one is already closed.");
 }
 
+/// Answered somewhere else first, and this machine knows how.
+#[tokio::test]
+async fn an_item_decided_before_is_told_by_that_decision() {
+    let rig = rig(true, polling()).await;
+    webhook::process_update(&rig.deps, press(PAIRED, "i:a:r_denied"))
+        .await
+        .unwrap();
+    assert_eq!(answered_with(&rig), "It was already denied.");
+}
+
 #[tokio::test]
 async fn an_option_button_answers_with_that_option() {
     let rig = rig(true, polling()).await;
@@ -859,6 +875,24 @@ async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
         );
         assert_eq!(rig.calls_of("approval::approve-always").len(), rules);
     }
+}
+
+/// The approval counted and its reply was lost: whoever denies it next reads
+/// that it was approved and ran, never "Nothing was decided", nor "Denied".
+#[tokio::test]
+async fn a_tap_that_came_second_is_told_the_decision_that_stands() {
+    let rig = rig(true, polling()).await;
+    hold(&rig, 1_600).await;
+    let sent = rig.telegram.calls("sendMessage").pop().unwrap();
+    let rows = sent["reply_markup"]["inline_keyboard"].to_string();
+    let deny = rows
+        .split('"')
+        .find(|data| data.starts_with("d:"))
+        .expect("a button that denies");
+    webhook::process_update(&rig.deps, press(PAIRED, deny))
+        .await
+        .unwrap();
+    assert_eq!(answered_with(&rig), "It was already approved, and it ran.");
 }
 
 /// Taps "Approve always" on the last message sent, and gives what the person reads.
