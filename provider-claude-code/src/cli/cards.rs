@@ -2074,7 +2074,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn woken(w: &Worker) -> usize {
+    async fn turns_opened(w: &Worker) -> usize {
         for _ in 0..50 {
             if !calls_to(w, "harness::send").is_empty() {
                 break;
@@ -2106,7 +2106,7 @@ mod tests {
         assert_eq!(withdrawn[0]["question_id"], "cc_p_r1");
         assert_eq!(withdrawn[0]["reason"], "hook_gone");
         assert_eq!(w.with("c1", |s| s.asks.len()), Some(0));
-        assert_eq!(woken(&w).await, 1, "Claude Code goes on in a turn");
+        assert_eq!(turns_opened(&w).await, 1, "Claude Code goes on in a turn");
     }
 
     // Prevents: a call that ran, or that the person refused in the terminal,
