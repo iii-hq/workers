@@ -137,13 +137,13 @@ export function Turns(props: {
         <For each={props.turns}>
           {(t) => (
             <Column weight={1} align="center">
+              {/* In a large type a number that doesn't fit ends in dots: cut, it would be another number. */}
               <Text
                 role="codeSmall"
                 testTag={`turn:${t.d.number}`}
                 a11yLabel={saysOf(t)}
                 tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'faint'}
                 maxLines={1}
-                overflow="clip"
                 onPress={() => props.onSelect(t.d.id)}
               >
                 {String(t.d.number)}
