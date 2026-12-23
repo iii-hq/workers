@@ -79,7 +79,7 @@ impl Worker {
     async fn hears(&self, event: &str, connection: &str) {
         let change = json!({ "event": event, "worker_id": connection });
         let heard = self.bus.happened("engine::on-workers-changed", change);
-        assert!(heard.await >= 1, "nobody observes who comes and leaves");
+        assert_eq!(heard.await, 1, "who comes and leaves is heard once");
     }
 
     /// Turns reading off, from a connection that has said its name since, as a
@@ -146,6 +146,8 @@ async fn who_comes_and_who_leaves_is_told_to_the_steps() {
     let gone = worker.turn_reading_off("c-gone").await;
     let says = gone["error"].to_string();
     assert!(says.contains("didn't say who calls"), "{gone}");
+    // One for who left, which the names of a crowd don't fill.
+    assert_eq!(worker.bus.observers_of("engine::on-workers-changed"), 2);
 }
 
 /// Another screen turned live words off, and on again: nobody was asked there
