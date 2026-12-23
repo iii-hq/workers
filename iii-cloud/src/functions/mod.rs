@@ -46,6 +46,7 @@ pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
 pub const HANDOFF_BIND_ID: &str = "iii-cloud::handoff::bind";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
 pub const HANDOFF_BRIEF_ID: &str = "iii-cloud::handoff::brief";
+pub const HANDOFF_PUSH_ID: &str = "iii-cloud::handoff::push";
 pub const HANDOFF_WORKTREE_ID: &str = "iii-cloud::handoff::worktree";
 pub const AGENT_FEED_ID: &str = "iii-cloud::agent::feed";
 pub const AGENT_SEND_ID: &str = "iii-cloud::agent::send";
@@ -78,7 +79,7 @@ pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as 
 pub const CREATE_ENVIRONMENT_DESC: &str = "The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.";
 pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.";
 pub const API_WRITE_DESC: &str = "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.";
-pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.";
+pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch; a hand-off uses iii-cloud::handoff::push instead.";
 pub const CHECK_READ_DESC: &str = "Read, for a kept check, a slice of its run's whole redacted log (`log: {from_line, lines}`, at most 400 lines a call, with the line count) and/or a file the run left that the worker kept (`left: <path>`, only a path in the run's `restored` or `moved`, text up to 256 KiB). No path is read from disk by you.";
 pub const DISCONNECT_DESC: &str = "The page's own: sign out of iii cloud. Stops a sign-in that is waiting for approval and forgets the stored credential; the vault's secret stays. Answers the connection with status signed_out. Agents never call it.";
 pub const CHECK_CANCEL_DESC: &str = "The page's own: stop the local run going for the selected folder or environment (run_id names one). Answers the run as it ended (failed, RUN_CANCELLED); NO_RUN when none is going. Agents never call it.";
@@ -96,6 +97,7 @@ pub const HANDOFF_BIND_DESC: &str = "The page's own: the chat it opened for a ha
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
 pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
 pub const HANDOFF_BRIEF_DESC: &str = "Your brief, and only it: where to work, the base, the compose file, the problems (id, code, owner, severity, title, detail, file, line, fix) split into yours and the person's, the deploy failure when there is one, the next step, and run_failure ({stage, code, message, log_tail}) when your hand-off's latest local run failed. handoff_id is the id or the 8 characters of the marker line.";
+pub const HANDOFF_PUSH_DESC: &str = "Send your fix, in one call and instead of git and gh: commit the files it names in your worktree, push your fix branch, check and run that commit here and, on production with pull_request: true, open the pull request once the check is ready (an open one is updated by the push). The arguments but message come from `push` of iii-cloud::handoff::brief. It answers the check, the pull request and what to do next; when the check is not ready, fix it and call again: nothing is committed, sent or opened twice. Only your hand-off's own chat may call it. It refuses, with nothing committed or sent, when the arguments are not what would go, when a new file has a secret's name, and when the branch on GitHub has commits you don't have. It deploys nothing.";
 pub const HANDOFF_WORKTREE_DESC: &str = "Your hand-off's own worktree: {path, branch, base, created, merged_from, conflict}. Work only there, never in the person's folder. A hand-off that points at the person's folder gets one now (from the environment's branch, the person's branch merged in) and works there from then on; the page's selection does not change. handoff_id defaults to the selected environment's open hand-off.";
 pub const AGENT_FEED_DESC: &str = "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.";
 pub const AGENT_SEND_DESC: &str = "The page's own: the person's text into the selected environment's agent chat, as one turn of an intent: a button's (`intent`), else read from the words (a question asks, \"fix it\" fixes, anything else keeps what the journey had). ask and investigate turns run under a read-only function policy and pause the worker's own checks and continues; fix authorizes the fix of the item the person is on (`context`). handoff_id: the hand-off the page shows (WRONG_CHAT when the selection moved). Answers the session and the intent. Agents never call it.";
@@ -184,6 +186,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             HANDOFF_PROGRESS_DESC,
         ),
         spec::<HandoffBriefRequest, HandoffBriefResponse>(HANDOFF_BRIEF_ID, HANDOFF_BRIEF_DESC),
+        spec::<HandoffPushRequest, HandoffPushed>(HANDOFF_PUSH_ID, HANDOFF_PUSH_DESC),
         spec::<HandoffWorktreeRequest, HandoffWorktree>(HANDOFF_WORKTREE_ID, HANDOFF_WORKTREE_DESC),
         spec::<AgentFeedRequest, AgentFeed>(AGENT_FEED_ID, AGENT_FEED_DESC),
         spec::<AgentSendRequest, AgentSent>(AGENT_SEND_ID, AGENT_SEND_DESC),
@@ -544,6 +547,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HANDOFF_BRIEF_DESC,
         false,
         |c, r: HandoffBriefRequest| async move { crate::handoff::brief_for(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        HANDOFF_PUSH_ID,
+        HANDOFF_PUSH_DESC,
+        false,
+        |c, r: HandoffPushRequest| async move { crate::push::push(&c, r).await },
     );
     register(
         iii,

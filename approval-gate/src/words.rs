@@ -86,6 +86,7 @@ fn line(function: &str, args: &Value, t: Told, nested: bool) -> String {
     let known = files(function, args, t)
         .or_else(|| commands(function, args, t))
         .or_else(|| github(function, args, t))
+        .or_else(|| fixes(function, args, t))
         .or_else(|| worktrees(function, args, t))
         .or_else(|| requests(function, args, t))
         .or_else(|| database(function, args, t))
@@ -394,6 +395,30 @@ fn github(function: &str, args: &Value, t: Told) -> Option<String> {
     })
 }
 
+/// `iii-cloud::handoff::push`, which refuses to do anything else than what its arguments say.
+fn fixes(function: &str, args: &Value, t: Told) -> Option<String> {
+    if function != "iii-cloud::handoff::push" {
+        return None;
+    }
+    let files = strings(&args["files"])?;
+    let named = files.iter().map(|file| t.name(file)).collect();
+    let what = match files.len() {
+        0 => "no new file".to_owned(),
+        1 => format!("1 file ({})", t.several(named)),
+        many => format!("{many} files ({})", t.several(named)),
+    };
+    let then = match yes(args, "pull_request") {
+        true => "open or update its pull request if it passes",
+        false => "open no pull request",
+    };
+    Some(format!(
+        "Push {what} to the branch {} of {}, as {}, run it here to check it, and {then}",
+        t.name(filled(&args["branch"])?),
+        t.name(filled(&args["repository"])?),
+        t.quoted(filled(&args["message"])?),
+    ))
+}
+
 fn worktrees(function: &str, args: &Value, t: Told) -> Option<String> {
     let id = || Some(t.name(filled(&args["worktree_id"])?));
     Some(match function {
@@ -558,6 +583,18 @@ fn says(function: &str) -> &'static [&'static str] {
         "github::run::rerun" | "github::run::cancel" => &["repo", "run_id"],
         "github::workflow::run" => &["repo", "workflow", "ref", "inputs"],
         "github::release::create" => &["repo", "tag", "draft"],
+        // The worker takes no hand-off but the calling chat's own, and `cause_found` changes only what
+        // the page says of the fix.
+        "iii-cloud::handoff::push" => &[
+            "repository",
+            "branch",
+            "files",
+            "message",
+            "pull_request",
+            "handoff_id",
+            "id",
+            "cause_found",
+        ],
         "worktree::create" => &["repo_path", "branch"],
         "worktree::remove" => &["worktree_id", "delete_branch", "force"],
         "worktree::land" => &["worktree_id", "target_branch", "test_cmd"],

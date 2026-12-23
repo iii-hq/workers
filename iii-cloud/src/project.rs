@@ -1976,44 +1976,37 @@ async fn refresh_merged_worktree(
     let Ok(head) = git(wt, &["rev-parse", "HEAD"]).await else {
         return false;
     };
-    let merged = tool::run(
-        gh_bin,
-        &[
-            "pr",
-            "list",
-            "--head",
-            branch,
-            "--state",
-            "merged",
-            "--json",
-            "number,headRefOid",
-            "--limit",
-            "20",
-        ],
-        Some(top),
-        None,
-        "GH_FAILED",
-    )
-    .await
-    .ok()
-    .filter(|o| o.ok())
-    .and_then(|o| serde_json::from_str::<Value>(&o.stdout).ok())
     // Reset only when the merged pull request's head is exactly what this
     // worktree holds: local commits that were never pushed are never lost.
-    .and_then(|v| {
-        v.as_array().map(|a| {
-            a.iter()
-                .any(|p| p.get("headRefOid").and_then(Value::as_str) == Some(head.trim()))
-        })
-    })
-    .unwrap_or(false);
-    if merged {
+    if was_merged(gh_bin, top, branch, head.trim()).await {
         return git(wt, &["reset", "--hard", origin]).await.is_ok();
     }
     false
 }
 
-async fn is_ancestor(dir: &Path, a: &str, b: &str) -> Res<bool> {
+/// A pull request of `branch` was merged with exactly this head. False when `gh` does not say.
+pub(crate) async fn was_merged(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
+    let args = [
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "merged",
+        "--json",
+        "number,headRefOid",
+        "--limit",
+        "20",
+    ];
+    tool::run(gh_bin, &args, Some(dir), None, "GH_FAILED")
+        .await
+        .ok()
+        .filter(|o| o.ok())
+        .and_then(|o| serde_json::from_str::<Vec<Value>>(&o.stdout).ok())
+        .is_some_and(|pulls| pulls.iter().any(|p| p["headRefOid"] == head))
+}
+
+pub(crate) async fn is_ancestor(dir: &Path, a: &str, b: &str) -> Res<bool> {
     Ok(tool::run(
         "git",
         &["merge-base", "--is-ancestor", a, b],
@@ -2186,7 +2179,7 @@ async fn put_back(
 }
 
 /// A merge is in progress in `wt` (`MERGE_HEAD` is there).
-async fn merging(wt: &Path) -> bool {
+pub(crate) async fn merging(wt: &Path) -> bool {
     git(wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
         .await
         .is_ok()

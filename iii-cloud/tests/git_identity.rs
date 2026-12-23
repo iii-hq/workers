@@ -125,7 +125,7 @@ async fn without_a_git_identity_a_merged_branch_starts_again_and_real_work_says_
         "0",
         "no merge commit"
     );
-    // The leftover origin branch stays: the agent's first push replaces it (`--force-with-lease`).
+    // The leftover origin branch stays: the hand-off's push replaces it once its pull request was merged.
     assert_eq!(
         git(
             &r.origin,

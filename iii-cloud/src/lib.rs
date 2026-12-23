@@ -30,6 +30,7 @@ pub mod problems;
 pub mod project;
 pub mod promote;
 pub mod propose;
+pub mod push;
 pub mod redact;
 pub mod run;
 pub mod secret;

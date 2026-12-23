@@ -18,6 +18,7 @@ functions:
   - iii-cloud::check::read
   - iii-cloud::status
   - iii-cloud::handoff::progress
+  - iii-cloud::handoff::push
   - iii-cloud::handoff::worktree
   - iii-cloud::values
   - iii-cloud::secret

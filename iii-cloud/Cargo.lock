@@ -824,6 +824,8 @@ dependencies = [
  "futures-util",
  "hex",
  "iii-console-ui",
+ "iii-helpers",
+ "iii-open-files",
  "iii-sdk",
  "libc",
  "rand 0.8.8",
@@ -886,6 +888,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-open-files"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

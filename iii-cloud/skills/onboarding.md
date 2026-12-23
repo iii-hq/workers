@@ -212,6 +212,8 @@ On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-clo
 
 ## 9. Commit, push, and for production open the pull request
 
+In a hand-off, one call does it: `iii-cloud::handoff::push` (step 5 of the "Fix loop" of `iii-cloud`). Without one:
+
 ```
 git add <the files you changed> && git commit -m "<message>"
 git push --force-with-lease -u origin HEAD
@@ -221,8 +223,7 @@ gh pr create --base <environment branch> --head <fix branch> \
 Changes: <one line of what you changed>"
 ```
 
-Run it from the worktree. The fix branch is `worktree.branch` of the brief
-(`project.workspace.branch`).
+Run it from the worktree. The fix branch is `project.workspace.branch`.
 
 An environment that is not production (`pushes_directly` in the brief) has no
 pull request: it gets an assisted deploy. Push only your fix branch, check and

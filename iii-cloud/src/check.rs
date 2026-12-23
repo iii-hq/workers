@@ -824,7 +824,7 @@ async fn push_fix_branch(sel: &Selected, commit: &str) -> Res<()> {
 
 /// The workspace's branch when the check may push it: an `iii-cloud/` branch no environment
 /// tracks. An environment's branch is pushed by the person's deploy only.
-async fn fix_branch(sel: &Selected) -> Res<String> {
+pub(crate) async fn fix_branch(sel: &Selected) -> Res<String> {
     let branch = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await?
         .trim()
@@ -1066,7 +1066,7 @@ async fn changed_paths(dir: &Path) -> Option<Vec<String>> {
 /// Every uncommitted path of the worktree is uncommitted in the person's folder
 /// too, with the same content: the files an older worker copied. Paths and
 /// bytes only; anything else is not a copy.
-async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<String>> {
+pub(crate) async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<String>> {
     let mine = changed_paths(ws).await?;
     let theirs = changed_paths(folder).await?;
     if mine.is_empty() {
@@ -1247,12 +1247,26 @@ async fn fetch_plan_again(
 }
 
 pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
+    check_and(ctx, request, |_| true).await
+}
+
+/// The check, whose run here is made only when `worth` says so of what the rest of it found.
+pub(crate) async fn check_and(
+    ctx: &Arc<Ctx>,
+    request: CheckRequest,
+    worth: fn(&Check) -> bool,
+) -> Res<Check> {
     let started = Instant::now();
     // The harness drops a call at 300 s: every wait of this one ends by then,
     // counted from the start (the fetch and the plan read take from it too).
     let deadline = started + crate::run::call_wait(ctx);
     // A check pushes the fix branch: a hand-off the person only asked a question on makes none.
     crate::handoff::authorized(ctx, request.handoff_id.as_deref())?;
+    if request.handoff_id.is_some() && request.push == Some(true) {
+        return Err(CloudError::invalid(
+            "a hand-off's branch is sent by `iii-cloud::handoff::push`, which checks it too: call that instead",
+        ));
+    }
     if let (Some(id), Some(seen)) = (&request.handoff_id, request.cause_found) {
         crate::fix::saw_cause(ctx, id, Some(seen));
     }
@@ -1898,7 +1912,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     };
     // A call the running run would refuse is refused before anything is stored: a refused check
     // is not the environment's latest, and it takes no slot of the history.
-    let run_plan = if request.run.unwrap_or(false) {
+    let run_plan = if request.run.unwrap_or(false) && worth(&check) {
         let key = run_key(
             &sel.workspace,
             manifest.as_ref(),

@@ -179,6 +179,29 @@ Where the approval gate asks for an OK on every call, the agent of a hand-off re
 that one chat, because the person who asked for the work asked for it to be read. The machine's rules still decide: where
 they refuse the function, nothing is recorded. Every other call goes on asking.
 
+## The agent sends its fix in one call
+
+`iii-cloud::handoff::push` takes the fix from the worktree to GitHub: it commits the files the call names, pushes the
+fix's own branch, checks that commit and, when nothing blocks it, runs the app here. On production it then opens the pull
+request, or leaves the open one, which the push updated. It deploys nothing.
+
+What the person approves is what happens. The call says the repository, the branch, every file, the commit's message and
+whether it opens a pull request, the approval gate writes its line from that, and the worker compares it with the
+worktree and with GitHub before the first commit. Nothing is committed or sent when:
+
+- the call does not come from the chat the fix was handed to, or that chat only reads now (its first turn, a risk you
+  have not answered, a question);
+- a file that would go is not named, or a named one is not part of the fix;
+- the worktree is your own folder, or holds copies of what you have not committed there;
+- an environment deploys the branch, or the branch on GitHub has commits the worktree does not. Only an earlier try whose
+  pull request was merged is replaced;
+- a new file has a name a secret would have, by the same rule that keeps such a file from being read without an approval.
+  It counts in any commit that would go, a later one that deletes it included. If the project needs the file, commit and
+  push it yourself.
+
+A second call finds the commit, the branch and the pull request of the first, and goes on from there. `iii-cloud::check
+{push: true}` stays for work without a hand-off.
+
 ## Automatic mode
 
 The page's "Do it for me" (on the check stage of an imported environment, once it

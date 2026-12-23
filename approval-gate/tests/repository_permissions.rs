@@ -97,11 +97,31 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
                 "{id} should be denied"
             );
         }
+        // It writes on the person's GitHub: each call waits for them.
+        let push = "iii-cloud::handoff::push";
+        assert_eq!(
+            permissions.check(push, &json!({}), PermissionMode::Manual),
+            Decision::NeedsApproval
+        );
         for id in [
+            "iii-cloud::agent::feed",
+            "iii-cloud::alerts",
             "iii-cloud::api",
             "iii-cloud::check",
             "iii-cloud::check::get",
+            "iii-cloud::check::read",
+            "iii-cloud::connect",
+            "iii-cloud::folders",
+            "iii-cloud::handoff::brief",
+            "iii-cloud::handoff::progress",
             "iii-cloud::handoff::worktree",
+            "iii-cloud::machine::status",
+            "iii-cloud::project::resolve",
+            "iii-cloud::project::status",
+            "iii-cloud::project::use",
+            "iii-cloud::propose",
+            "iii-cloud::secret",
+            "iii-cloud::site::preview",
             "iii-cloud::values",
             "iii-cloud::watch",
             "iii-cloud::status",

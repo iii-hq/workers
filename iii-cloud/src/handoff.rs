@@ -200,7 +200,7 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
 const FIX_PREFIX: &str = "iii-cloud/ready-";
 
 /// A worker worktree on a fix branch, not the person's checkout.
-fn own_worktree(checkout: &str, path: &str, branch: &str) -> bool {
+pub(crate) fn own_worktree(checkout: &str, path: &str, branch: &str) -> bool {
     branch.starts_with(FIX_PREFIX)
         && !crate::project::same_path(Path::new(checkout), Path::new(path))
 }
@@ -3500,7 +3500,7 @@ fn earlier_try_note(worktree: &std::path::Path, branch: &str) -> Option<String> 
         .status
         .success();
     (!ancestor).then(|| {
-        format!("an earlier try left {remote}; your first push replaces it with --force-with-lease")
+        format!("{remote} has commits your worktree does not: `iii-cloud::handoff::push` replaces them when they are an earlier try whose pull request was merged, and says whose they are when they are not")
     })
 }
 
@@ -3569,6 +3569,17 @@ pub(crate) fn check_baseline(
         }
     }
     baseline
+}
+
+/// How a fix goes from the worktree to GitHub.
+fn way_out(pull_request: bool) -> String {
+    let opens = match pull_request {
+        true => ", and opens the pull request once that is ready",
+        false => "",
+    };
+    format!(
+        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`, instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again."
+    )
 }
 
 /// What the agent needs for a hand-off, from the stored state. Redacted.
@@ -3667,20 +3678,21 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
                     .collect(),
             },
         });
+    let pushes_directly = env.is_some_and(|e| !e.production);
+    let way_out = way_out(!pushes_directly);
     let next_step = match h.kind {
-        HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
-        HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request. A variable that is not set is never yours: only the person sets variables, so say which one.",
-        HandoffKind::LiveFix => "What is live is not well: read `evidence` (the health, then the error lines), find the cause in the code, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
-        HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.",
-        HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
+        HandoffKind::Ready => format!("Fix the problems that are yours in the worktree. {way_out}"),
+        HandoffKind::DeployFix => format!("Read the failure, and fix it in the worktree. A variable that is not set is never yours: only the person sets variables, so say which one. {way_out}"),
+        HandoffKind::LiveFix => format!("What is live is not well: read `evidence` (the health, then the error lines), find the cause in the code, and fix it in the worktree. {way_out}"),
+        HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.".to_string(),
+        HandoffKind::PullRequest => way_out.clone(),
         // The whole way, from an imported environment: Ready's work, and on a non-production
         // environment the deploy is the agent's own (the pushes_directly text below). On production
         // it is Ready's: the pull request, and the merge and deploy are the person's.
-        HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
+        HandoffKind::Auto => format!("Fix the problems that are yours in the worktree. {way_out} Then hand the merge and deploy to the person (production is theirs: you never deploy it)."),
         // Replaced below by the question's own words.
-        HandoffKind::Ask => "",
-    }
-    .to_string();
+        HandoffKind::Ask => String::new(),
+    };
     let env_manifest = env
         .and_then(|e| e.manifest.as_deref())
         .and_then(crate::local::confined)
@@ -3709,31 +3721,30 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         .as_ref()
         .map(|w| other_compose_files(Path::new(&w.path), &manifest))
         .unwrap_or_default();
-    let pushes_directly = env.is_some_and(|e| !e.production);
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
     let asks = h.kind == HandoffKind::Ask;
     let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         // Its own words, not Ready's: Ready's end in a pull request, which a test environment never gets.
         format!(
-            "Fix the problems that are yours in the worktree, commit, push only your fix branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} is not production. Never push a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
+            "Fix the problems that are yours in the worktree. {way_out} No pull request: {env} is not production. Once its check is ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
         )
     } else if pushes_directly && h.kind != HandoffKind::Import && !asks {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
-            "Fix what is yours in the worktree, commit, push only your fix branch, run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Never push a branch an environment deploys from. Your job ends there: tell the person to review and deploy on the page; you never deploy."
+            "Fix what is yours in the worktree. {way_out} No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Your job ends when the check is ready: tell the person to review and deploy on the page; you never deploy."
         )
     } else {
         next_step
     };
     // Where it works, and the fix branch by its real name (`ready-<env>-2` when
-    // the first name was taken). Only a fix branch is ever pushed with a lease.
+    // the first name was taken).
     let next_step = match &worktree {
         Some(w) if h.kind != HandoffKind::Import => {
             let push = match w.branch.starts_with(FIX_PREFIX) {
                 true => format!(
-                    " Your fix branch is {}: push it with `git push --force-with-lease -u origin HEAD` from {}.",
-                    w.branch, w.path
+                    " Your fix branch is {}: never push another, one an environment deploys from least of all.",
+                    w.branch
                 ),
                 false => String::new(),
             };
@@ -3881,6 +3892,7 @@ fn question_step(intent: Intent) -> String {
 /// when the newest run of the hand-off's environment failed.
 pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<HandoffBriefResponse> {
     let secrets = env_values(ctx);
+    let push = crate::push::arguments(ctx, &request.handoff_id).await;
     ctx.store
         .read(|s| {
             let h = s.handoffs.iter().find(|h| h.is(&request.handoff_id))?;
@@ -3904,6 +3916,7 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
             Some(HandoffBriefResponse {
                 brief: brief(s, h, &secrets),
                 run_failure,
+                push,
             })
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))

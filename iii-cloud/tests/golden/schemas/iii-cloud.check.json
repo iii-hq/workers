@@ -1,5 +1,5 @@
 {
-  "description": "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.",
+  "description": "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch; a hand-off uses iii-cloud::handoff::push instead.",
   "function_id": "iii-cloud::check",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -61,7 +61,7 @@
       },
       "push": {
         "default": null,
-        "description": "Push the workspace's fix branch first (`--force-with-lease`), so the cloud can plan its head. `PUSH_REFUSED` for a branch an environment tracks or that is not an `iii-cloud/` fix branch.",
+        "description": "Push the workspace's fix branch first (`--force-with-lease`), so the cloud can plan its head. `PUSH_REFUSED` for a branch an environment tracks or that is not an `iii-cloud/` fix branch. Not for a hand-off: `iii-cloud::handoff::push` sends its branch.",
         "type": [
           "boolean",
           "null"

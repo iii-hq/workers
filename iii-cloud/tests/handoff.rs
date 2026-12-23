@@ -955,16 +955,13 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         ),
         (Some("a.yaml"), Some(3), Some("Do the thing."))
     );
-    assert!(brief.next_step.contains("check {run: true}"));
-    // On the pull request path the push comes before the check: a check of an unpushed commit says `not_pushed`.
-    let at = |t: &str| {
+    // One call takes the fix to GitHub, checks it and opens the pull request: nothing by hand in the shell.
+    assert!(
         brief
             .next_step
-            .find(t)
-            .unwrap_or_else(|| panic!("{t}: {}", brief.next_step))
-    };
-    assert!(
-        at("push the branch") < at("run `iii-cloud::check {}`"),
+            .contains("call `iii-cloud::handoff::push` with its `push` and a commit `message`")
+            && brief.next_step.contains("opens the pull request")
+            && !brief.next_step.contains("gh pr create"),
         "{}",
         brief.next_step
     );
@@ -2178,7 +2175,7 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
     assert_eq!(
         brief(&h).remote_branch_note.as_deref(),
         Some(
-            "an earlier try left origin/iii-cloud/ready-production-0a1b2; your first push replaces it with --force-with-lease"
+            "origin/iii-cloud/ready-production-0a1b2 has commits your worktree does not: `iii-cloud::handoff::push` replaces them when they are an earlier try whose pull request was merged, and says whose they are when they are not"
         )
     );
     // When the remote branch is part of this worktree's own history, it is this try's: no note.

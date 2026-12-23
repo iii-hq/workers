@@ -2829,10 +2829,9 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         .unwrap();
     assert!(brief.pushes_directly);
     assert!(
-        brief.next_step.contains("push only your fix branch")
-            && brief
-                .next_step
-                .contains("Never push a branch an environment deploys from")
+        brief
+            .next_step
+            .contains("call `iii-cloud::handoff::push` with its `push`")
             && brief
                 .next_step
                 .contains("production gets an assisted deploy")
@@ -2842,9 +2841,10 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         brief.next_step
     );
     assert!(
-        brief.next_step.contains(
-            "Your fix branch is iii-cloud/ready-production-0a1b2: push it with `git push --force-with-lease -u origin HEAD`"
-        ),
+        brief.next_step.contains(&format!(
+            "Your fix branch is {}: never push another, one an environment deploys from least of all.",
+            brief.worktree.as_ref().unwrap().branch
+        )),
         "{}",
         brief.next_step
     );
@@ -2879,7 +2879,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         .unwrap();
     assert_eq!(brief.kind, HandoffKind::PullRequest);
     assert!(
-        !brief.next_step.contains("gh pr create") && brief.next_step.contains("No pull request"),
+        !brief.next_step.contains("opens the pull request")
+            && brief.next_step.contains("No pull request"),
         "{}",
         brief.next_step
     );
@@ -5206,7 +5207,7 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     // Production: nothing to deploy or fill; the pull request, and the person merges and deploys.
     let b = brief(&s);
     assert!(
-        b.next_step.contains("open the pull request"),
+        b.next_step.contains("opens the pull request"),
         "{}",
         b.next_step
     );
@@ -5236,7 +5237,7 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     );
     // One instruction, not two: a test environment never gets a pull request.
     assert!(
-        !b.next_step.contains("open the pull request"),
+        !b.next_step.contains("opens the pull request"),
         "{}",
         b.next_step
     );

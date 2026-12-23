@@ -562,7 +562,8 @@ pub struct CheckRequest {
     pub manifest: Option<String>,
     /// Push the workspace's fix branch first (`--force-with-lease`), so the
     /// cloud can plan its head. `PUSH_REFUSED` for a branch an environment
-    /// tracks or that is not an `iii-cloud/` fix branch.
+    /// tracks or that is not an `iii-cloud/` fix branch. Not for a hand-off:
+    /// `iii-cloud::handoff::push` sends its branch.
     #[serde(default)]
     pub push: Option<bool>,
     /// With `run`: run again even when a passed run of the same commit, compose
@@ -1452,12 +1453,72 @@ pub struct RunFailure {
     pub log_tail: Vec<String>,
 }
 
+/// `iii-cloud::handoff::push` input. The person approves the call by what it says here, so each of
+/// these is compared with the worktree and with GitHub first: `push` of the brief has them.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffPushRequest {
+    /// Your hand-off, from its own chat only.
+    #[serde(alias = "id")]
+    pub handoff_id: String,
+    /// `owner/name`: where the branch goes.
+    pub repository: String,
+    /// Your fix branch.
+    pub branch: String,
+    /// Every file that goes, from the worktree's root: what is not committed yet, and what your
+    /// commits that GitHub does not have changed. A file this leaves out refuses the call.
+    pub files: Vec<String>,
+    /// The commit's message. A new pull request has the messages of all the fix's commits: the first
+    /// line of the first one is its title.
+    pub message: String,
+    /// Production only: open the pull request once the check is ready, or leave the open one, which
+    /// the push updates.
+    #[serde(default)]
+    pub pull_request: bool,
+    /// Whether the cause was found, when that is no longer what the first turn said (as in
+    /// `iii-cloud::check`).
+    #[serde(default)]
+    pub cause_found: Option<bool>,
+}
+
+/// `iii-cloud::handoff::push` output.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HandoffPushed {
+    /// The commit your branch is on, here and on GitHub.
+    pub commit: String,
+    /// The files this call committed; none when they already were.
+    pub committed: Vec<String>,
+    /// Whether this call sent the branch; false when GitHub already had the commit.
+    pub sent: bool,
+    /// The check of that commit, with its run here.
+    pub check: Option<Check>,
+    pub pull_request: Option<FixPull>,
+    /// What failed after the branch was sent.
+    pub error: Option<WorkerError>,
+    /// What you do now.
+    pub next: String,
+}
+
+/// The arguments of `iii-cloud::handoff::push` for the worktree as it is now, but the `message`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BriefPush {
+    pub handoff_id: String,
+    pub repository: String,
+    pub branch: String,
+    pub files: Vec<String>,
+    pub pull_request: bool,
+}
+
 /// `iii-cloud::handoff::brief` output: the brief, and the failed run when there is one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffBriefResponse {
     #[serde(flatten)]
     pub brief: HandoffBrief,
     pub run_failure: Option<RunFailure>,
+    /// The arguments of `iii-cloud::handoff::push` as the worktree is now. Add the `message`, and
+    /// take out of the worktree any file here that is not of the fix.
+    #[serde(default)]
+    pub push: Option<BriefPush>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1556,8 +1617,7 @@ pub struct HandoffBrief {
     /// Other compose files tracked in the worktree that declare `containers:`
     /// (at most 10). They are not checked or deployed.
     pub other_compose_files: Vec<String>,
-    /// One line when an earlier try left the fix branch on origin: the first
-    /// push replaces it with `--force-with-lease`.
+    /// One line when the fix branch on origin has commits the worktree does not.
     #[serde(default)]
     pub remote_branch_note: Option<String>,
     pub check_id: Option<String>,

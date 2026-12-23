@@ -1,0 +1,611 @@
+//! `iii-cloud::handoff::push`: what a fix changed, taken from its worktree to GitHub in one call. It
+//! commits the files, sends the fix's own branch, checks and runs it here, and on production opens
+//! the pull request once that check is ready. It deploys nothing.
+//!
+//! The person approves the call by its arguments, so what it would do is compared with them first,
+//! and anything else is refused before the first commit. A call that repeats finds its own commit,
+//! branch and pull request, and goes on from there.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::check::{
+    Selected, check_and, copies_of_the_folders_changes, fix_branch, is_deployable, selected_for,
+};
+use crate::ctx::Ctx;
+use crate::error::{CloudError, Res};
+use crate::handoff::{authorized, own_worktree, retired};
+use crate::tool::{gh, git};
+use crate::types::*;
+
+/// The files a refusal names, at most.
+const NAMED: usize = 20;
+
+pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPushed> {
+    let callers = callers();
+    let h = own(ctx, &request.handoff_id, &callers)?;
+    let copy = its_copy(ctx, &h).await?;
+    let (ws, repository) = (copy.sel.workspace.as_path(), copy.repository.as_str());
+    let env = environment(ctx, &copy.sel).await?;
+
+    let mut other = vec![];
+    if !request.repository.eq_ignore_ascii_case(repository) {
+        other.push(format!("the repository is {repository}"));
+    }
+    if request.branch != h.branch {
+        other.push(format!("the branch is {}", h.branch));
+    }
+    if request.pull_request && !env.production {
+        other.push(format!(
+            "{} is not production, so it has no pull request",
+            env.name
+        ));
+    }
+    if !other.is_empty() {
+        return Err(not_what_it_says(&other.join("; ")));
+    }
+
+    let gh_bin = ctx.config().await.gh_bin.clone();
+    let remote = remote_head(ws, &h.branch).await?;
+    let lease = may_send(&gh_bin, ws, &h.branch, remote.as_deref()).await?;
+    let named: BTreeSet<String> = request.files.iter().cloned().collect();
+    let changed = changed(ctx, &copy, &named).await?;
+    let going: BTreeSet<String> = changed.iter().cloned().chain(unsent(ws).await?).collect();
+    as_named(ctx, ws, &env, &named, &going).await?;
+    no_secret(ws, &changed).await?;
+
+    // The person may have stopped or paused it while git and iii cloud answered.
+    own(ctx, &h.id, &callers)?;
+    let committed = commit(ws, &changed, &request.message).await?;
+    let commit = head(ws).await?;
+    let sent = remote.as_deref() != Some(commit.as_str());
+    if sent {
+        send(ws, &h.branch, &commit, &lease).await?;
+    }
+
+    // What was sent stays sent: what fails from here on is part of the answer.
+    let mut done = HandoffPushed {
+        commit,
+        committed,
+        sent,
+        check: None,
+        pull_request: None,
+        error: None,
+        next: String::new(),
+    };
+    let check = CheckRequest {
+        handoff_id: Some(h.id.clone()),
+        run: Some(true),
+        cause_found: request.cause_found,
+        ..Default::default()
+    };
+    // What is blocked already is not worth the minutes of a run.
+    match check_and(ctx, check, is_deployable).await {
+        Ok(check) => done.check = Some(check),
+        Err(e) => done.error = Some(e.to_worker_error()),
+    }
+    let ready = done
+        .check
+        .as_ref()
+        .filter(|c| c.ready && c.commit == done.commit);
+    let is_ready = ready.is_some();
+    if let (Some(check), true) = (ready, request.pull_request) {
+        let branches = (h.branch.as_str(), env.branch.as_str());
+        match pull_request(&gh_bin, ws, repository, branches, &check.report).await {
+            Ok((number, url)) => {
+                let pull = FixPull {
+                    number,
+                    url,
+                    commit: done.commit.clone(),
+                };
+                crate::fix::has_pull(ctx, &h.id, pull.clone());
+                done.pull_request = Some(pull);
+            }
+            Err(e) => done.error = Some(e.to_worker_error()),
+        }
+    }
+    done.next = next(&done, is_ready, request.pull_request, &env);
+    Ok(done)
+}
+
+/// The arguments of the call for the worktree as it is now. `None` when the hand-off has nothing it
+/// may send: it only reads, or it has no worktree of its own.
+pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
+    let h = ctx
+        .store
+        .read(|s| s.handoffs.iter().find(|h| h.is(handoff_id)).cloned())?;
+    if h.agent.intent != Intent::Fix {
+        return None;
+    }
+    let copy = its_copy(ctx, &h).await.ok()?;
+    let ws = copy.sel.workspace.as_path();
+    let (changed, _) = crate::run::dirty_split(ctx, ws).await?;
+    let going: BTreeSet<String> = changed.into_iter().chain(unsent(ws).await.ok()?).collect();
+    Some(BriefPush {
+        handoff_id: h.id,
+        repository: copy.repository,
+        branch: h.branch,
+        files: going.into_iter().collect(),
+        pull_request: copy.sel.env.production,
+    })
+}
+
+// --- who calls, and for what ----------------------------------------------------------------
+
+/// The chats the call says it comes from: the harness writes them on the calls it makes for one, in
+/// what goes with the whole chain of calls and on the call itself. An agent writes neither.
+fn callers() -> Vec<String> {
+    let chain = iii_helpers::observability::get_all_baggage().remove("iii.session.id");
+    let stamp = iii_sdk::current_invocation()
+        .and_then(|call| call.metadata)
+        .and_then(|m| m["__harness_session"].as_str().map(str::to_owned));
+    chain.into_iter().chain(stamp).collect()
+}
+
+/// The hand-off, when the call is of its own chat and it may change something now.
+fn own(ctx: &Ctx, handoff_id: &str, callers: &[String]) -> Res<Handoff> {
+    let h = ctx
+        .store
+        .read(|s| s.handoffs.iter().find(|h| h.is(handoff_id)).cloned())
+        .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    let session = h.agent.session_id.as_deref();
+    if callers.is_empty() || callers.iter().any(|c| Some(c.as_str()) != session) {
+        return Err(CloudError::new(
+            "WRONG_CHAT",
+            "Nothing was committed or sent: only the chat a fix was handed to sends it.",
+        ));
+    }
+    if crate::fix::studying(&h) {
+        let why = match crate::fix::at_risk(&h) {
+            true => "the fix has a risk, and the person has not said to go on",
+            false => "the first turn of a fix only reads",
+        };
+        return Err(CloudError::new(
+            "NOT_AUTHORIZED",
+            format!("Nothing was committed or sent: {why}."),
+        ));
+    }
+    authorized(ctx, Some(&h.id))?;
+    if h.agent.state == AgentPhase::Stopped || retired(ctx, &h) {
+        return Err(CloudError::new(
+            "HANDOFF_ENDED",
+            "This hand-off has ended (the person stopped it, or it has been quiet too long). The person starts a new one on the page.",
+        ));
+    }
+    Ok(h)
+}
+
+/// Where a fix works, and where it goes.
+struct Copy {
+    sel: Selected,
+    /// The person's own folder.
+    folder: PathBuf,
+    /// `owner/name`, as the worktree's origin says it.
+    repository: String,
+}
+
+/// The hand-off's own copy of the code: nothing is committed or sent from another folder.
+async fn its_copy(ctx: &Ctx, h: &Handoff) -> Res<Copy> {
+    let sel = selected_for(ctx, Some(&h.id)).await?;
+    let main = crate::project::main_checkout(&sel.workspace).await?;
+    let folder = match &h.fix {
+        Some(fix) => PathBuf::from(&fix.project.path),
+        None => main.clone(),
+    };
+    let ws = sel.workspace.to_string_lossy();
+    if [&main, &folder]
+        .iter()
+        .any(|theirs| !own_worktree(&theirs.to_string_lossy(), &ws, &h.branch))
+    {
+        return Err(CloudError::new(
+            "WRONG_WORKTREE",
+            "This hand-off points at the person's own folder, and nothing is committed or sent from there. Call `iii-cloud::handoff::worktree` and work in the copy it answers.",
+        ));
+    }
+    let repository = origin(&sel.workspace).await?;
+    Ok(Copy {
+        sel,
+        folder,
+        repository,
+    })
+}
+
+/// The one repository origin reads from and sends to.
+async fn origin(ws: &Path) -> Res<String> {
+    let mut found = BTreeSet::new();
+    for key in ["remote.origin.url", "remote.origin.pushurl"] {
+        // No such setting is an exit code, not an address.
+        let urls = git(ws, &["config", "--get-all", key])
+            .await
+            .unwrap_or_default();
+        found.extend(urls.lines().map(crate::project::parse_remote));
+    }
+    match (found.len(), found.pop_first().flatten()) {
+        (1, Some(repository)) => Ok(repository),
+        _ => Err(CloudError::new(
+            "NO_GITHUB_REMOTE",
+            "The worktree's origin is not one GitHub repository. Nothing was committed or sent.",
+        )),
+    }
+}
+
+/// The environment as iii cloud has it now, when no environment of its project deploys the branch
+/// of the worktree.
+async fn environment(ctx: &Arc<Ctx>, sel: &Selected) -> Res<EnvironmentInfo> {
+    let unread = || {
+        CloudError::new(
+            "CLOUD_UNREADABLE",
+            "iii cloud can't be read now, so which branches it deploys is not known. Nothing was committed or sent. Try again.",
+        )
+    };
+    let (env, project) = crate::status::refresh_environment_of_project(ctx, sel)
+        .await
+        .ok_or_else(unread)?;
+    let now = Selected {
+        env: env.clone(),
+        ..sel.clone()
+    };
+    let branch = fix_branch(&now).await?;
+    // A key reads its own environment only: the others are then as they were last read, above.
+    let all = match ctx.conn().await.method {
+        Some(Method::ApiKey) => vec![],
+        _ => {
+            let project = project.ok_or_else(unread)?;
+            crate::project::read_environments(ctx, &sel.team_id, &project)
+                .await
+                .map_err(|_| unread())?
+        }
+    };
+    if all.iter().any(|e| e.branch == branch) {
+        return Err(refused(format!(
+            "an environment deploys {branch}, and only the person's deploy pushes it."
+        )));
+    }
+    Ok(env)
+}
+
+// --- what would go, and where ---------------------------------------------------------------
+
+/// The arguments are not what the call would do.
+fn not_what_it_says(what: &str) -> CloudError {
+    CloudError::invalid(format!(
+        "Nothing was committed or sent: {what}. `push` of `iii-cloud::handoff::brief` has the arguments as they are now."
+    ))
+}
+
+fn refused(why: String) -> CloudError {
+    CloudError::new(
+        "PUSH_REFUSED",
+        format!("Nothing was committed or sent: {why}"),
+    )
+}
+
+async fn head(ws: &Path) -> Res<String> {
+    let head = git(ws, &["rev-parse", "HEAD"]).await?;
+    Ok(head.trim().to_string())
+}
+
+/// The branch on origin, with its commits brought here. `None`: origin has no such branch.
+async fn remote_head(ws: &Path, branch: &str) -> Res<Option<String>> {
+    let remote = crate::check::remote_ref(ws, branch).await?;
+    if remote.is_some() {
+        let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        git(ws, &["fetch", "--quiet", "origin", &spec]).await?;
+    }
+    Ok(remote)
+}
+
+/// What origin's branch must still be when it is sent (empty: no such branch), or a refusal when
+/// that would drop somebody's commits. Only an earlier try whose pull request was merged is
+/// replaced: its work is in the environment's branch.
+async fn may_send(gh_bin: &str, ws: &Path, branch: &str, remote: Option<&str>) -> Res<String> {
+    let Some(remote) = remote else {
+        return Ok(String::new());
+    };
+    if crate::project::is_ancestor(ws, remote, "HEAD").await?
+        || crate::project::was_merged(gh_bin, ws, branch, remote).await
+    {
+        return Ok(remote.to_string());
+    }
+    let commits = git(
+        ws,
+        &["log", "--format=%h %an: %s", &format!("HEAD..{remote}")],
+    )
+    .await?;
+    let commits: Vec<String> = commits.lines().map(str::to_owned).collect();
+    Err(refused(format!(
+        "{branch} has commits on GitHub that are not in your worktree, and they are not overwritten: {}. If they belong with this fix, commit your files, run `git merge origin/{branch}` in the worktree and call this again. If you don't know whose they are, ask the person.",
+        listed(&commits)
+    )))
+}
+
+/// The agent's own changes that are not committed: what a local run left is not one.
+async fn changed(ctx: &Ctx, copy: &Copy, named: &BTreeSet<String>) -> Res<Vec<String>> {
+    let ws = copy.sel.workspace.as_path();
+    if crate::project::merging(ws).await {
+        return Err(CloudError::new(
+            "MERGE_IN_PROGRESS",
+            "Nothing was committed or sent: a merge is not finished in the worktree. Resolve it and commit it, then call this again.",
+        ));
+    }
+    let (mut changed, _) = crate::run::dirty_split(ctx, ws).await.ok_or_else(|| {
+        CloudError::new("GIT_FAILED", "git can't say what changed in the worktree.")
+    })?;
+    // While a local run goes, its files are among them: only what the agent names is its own.
+    let slot = ws.to_string_lossy().into_owned();
+    if ctx.runs.lock().unwrap().contains_key(&slot) {
+        changed.retain(|file| named.contains(file));
+    }
+    if let Some(files) = copies_of_the_folders_changes(ws, &copy.folder).await {
+        return Err(refused(format!(
+            "the worktree holds copies of what the person has not committed in their own folder: {}. Take them out of the worktree and call this again.",
+            listed(&files)
+        )));
+    }
+    Ok(changed)
+}
+
+/// The files of the commits that are here and on no branch of origin.
+async fn unsent(ws: &Path) -> Res<Vec<String>> {
+    files_of_the_unsent(ws, &[]).await
+}
+
+async fn files_of_the_unsent(ws: &Path, only: &[&str]) -> Res<Vec<String>> {
+    // `-c`: of a merge, only what is in neither side.
+    let mut args = vec![
+        "log",
+        "-c",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        "--format=",
+    ];
+    args.extend(only);
+    args.extend(["HEAD", "--not", "--remotes=origin"]);
+    let out = git(ws, &args).await?;
+    let files: BTreeSet<String> = out
+        .split('\0')
+        .map(|f| f.trim_start_matches('\n'))
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(files.into_iter().collect())
+}
+
+/// The call names every file that goes. One more is fine when an earlier call sent it.
+async fn as_named(
+    ctx: &Ctx,
+    ws: &Path,
+    env: &EnvironmentInfo,
+    named: &BTreeSet<String>,
+    going: &BTreeSet<String>,
+) -> Res<()> {
+    let unnamed: Vec<String> = going.difference(named).cloned().collect();
+    if !unnamed.is_empty() {
+        return Err(not_what_it_says(&format!(
+            "`files` leaves out {}. Name what belongs to the fix, and take the rest out of the worktree",
+            listed(&unnamed)
+        )));
+    }
+    let extra: Vec<&String> = named.difference(going).collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    // What the fix adds to the environment's branch; from where it began, when origin has no such branch.
+    let began = ctx
+        .store
+        .read(|s| s.worktree_base.get(&*ws.to_string_lossy()).cloned());
+    let bases = [format!("origin/{}", env.branch)]
+        .into_iter()
+        .chain(began.map(|(_, sha)| sha));
+    let mut sent = BTreeSet::new();
+    for base in bases {
+        let range = format!("{base}...HEAD");
+        let args = ["diff", "-z", "--name-only", "--no-renames", &range];
+        let files = git(ws, &args).await.unwrap_or_default();
+        sent.extend(files.split('\0').map(str::to_owned));
+    }
+    let unchanged: Vec<String> = extra
+        .into_iter()
+        .filter(|file| !sent.contains(*file))
+        .cloned()
+        .collect();
+    match unchanged.is_empty() {
+        true => Ok(()),
+        false => Err(not_what_it_says(&format!(
+            "the fix does not change {}",
+            listed(&unchanged)
+        ))),
+    }
+}
+
+/// No file that is new to the repository has a name a secret would have, in any commit that goes.
+async fn no_secret(ws: &Path, changed: &[String]) -> Res<()> {
+    let tracked = git(ws, &["ls-tree", "-r", "-z", "--name-only", "HEAD"]).await?;
+    let tracked: BTreeSet<&str> = tracked.split('\0').collect();
+    let mut closed: BTreeSet<String> = files_of_the_unsent(ws, &["--diff-filter=A"])
+        .await?
+        .into_iter()
+        .collect();
+    closed.extend(
+        changed
+            .iter()
+            .filter(|file| !tracked.contains(file.as_str()))
+            .cloned(),
+    );
+    closed.retain(|file| !iii_open_files::path_is_open(ws, file));
+    if closed.is_empty() {
+        return Ok(());
+    }
+    let closed: Vec<String> = closed.into_iter().collect();
+    Err(refused(format!(
+        "by its name, a new file may hold a secret: {}. Take it out of the worktree, and out of your commits when it is in one. If the project needs it, tell the person which file and why: they are the one who sends it.",
+        listed(&closed)
+    )))
+}
+
+// --- commit, send, pull request -------------------------------------------------------------
+
+/// Commits these files and nothing else; none when nothing changed since the last call.
+async fn commit(ws: &Path, files: &[String], message: &str) -> Res<Vec<String>> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    if message.trim().is_empty() {
+        return Err(CloudError::invalid("message is empty"));
+    }
+    // Only a file git does not know yet has to be added: `--only` takes the others as they are here,
+    // deleted ones too. A name is a name: `*` or `:(top)` in one means nothing to git.
+    let there: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|file| ws.join(file).symlink_metadata().is_ok())
+        .collect();
+    if !there.is_empty() {
+        let add = ["--literal-pathspecs", "add", "--"];
+        git(ws, &[&add[..], &there].concat()).await?;
+    }
+    let message = format!("--message={}", message.trim());
+    let commit = [
+        "--literal-pathspecs",
+        "commit",
+        "--quiet",
+        "--only",
+        &message,
+        "--",
+    ];
+    let all: Vec<&str> = files.iter().map(String::as_str).collect();
+    git(ws, &[&commit[..], &all].concat()).await?;
+    Ok(files.to_vec())
+}
+
+async fn send(ws: &Path, branch: &str, commit: &str, lease: &str) -> Res<()> {
+    let reference = format!("refs/heads/{branch}");
+    let args = [
+        "push",
+        "--quiet",
+        // Somebody may have sent to it since it was read: then git refuses.
+        &format!("--force-with-lease={reference}:{lease}"),
+        "origin",
+        &format!("{commit}:{reference}"),
+    ];
+    let Err(error) = git(ws, &args).await else {
+        return Ok(());
+    };
+    match crate::check::remote_ref(ws, branch).await {
+        Ok(now) if now.as_deref().unwrap_or_default() != lease => Err(CloudError::new(
+            "PUSH_REFUSED",
+            format!(
+                "{branch} moved on GitHub during the call, and it is not overwritten. Your files are committed in the worktree, and nothing was sent. Call this again with `push` of a new `iii-cloud::handoff::brief`: it says what is there now."
+            ),
+        )),
+        _ => Err(error),
+    }
+}
+
+/// The open pull request of the branch, which sending to it updated, or a new one.
+async fn pull_request(
+    gh_bin: &str,
+    ws: &Path,
+    repo: &str,
+    (head, base): (&str, &str),
+    report: &str,
+) -> Res<(u64, String)> {
+    let args = [
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--head",
+        head,
+        "--base",
+        base,
+        "--state",
+        "open",
+        "--json",
+        "number,url,isCrossRepository",
+    ];
+    let open: Vec<Value> = serde_json::from_str(&gh(gh_bin, ws, &args).await?)
+        .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
+    // A fork's branch of the same name is not this one.
+    if let Some(pull) = open.iter().find(|p| p["isCrossRepository"] != true) {
+        let url = pull["url"].as_str().unwrap_or_default();
+        return Ok((pull["number"].as_u64().unwrap_or(0), url.to_owned()));
+    }
+    let (title, body) = says(ws, base, report).await?;
+    crate::promote::open_pull(gh_bin, ws, repo, head, base, &title, &body).await
+}
+
+/// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
+/// from the first one on, without the lines that say who wrote them, then the check's report.
+async fn says(ws: &Path, base: &str, report: &str) -> Res<(String, String)> {
+    let range = format!("origin/{base}..HEAD");
+    let args = [
+        "log",
+        "-z",
+        "--reverse",
+        "--no-merges",
+        "--format=%B",
+        &range,
+    ];
+    let log = git(ws, &args).await?;
+    let all = log.split('\0').map(|message| {
+        let mine = |line: &&str| !line.to_ascii_lowercase().starts_with("co-authored-by:");
+        let lines: Vec<&str> = message.trim().lines().filter(mine).collect();
+        lines.join("\n").trim().to_owned()
+    });
+    let mut all: Vec<String> = all.filter(|message| !message.is_empty()).collect();
+    all.push(report.trim().to_owned());
+    let text = all.join("\n\n");
+    let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+    Ok((title.trim().to_owned(), body.trim().to_owned()))
+}
+
+/// What the agent does with the answer.
+fn next(done: &HandoffPushed, ready: bool, wanted: bool, env: &EnvironmentInfo) -> String {
+    let again = "call this again with `push` of a new `iii-cloud::handoff::brief`";
+    let run = done.check.as_ref().and_then(|c| c.run.as_ref());
+    if let Some(pull) = &done.pull_request {
+        return format!(
+            "Done: the pull request is {}. Tell the person: they merge and deploy it on the page.",
+            pull.url
+        );
+    }
+    if done.error.is_some() {
+        return format!(
+            "The branch is on GitHub, and `error` says what failed after that. Settle it, then {again}."
+        );
+    }
+    if ready {
+        return match (env.production, wanted) {
+            (true, _) => format!(
+                "The check is ready, and no pull request was asked for. To open it, {again} and `pull_request: true`."
+            ),
+            (false, _) => format!(
+                "Done: the check is ready. {} has no pull request: the checked commit is what gets deployed.",
+                env.name
+            ),
+        };
+    }
+    if let Some(run) = run.filter(|r| r.status == RunStatus::Running) {
+        return format!(
+            "The branch is on GitHub, and the run here still goes: observe `iii-cloud::on-change` with kind `run`, id {} and `terminal`, then {again}.",
+            run.id
+        );
+    }
+    format!(
+        "The branch is on GitHub, and the check is not ready. Fix what `check` says is yours, tell the person what is theirs, then {again}."
+    )
+}
+
+/// "a, b and 3 more", each as git has it.
+fn listed(files: &[String]) -> String {
+    let shown = files.iter().take(NAMED).cloned().collect::<Vec<_>>();
+    match files.len().saturating_sub(NAMED) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}

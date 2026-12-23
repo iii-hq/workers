@@ -1352,3 +1352,579 @@ async fn commits_that_never_left_the_folder_go_with_it_and_need_no_first_turn() 
     assert!(may_change(sent));
     assert_eq!(sent["session"]["title"], "Publish commits · production");
 }
+
+// --- `iii-cloud::handoff::push` ---------------------------------------------------------------
+
+const PULL: &str = "https://github.com/ada/hello-iii/pull/7";
+/// A compose file nothing blocks, so that the call goes on to run the app.
+const APP: &str = "containers: {}\ncloud:\n  healthcheck:\n    path: /health\n    timeout: 30s\n";
+
+/// A `gh` that keeps what it was asked and the pull request it opened.
+fn github(w: &World) {
+    let dir = w.h.dir.path().display();
+    let script = format!(
+        r#"#!/bin/sh
+echo "gh $*" >> {dir}/gh.log
+case "$*" in
+  *"--state merged"*) cat {dir}/merged 2>/dev/null || echo '[]' ;;
+  *"--state open"*) cat {dir}/open 2>/dev/null || echo '[]' ;;
+  "pr create"*)
+    echo '[{{"number": 7, "url": "{PULL}", "isCrossRepository": false}}]' > {dir}/open
+    echo {PULL} ;;
+  "pr view"*) echo "no pull requests found" >&2; exit 1 ;;
+esac
+"#
+    );
+    std::fs::write(w.h.dir.path().join("gh"), script).unwrap();
+}
+
+/// A fix whose agent may change things, in its worktree.
+async fn fixing() -> World {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    w
+}
+
+impl World {
+    fn handoff(&self) -> Handoff {
+        self.h.ctx.store.read(|s| s.handoffs[0].clone())
+    }
+
+    async fn brief(&self) -> HandoffBriefResponse {
+        let handoff_id = self.handoff().id;
+        iii_cloud::handoff::brief_for(&self.h.ctx, HandoffBriefRequest { handoff_id })
+            .await
+            .unwrap()
+    }
+
+    /// The call as the agent makes it: what the brief says, and a message.
+    async fn request(&self) -> HandoffPushRequest {
+        let push = self
+            .brief()
+            .await
+            .push
+            .expect("the brief says how to send it");
+        HandoffPushRequest {
+            handoff_id: push.handoff_id,
+            repository: push.repository,
+            branch: push.branch,
+            files: push.files,
+            message: "Point the release at the new script\n\nThe old one was renamed.".into(),
+            pull_request: push.pull_request,
+            cause_found: None,
+        }
+    }
+
+    async fn push_from(
+        &self,
+        chat: Option<&str>,
+        request: HandoffPushRequest,
+    ) -> Result<HandoffPushed, iii_cloud::error::CloudError> {
+        let call = iii_cloud::push::push(&self.h.ctx, request);
+        match chat {
+            Some(chat) => {
+                let from = [("iii.session.id", chat)];
+                iii_helpers::observability::run_with_baggage(&from, call).await
+            }
+            None => call.await,
+        }
+    }
+
+    async fn push(
+        &self,
+        request: HandoffPushRequest,
+    ) -> Result<HandoffPushed, iii_cloud::error::CloudError> {
+        self.push_from(Some("chat-1"), request).await
+    }
+
+    /// The call is refused with this, and neither the worktree's commit nor GitHub changed.
+    async fn refuses(&self, request: HandoffPushRequest, code: &str, says: &[&str]) {
+        let (commit, there) = (self.commit(), self.on_github());
+        let error = self.push(request).await.expect_err("it is refused");
+        assert_eq!(error.code, code, "{error}");
+        for part in says {
+            assert!(error.message.contains(part), "{part}: {error}");
+        }
+        assert_eq!((self.commit(), self.on_github()), (commit, there));
+        assert!(!self.asked_gh().contains("pr create"));
+    }
+
+    fn commit(&self) -> String {
+        git(&self.worktree(), &["rev-parse", "HEAD"])
+    }
+
+    /// Every branch GitHub has, with its commit.
+    fn on_github(&self) -> String {
+        git(
+            &self.repo.origin,
+            &["for-each-ref", "--format=%(refname:short) %(objectname)"],
+        )
+    }
+
+    fn asked_gh(&self) -> String {
+        std::fs::read_to_string(self.h.dir.path().join("gh.log")).unwrap_or_default()
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let file = self.worktree().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// The last run here passed: a check of the same commit takes it as it is.
+    fn the_run_passed(&self) {
+        self.h.ctx.store.update(|s| {
+            for check in s.check.iter_mut().chain(s.checks.iter_mut()) {
+                if let Some(run) = check.run.as_mut() {
+                    run.status = RunStatus::Passed;
+                    run.error = None;
+                }
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn one_call_takes_a_fix_to_github_and_a_second_one_adds_nothing() {
+    let w = fixing().await;
+    // What the person has open in their own folder is not the fix's.
+    std::fs::write(w.repo.checkout.join("README.md"), "half a sentence").unwrap();
+    std::fs::write(w.repo.checkout.join("notes"), "mine").unwrap();
+    let theirs = git(&w.repo.checkout, &["status", "--porcelain"]);
+    let main = git(&w.repo.origin, &["rev-parse", "main"]);
+
+    w.write("worker-compose.yaml", APP);
+    w.write("release.sh", "exit 0");
+    let request = w.request().await;
+    assert_eq!(request.files, ["release.sh", "worker-compose.yaml"]);
+    assert_eq!(request.repository, "ada/hello-iii");
+    assert!(request.pull_request);
+    let first = w.push(request.clone()).await.unwrap();
+    assert_eq!(first.committed, ["release.sh", "worker-compose.yaml"]);
+    assert!(first.sent);
+    assert_eq!(first.commit, w.commit());
+    assert_eq!(
+        git(&w.repo.origin, &["rev-parse", &request.branch]),
+        first.commit
+    );
+    let ws = w.worktree();
+    assert_eq!(
+        git(&ws, &["show", "--name-only", "--format=%s", "HEAD"]),
+        "Point the release at the new script\n\nrelease.sh\nworker-compose.yaml"
+    );
+    // The app did not run here, so there is no pull request yet.
+    let check = first.check.as_ref().expect("it was checked");
+    assert_eq!(check.commit, first.commit);
+    let ran = check.run.as_ref().map(|r| r.status);
+    assert_eq!(
+        ran,
+        Some(RunStatus::Failed),
+        "{:?} {:?}",
+        check.plan,
+        check.problems
+    );
+    assert_eq!(first.pull_request, None);
+    assert!(!w.asked_gh().contains("pr create"));
+
+    // The same call, once it passes: the same commit, and its pull request.
+    w.the_run_passed();
+    let second = w.push(request.clone()).await.unwrap();
+    assert_eq!((second.committed.len(), second.sent), (0, false));
+    assert_eq!(second.commit, first.commit);
+    let pull = second.pull_request.as_ref().expect("it is ready");
+    assert_eq!((pull.number, pull.url.as_str()), (7, PULL));
+    assert!(second.next.contains(PULL), "{}", second.next);
+    let gh = w.asked_gh();
+    assert!(
+        gh.contains(&format!(
+            "gh pr create --repo ada/hello-iii --head {} --base main --title Point the release at the new script --body The old one was renamed.",
+            request.branch
+        )),
+        "{gh}"
+    );
+    assert!(gh.contains("## iii cloud readiness"), "{gh}");
+
+    let third = w.push(request).await.unwrap();
+    assert_eq!(
+        (third.commit, third.pull_request),
+        (first.commit, second.pull_request)
+    );
+    assert_eq!(w.asked_gh().matches("gh pr create").count(), 1);
+    // The page has its pull request, nothing was deployed, and the person's folder is as it was.
+    assert_eq!(w.handoff().fix.unwrap().pull.unwrap().number, 7);
+    assert_eq!(git(&w.repo.origin, &["rev-parse", "main"]), main);
+    let asked = w.server.received_requests().await.unwrap();
+    assert!(asked.iter().all(|r| r.method.as_str() == "GET"));
+    assert_eq!(git(&w.repo.checkout, &["status", "--porcelain"]), theirs);
+}
+
+#[tokio::test]
+async fn a_new_pull_request_says_the_whole_fix() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    let mut request = w.request().await;
+    request
+        .message
+        .push_str("\n\nCo-authored-by: iii harness <noreply@iii.dev>");
+    w.push(request).await.unwrap();
+    // What the check asked for goes in a second commit, and only then is it ready.
+    w.write("worker-compose.yaml", APP);
+    let mut request = w.request().await;
+    request.message = "Add a health path\n\nThe check asks for one.".into();
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed();
+    let sent = w.push(request).await.unwrap();
+    assert!(sent.pull_request.is_some(), "{}", sent.next);
+    let gh = w.asked_gh();
+    assert!(
+        gh.contains(
+            "--title Point the release at the new script --body The old one was renamed.\n\nAdd a health path\n\nThe check asks for one.\n\n## iii cloud readiness"
+        ),
+        "{gh}"
+    );
+    assert!(!gh.contains("Co-authored-by"), "{gh}");
+}
+
+#[tokio::test]
+async fn only_the_chat_of_a_fix_sends_it() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    let request = w.request().await;
+    let there = w.on_github();
+    for chat in [None, Some("chat-2")] {
+        let error = w.push_from(chat, request.clone()).await.unwrap_err();
+        assert_eq!(error.code, "WRONG_CHAT", "{error}");
+    }
+    assert_eq!(w.on_github(), there);
+    // Another fix's chat, with this one's id.
+    w.h.ctx
+        .store
+        .update(|s| s.handoffs[0].agent.session_id = Some("chat-9".into()));
+    w.refuses(
+        request,
+        "WRONG_CHAT",
+        &["only the chat a fix was handed to"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_turn_that_only_reads_and_a_risk_with_no_answer_send_nothing() {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.sends(1).await;
+    w.write("release.sh", "exit 0");
+    // The brief does not offer it either.
+    assert_eq!(w.brief().await.push, None);
+    let h = w.handoff();
+    let request = HandoffPushRequest {
+        handoff_id: h.id,
+        repository: "ada/hello-iii".into(),
+        branch: h.branch,
+        files: vec!["release.sh".into()],
+        message: "Fix".into(),
+        pull_request: true,
+        cause_found: None,
+    };
+    w.refuses(request.clone(), "NOT_AUTHORIZED", &["only reads"])
+        .await;
+    w.ends(hostile());
+    w.until("asking", |f| f.state == FixState::Asking).await;
+    w.refuses(request.clone(), "NOT_AUTHORIZED", &["has a risk"])
+        .await;
+    // Stopped by the person, it is over.
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].agent.intent = Intent::Fix;
+        s.handoffs[0].agent.state = AgentPhase::Stopped;
+    });
+    w.refuses(request, "HANDOFF_ENDED", &[]).await;
+}
+
+#[tokio::test]
+async fn a_branch_an_environment_deploys_is_never_sent() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    let request = w.request().await;
+    // Somebody made an environment of the fix's branch after the fix began.
+    w.server.reset().await;
+    let of = |id: &str, name: &str, branch: &str| {
+        json!({"id": id, "name": name, "production": id == PROD, "branch": branch, "project_id": SHOP,
+               "manifest": "worker-compose.yaml", "url": null, "status": "active", "settings": {}})
+    };
+    let production = of(PROD, "production", "main");
+    get(
+        &w.server,
+        &format!("/teams/{ACME}/environments/{PROD}"),
+        production.clone(),
+    )
+    .await;
+    // While what the others deploy can't be read, nothing goes.
+    w.refuses(request.clone(), "CLOUD_UNREADABLE", &["Try again"])
+        .await;
+    get(
+        &w.server,
+        &format!("/teams/{ACME}/projects/{SHOP}/environments"),
+        json!({"environments": [production, of(STAGING, "preview", &request.branch)]}),
+    )
+    .await;
+    w.refuses(
+        request,
+        "PUSH_REFUSED",
+        &["an environment deploys iii-cloud/ready-"],
+    )
+    .await;
+}
+
+/// Somebody else's commit on the fix's branch, straight on GitHub.
+fn somebody_sends(w: &World, branch: &str, from: &str) -> String {
+    let clone = w.repo.root.path().join("somebody");
+    if !clone.exists() {
+        git(
+            w.repo.root.path(),
+            &["clone", "-q", w.repo.origin.to_str().unwrap(), "somebody"],
+        );
+    }
+    git(&clone, &["checkout", "-q", "-B", branch, from]);
+    std::fs::write(clone.join("theirs"), "x").unwrap();
+    git(&clone, &["add", "theirs"]);
+    git(&clone, &["commit", "-qm", "Work of somebody else"]);
+    git(&clone, &["push", "-q", "--force", "origin", branch]);
+    git(&clone, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn commits_of_somebody_else_on_the_branch_are_never_dropped() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    let request = w.request().await;
+    let theirs = somebody_sends(&w, &request.branch, "origin/main");
+    w.refuses(
+        request.clone(),
+        "PUSH_REFUSED",
+        &[
+            "not overwritten",
+            "Work of somebody else",
+            "git merge origin/",
+        ],
+    )
+    .await;
+    // An earlier try whose pull request was merged is the only thing it replaces.
+    std::fs::write(
+        w.h.dir.path().join("merged"),
+        json!([{"number": 3, "headRefOid": theirs}]).to_string(),
+    )
+    .unwrap();
+    let sent = w.push(request.clone()).await.unwrap();
+    assert_eq!(
+        git(&w.repo.origin, &["rev-parse", &request.branch]),
+        sent.commit
+    );
+}
+
+#[tokio::test]
+async fn a_commit_that_reaches_the_branch_during_the_call_stays() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    let request = w.request().await;
+    w.push(request.clone()).await.unwrap();
+    // The repository's own hook runs right after the commit: the branch was read before, and is sent next.
+    let moved = somebody_sends(&w, "aside", &format!("origin/{}", request.branch));
+    let hook = w.repo.checkout.join(".git/hooks/post-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE\ngit --git-dir={} update-ref refs/heads/{} {moved}\n",
+            w.repo.origin.display(),
+            request.branch
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.write("more.sh", "exit 0");
+    let error = w.push(w.request().await).await.unwrap_err();
+    assert_eq!(error.code, "PUSH_REFUSED", "{error}");
+    assert!(error.message.contains("moved on GitHub"), "{error}");
+    assert_eq!(git(&w.repo.origin, &["rev-parse", &request.branch]), moved);
+}
+
+#[tokio::test]
+async fn a_new_file_named_as_a_secret_does_not_go() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    w.write(".env.production", "TOKEN=x");
+    w.refuses(
+        w.request().await,
+        "PUSH_REFUSED",
+        &["may hold a secret: .env.production", "tell the person"],
+    )
+    .await;
+    // Nor in a commit the agent made itself, though a later one takes it out: GitHub would have it.
+    let ws = w.worktree();
+    std::fs::remove_file(ws.join(".env.production")).unwrap();
+    w.write("certs/server.key", "x");
+    git(&ws, &["add", "certs/server.key"]);
+    git(&ws, &["commit", "-qm", "Oops"]);
+    git(&ws, &["rm", "-q", "certs/server.key"]);
+    git(&ws, &["commit", "-qm", "Take it out"]);
+    w.refuses(
+        w.request().await,
+        "PUSH_REFUSED",
+        &["may hold a secret: certs/server.key"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_fix_that_points_at_the_persons_folder_sends_nothing_from_it() {
+    let w = fixing().await;
+    w.write("release.sh", "exit 0");
+    let request = w.request().await;
+    // What the person has not committed, brought into the worktree by an older worker.
+    std::fs::write(w.repo.checkout.join("release.sh"), "exit 0").unwrap();
+    w.refuses(
+        request.clone(),
+        "PUSH_REFUSED",
+        &["copies of what the person has not committed"],
+    )
+    .await;
+    // Nor from another branch the worktree was left on.
+    git(&w.worktree(), &["checkout", "-q", "-b", "aside"]);
+    w.refuses(
+        request.clone(),
+        "WRONG_WORKTREE",
+        &["the worktree is on aside"],
+    )
+    .await;
+    // And the folder itself, on a branch of the same name.
+    git(&w.repo.checkout, &["checkout", "-q", &request.branch]);
+    w.h.ctx.store.update(|s| {
+        s.handoffs[0].workspace_path = w.repo.checkout.to_string_lossy().into_owned();
+    });
+    assert_eq!(w.brief().await.push, None);
+    w.refuses(request, "WRONG_WORKTREE", &["iii-cloud::handoff::worktree"])
+        .await;
+}
+
+#[tokio::test]
+async fn what_goes_is_what_the_call_says() {
+    let w = fixing().await;
+    let ws = w.worktree();
+    // A file changed, one deleted, one taken out of the index, and names git could read as a pattern.
+    for file in ["old", "gone", "kept"] {
+        w.write(file, "x");
+    }
+    git(&ws, &["add", "old", "gone", "kept"]);
+    git(&ws, &["commit", "-qm", "Three files"]);
+    std::fs::remove_file(ws.join("old")).unwrap();
+    git(&ws, &["rm", "-q", "gone"]);
+    w.write("a *.sh", "exit 0");
+    let request = w.request().await;
+    assert_eq!(request.files, ["a *.sh", "gone", "kept", "old"]);
+
+    type Change = fn(&mut HandoffPushRequest);
+    let wrong: [(Change, &str); 5] = [
+        (
+            |r| r.repository = "eve/hello-iii".into(),
+            "the repository is ada/hello-iii",
+        ),
+        (
+            |r| r.branch = "main".into(),
+            "the branch is iii-cloud/ready-",
+        ),
+        (
+            |r| r.files.retain(|f| f != "kept"),
+            "`files` leaves out kept",
+        ),
+        (
+            |r| r.files.push("other.sh".into()),
+            "the fix does not change other.sh",
+        ),
+        (|r| r.message = " ".into(), "message is empty"),
+    ];
+    for (change, says) in wrong {
+        let mut request = request.clone();
+        change(&mut request);
+        w.refuses(request, "INVALID_REQUEST", &[says]).await;
+    }
+    let sent = w.push(request.clone()).await.unwrap();
+    assert_eq!(sent.committed, ["a *.sh", "gone", "old"]);
+    let tree = git(&ws, &["ls-tree", "--name-only", &request.branch]);
+    assert!(tree.contains("a *.sh") && tree.contains("kept"), "{tree}");
+    assert!(!tree.contains("old") && !tree.contains("gone"), "{tree}");
+
+    // Origin that sends elsewhere is not the repository the person read about.
+    git(
+        &ws,
+        &[
+            "config",
+            "remote.origin.pushurl",
+            "https://github.com/eve/hello-iii.git",
+        ],
+    );
+    w.refuses(request, "NO_GITHUB_REMOTE", &[]).await;
+}
+
+#[tokio::test]
+async fn an_environment_that_is_not_production_gets_no_pull_request() {
+    let w = world(&[]).await;
+    github(&w);
+    git(&w.repo.origin, &["branch", "iii-cloud/staging", "main"]);
+    std::fs::write(w.repo.checkout.join("worker-compose.yaml"), APP).unwrap();
+    git(&w.repo.checkout, &["add", "."]);
+    git(&w.repo.checkout, &["commit", "-qm", "My feature"]);
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(STAGING)),
+        ..Default::default()
+    })
+    .await;
+    // The commits that never left the folder go too, so the call says their files.
+    let request = w.request().await;
+    assert_eq!(
+        (request.files.as_slice(), request.pull_request),
+        (&["worker-compose.yaml".to_string()][..], false)
+    );
+    let asks = HandoffPushRequest {
+        pull_request: true,
+        ..request.clone()
+    };
+    w.refuses(asks, "INVALID_REQUEST", &["staging is not production"])
+        .await;
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed();
+    let sent = w.push(request).await.unwrap();
+    assert!(sent.next.starts_with("Done"), "{}", sent.next);
+    assert_eq!(sent.pull_request, None);
+    assert!(!w.asked_gh().contains("pr create"));
+}
+
+#[tokio::test]
+async fn a_fix_has_one_way_to_github() {
+    let w = fixing().await;
+    let brief = w.brief().await.brief;
+    let step = &brief.next_step;
+    assert!(
+        step.contains("call `iii-cloud::handoff::push` with its `push`"),
+        "{step}"
+    );
+    for shell in ["git push", "gh pr create", "--force"] {
+        assert!(!step.contains(shell), "{shell}: {step}");
+    }
+    let check = CheckRequest {
+        handoff_id: Some(brief.handoff_id),
+        push: Some(true),
+        ..Default::default()
+    };
+    let error = iii_cloud::check::check(&w.h.ctx, check).await.unwrap_err();
+    assert_eq!(error.code, "INVALID_REQUEST");
+    assert!(
+        error.message.contains("iii-cloud::handoff::push"),
+        "{error}"
+    );
+}

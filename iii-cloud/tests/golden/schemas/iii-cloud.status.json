@@ -1584,7 +1584,7 @@
           },
           "remote_branch_note": {
             "default": null,
-            "description": "One line when an earlier try left the fix branch on origin: the first push replaces it with `--force-with-lease`.",
+            "description": "One line when the fix branch on origin has commits the worktree does not.",
             "type": [
               "string",
               "null"

@@ -215,6 +215,37 @@
         ],
         "type": "object"
       },
+      "BriefPush": {
+        "description": "The arguments of `iii-cloud::handoff::push` for the worktree as it is now, but the `message`.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "handoff_id": {
+            "type": "string"
+          },
+          "pull_request": {
+            "type": "boolean"
+          },
+          "repository": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "files",
+          "handoff_id",
+          "pull_request",
+          "repository"
+        ],
+        "type": "object"
+      },
       "BriefWorkspace": {
         "properties": {
           "branch": {
@@ -507,6 +538,18 @@
           "null"
         ]
       },
+      "push": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/BriefPush"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The arguments of `iii-cloud::handoff::push` as the worktree is now. Add the `message`, and take out of the worktree any file here that is not of the fix."
+      },
       "pushes_directly": {
         "default": false,
         "description": "The environment is not production: it gets an assisted deploy, no pull request. Push only your fix branch; the person's deploy on the page sends the checked commit to the environment's own branch.",
@@ -514,7 +557,7 @@
       },
       "remote_branch_note": {
         "default": null,
-        "description": "One line when an earlier try left the fix branch on origin: the first push replaces it with `--force-with-lease`.",
+        "description": "One line when the fix branch on origin has commits the worktree does not.",
         "type": [
           "string",
           "null"

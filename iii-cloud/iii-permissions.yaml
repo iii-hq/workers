@@ -81,5 +81,30 @@ rules:
   - '!iii-cloud::on-stream'
   # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person
   # confirms a rollback, a cancel or a retry (the write stays api::write, denied above).
-  # Everything else is open to the agent.
-  - 'iii-cloud::*'
+  # Open to the agent. `iii-cloud::handoff::push` is left out on purpose: it commits, pushes and opens
+  # a pull request in the person's name, so an agent's call waits for them. These rules can only allow
+  # or deny, and a call no rule matches is held: no rule here, nor a glob such as `iii-cloud::*`, may
+  # match it.
+  - 'iii-cloud::agent::feed'
+  - 'iii-cloud::alerts'
+  - 'iii-cloud::api'
+  - 'iii-cloud::auto::deploy'
+  - 'iii-cloud::auto::fill'
+  - 'iii-cloud::check'
+  - 'iii-cloud::check::get'
+  - 'iii-cloud::check::read'
+  - 'iii-cloud::connect'
+  - 'iii-cloud::folders'
+  - 'iii-cloud::handoff::brief'
+  - 'iii-cloud::handoff::progress'
+  - 'iii-cloud::handoff::worktree'
+  - 'iii-cloud::machine::status'
+  - 'iii-cloud::project::resolve'
+  - 'iii-cloud::project::status'
+  - 'iii-cloud::project::use'
+  - 'iii-cloud::propose'
+  - 'iii-cloud::secret'
+  - 'iii-cloud::site::preview'
+  - 'iii-cloud::status'
+  - 'iii-cloud::values'
+  - 'iii-cloud::watch'
