@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { passes } from '../src/model/logs-feed'
 import { type LogLine, readLogLine } from '../src/model/logs-lines'
-import { app, called, DESK, FOLD, PHONE, read, TURNED, tagged, turned, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, PHONE, read, TURNED, tagged, throughEvery, type Worker, worker } from './fake'
 import { answerLog, LOGS, ROLE, show } from './logs'
 import { answer, at, iso, type Json, MINUTE, NOW, world } from './world'
 
@@ -599,7 +599,11 @@ describe('a page that is turned', () => {
     await open(speaking(), { env: PHONE })
     await host.press('search')
     await host.type('search-field', 'push serv')
-    await turned(host, () => [host.prop('search-field', 'value'), host.find('search-field').id, host.find('lines').id])
+    await throughEvery(host, () => [
+      host.prop('search-field', 'value'),
+      host.find('search-field').id,
+      host.find('lines').id,
+    ])
     await host.tick(1500)
     expect(asked().slice(-1)[0]).toMatchObject({ q: 'push serv' })
     // Two columns of a desk are its own, and are there again when it is one again.
@@ -613,7 +617,7 @@ describe('a page that is turned', () => {
   it('keeps the line that is open', async () => {
     await open(speaking(), { env: PHONE })
     await host.itemPress('lines', String(rows().filter((r) => r.kind === 1)[4].key), 'line-row')
-    await turned(host, () => read(host, 'line-text'))
+    await throughEvery(host, () => read(host, 'line-text'))
     // A page of its own, with a way back; beside the lines, with a way out.
     expect(host.find('log-page').type).toBe('Page')
     expect(host.prop('log-page', 'title')).toMatch(/^A line from \w+$/)

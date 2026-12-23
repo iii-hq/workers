@@ -73,7 +73,9 @@ describe('what a person chose', () => {
     await host.mount('env', { id: 'cour-prod' })
     await host.tick(400)
     await host.press('hand')
-    await turned(() => there('hand-sheet'))
+    const sheets = () => host.findAll({ type: 'Sheet', title: 'Hand it to an agent', open: true }).length
+    expect(sheets()).toBe(1)
+    await turned(sheets)
   })
   it('is a value typed in a card of Home, and is nowhere once it is sent', async () => {
     const VALUE = 'made-up-77'

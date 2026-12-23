@@ -4,19 +4,7 @@
  * goes is production most of the time, so each of them is held there.
  */
 
-import {
-  type Accessor,
-  Button,
-  Column,
-  createMemo,
-  createSignal,
-  iii,
-  onCleanup,
-  Row,
-  Show,
-  Text,
-  TextField,
-} from '@iii-dev/native-ui'
+import { Button, Column, createMemo, iii, Row, Show, Text, TextField } from '@iii-dev/native-ui'
 import { isBusy } from '../actions'
 import { GENERATE, type Give, give, SAVE, setKey } from '../actions-inside'
 import type { Env } from '../model/api'
@@ -25,29 +13,6 @@ import { and } from '../model/words'
 import { FN, useRead, valuesAsk, type World } from '../store'
 import { HoldOr } from './give'
 import { useKept } from './kept'
-
-/** What a person has begun about one: how it is to be given, and what was typed. */
-export interface Begun {
-  typing: Accessor<boolean>
-  setTyping: (on: boolean) => void
-  typed: Accessor<string>
-  setTyped: (text: string) => void
-}
-/** As `useDraft` for a value that is there, one for each that isn't: it goes when it is sent and when the page is left. */
-export function useBegun(): (name: string) => Begun {
-  const all = new Map<string, Begun>()
-  onCleanup(() => {
-    for (const b of all.values()) b.setTyped('')
-  })
-  return (name) => {
-    const had = all.get(name)
-    if (had) return had
-    const [[typing, setTyping], [typed, setTyped]] = [createSignal(false), createSignal('')]
-    const begun: Begun = { typing, setTyping, typed, setTyped }
-    all.set(name, begun)
-    return begun
-  }
-}
 
 export function Lack(props: {
   name: string
@@ -61,15 +26,9 @@ export function Lack(props: {
   onGiven?: () => void
   /** The ways to give it stand beside its name. */
   wide?: boolean
-  /** The page's, where it draws this again in another place as it is turned. */
-  begun?: Begun
 }) {
-  const [typing, setTyping] = props.begun
-    ? [props.begun.typing, props.begun.setTyping]
-    : useKept(`typing ${props.to.id} ${props.name}`, false)
-  const [typed, setTyped] = props.begun
-    ? [props.begun.typed, props.begun.setTyped]
-    : useKept(`typed ${props.to.id} ${props.name}`, '')
+  const [typing, setTyping] = useKept(`typing ${props.to.id} ${props.name}`, false)
+  const [typed, setTyped] = useKept(`typed ${props.to.id} ${props.name}`, '')
   const readable = () => props.world.can(FN.values)
   const there = useRead<Values>(() => (readable() ? valuesAsk(props.to) : null))
   const source = useRead<Values>(() => (readable() && props.from ? valuesAsk(props.from) : null))
