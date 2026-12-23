@@ -808,6 +808,15 @@ describe("a call that waits for the person's OK (D-88)", () => {
     expect(labels()).toEqual(['Approve', 'Deny'])
   })
 
+  it('a hold answered before says how, when the gate knows', async () => {
+    await mount(held(), place, gate({}, { 'approval::resolve': { resolved: false, standing: 'ran' } }))
+    await settle()
+    await click(btn('Deny'))
+    await settle()
+    expect(region()?.textContent).toContain('It was already approved, and it ran.')
+    expect(region()?.textContent).not.toContain('Nothing was decided')
+  })
+
   it('the chat has the rest: beside Approve when the words are not all of it, in its place when there are none', async () => {
     const show = async (over: Partial<HeldCall>, read: unknown, id: number) => {
       const h = fakeHost(held(over), answers(feedOf(), { [GET]: read }))

@@ -82,6 +82,13 @@ const PHASE_WORD: Record<string, string> = {
   waiting: 'Waiting',
 }
 
+/** What the person reads when another answer came first, by the decision the gate says stands. */
+const DECIDED_BEFORE: Record<string, string> = {
+  approved: 'It was already approved.',
+  ran: 'It was already approved, and it ran.',
+  denied: 'It was already denied.',
+}
+
 /** How often the feed is read while the agent works or asks, with the window open and with only the pill: a fallback,
     since every change the worker publishes of the agent (`iii-cloud::on-change`) reads it at once. */
 const POLL_OPEN = 8000
@@ -1223,18 +1230,24 @@ function Active({
   }
   // The chat's own way to answer a held call, for the hold that was read: the gate refuses it when that one is gone.
   const decide = async (h: HeldCall, allow: boolean) => {
-    const out = await actions.call<{ resolved?: boolean }>(allow ? 'approve' : 'deny', 'approval::resolve', {
-      session_id: h.session_id,
-      function_call_id: h.function_call_id,
-      decision: allow ? 'allow' : 'deny',
-      pending_at: h.pending_at,
-      ...(h.namespace ? { namespace: h.namespace } : {}),
-    })
+    const out = await actions.call<{ resolved?: boolean; standing?: string }>(
+      allow ? 'approve' : 'deny',
+      'approval::resolve',
+      {
+        session_id: h.session_id,
+        function_call_id: h.function_call_id,
+        decision: allow ? 'allow' : 'deny',
+        pending_at: h.pending_at,
+        ...(h.namespace ? { namespace: h.namespace } : {}),
+      },
+    )
     if (!out) return
     if (out.resolved === false)
       actions.setError({
         code: 'NOT_DECIDED',
-        message: 'Nothing was decided: this was already answered, or changed since you read it.',
+        message:
+          DECIDED_BEFORE[out.standing ?? ''] ??
+          'Nothing was decided: this was already answered, or changed since you read it.',
       })
     else setDecided({ at: h.pending_at, allow })
   }
