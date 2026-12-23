@@ -1,0 +1,327 @@
+/** What the first canvases on a real phone showed: where they open, the names of their sections, pull to refresh, what the library says of them. */
+import { type Camera, drawnRect, freeArea, goTo, LINES, MAX_ZOOM, regionOf } from '@iii-dev/native-ui/surface'
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { firstLook } from '../src/model/look'
+import { app, called, calm, changed, DESKTOP, FOLD, Held, PHONE, words } from './fake'
+import { acme, type Canvas, checkout, loans, only, repair, type World, world } from './world'
+
+let host: TestHost
+afterEach(() => {
+  calm(host)
+  host.dispose()
+})
+const said = () => words(host).join(' | ')
+const text = (tag: string) => host.prop(tag, 'text')
+
+// ── The surface as a host draws it ──────────────────────────────────────────
+
+type Box = [w: number, h: number]
+/** The surface of a phone between the bar and the panel, of a fold and of a computer. */
+const SMALL: Box = [390, 469]
+const HALF: Box = [514, 741]
+const LARGE: Box = [1027, 759]
+type Label = { x: number; y: number; text: string; minZoom: number; role: string }
+type OnIt = { id: string; title: string; x: number; y: number; w: number; h: number; playable?: boolean }
+const surface = () => {
+  const [boards, labels] = [host.prop('surface', 'boards') as OnIt[], host.prop('surface', 'labels') as Label[]]
+  return { boards, labels, view: host.prop('surface', 'view') }
+}
+/** Where the camera comes to rest for what is asked now. */
+const camera = (box: Box): Camera => {
+  const { boards, labels, view } = surface()
+  return goTo(view ?? { all: true }, { world: { boards, labels }, free: freeArea(box) }) as Camera
+}
+/** The host says so, and what is asked then is where it goes next. */
+const rests = async (box: Box, at = camera(box)): Promise<Camera> => {
+  await host.region('surface', regionOf(at, freeArea(box)))
+  return camera(box)
+}
+/** The words that are drawn over the screens, in dp of the surface. */
+const names = (at: Camera) =>
+  surface()
+    .labels.filter((l) => at.zoom >= l.minZoom)
+    .map((l) => {
+      const [x, y] = [(l.x - at.x) * at.zoom, (l.y - at.y) * at.zoom]
+      const top = y - 6 - LINES.smallStrong - 6 - LINES.heading
+      return { text: l.text, x, y: top, w: l.text.length * 8, h: LINES.heading }
+    })
+const onIt = (id: string, at: Camera) => drawnRect(at, surface().boards.find((b) => b.id === id) as OnIt)
+const covered = (at: Camera): string[] =>
+  names(at)
+    .filter((n) =>
+      surface().boards.some((b) => {
+        const r = drawnRect(at, b)
+        return n.x < r.x + r.w && r.x < n.x + n.w && n.y < r.y + r.h && r.y < n.y + n.h
+      }),
+    )
+    .map((n) => n.text)
+
+async function open(canvas: Canvas, env: object = PHONE, more: object = {}): Promise<void> {
+  host = await app(only(canvas), { env })
+  await host.mount('canvas', { id: canvas.id, ...more } as never)
+  await host.tick(300)
+}
+
+const CANVASES = { repair, loans: () => loans(2), checkout: () => checkout('calm') }
+const PLACES = [
+  ['a phone', PHONE, SMALL],
+  ['a fold', FOLD, HALF],
+  ['a computer', DESKTOP, LARGE],
+] as const
+
+describe('the names of the sections', () => {
+  for (const [name, canvas] of Object.entries(CANVASES))
+    for (const [where, env, box] of PLACES)
+      it(`never lie on a screen: ${name} on ${where}, however far it is seen from`, async () => {
+        await open(canvas(), env)
+        const opened = await rests(box)
+        expect(covered(opened)).toEqual([])
+        // The first one is there from the start.
+        expect(names(opened)[0]?.text).toBe(surface().labels[0].text)
+        const { boards, labels } = surface()
+        const all = goTo({ all: true }, { world: { boards, labels }, free: freeArea(box) }) as Camera
+        for (let zoom = all.zoom / 2; zoom < MAX_ZOOM; zoom *= 1.07) expect(covered({ ...all, zoom })).toEqual([])
+      })
+  it('are there as soon as the lines are far enough from each other', async () => {
+    await open(repair())
+    const from = (name: string) => surface().labels.find((l) => l.text === name)?.minZoom
+    // 56 dp for the words, and 300 units under the computer above them; the short ones end before it: 356 under the phone.
+    expect(from('While you have the bike')).toBeCloseTo(56 / 300)
+    expect(from('Booked')).toBeCloseTo(56 / 356)
+    expect(from('Booking')).toBe(0)
+    expect(names({ x: 0, y: 0, zoom: 1 / 3 })).toHaveLength(6)
+  })
+  it('that end before the screen beside them stay', async () => {
+    const canvas = repair()
+    // A tall screen at the right, down to the second line.
+    canvas.scene = canvas.scene.map((b) => (b.id === 'book-computer' ? { ...b, h: 1300 } : b))
+    await open(canvas)
+    expect(surface().labels.find((l) => l.text === 'Booked')?.minZoom).toBeCloseTo(56 / 356)
+  })
+  it('that have a screen under them are left out', async () => {
+    const canvas = repair()
+    canvas.scene = canvas.scene.map((b) => (b.id === 'repair-phone' ? { ...b, h: 1300 } : b))
+    await open(canvas)
+    expect(surface().labels.map((l) => l.text)).not.toContain('Booked')
+    expect(surface().labels).toHaveLength(5)
+  })
+})
+
+describe('where a canvas opens', () => {
+  it('on a phone: a third of the width for a phone’s screen, the first section under the bar', async () => {
+    await open(repair())
+    const at = await rests(SMALL)
+    expect(onIt('repair-phone', at).w).toBeCloseTo(130, 0)
+    expect(names(at)[0].y).toBeCloseTo(12, 0)
+    expect(onIt('repair-phone', at).x).toBeCloseTo(16, 0)
+    expect(host.prop('surface', 'map')).not.toBe(false)
+  })
+  it('never narrower than 104 dp, and never all of it while that is too small to read', async () => {
+    const { scene } = repair()
+    const at = goTo(firstLook(scene, [], { w: 300, h: 400 }, true), {
+      world: { boards: scene, labels: [] },
+      free: freeArea([300, 400]),
+    }) as Camera
+    expect(390 * at.zoom).toBeCloseTo(104, 0)
+  })
+  it('on a phone: a screen of a computer is as wide as the phone', async () => {
+    await open(loans(2))
+    const at = await rests(SMALL)
+    expect(onIt('loans-computer', at)).toMatchObject({ x: 16, w: 358 })
+    expect(names(at)[0].y).toBeCloseTo(12, 0)
+  })
+  it('on a fold and a computer: the first section whole, under the bar', async () => {
+    for (const [env, box] of [
+      [FOLD, HALF],
+      [DESKTOP, LARGE],
+    ] as const) {
+      await open(repair(), env)
+      const at = await rests(box as Box)
+      expect(onIt('repair-phone', at).x).toBeGreaterThan(0)
+      const last = onIt('book-computer', at)
+      expect(last.x + last.w).toBeLessThan(box[0])
+      expect(names(at)[0].y).toBeCloseTo(12, 0)
+      host.dispose()
+    }
+    await open(repair())
+  })
+  it('all of it when it can be read from there', async () => {
+    await open(checkout('calm'), DESKTOP)
+    expect(surface().view).toEqual({ all: true })
+  })
+  it('goes to the same place once the surface has its size, and again when the panel takes some of it', async () => {
+    await open(repair())
+    await rests([390, 560])
+    const at = await rests([390, 560])
+    expect(names(at)[0].y).toBeCloseTo(12, 0)
+    await rests([390, 380], goTo(surface().view, { world: surface(), free: freeArea([390, 380]) }) as Camera)
+    const then = camera([390, 380])
+    expect(names(then)[0].y).toBeCloseTo(12, 0)
+    expect(then.zoom).toBeCloseTo(at.zoom)
+  })
+  it('stays where the person moved it', async () => {
+    await open(repair())
+    await rests(SMALL)
+    await rests(SMALL)
+    const before = surface().view
+    await rests([390, 380], { x: 900, y: 2300, zoom: 0.5 })
+    await rests([390, 300], { x: 900, y: 2300, zoom: 0.5 })
+    expect(surface().view).toEqual(before)
+  })
+  it('after a round, on a phone: the screen of the first note, whole, with its note', async () => {
+    await open(repair('done'))
+    expect(surface().view).toEqual({ boards: ['day-phone'], pad: 24 })
+    const at = await rests(SMALL)
+    const { x, y, w, h } = onIt('day-phone', at)
+    expect(x).toBeGreaterThan(0)
+    expect(y).toBeGreaterThan(6 + LINES.smallStrong)
+    expect(x + w).toBeLessThan(390)
+    expect(y + h).toBeLessThan(469)
+    expect(said()).toContain('We open on Sundays and close on Mondays.')
+  })
+  it('after a round, on a computer: with the others of its line', async () => {
+    await open(repair('done'), DESKTOP)
+    expect(surface().view).toEqual({
+      boards: ['day-phone', 'repair-phone', 'details-phone', 'book-computer'],
+      pad: 40,
+    })
+  })
+  it('after a round nobody can read: at what it changed', async () => {
+    const w = only(repair('done'), { broken: { 'canvas::rounds::get': { code: 'timeout', message: 'x' } } })
+    host = await app(w)
+    await host.mount('canvas', { id: 'repair' } as never)
+    await host.tick(300)
+    expect(surface().view).toEqual({ boards: ['repair-phone'], pad: 24 })
+  })
+})
+
+// ── Pull to refresh ─────────────────────────────────────────────────────────
+
+const PAGES: [page: string, params: object][] = [
+  ['root', {}],
+  ['search', {}],
+  ['shelf', { project: 'acme/shop' }],
+  ['shelf', { away: true }],
+  ['canvas', { id: 'checkout' }],
+  ['play', { id: 'checkout', board: 'pay' }],
+  ['rounds', { id: 'checkout' }],
+  ['round', { id: 'checkout', round: 4 }],
+  ['agent', { id: 'checkout' }],
+]
+const pulled = () => host.findAll({}).filter((n) => (n.props?.events as string[] | undefined)?.includes('refresh'))
+
+describe('pull to refresh', () => {
+  const seen = new Set<string>()
+  for (const [where, env] of PLACES)
+    for (const [page, params] of PAGES)
+      it(`turns while it reads and then stops: ${page} ${JSON.stringify(params)} on ${where}`, async () => {
+        const w = world({ canvases: [...acme(), { ...repair(), archived: true }] })
+        const hold = new Held([])
+        host = await app(w, { env, hold })
+        await host.mount(page, params as never)
+        await host.tick(300)
+        for (const { id } of pulled()) {
+          seen.add(`${page} ${where}`)
+          expect(host.prop(id, 'refreshing')).not.toBe(true)
+          hold.fns.push('canvas::list')
+          await host.emit(id, 'refresh')
+          expect(host.prop(id, 'refreshing')).toBe(true)
+          await hold.let(host, 'canvas::list')
+          hold.fns.length = 0
+          await host.tick(300)
+          expect(host.prop(id, 'refreshing')).not.toBe(true)
+          w.broken = { 'canvas::list': { code: 'timeout', message: 'x' } }
+          await host.emit(id, 'refresh')
+          await host.tick(300)
+          expect(host.prop(id, 'refreshing')).not.toBe(true)
+          w.broken = {}
+        }
+      })
+  it('is there wherever canvases are listed', () => {
+    expect([...seen].sort()).toEqual(['root a fold', 'root a phone', ...PLACES.map(([at]) => `shelf ${at}`)].sort())
+  })
+})
+
+// ── What the library says of them ───────────────────────────────────────────
+
+async function library(w: World, env: object = PHONE): Promise<void> {
+  host = await app(w, { env })
+  await host.mount('root')
+  await host.tick(300)
+}
+const QUESTION = 'Should a title typed by hand go to the list for everybody, or only to this loan?'
+
+describe('what is new in the library', () => {
+  it('is the question itself, with the canvas under it', async () => {
+    await library(world({ canvases: [repair('done'), loans(1)] }))
+    expect(host.prop('news-loans', 'title')).toBe(QUESTION)
+    expect(host.prop('news-loans', 'titleLines')).toBe(2)
+    expect(host.prop('news-loans', 'subtitle')).toBe('Loans desk')
+    // Read once for all that show it, and again only when the canvas changes.
+    await changed(host, 'repair')
+    expect(called(host, 'canvas::rounds::get')).toEqual([{ canvas_id: 'loans', round: 2 }])
+  })
+  it('is the question at the top too, and on a computer', async () => {
+    await library(world({ canvases: [loans(1)] }))
+    expect(text('news-title')).toBe(QUESTION)
+    expect(host.findAll({ type: 'Button', testTag: 'see' })).toHaveLength(1)
+    expect(said()).toContain('Open it')
+    host.dispose()
+    await library(world({ canvases: [loans(1)] }), DESKTOP)
+    expect(host.prop('new-loans', 'title')).toBe(QUESTION)
+  })
+  it('counts them when there are several', async () => {
+    const canvas = loans(1)
+    const [note] = canvas.rounds[1].notes
+    canvas.rounds[1].notes = [note, { ...note, id: 'q2', n: 2, question: 'And who may do it?' }]
+    await library(world({ canvases: [repair('done'), canvas] }))
+    expect(host.prop('news-loans', 'title')).toBe(QUESTION)
+    expect(host.prop('news-loans', 'subtitle')).toBe('Loans desk · 2 questions')
+  })
+  it('says that something is asked while the question can’t be read', async () => {
+    await library(
+      world({
+        canvases: [repair('done'), loans(1)],
+        broken: { 'canvas::rounds::get': { code: 'timeout', message: 'x' } },
+      }),
+    )
+    expect(host.prop('news-loans', 'title')).toBe('The agent asks you something')
+  })
+  it('is all of it for a canvas nobody opened yet, however many rounds it has', async () => {
+    await library(world({ canvases: [repair('done', 0)] }))
+    expect(text('news-title')).toBe('New: 14 screens')
+    expect(text('news-line')).toBe('Booking a repair')
+  })
+  it('counts the rounds of one that was opened', async () => {
+    await library(world({ canvases: [repair('done', 1)] }))
+    expect(text('news-title')).toBe('2 rounds are done')
+  })
+})
+
+describe('screens that are wider than their frame', () => {
+  const pictures = () =>
+    host.findAll({ type: 'Image' }).map((n) => [n.props?.width, n.props?.height, n.props?.region ?? null] as const)
+  it('show their start, where their name is: on a shelf and in a list', async () => {
+    const canvas = repair()
+    await library(world({ canvases: [canvas] }))
+    const cut = pictures().filter(([, , region]) => region)
+    expect(cut.length).toBeGreaterThan(0)
+    for (const [w, h, region] of cut) {
+      const [x, y, part, all] = region as number[]
+      expect([x, y, all]).toEqual([0, 0, 1])
+      expect(part).toBeLessThan(1)
+      // Drawn as tall as the frame, that part is as wide as it.
+      expect(((h as number) * 1.6 * part) / (w as number)).toBeCloseTo(1)
+    }
+    host.dispose()
+    await library(world({ canvases: [loans(2)] }), FOLD)
+    await host.tick(300)
+    const row = host.items('canvases').find((i) => (i as { id?: string }).id === 'loans') as { region: number[] }
+    expect(row.region[2]).toBeCloseTo(900 / 1440)
+  })
+  it('of a phone are cut at their bottom, as before', async () => {
+    await library(world({ canvases: [checkout('calm')] }))
+    expect(pictures()[0][2]).toBeNull()
+  })
+})

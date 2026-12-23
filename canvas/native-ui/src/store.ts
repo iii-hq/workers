@@ -18,10 +18,21 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Canvas, type Listing, obj, type Pictures, readChange, readListing, readPictures, str } from './model/api'
+import {
+  type Canvas,
+  type Listing,
+  type News,
+  obj,
+  type Pictures,
+  readChange,
+  readListing,
+  readPictures,
+  readRoundView,
+  str,
+} from './model/api'
 import { type Kept, readKept, withHues } from './model/hues'
 import { type Clock, MINUTE, SECOND } from './model/time'
-import { why } from './model/words'
+import { newsTitle, why } from './model/words'
 
 export const FN = {
   list: 'canvas::list',
@@ -328,6 +339,48 @@ async function askPictures(payload: JsonObject): Promise<void> {
     if (payload.install) setPictures({ state: 'missing', progress: null, why: why(e) })
     // One look that fails says nothing of what is on its way: the next one is as near.
     else if (before) setPictures({ ...before })
+  }
+}
+
+// ── What an agent asks ──────────────────────────────────────────────────────
+
+const [asked, setAsked] = createSignal<ReadonlyMap<string, { at: number; words: string | null }>>(new Map())
+const asking = new Set<string>()
+/** Rounds looked through for it, the newest first. */
+const BACK = 3
+
+/** The library says that something is asked, the round has the words. */
+async function readQuestion(c: Canvas, news: News): Promise<void> {
+  const key = `${c.id} ${c.updatedAt}`
+  if (asking.has(key)) return
+  asking.add(key)
+  try {
+    let words: string | null = null
+    for (let n = news.round; !words && n > 0 && n > news.round - Math.min(BACK, news.rounds); n--) {
+      const round = readRoundView(await read(FN.round, { canvas_id: c.id, round: n }))
+      words = round.notes.find((note) => note.state === 'asked' && note.question)?.question ?? null
+    }
+    setAsked((all) => new Map([...all, [c.id, { at: c.updatedAt, words }]]))
+  } catch {
+    // It is still said that something is asked.
+  } finally {
+    asking.delete(key)
+  }
+}
+
+/** What is new on a canvas: the question itself, when its agent asks one. */
+export function useNews(of: Accessor<Canvas>): { title: Accessor<string>; question: Accessor<string | null> } {
+  createEffect(() => {
+    const c = of()
+    if (c.news?.questions && untrack(asked).get(c.id)?.at !== c.updatedAt) void readQuestion(c, c.news)
+  })
+  const question = () => (of().news?.questions ? (asked().get(of().id)?.words ?? null) : null)
+  return {
+    question,
+    title: () => {
+      const { news } = of()
+      return question() ?? (news ? newsTitle(of(), news) : '')
+    },
   }
 }
 

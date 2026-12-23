@@ -32,7 +32,7 @@ import { fileFor, thumb } from '../model/library'
 import { count, pinState, roundTitle } from '../model/words'
 import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
-import { isRoomy, isWide, Notices, Shot, Waiting } from '../ui'
+import { isRoomy, isWide, Notices, ROW, Shot, Waiting } from '../ui'
 import { notesOf, replyOn, told } from './rounds'
 
 /** The screens it changed, beside the comparison. */
@@ -360,12 +360,13 @@ function BoardRow(props: { board: Changed; notes: number; selected: boolean; onP
     const side = props.board.after ?? props.board.before
     if (!side) return undefined
     const [w, h] = side.w > side.h ? [84, Math.round((84 * side.h) / side.w)] : [52, 84]
-    return thumb({ id: props.board.board, title: props.board.title, files: side.files }, w, h)
+    return thumb({ id: props.board.board, title: props.board.title, ...side }, w, h)
   }
   return (
     <>
       <ListRow
         testTag={`board-${props.board.board}`}
+        padding={ROW}
         title={props.board.title}
         subtitle={
           props.notes

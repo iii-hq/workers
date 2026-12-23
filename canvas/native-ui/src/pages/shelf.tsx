@@ -49,7 +49,8 @@ export function ShelfPage(props: { params: JsonObject }) {
   })
   const from = () => (own() ? put() : listing())
   const wrong = () => (own() ? error() : loadError())
-  const retry = () => void (own() ? again() : load())
+  const readAgain = () => (own() ? again() : load())
+  const retry = () => void readAgain()
   const mine = createMemo(() =>
     (from()?.canvases ?? []).filter((c) => (away || c.project === project) && (tag === null || c.tags.includes(tag))),
   )
@@ -69,7 +70,7 @@ export function ShelfPage(props: { params: JsonObject }) {
             const c = mine().find((one) => one.id === id)
             if (c) void canvasMenu(c, c.count, null)
           }}
-          onRefresh={retry}
+          again={readAgain}
           footer={
             <Text role="small" tone="muted" padding={[10, 16]} visible={rest() > 0} testTag="rest">
               {`${count(rest(), 'older canvas', 'older canvases')} not shown here. Look for words on their screens.`}

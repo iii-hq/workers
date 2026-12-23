@@ -7,6 +7,7 @@ import {
   type Drawing,
   type Exported,
   type Head,
+  type Listing,
   type Note,
   type Round,
   readDrawing,
@@ -117,6 +118,24 @@ export const ask = (): Promise<void> =>
     () => iii.chat.start('Draw this on a canvas, so that I can see every screen and write notes on them: '),
     'Open the Chat yourself, and ask an agent there for a canvas',
   )
+
+/** Asks an agent to repair the canvases that can't be read: it is told where they are, and why. */
+export const askRepair = (broken: Listing['unreadable']): Promise<void> => {
+  const one = broken.length === 1
+  const each = broken.slice(0, 20).map(({ folder, why }) => `- ${folder}${why ? `: ${why}` : ''}`)
+  const rest = broken.length - each.length
+  return chat(
+    () =>
+      iii.chat.start(
+        [
+          `${one ? 'This canvas' : 'These canvases'} can’t be read. Repair ${one ? 'it' : 'them'}, and lose nothing of what is there:`,
+          ...each,
+          ...(rest > 0 ? [`- and ${rest} more: canvas::list names them all`] : []),
+        ].join('\n'),
+      ),
+    'Open the Chat yourself, and ask an agent there to repair it',
+  )
+}
 
 /** Opens the conversation of who draws a canvas. */
 export const openChat = (session: string): Promise<void> =>

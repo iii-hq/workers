@@ -499,7 +499,7 @@ describe('while it is drawn', () => {
     ends(w, 'checkout', { addr: 'co-addr', pay: 'co-pay' })
     await changed(host, 'checkout', 'round')
     expect(text('panel-title')).toBe('2 screens changed')
-    expect(host.prop('surface', 'view')).toMatchObject({ boards: ['addr', 'pay'] })
+    expect(host.prop('surface', 'view')).toMatchObject({ boards: ['addr'] })
     expect(pins().map((p) => p.state)).toEqual(['done', 'done', 'done'])
   })
   it('doesn’t take a person who writes away from their words', async () => {

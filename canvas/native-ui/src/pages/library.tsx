@@ -25,7 +25,7 @@ import {
   StatusPanel,
   Text,
 } from '@iii-dev/native-ui'
-import { ask, canvasMenu, open } from '../actions'
+import { ask, askRepair, canvasMenu, open } from '../actions'
 import type { Canvas, Listing, News } from '../model/api'
 import { type Group, goesOn, groupsOf, type Picture, projectCount, strip, tagsOf } from '../model/library'
 import {
@@ -36,12 +36,23 @@ import {
   count,
   grouped,
   newsLine,
-  newsTitle,
   openBlocks,
   openLine,
 } from '../model/words'
-import { clock, hues, listing, load, loadError, now, useListing } from '../store'
-import { Each, isRoomy, isWide, NoCanvas, NoPicturesNotice, Notices, pictured, Shot, Waiting } from '../ui'
+import { clock, hues, listing, load, loadError, now, useListing, useNews } from '../store'
+import {
+  Each,
+  isRoomy,
+  isWide,
+  NoCanvas,
+  NoPicturesNotice,
+  Notices,
+  pictured,
+  ROW,
+  Shot,
+  usePull,
+  Waiting,
+} from '../ui'
 import { PairPage } from './pair'
 import { TablePage } from './table'
 
@@ -123,6 +134,7 @@ async function openProject(listing: Listing): Promise<void> {
 export const Away = (props: { count: number }) => (
   <ListRow
     testTag="away"
+    padding={ROW}
     icon="archive"
     title="Put away"
     subtitle={canvases(props.count)}
@@ -132,19 +144,19 @@ export const Away = (props: { count: number }) => (
 )
 
 export function Unreadable(props: { listing: Listing }) {
-  const first = () => props.listing.unreadable[0]
-  const many = () => props.listing.unreadable.length
+  const broken = () => props.listing.unreadable
   return (
     <StatusPanel
       testTag="unreadable"
-      visible={!!first()}
+      visible={broken().length > 0}
       variant="warn"
       padding={[10, 16]}
-      headline={`${canvases(many())} can’t be read`}
-      detail={
-        first()
-          ? `${first().folder}${many() > 1 ? `, and ${many() - 1} more` : ''}. Nothing was written over ${many() > 1 ? 'them' : 'it'}: ask an agent to repair ${many() > 1 ? 'them' : 'it'}.`
-          : ''
+      headline={`${canvases(broken().length)} can’t be read`}
+      detail={`Nothing was written over ${broken().length === 1 ? 'it' : 'them'}.`}
+      action={
+        <Button testTag="repair" small onPress={() => void askRepair(broken())}>
+          Ask an agent
+        </Button>
       }
     />
   )
@@ -171,6 +183,7 @@ function ShelvesPage(props: { listing: Listing }) {
   })
   const news = createMemo(() => props.listing.canvases.filter((c) => c.news))
   const drawing = createMemo(() => props.listing.canvases.filter((c) => c.open))
+  const pull = usePull(load)
   return (
     <Page
       title="Canvas"
@@ -188,19 +201,13 @@ function ShelvesPage(props: { listing: Listing }) {
       }
     >
       <Notices stale={loadError()} disk={props.listing.diskTrouble} retry={() => void load()} />
-      <Scroll testTag="library" weight={1} onRefresh={() => void load()}>
+      <Scroll testTag="library" weight={1} {...pull}>
         <NoPicturesNotice why={props.listing.noPictures} />
         <Show when={news()[0]}>{(c: Accessor<Canvas>) => <NewsHero canvas={c()} />}</Show>
         <Each each={news().slice(1, 4)} key={(c) => c.id}>
           {(c) => (
             <>
-              <ListRow
-                testTag={`news-${c().id}`}
-                title={c().news ? newsTitle(c().news as News, c().last) : ''}
-                subtitle={c().title}
-                chevron
-                onPress={() => open(c().id)}
-              />
+              <NewsRow canvas={c()} />
               <Divider />
             </>
           )}
@@ -229,6 +236,7 @@ function ShelvesPage(props: { listing: Listing }) {
         <Each each={groups().slice(MOST_SHELVES)} key={(group) => group.key} atOnce={20}>
           {(group) => (
             <ListRow
+              padding={ROW}
               title={group().name}
               subtitle={canvases(group().count)}
               leading={<StatusDot hue={group().hue} />}
@@ -250,9 +258,30 @@ function ShelvesPage(props: { listing: Listing }) {
   )
 }
 
+function NewsRow(props: { canvas: Canvas }) {
+  const news = useNews(() => props.canvas)
+  const questions = () => props.canvas.news?.questions ?? 0
+  return (
+    <ListRow
+      testTag={`news-${props.canvas.id}`}
+      padding={ROW}
+      title={news.title()}
+      titleLines={news.question() ? 2 : 1}
+      subtitle={
+        news.question() && questions() > 1
+          ? `${props.canvas.title} · ${count(questions(), 'question')}`
+          : props.canvas.title
+      }
+      chevron
+      onPress={() => open(props.canvas.id)}
+    />
+  )
+}
+
 /** What an agent did since the person looked: the screens it changed, and the way to them. */
 function NewsHero(props: { canvas: Canvas }) {
   const news = () => props.canvas.news as News
+  const said = useNews(() => props.canvas)
   const pictures = pictured(() => {
     const { boards, last } = props.canvas
     const changed = last?.changed.map((c) => c.board) ?? []
@@ -277,7 +306,7 @@ function NewsHero(props: { canvas: Canvas }) {
         <Column weight={1} height={NEW.h} justify="spaceBetween">
           <Column gap={6}>
             <Text testTag="news-title" role="title" size={22} maxLines={4}>
-              {newsTitle(news(), props.canvas.last)}
+              {said.title()}
             </Text>
             <Text testTag="news-line" role="small" tone="muted" maxLines={4}>
               {newsLine(props.canvas, news())}
@@ -285,7 +314,13 @@ function NewsHero(props: { canvas: Canvas }) {
           </Column>
           <Button testTag="see" kind="primary" alignSelf="stretch" onPress={() => open(props.canvas.id)}>
             {/* Beside the pictures of a narrow phone one word is what goes in. */}
-            {(iii.env.width || 390) < 380 ? 'See' : news().boards === 1 ? 'See it' : 'See them'}
+            {said.question()
+              ? 'Open it'
+              : (iii.env.width || 390) < 380
+                ? 'See'
+                : news().boards === 1
+                  ? 'See it'
+                  : 'See them'}
           </Button>
         </Column>
       </Row>
@@ -300,6 +335,7 @@ export const DrawingRow = (props: { canvas: Canvas }) => (
     {(round) => (
       <ListRow
         testTag={`open-${props.canvas.id}`}
+        padding={ROW}
         title={props.canvas.title}
         subtitle={openLine(round())}
         subtitleTone={round().stuck ? 'warning' : 'default'}

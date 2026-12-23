@@ -33,7 +33,7 @@ export function DeskSurface(props: { desk: Desk; testTag?: string }) {
       }}
       onOpen={desk.openPin}
       map={desk.map()}
-      onRegion={(x, y, w, h, zoom) => desk.setRegion({ x, y, w, h, zoom })}
+      onRegion={(x, y, w, h, zoom) => desk.rested({ x, y, w, h, zoom })}
       onLink={desk.link}
       onDismiss={desk.onEscape}
       bar={

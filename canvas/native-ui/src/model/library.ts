@@ -1,6 +1,6 @@
 /** The canvases, put together by project, by tag or by when they last changed. */
 
-import type { BoardFile, Hue } from '@iii-dev/native-ui'
+import type { BoardFile, Hue, PictureRegion } from '@iii-dev/native-ui'
 import type { Canvas, Listing, Rect } from './api'
 import { AGES, AGES_AGO, ageOf, type Clock, DAY } from './time'
 
@@ -84,7 +84,13 @@ export interface Picture {
   file: BoardFile | undefined
   w: number
   h: number
+  /** The part that is shown, from its top left, when its sides are cut: a wide screen has its name there. */
+  region?: PictureRegion
 }
+
+/** The start of a screen in a frame that is narrower than it. */
+const startOf = (of: { w: number; h: number }, w: number, h: number): Pick<Picture, 'region'> =>
+  of.w * h > of.h * w * 1.01 ? { region: [0, 0, (w * of.h) / (h * of.w), 1] } : {}
 
 /** Less than this of a screen says nothing. */
 const LEAST = 48
@@ -102,7 +108,14 @@ export function strip(
     const w = Math.round((b.w * height) / b.h)
     if (pictures.length && w > left && left < LEAST) break
     const cut = Math.min(w, left)
-    pictures.push({ board: b.id, title: b.title, file: fileFor(b.files, cut), w: cut, h: height })
+    pictures.push({
+      board: b.id,
+      title: b.title,
+      file: fileFor(b.files, cut),
+      w: cut,
+      h: height,
+      ...startOf(b, cut, height),
+    })
     left -= cut + gap
   }
   return pictures
@@ -156,9 +169,9 @@ export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
   return boards.map((b) => ({ ...b, ...at.get(b) }))
 }
 
-/** A screen's top in a frame of its own size. */
+/** The top left of a screen in a frame of its own size. */
 export const thumb = (
-  of: { id: string; title: string; files: readonly BoardFile[] },
+  of: { id: string; title: string; files: readonly BoardFile[]; w: number; h: number },
   w: number,
   h: number,
-): Picture => ({ board: of.id, title: of.title, file: fileFor(of.files, w), w, h })
+): Picture => ({ board: of.id, title: of.title, file: fileFor(of.files, w), w, h, ...startOf(of, w, h) })

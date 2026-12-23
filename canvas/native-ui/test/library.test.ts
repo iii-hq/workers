@@ -125,6 +125,13 @@ describe('on a phone', () => {
       }),
     )
     expect(words(host)).toContain('1 canvas can’t be read')
+    expect(words(host).join()).not.toContain('/home/ana')
+    await host.press('repair')
+    expect(host.chats).toEqual([
+      {
+        text: 'This canvas can’t be read. Repair it, and lose nothing of what is there:\n- /home/ana/.iii/canvas/old: canvas.json is not JSON',
+      },
+    ])
     expect(words(host)).toContain('The screens have no pictures yet')
   })
   it('looks again at what makes the pictures when the worker says so, once for all the canvases', async () => {

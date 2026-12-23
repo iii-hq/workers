@@ -41,6 +41,24 @@ export const isWide = (): boolean => iii.env.windowClass === 'wide'
 /** Room for the whole table, or for a surface with its notes beside it at their full width. */
 export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 1000
 
+/** A row's own room is 14 dp: on a page its words begin where all the others do. */
+export const ROW: [number, number] = [0, 16]
+
+/** Pull to refresh: the circle turns while `again` reads, and stops when it answers or fails. */
+export function usePull(again: () => Promise<unknown>) {
+  const [refreshing, setRefreshing] = createSignal(false)
+  return {
+    get refreshing() {
+      return refreshing()
+    },
+    onRefresh: () => {
+      setRefreshing(true)
+      const over = () => setRefreshing(false)
+      void again().then(over, over)
+    },
+  }
+}
+
 /** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
 export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>
   createMemo(work, undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) })
@@ -187,6 +205,7 @@ export function Shot(props: {
           height={props.picture.h}
           fit="cover"
           anchor="top"
+          region={props.picture.region}
           radius={props.radius}
           onPress={props.onPress}
         />

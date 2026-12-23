@@ -98,7 +98,7 @@ export function PairPage(props: { listing: Listing }) {
                   const c = canvas(id)
                   if (c) void canvasMenu(c, c.count, null)
                 }}
-                onRefresh={() => void load()}
+                again={load}
                 footer={
                   <Column>
                     <NotAll listing={props.listing} />

@@ -27,7 +27,7 @@ import type { FoundBoard } from '../model/api'
 import { type Picture, thumb } from '../model/library'
 import { canvases, screens } from '../model/words'
 import { keep, kept } from '../store'
-import { Shot } from '../ui'
+import { ROW, Shot } from '../ui'
 
 const RECENT = 'words'
 const MOST_RECENT = 8
@@ -92,7 +92,13 @@ export function SearchPage() {
         <Show when={!text().trim()}>
           <For each={recent()}>
             {(words) => (
-              <ListRow testTag={`recent-${words}`} icon="history" title={words} onPress={() => setText(words)} />
+              <ListRow
+                testTag={`recent-${words}`}
+                padding={ROW}
+                icon="history"
+                title={words}
+                onPress={() => setText(words)}
+              />
             )}
           </For>
           <Show when={!recent().length}>

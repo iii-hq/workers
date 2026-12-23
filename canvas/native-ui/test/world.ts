@@ -593,6 +593,100 @@ export const world = (more: Partial<World> = {}): World => ({
 /** One canvas alone. */
 export const only = (canvas: Canvas, more: Partial<World> = {}): World => world({ canvases: [canvas], ...more })
 
+const placedAt = (section: string, id: string, title: string, img: string, x: number, y: number, w = 390, h = 844) =>
+  board(id, title, x, y, img, { w, h, section })
+
+/** A canvas as an agent laid it out: a line for each moment, a phone beside a computer, and every screen changed in its third round. */
+export function repair(stage: 'draft' | 'done' = 'draft', seen = stage === 'done' ? 2 : 3): Canvas {
+  const lines = [
+    ['booked', 'Booked', 'Booked'],
+    ['with-us', 'While you have the bike', 'Where is my bike'],
+    ['ready', 'Ready to collect', 'Ready'],
+    ['moved', 'When the day moves', 'The day moved'],
+    ['unsure', 'When nobody can say the day yet', 'Not sure what it needs'],
+  ]
+  const scene: Scene = [
+    placedAt('booking', 'repair-phone', 'What does it need', 'co-cart', 0, 0),
+    placedAt('booking', 'day-phone', 'The day', 'co-pay', 510, 0),
+    placedAt('booking', 'details-phone', 'Your details', 'co-addr', 1020, 0),
+    placedAt('booking', 'book-computer', 'Booking, all in one page', 'co-wide', 1530, 0, 1440, 900),
+    ...lines.flatMap(([id, , title], i) => [
+      placedAt(id, `${id}-phone`, title, 'co-done', 0, 1200 * (i + 1)),
+      placedAt(id, `${id}-computer`, title, 'co-wide', 510, 1200 * (i + 1), 1440, 900),
+    ]),
+  ]
+  const before = scene.map((b) => ({ ...b, img: b.img === 'co-pay' ? 'co-addr' : 'co-pay' }))
+  const canvas = plain('repair', 'Booking a repair', 'acme/bikes', ['web'], 'Bike repairs', at(0, 14, 10), scene)
+  const note = (n: number, on: string, words: string, answer: string): Note => ({
+    id: `r${n}`,
+    n,
+    state: 'done',
+    board: on,
+    x: 0.24,
+    y: 0.27,
+    words,
+    answer,
+  })
+  const third: Round = {
+    round: 3,
+    kind: 'notes',
+    status: 'done',
+    title: 'Round 3',
+    notes: [
+      note(
+        1,
+        'day-phone',
+        'We open on Sundays and close on Mondays.',
+        'Every screen now opens Sundays and closes Mondays. Tell me if a holiday is different.',
+      ),
+      note(2, 'book-computer', 'Say the price before the day.', 'The price is on the first line now.'),
+    ],
+    created_at: at(0, 13, 50),
+    done_at: at(0, 14, 10),
+    before,
+    after: scene,
+  }
+  return {
+    ...canvas,
+    sections: [{ id: 'booking', title: 'Booking' }, ...lines.map(([id, title]) => ({ id, title }))],
+    rounds: [
+      { ...canvas.rounds[0], after: before },
+      asked(2, 'Bigger screens', 'Show me all of it on a computer.', at(0, 13, 20), before, before),
+      third,
+    ],
+    seen,
+  }
+}
+
+/** Two lines of a computer beside a tablet, in one section; its agent asks something. */
+export function loans(seen = 0): Canvas {
+  const scene: Scene = [
+    placedAt('loans', 'loans-computer', 'Loans at the desk', 'us-wide', 0, 0, 1440, 900),
+    placedAt('loans', 'loans-tablet', 'Checking books in', 'cr-fold', 1560, 0, 820, 1180),
+    placedAt('loans', 'returned-computer', 'Two books returned', 'co-wide', 0, 1480, 1440, 900),
+    placedAt('loans', 'nomatch-tablet', 'Title not found', 'cr-fold', 1560, 1480, 820, 1180),
+  ]
+  const canvas = plain('loans', 'Loans desk', 'acme/library', ['web'], 'Loans desk', at(0, 14, 5), scene)
+  const asks: Note = {
+    id: 'q1',
+    n: 1,
+    state: 'asked',
+    board: 'nomatch-tablet',
+    words: 'What happens when the title isn’t in the list?',
+    answer: 'The desk can type it in by hand.',
+    question: 'Should a title typed by hand go to the list for everybody, or only to this loan?',
+  }
+  return {
+    ...canvas,
+    sections: [{ id: 'loans', title: 'Loans' }],
+    rounds: [
+      ...canvas.rounds,
+      { ...asked(2, 'Round 2', '', at(0, 14, 5), scene, scene), kind: 'notes', notes: [asks] },
+    ],
+    seen,
+  }
+}
+
 /** 120 screens in ten rows, for a canvas that is large. */
 export function large(boards = 120): Canvas {
   const line = Array.from({ length: 12 }, (_, i) => `${['co-cart', 'co-pay', 'fr-1', 'tr-map'][i % 4]}:Step ${i + 1}`)

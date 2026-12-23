@@ -65,7 +65,7 @@ export const forHome = (canvases: readonly Canvas[]): Canvas[] =>
 /** Under a canvas's name: what it waits for, else when it changed. */
 export function homeLine(c: Canvas, clock: Clock | null, now: number): string {
   const moment = momentOf(c)
-  if (c.news && (moment === 'asks' || moment === 'new')) return newsTitle(c.news, c.last)
+  if (c.news && (moment === 'asks' || moment === 'new')) return newsTitle(c, c.news)
   if (moment === 'drawing') return 'Drawing now'
   if (moment === 'notes') return `${count(c.drafts, 'note')} to send`
   if (moment === 'waiting') return c.open?.stuck ? 'No answer yet' : 'The agent has your notes'

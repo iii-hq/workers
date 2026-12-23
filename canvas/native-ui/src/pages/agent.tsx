@@ -33,7 +33,7 @@ import { type Agents, type Choice, type Handed, newChats, openChats, readAgents,
 import type { Agent, Drawing } from '../model/api'
 import { agentName, count, screens, why } from '../model/words'
 import { clock, FN, now, read } from '../store'
-import { isRoomy, isWide, Slow, Waiting } from '../ui'
+import { isRoomy, isWide, ROW, Slow, Waiting } from '../ui'
 
 /** Open conversations shown before one asks for more. */
 const FEW = 5
@@ -378,6 +378,7 @@ const Checks = (props: { lines: readonly string[]; done?: boolean }) => (
 const Somebody = (props: { one: Choice; on: boolean; onPick: (one: Choice) => void }) => (
   <ListRow
     testTag={`to-${props.one.key}`}
+    padding={ROW}
     leading={<Pin state={props.on ? 'done' : 'draft'} a11yLabel={props.on ? 'Chosen' : 'Not chosen'} />}
     title={props.one.title}
     subtitle={props.one.trouble ? `${props.one.line}: ${props.one.trouble}` : props.one.line}
@@ -456,7 +457,7 @@ function Conversations(props: {
         </Text>
       </Show>
       <Show when={!looking() && (props.all.length > FEW || props.more)}>
-        <ListRow testTag="others" icon="search" title="Another chat" onPress={() => setLooking(true)} />
+        <ListRow testTag="others" padding={ROW} icon="search" title="Another chat" onPress={() => setLooking(true)} />
       </Show>
     </>
   )

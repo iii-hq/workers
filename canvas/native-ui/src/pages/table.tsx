@@ -5,7 +5,6 @@
  */
 
 import {
-  type Accessor,
   Blocks,
   Box,
   Button,
@@ -18,7 +17,6 @@ import {
   Divider,
   For,
   IconButton,
-  Image,
   iii,
   ListRow,
   on,
@@ -34,12 +32,12 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, canvasMenu, open } from '../actions'
 import { foundLine, useFind } from '../find'
-import { type BoardView, type Canvas, type Listing, type News, readDrawing } from '../model/api'
-import { BYS, type By, fileFor, groupsOf } from '../model/library'
+import { type BoardView, type Canvas, type Listing, readDrawing } from '../model/api'
+import { BYS, type By, groupsOf, thumb } from '../model/library'
 import { boardId, canvasOf, type Plan, planOf, tableOf } from '../model/table'
-import { blocksLabel, canvasLine, newsTitle, openBlocks, openLine, screens } from '../model/words'
-import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read } from '../store'
-import { NoPicturesNotice, Notices } from '../ui'
+import { blocksLabel, canvasLine, openBlocks, openLine, screens } from '../model/words'
+import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read, useNews } from '../store'
+import { NoPicturesNotice, Notices, pictured, Shot } from '../ui'
 import { Away, libraryLine, NotAll, Unreadable } from './library'
 
 const LAID = 'laid'
@@ -310,9 +308,7 @@ function WhatIsNew(props: { listing: Listing }) {
           <For each={some()}>
             {(c) => (
               <Column weight={1}>
-                <Show when={c.news} fallback={<NewRow canvas={c} title={c.open ? openLine(c.open) : ''} />}>
-                  {(news: Accessor<News>) => <NewRow canvas={c} title={newsTitle(news(), c.last)} />}
-                </Show>
+                <NewRow canvas={c} />
               </Column>
             )}
           </For>
@@ -327,17 +323,19 @@ function WhatIsNew(props: { listing: Listing }) {
   )
 }
 
-function NewRow(props: { canvas: Canvas; title: string }) {
-  const file = () => {
+function NewRow(props: { canvas: Canvas }) {
+  const news = useNews(() => props.canvas)
+  const picture = pictured(() => {
     const changed = props.canvas.last?.changed.map((c) => c.board) ?? []
     const { boards } = props.canvas
     const board = boards.find((b) => changed.includes(b.id) && b.files.length) ?? boards.find((b) => b.files.length)
-    return fileFor(board?.files ?? [], 40)
-  }
+    return board ? [thumb(board, 26, 52)] : []
+  })
   return (
     <ListRow
       testTag={`new-${props.canvas.id}`}
-      title={props.title}
+      title={props.canvas.news ? news.title() : props.canvas.open ? openLine(props.canvas.open) : ''}
+      titleLines={news.question() ? 2 : 1}
       subtitle={props.canvas.title}
       onPress={() => open(props.canvas.id)}
       leading={
@@ -352,7 +350,7 @@ function NewRow(props: { canvas: Canvas; title: string }) {
             />
           }
         >
-          <Image file={file()} width={26} height={52} fit="cover" anchor="top" radius={4} visible={!!file()} />
+          <For each={picture()}>{(one) => <Shot picture={one} radius={4} />}</For>
         </Show>
       }
     />

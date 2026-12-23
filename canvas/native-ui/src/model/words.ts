@@ -46,10 +46,15 @@ function changedText(n: number, round: Round | null): string {
   return n ? `${screens(n)} changed` : 'No screen changed'
 }
 
+/** Every round it has is new: nobody opened it yet. */
+const unopened = (c: Canvas, news: News): boolean => c.count > 0 && c.last?.round === news.rounds
+
 /** `Your 3 notes are done`. */
-export function newsTitle(news: News, last: Round | null): string {
+export function newsTitle(c: Canvas, news: News): string {
+  const { last } = c
   if (news.questions)
     return news.questions === 1 ? 'The agent asks you something' : `${news.questions} questions for you`
+  if (unopened(c, news)) return `New: ${screens(c.count)}`
   if (news.rounds > 1) return `${news.rounds} rounds are done`
   if (last?.round !== news.round) return 'There is something new'
   if (last.kind === 'notes' && last.notes) {
@@ -60,9 +65,10 @@ export function newsTitle(news: News, last: Round | null): string {
 }
 
 export const newsLine = (c: Canvas, news: News): string => {
+  if (unopened(c, news)) return c.title
   const what = changedText(news.boards, news.rounds === 1 ? c.last : null)
   const end = /[.!?…]$/.test(c.title) ? '' : '.'
-  return what === newsTitle(news, c.last) ? c.title : `${c.title}${end} ${what}.`
+  return what === newsTitle(c, news) ? c.title : `${c.title}${end} ${what}.`
 }
 
 /** `Drawing the 4th of 6 screens`. */

@@ -195,11 +195,7 @@ function LastRound(props: { id: string; round: number }) {
                 {(each) => {
                   const side = each.after ?? each.before
                   if (!side) return null
-                  const picture = thumb(
-                    { id: each.board, title: each.title, files: side.files },
-                    side.w > side.h ? 80 : 44,
-                    64,
-                  )
+                  const picture = thumb({ id: each.board, title: each.title, ...side }, side.w > side.h ? 80 : 44, 64)
                   // Only the one that is looked at stands on a plate.
                   return (
                     <Show

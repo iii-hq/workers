@@ -82,7 +82,7 @@ export function NoteLine(props: {
         state={pinState(props.note)}
         hue={props.note.state === 'asked' ? 'amber' : 'none'}
       />
-      <Column weight={1} gap={2} padding={[2, 0, 0, 0]}>
+      <Column weight={1} gap={4} padding={[2, 0, 0, 0]}>
         <Text
           tone={props.note.answer || props.note.question ? 'muted' : 'default'}
           onPress={props.onPress}
