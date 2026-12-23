@@ -409,11 +409,14 @@ impl Worker {
         let mut asking_turn: Option<String> = None;
         let mut late = false;
         let mut since = now_ms();
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         if let Some(open) = self.card_still_open(id, question).await {
             self.await_card(id, question, &request, tx)?;
             tracing::info!(%question, "question card picked up again");
-            since = open["asked_at"].as_u64().unwrap_or(since);
+            // The harness took the card (`asked_at`) after the hook came.
+            since = (open["permission"]["asked_ms"].as_u64())
+                .or_else(|| open["asked_at"].as_u64())
+                .unwrap_or(since);
             // Its turn may still run (a worker from before this one kept it running).
             let current = self.with(id, |s| s.turn_id()).flatten();
             if current.is_some() && current.as_deref() == open["turn_id"].as_str() {
@@ -549,7 +552,7 @@ impl Worker {
             }
         };
         tokio::select! {
-            answer = rx => answer.ok().flatten(),
+            answer = &mut rx => answer.ok().flatten(),
             _ = abort.wait() => {
                 if self.settle(id, question, None) {
                     // Escape drops the hook: the person stopped the turn (contract §6).
@@ -567,14 +570,18 @@ impl Worker {
                     tracing::info!(%question, ?detail, "permission answered in the terminal");
                     self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, detail);
                     self.wake_after_terminal(id);
+                    return None;
                 }
-                None
+                // Answered in the Chat at the same moment: that answer counts.
+                rx.await.ok().flatten()
             }
             end = result => {
                 if self.settle(id, question, None) {
                     tracing::info!(%question, ?end, "the call a card asked about ended without its answer");
                     self.with(id, |s| s.asked.retain(|a| a.question != question));
-                    let stopped = self.stopped_lately(id);
+                    // A stop from before the card was another turn's.
+                    let stopped = self.stopped_lately(id)
+                        && self.with(id, |s| s.stopped_ms >= since) == Some(true);
                     let (reason, detail) = match end {
                         Ended::Ran => (WITHDRAW_IN_TERMINAL, Some("allowed")),
                         _ if stopped => (WITHDRAW_TURN_STOPPED, None),
@@ -591,8 +598,9 @@ impl Worker {
                         };
                         self.wake_after_card(id, why);
                     }
+                    return None;
                 }
-                None
+                rx.await.ok().flatten()
             }
         }
     }
@@ -2175,6 +2183,51 @@ mod tests {
         write_lines(&file, &[result_line("toolu_1", Some("permission-rule"))]);
         assert_eq!(ended(hook).await, None);
         assert_eq!(calls_to(&w, "harness::ask::withdraw").len(), 1);
+    }
+
+    // Prevents: a card a restarted worker picks up left open, its call having
+    // ended between the hook's arrival and the harness taking the card.
+    #[tokio::test]
+    async fn a_card_picked_up_again_knows_its_calls_early_result() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, file) = worker_with_transcript(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let asked_ms = now_ms() - 1_000;
+        tests_support::reply(&w, "harness::ask::list", move |_| {
+            json!({ "entries": [{ "session_id": "c1", "question_id": "cc_p_r1", "turn_id": "t0",
+                "state": "open", "deliver_to": PROVIDER, "asked_at": asked_ms + 60_000,
+                "permission": { "asked_ms": asked_ms } }] })
+        });
+        write_lines(
+            &file,
+            &[
+                call_line("toolu_1", "npm test"),
+                result_line("toolu_1", Some("permission-rule")),
+            ],
+        );
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        assert_eq!(ended(hook).await, None);
+        assert_eq!(
+            calls_to(&w, "harness::ask::withdraw")[0]["reason"],
+            "hook_gone"
+        );
+    }
+
+    // Prevents: a stop of the turn before read as this card's, its
+    // conversation left with no turn.
+    #[tokio::test]
+    async fn an_earlier_stop_is_not_the_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, file) = worker_with_transcript(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        w.with("c1", |s| s.stopped_ms = now_ms() - 1_000);
+        write_lines(&file, &[call_line("toolu_1", "npm test")]);
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        write_lines(&file, &[result_line("toolu_1", Some("user-rejected"))]);
+        assert_eq!(ended(hook).await, None);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn[0]["reason"], "answered_in_terminal");
+        assert_eq!(turns_opened(&w).await, 1);
     }
 
     // Prevents: a sub-agent's card left open: its call is in the
