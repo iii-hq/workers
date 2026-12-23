@@ -71,7 +71,7 @@ pub fn load(dir: str) -> Loaded needs { std.sys.Fs } fails { std.sys.IoError } {
             continue
         }
         let bytes = std.sys.Fs.read(path)?
-        match move (try scope_in(bytes)) {
+        match move (try scope_in(move bytes)) {
             .Ok(value) => out.scopes.push((move scope, move value)),
             .Err(e) => out.skipped.push(Skipped { file: entry.name.clone(), why: e.why.clone(), damaged: true }),
         }
@@ -120,9 +120,11 @@ pub fn delete(dir: str, scope: str) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// What the bytes of a file hold.
-priv fn scope_in(file: [u8]) -> std.json.Value fails { Damaged } {
+priv fn scope_in(move file: Vec<u8>) -> std.json.Value fails { Damaged } {
     try {
         let text = state_blood.rkyv.decode(file)?
+        // Not both while the text is parsed: each is as large as the scope.
+        file = []
         // An update can store a value that is deeper than the 128 levels of parse_bytes.
         let raw = try { std.json.decode_value_bytes(text, std.json.MAX_VALUE_DEPTH)? } catch { e => fail Damaged { why: e.format() } }
         let .Object { keys, values } = move raw else { fail Damaged { why: "not a JSON object" } }
