@@ -662,10 +662,10 @@ speech:
   target for a new session as `stt.dictation_model`. Stop open sessions
   before changing providers. A session keeps its original second-pass
   settings until stopped. Its `model` names the requested models.
-  `voice::dictation::list` and `voice::dictation::stop` also include
-  `final_models` when the router returned text. These are distinct
-  provider and model ids for successful answers, so they cannot tell
-  you about failed attempts or timeouts.
+  In `voice::dictation::list` and `voice::dictation::stop`, `final_models`
+  lists the distinct provider and model IDs reported by the router for
+  whole-sentence second passes that returned text. It excludes sentences
+  finalized by live transcription, failed attempts and timeouts.
 - **The Voices page.** The voice page's Voices section lists the presets with
   a Preview that sends the sample to the preset's providers for playback
   in this browser. Providers may charge for these requests. The editor
