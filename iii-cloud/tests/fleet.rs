@@ -522,10 +522,20 @@ async fn a_session_iii_cloud_turns_down_is_signed_out_and_sharing_resumes_after_
     assert_eq!(count(&server, "PUT", &format!("{MACHINE}/view")).await, 1);
 }
 
-/// A server on `addr` (or any free port); dropping it closes the port.
+/// A server on `addr` (or any free port). Dropping it closes the port, but
+/// from a thread of its own, a moment later: the next one there waits for it.
 async fn server_at(addr: Option<SocketAddr>) -> MockServer {
-    let listener =
-        TcpListener::bind(addr.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap())).unwrap();
+    let addr = addr.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap());
+    let mut tries = 0;
+    let listener = loop {
+        match TcpListener::bind(addr) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 50 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            bound => break bound.unwrap(),
+        }
+    };
     MockServer::builder().listener(listener).start().await
 }
 
