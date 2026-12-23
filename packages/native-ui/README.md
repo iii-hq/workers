@@ -1677,6 +1677,10 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog6-gestures.json` | Catalogue 6: buttons held, a page's shortcuts, a Scroll that stops at a child |
 | `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
 | `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
+| `catalog7-surface.json` | Catalogue 7: a Canvas with everything it takes: a tap on a board and beside it, a label, a pin, where it came to rest, the same step asked twice, a page that plays, sends a link and stops, a board whose picture arrives |
+| `catalog7-pieces.json` | Catalogue 7: Compare in its three modes, Blocks and Pin; the same bound to the rows of a List; a widget with a Compare and a Blocks |
+| `catalog7-page.json` | Catalogue 7: an HtmlView at a width of its own, its handle dragged to a stop, page set and taken away; the hinge of a Fold that opens |
+| `catalog7-out.json` | Catalogue 7: files copied (as a picture, as words, one that isn't there, two at once), shared and saved |
 
 Four more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
