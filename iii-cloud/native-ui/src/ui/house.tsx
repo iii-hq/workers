@@ -346,3 +346,12 @@ export const underIt = (s: Store): string => {
   if (s.kind === 'storage') return s.read?.files === null || !s.read ? '' : many(s.read.files, 'file')
   return s.read?.sessions === null || !s.read ? '' : `${grouped(s.read.sessions)} open`
 }
+/** Both in one line: "17 MiB in 38 files". */
+export const heldText = (s: Store): string => {
+  const [much, under] = [holds(s), underIt(s)]
+  if (!under) return much
+  if (s.readOnly) return `${much}, and it ${under}`
+  if (s.kind === 'queue') return s.read?.waiting ? `${much} ${under}` : 'Nothing waits in it'
+  if (s.kind === 'storage') return `${much} in ${under}`
+  return s.kind === 'state' ? `${much} ${under}` : `${much}, ${under}`
+}

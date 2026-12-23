@@ -6,6 +6,7 @@
  */
 
 import {
+  type Accessor,
   Button,
   Column,
   createEffect,
@@ -139,7 +140,7 @@ export function Story(props: { of: Worth; flat?: boolean }) {
         <For each={steps()}>
           {(s, i) => (
             <Column weight={1} gap={6}>
-              <Row gap={8} align="center" height={24}>
+              <Row gap={8} align="center">
                 <Mark step={s} />
                 <Divider weight={1} visible={i() < steps().length - 1} />
               </Row>
@@ -215,28 +216,60 @@ const seen = (w: Worth): Seen => ({
 })
 export const sendIt = (w: Worth, what: Give): void => void give(w.env, w.row.name, seen(w), what)
 
-/** The field and the buttons. What changes production is held. */
-export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; field?: (node: NodeRef) => void }) {
-  const w = () => props.of
+/** What a variable is worth, where all of it fits its field: changed from its beginning, the rest would be lost. */
+const plainOf = (w: Worth | null): string | null => {
+  const v = w?.value
+  return v?.raw && v.raw === v.value && !v.raw.includes('\n') ? v.raw : null
+}
+/**
+ * What a person has begun about a value. It is the page's, not the field's: a page that is turned or folded draws its
+ * field again somewhere else, and what was typed is still in it. It goes when it is sent, when another value is
+ * picked and when the page is left.
+ */
+export interface Draft {
+  typed: Accessor<string>
+  /** There is something in the field that isn't what is there now. */
+  begun: Accessor<boolean>
+  setTyped: (text: string) => void
+  /** Said to be no secret. */
+  open: Accessor<boolean>
+  setOpen: (on: boolean) => void
+  /** Asked to take it away, and not yet said yes. */
+  leaving: Accessor<boolean>
+  setLeaving: (on: boolean) => void
+}
+export function useDraft(of: Accessor<Worth | null>): Draft {
   const [typed, setTyped] = createSignal('')
   const [open, setOpen] = createSignal(false)
-  onCleanup(() => setTyped(''))
-  const there = () => seen(w()).set
   const [leaving, setLeaving] = createSignal(false)
-  const secret = () => (there() ? w().plate.secret : w().row.secret && !open())
-  /** What a variable is worth, where all of it fits its field: changed from its beginning, the rest would be lost. */
-  const plain = () => {
-    const v = w().value
-    return v?.raw && v.raw === v.value && !v.raw.includes('\n') ? v.raw : null
-  }
-  const which = createMemo(() => `${w().env.id} ${w().row.name}`)
+  onCleanup(() => setTyped(''))
+  const which = createMemo(() => {
+    const w = of()
+    return w && `${w.env.id} ${w.row.name}`
+  })
   // Another one: what was typed was for the one before. What a variable is worth is there to be changed.
   createEffect(() => {
     which()
-    setTyped(untrack(plain) ?? '')
+    setTyped(plainOf(untrack(of)) ?? '')
     setOpen(false)
     setLeaving(false)
   })
+  const begun = () => typed() !== (plainOf(of()) ?? '')
+  return { typed, begun, setTyped, open, setOpen, leaving, setLeaving }
+}
+
+/** The field and the buttons. What changes production is held. */
+export function GiveIt(props: {
+  of: Worth
+  draft: Draft
+  envs: readonly Env[]
+  world: World
+  field?: (node: NodeRef) => void
+}) {
+  const w = () => props.of
+  const { typed, setTyped, open, setOpen, leaving, setLeaving } = props.draft
+  const there = () => seen(w()).set
+  const secret = () => (there() ? w().plate.secret : w().row.secret && !open())
   const busy = () => isBusy(setKey(w().env, w().row.name))
   const ready = () => !busy() && iii.env.online
   const able = () => props.world.can(SAVE)
@@ -292,7 +325,7 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
           enabled={!busy()}
           onChange={setTyped}
         />
-        <Show when={w().value?.raw && plain() === null}>
+        <Show when={w().value?.raw && plainOf(w()) === null}>
           <Text role="small" tone="muted" testTag="not-whole">
             What it is now doesn’t fit here: what you type takes the place of all of it.
           </Text>

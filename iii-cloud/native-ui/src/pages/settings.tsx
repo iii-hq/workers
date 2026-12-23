@@ -21,7 +21,9 @@ import {
   iii,
   type JSX,
   type JsonObject,
+  ListDetail,
   onCleanup,
+  Page,
   Row,
   Scroll,
   Segmented,
@@ -31,7 +33,6 @@ import {
   Steps,
   Text,
   TextField,
-  untrack,
 } from '@iii-dev/native-ui'
 import { copy, isBusy, start, startKey } from '../actions'
 import {
@@ -74,7 +75,7 @@ import { MINUTE, Refusal, why } from '../model/words'
 import { type Ask, again, cloud, deploymentsAsk, envPath, FN, groupsAsk, useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { Away, AwayButton, HoldOr } from '../ui/give'
-import { Heading, How, room, Small } from '../ui/parts'
+import { Heading, How, low, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
 const PANEL = 340
@@ -98,7 +99,7 @@ interface Of {
   world: World
 }
 const mayTouch = (p: Of): boolean => p.world.can(FN.write) && mayChange(p.world, p.env())
-const Page = (props: { params: JsonObject; name: string; tab?: 'settings'; children: (of: Of) => JSX.Element }) => {
+const Framed = (props: { params: JsonObject; name: string; tab?: 'settings'; children: (of: Of) => JSX.Element }) => {
   const [id, setId] = createSignal(String(props.params.id ?? ''))
   const world = useWorld(() => [id()])
   return (
@@ -145,11 +146,21 @@ const HINT: Partial<Record<Word, string>> = {
 }
 
 /** What a word can be instead, and what that does. */
-function Editor(props: { of: Of; s: Settings; word: Word; workers: readonly string[]; onClose: () => void }) {
+function Editor(props: {
+  of: Of
+  s: Settings
+  word: Word
+  workers: readonly string[]
+  /** What was typed: the page's, so that it is still there when the page is turned or folded. */
+  typed: Accessor<string>
+  onType: (text: string) => void
+  /** Its name and the way out are in the bar over it. */
+  barred?: boolean
+  onClose: () => void
+}) {
   const env = () => props.of.env()
-  const now = () => worthOf(props.s, props.word) ?? ''
-  const [typed, setTyped] = createSignal(untrack(now))
-  onCleanup(() => setTyped(''))
+  const typed = () => props.typed()
+  const setTyped = (text: string) => props.onType(text)
   const to = () => written(props.word, typed())
   const wrong = () => wrongWith(props.word, to())
   const busy = () => isBusy(settingsKey(env())) || isBusy(startKey(env()))
@@ -167,12 +178,14 @@ function Editor(props: { of: Of; s: Settings; word: Word; workers: readonly stri
   const stopped = () => props.s.status !== 'active'
   return (
     <Column gap={10} testTag={`editor:${props.word}`}>
-      <Row gap={8} align="center">
-        <Text role="strong" weight={1} maxLines={2}>
-          {LABEL[props.word]}
-        </Text>
-        <IconButton testTag="close-editor" icon="x" label="Close" onPress={() => props.onClose()} />
-      </Row>
+      <Show when={!props.barred}>
+        <Row gap={8} align="center">
+          <Text role="strong" weight={1} maxLines={2}>
+            {LABEL[props.word]}
+          </Text>
+          <IconButton testTag="close-editor" icon="x" label="Close" onPress={() => props.onClose()} />
+        </Row>
+      </Show>
       <Show
         when={props.word !== 'power'}
         fallback={
@@ -271,6 +284,12 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
   const p = () => props.of
   const env = () => p().env()
   const [word, setWord] = createSignal<Word | null>(null)
+  const [typed, setTyped] = createSignal('')
+  onCleanup(() => setTyped(''))
+  const pick = (w: Word | null) => {
+    setTyped((w && worthOf(props.s(), w)) ?? '')
+    setWord(w)
+  }
   const deployments = useRead(() => deploymentsAsk(env()))
   const groups = useRead(() => groupsAsk(env()))
   const workers = createMemo(() => [...new Set((groups().value ?? []).flatMap((g) => g.workers))])
@@ -295,7 +314,23 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
       </Button>
     </Row>
   )
-  return (
+  const Opened = (at: { barred?: boolean }) => (
+    <Show when={word()} keyed>
+      {(w: Word) => (
+        <Editor
+          of={p()}
+          s={props.s()}
+          word={w}
+          workers={workers()}
+          typed={typed}
+          onType={setTyped}
+          barred={at.barred}
+          onClose={() => pick(null)}
+        />
+      )}
+    </Show>
+  )
+  const Main = () => (
     <Column weight={1}>
       <Scroll weight={1} gap={18} padding={phone() ? [10, 16, 24, 16] : [14, 20, 24, 20]} testTag="sentences">
         <How env={env()} hue={p().hue()} world={p().world} />
@@ -307,15 +342,10 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
                 role="title"
                 parts={sentencesOf(props.s())[i]}
                 active={word()}
-                onSelect={(slot) => may() && setWord((on) => (on === slot ? null : (slot as Word)))}
+                onSelect={(slot) => may() && pick(word() === slot ? null : (slot as Word))}
               />
-              <Show
-                when={word() && (['access', 'power', 'name'].includes(word() ?? '') ? 1 : 0) === i ? word() : null}
-                keyed
-              >
-                {(w: Word) => (
-                  <Editor of={p()} s={props.s()} word={w} workers={workers()} onClose={() => setWord(null)} />
-                )}
+              <Show when={!phone() && word() && (['access', 'power', 'name'].includes(word() ?? '') ? 1 : 0) === i}>
+                <Opened />
               </Show>
             </Column>
           )}
@@ -357,64 +387,98 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
           )}
         </Show>
         <Small testTag="remove">To remove it, go to iii cloud, among its settings.</Small>
+        <Show when={low()}>
+          <Waiting />
+        </Show>
       </Scroll>
-      <Show when={props.s().pending.length}>
-        <Divider />
-        <Column gap={8} padding={[10, 16]} testTag="foot">
-          <Text role="smallStrong" maxLines={3} testTag="waiting">
-            {waitingText(props.s())}
-          </Text>
-          <Small testTag="waiting-does">
-            {going()
-              ? `They count from the deploy after #${going()?.number} on.`
-              : serves()
-                ? `From the next deploy on, not before. Deployed now, it is #${serves()?.number}’s commit again, and what serves answers until that is live.`
-                : 'From the next deploy on, not before.'}
-          </Small>
-          <Show when={may() ? lastChange(env()) : null}>
-            {(c) => (
-              <Row gap={8} align="center" testTag="was">
-                <Small weight={1} maxLines={2}>
-                  {wasText(c().before, c().word)}
-                </Small>
-                <Button
-                  testTag="put-back"
-                  kind="ghost"
-                  small
-                  enabled={iii.env.online && !isBusy(settingsKey(env()))}
-                  onPress={() =>
-                    void saveSetting(env(), props.s(), c().word, worthOf(c().before, c().word), workers(), c().before)
-                  }
-                >
-                  Put it back
-                </Button>
-              </Row>
-            )}
-          </Show>
-          <Show when={may() && !going() && deployments().value && serves()}>
-            {(d) => (
-              <Row>
-                <HoldOr
-                  testTag="deploy"
-                  env={env()}
-                  primary
-                  text="Deploy now"
-                  enabled={iii.env.online}
-                  loading={isBusy(settingsKey(env()))}
-                  onDone={() => void deployAgain(env(), d())}
-                />
-              </Row>
-            )}
-          </Show>
-        </Column>
+      <Show when={!low()}>
+        <Waiting />
       </Show>
+    </Column>
+  )
+  /** What was changed and doesn't count yet, and what makes it count. */
+  const Waiting = () => (
+    <Show when={props.s().pending.length}>
+      <Divider />
+      <Column gap={8} padding={low() ? 0 : [10, 16]} testTag="foot">
+        <Text role="smallStrong" maxLines={3} testTag="waiting">
+          {waitingText(props.s())}
+        </Text>
+        <Small testTag="waiting-does">
+          {going()
+            ? `They count from the deploy after #${going()?.number} on.`
+            : serves()
+              ? `From the next deploy on, not before. Deployed now, it is #${serves()?.number}’s commit again, and what serves answers until that is live.`
+              : 'From the next deploy on, not before.'}
+        </Small>
+        <Show when={may() ? lastChange(env()) : null}>
+          {(c) => (
+            <Row gap={8} align="center" testTag="was">
+              <Small weight={1} maxLines={2}>
+                {wasText(c().before, c().word)}
+              </Small>
+              <Button
+                testTag="put-back"
+                kind="ghost"
+                small
+                enabled={iii.env.online && !isBusy(settingsKey(env()))}
+                onPress={() =>
+                  void saveSetting(env(), props.s(), c().word, worthOf(c().before, c().word), workers(), c().before)
+                }
+              >
+                Put it back
+              </Button>
+            </Row>
+          )}
+        </Show>
+        <Show when={may() && !going() && deployments().value && serves()}>
+          {(d) => (
+            <Row>
+              <HoldOr
+                testTag="deploy"
+                env={env()}
+                primary
+                text="Deploy now"
+                enabled={iii.env.online}
+                loading={isBusy(settingsKey(env()))}
+                onDone={() => void deployAgain(env(), d())}
+              />
+            </Row>
+          )}
+        </Show>
+      </Column>
+    </Show>
+  )
+  return (
+    // On a phone a word has a page of its own, with its own way back. A desktop loses the height of a list right in a row.
+    <Column weight={1}>
+      <ListDetail
+        weight={1}
+        listTitle="Settings"
+        testTag="settings-panes"
+        listFill
+        showDetail={phone() && word() !== null}
+        onDismiss={() => pick(null)}
+        list={<Main />}
+        detail={
+          <Show when={phone() && word()}>
+            {(w) => (
+              <Page testTag="word-page" title={LABEL[w()]} subtitle={`${env().project} ${env().name}`}>
+                <Scroll weight={1} padding={[12, 16, 24, 16]}>
+                  <Opened barred />
+                </Scroll>
+              </Page>
+            )}
+          </Show>
+        }
+      />
     </Column>
   )
 }
 
 export function SettingsPage(props: { params: JsonObject }) {
   return (
-    <Page params={props.params} name="settings" tab="settings">
+    <Framed params={props.params} name="settings" tab="settings">
       {(of) => {
         const settings = useRead(() => settingsAsk(of.env()))
         return (
@@ -443,9 +507,10 @@ export function SettingsPage(props: { params: JsonObject }) {
             }
           >
             {(s) => (
-              <Show when={room() !== 'phone'} fallback={<Whole of={of} s={s} beside={false} />}>
-                <Row weight={1} align="stretch">
-                  <Whole of={of} s={s} beside />
+              // The sentences are the same ones in every size: turned or folded, what was begun is still open.
+              <Row weight={1} align="stretch">
+                <Whole of={of} s={s} beside={room() !== 'phone'} />
+                <Show when={room() !== 'phone'}>
                   <Divider vertical />
                   <Column width={PANEL} testTag="beside">
                     <Scroll weight={1} padding={16} gap={16}>
@@ -461,13 +526,13 @@ export function SettingsPage(props: { params: JsonObject }) {
                       </Button>
                     </Scroll>
                   </Column>
-                </Row>
-              </Show>
+                </Show>
+              </Row>
             )}
           </Show>
         )
       }}
-    </Page>
+    </Framed>
   )
 }
 
@@ -676,13 +741,13 @@ function Domains(props: { of: Of }) {
 
 export function DomainsPage(props: { params: JsonObject }) {
   return (
-    <Page params={props.params} name="domains">
+    <Framed params={props.params} name="domains">
       {(of) => (
         <Scroll weight={1} gap={16} padding={[10, 16, 24, 16]}>
           <How env={of.env()} hue={of.hue()} world={of.world} />
           <Domains of={of} />
         </Scroll>
       )}
-    </Page>
+    </Framed>
   )
 }

@@ -53,7 +53,7 @@ import { and, DAY, MINUTE, many, Refusal, why } from '../model/words'
 import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
 import { along } from './along'
 import { HoldOr } from './give'
-import { Each, Heading } from './parts'
+import { Each, Heading, low } from './parts'
 import { Release, type ReleaseState } from './release'
 import { useSoon } from './soon'
 
@@ -565,12 +565,17 @@ export function ConfigView(props: {
             <Column weight={1}>
               <Scroll weight={1} testTag="config-body">
                 <Top />
+                <Show when={low()}>
+                  <Foot />
+                </Show>
                 <Divider />
                 <Column padding={16}>
                   <Fields />
                 </Column>
               </Scroll>
-              <Foot />
+              <Show when={!low()}>
+                <Foot />
+              </Show>
             </Column>
           }
         >

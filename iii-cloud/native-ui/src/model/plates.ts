@@ -265,7 +265,9 @@ export function wallTitle(rows: readonly Row[], env: Pick<Env, 'id' | 'name'>): 
   const filled = count(rows, env.id, (p) => p.kind === 'filled').length
   if (filled) return `${filled === 1 ? 'One value is' : `${many(filled, 'value')} are`} only for a try`
   if (rows.length && rows.every((r) => r.plates.get(env.id)?.kind === 'unread')) return 'Its values couldn’t be read'
-  return 'Nothing is missing'
+  // One of the others may be missing one: the wall under it says so, and this is only about this one.
+  const elsewhere = rows.some((r) => [...r.plates.values()].some((p) => p.kind === 'missing'))
+  return elsewhere ? `Nothing is missing on ${env.name}` : 'Nothing is missing'
 }
 
 /** The same of several projects at once. */
@@ -282,11 +284,13 @@ export function wallsTitle(sections: readonly Section[]): string {
 export const does = (who: readonly string[], verb: string, nobody = 'What reads it'): string =>
   `${and(who) || nobody} ${verb}${who.length > 1 ? '' : 's'}`
 
+/** A person knows the workers that read it; the group they run in is said only where nobody says who reads it. */
+const whoReads = (r: Reads): readonly string[] => (r.readers.length ? r.readers : r.groups)
 /** What happens to what serves when it gets another value, before a person gives it. */
 export function thenText(r: Reads | undefined): string {
   if (r?.when === 'live') return `${does(r.readers, 'take')} it at once. Nothing restarts.`
   if (r?.when === 'restart')
-    return `Nothing restarts by itself: ${does(r.groups, 'read')} it after a restart, or with the next deploy.`
+    return `Nothing restarts by itself: ${does(whoReads(r), 'read')} it after a restart, or with the next deploy.`
   if (r?.when === 'deploy') return 'What serves goes on as it is: it is read with the next deploy.'
   return 'iii cloud doesn’t say when it is read. The next deploy reads it.'
 }
@@ -331,6 +335,6 @@ export function awayText(
 export function lateText(r: Reads | undefined, going: Deployment | null): string {
   const deploy = going ? `when #${going.number} goes live` : 'with the next deploy'
   return r?.when === 'restart'
-    ? `${and(r.groups)} still ${r.groups.length > 1 ? 'have' : 'has'} the one before. It is read ${deploy}, or after a restart.`
+    ? `${and(whoReads(r))} still ${whoReads(r).length > 1 ? 'have' : 'has'} the one before. It is read ${deploy}, or after a restart.`
     : `What serves still has the one before. It is read ${deploy}.`
 }

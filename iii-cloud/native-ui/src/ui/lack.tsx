@@ -5,12 +5,12 @@
  */
 
 import {
+  type Accessor,
   Button,
   Column,
   createMemo,
   createSignal,
   iii,
-  type JSX,
   onCleanup,
   Row,
   Show,
@@ -25,6 +25,29 @@ import { and } from '../model/words'
 import { FN, useRead, valuesAsk, type World } from '../store'
 import { HoldOr } from './give'
 
+/** What a person has begun about one: how it is to be given, and what was typed. */
+export interface Begun {
+  typing: Accessor<boolean>
+  setTyping: (on: boolean) => void
+  typed: Accessor<string>
+  setTyped: (text: string) => void
+}
+/** As `useDraft` for a value that is there, one for each that isn't: it goes when it is sent and when the page is left. */
+export function useBegun(): (name: string) => Begun {
+  const all = new Map<string, Begun>()
+  onCleanup(() => {
+    for (const b of all.values()) b.setTyped('')
+  })
+  return (name) => {
+    const had = all.get(name)
+    if (had) return had
+    const [[typing, setTyping], [typed, setTyped]] = [createSignal(false), createSignal('')]
+    const begun: Begun = { typing, setTyping, typed, setTyped }
+    all.set(name, begun)
+    return begun
+  }
+}
+
 export function Lack(props: {
   name: string
   readers: readonly string[]
@@ -37,12 +60,10 @@ export function Lack(props: {
   onGiven?: () => void
   /** The ways to give it stand beside its name. */
   wide?: boolean
-  /** What stands before its name. */
-  children?: JSX.Element
+  /** The page's, where it draws this again in another place as it is turned. */
+  begun?: Begun
 }) {
-  const [typing, setTyping] = createSignal(false)
-  const [typed, setTyped] = createSignal('')
-  onCleanup(() => setTyped(''))
+  const { typing, setTyping, typed, setTyped } = props.begun ?? useBegun()(props.name)
   const readable = () => props.world.can(FN.values)
   const there = useRead<Values>(() => (readable() ? valuesAsk(props.to) : null))
   const source = useRead<Values>(() => (readable() && props.from ? valuesAsk(props.from) : null))

@@ -102,6 +102,8 @@ describe('what each environment has', () => {
     const rows = wallOf([side(env('production', { latest: waiting }), [item('A', '1')])], 'production', [])
     expect(rows[0]).toMatchObject({ name: 'NEW_KEY', secret: true, known: false })
     expect(wallTitle(rows, env('production'))).toBe('Production is missing one secret')
+    // Of another it says whose it speaks of: something is missing on the same wall.
+    expect(wallTitle(rows, env('staging'))).toBe('Nothing is missing on staging')
   })
   it('never carries the default of a name that is a secret somewhere', () => {
     const rows = wallOf(
@@ -200,7 +202,11 @@ describe('when it is read', () => {
     readReads({ variables: [{ name: 'A', applies, required_by: ['api'] }] })?.get('A') as Reads
   it('is what iii cloud says, and that it doesn’t say', () => {
     expect(thenText(of('live'))).toBe('api takes it at once. Nothing restarts.')
-    expect(thenText(of('after_restart:app,live'))).toContain('app and live read it after a restart')
+    expect(thenText(of('after_restart:app,live'))).toContain('api reads it after a restart')
+    // Nobody says who reads it: then the groups that would restart.
+    expect(thenText({ when: 'restart', groups: ['app', 'live'], readers: [] })).toContain(
+      'app and live read it after a restart',
+    )
     expect(thenText(of('next_deployment'))).toContain('What serves goes on as it is')
     expect(thenText(of(null))).toContain('doesn’t say')
     expect(readReads({})).toBe(null)

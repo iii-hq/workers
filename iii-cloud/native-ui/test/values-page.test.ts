@@ -20,6 +20,8 @@ async function open(of: Inside = inside(), id = 'shop-prod', env = {}, w = insid
   host = await app(w, { env })
   await host.mount('values', { id })
   await host.tick(300)
+  // On a phone what is missing is one press away: its page would stand over the wall.
+  if (there('missing-one')) await host.press('missing-one')
   return w
 }
 const SAVE = 'iii-cloud::values::save'
@@ -47,8 +49,23 @@ const elsewhere = (value: string): boolean =>
   ]).includes(value)
 
 describe('the wall', () => {
-  it('begins with what is missing, opened, and where it could come from', async () => {
-    await open()
+  it('begins with what is missing, one press away on a phone, and where it could come from', async () => {
+    host = await app(insideWorker())
+    await host.mount('values', { id: 'shop-prod' })
+    await host.tick(300)
+    expect([there('worth'), !!host.prop('values-panes', 'showDetail')]).toEqual([false, false])
+    await host.press('missing-one')
+    // A page of its own: its bar says whose it is, and Back leaves it before it leaves the environment.
+    expect(host.prop('values-panes', 'showDetail')).toBe(true)
+    expect([host.find('worth').type, host.prop('worth', 'title'), host.prop('worth', 'subtitle')]).toEqual([
+      'Page',
+      NAME,
+      'shop production',
+    ])
+    await host.emit('values-panes', 'dismiss')
+    expect([there('worth'), !!host.prop('values-panes', 'showDetail')]).toEqual([false, false])
+    host.dispose()
+    await open(inside(), 'shop-prod', FOLD)
     expect(read(host, 'wall-title')).toEqual(['Production is missing one secret'])
     expect(tagged(host, 'value:')[0]).toBe(NAME)
     expect(read(host, 'worth-name')).toEqual([NAME])
@@ -79,11 +96,11 @@ describe('the wall', () => {
   })
   it('opens nothing by itself on a phone when nothing is missing', async () => {
     await open(inside(), 'shop-stg')
-    expect(read(host, 'wall-title')).toEqual(['Nothing is missing'])
+    expect(read(host, 'wall-title')).toEqual(['Nothing is missing on staging'])
     expect(there('worth')).toBe(false)
     await pick('SENDER', 'shop-prod')
     expect(there('worth')).toBe(true)
-    await host.press('close-worth')
+    await host.emit('values-panes', 'dismiss')
     expect(there('worth')).toBe(false)
   })
   it('says so when the code asks for no value, and when nothing could be read', async () => {
@@ -183,7 +200,7 @@ describe('giving a secret', () => {
     await hold(host, 'give')
     await host.tick(300)
     expect(read(host, 'wall-title')).toEqual(['One change is not in use yet'])
-    expect(read(host, 'worth-says').join()).toContain('app still has the one before')
+    expect(read(host, 'worth-says').join()).toContain('api and mailer still have the one before')
     await hold(host, 'restart')
     await host.tick(300)
     expect(w.cloud.writes.map((x) => [x.method, x.path])).toEqual([
@@ -419,6 +436,8 @@ describe('who may', () => {
     const of = inside()
     of.save = 'role'
     await open(of)
+    expect(there('missing-one')).toBe(false)
+    await pick(NAME, 'shop-prod')
     expect(read(host, 'cant-set')).toEqual([
       'Only an owner or an admin changes production’s values. Ask an owner of the team.',
     ])
@@ -432,6 +451,7 @@ describe('who may', () => {
     host.dispose()
     w.without.add(SAVE)
     await open(inside(), 'shop-prod', {}, w)
+    await pick(NAME, 'shop-prod')
     expect(read(host, 'cant-set').join()).toContain('too old for it')
   })
 })

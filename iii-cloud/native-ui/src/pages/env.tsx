@@ -49,7 +49,7 @@ import {
   Walk,
   WorkersNow,
 } from '../ui/moment'
-import { room, Small } from '../ui/parts'
+import { low, room, Small } from '../ui/parts'
 import { Deploys } from './deploys'
 
 export function EnvPage(props: { params: JsonObject }) {
@@ -169,6 +169,10 @@ export function MomentView(props: {
         <Column gap={18} padding={[16, 16, 24, 16]}>
           <StateLine place={p} beside={props.named} />
           <Waits place={p} />
+          {/* What to do about it comes before what happened, where there is no foot to hold it. */}
+          <Show when={low() && hasSteps(p)}>
+            <Steps place={p} />
+          </Show>
           <Show when={!empty()} fallback={<Never place={p} />}>
             <Column gap={6}>
               <Row align="center" gap={12} justify="spaceBetween">
@@ -211,7 +215,7 @@ export function MomentView(props: {
           </Show>
         </Column>
       </Scroll>
-      <Show when={hasSteps(p)}>
+      <Show when={!low() && hasSteps(p)}>
         <Divider />
         <Column padding={[12, 16]}>
           <Steps place={p} />

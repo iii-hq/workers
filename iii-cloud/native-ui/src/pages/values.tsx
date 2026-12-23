@@ -15,9 +15,11 @@ import {
   Icon,
   iii,
   type JsonObject,
+  ListDetail,
   ListRow,
   type NodeRef,
   onCleanup,
+  Page,
   Row,
   Scroll,
   Segmented,
@@ -28,6 +30,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
+import { SAVE } from '../actions-inside'
 import { type Act, type Env, readActivity } from '../model/api'
 import { missingOf } from '../model/needs'
 import {
@@ -50,9 +53,9 @@ import type { Values } from '../model/values'
 import { MINUTE, many, why } from '../model/words'
 import { type Ask, cloud, envPath, toast, useReads, useWorld, valuesAsk, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
-import { About, GiveIt, Story, sendIt, sourceOf, type Worth, WorthHead, worthText } from '../ui/give'
+import { About, GiveIt, Story, sendIt, sourceOf, useDraft, type Worth, WorthHead, worthText } from '../ui/give'
 import { SIDE } from '../ui/loglines'
-import { How, huesOf, room } from '../ui/parts'
+import { How, huesOf, low, room } from '../ui/parts'
 import { Wall } from '../ui/plates'
 
 const NOTHING: ReadonlyMap<string, Reads> = new Map()
@@ -75,8 +78,15 @@ const settersAsk = (e: Env): Ask<readonly Act[]> => ({
 /** Beside the wall and the value that is open there is room for the environments only on a wide desk. */
 const treed = () => room() === 'desk' && iii.env.width >= SIDE
 const WORTH = 340
+/** The narrowest a list is beside its detail, in any of the apps. */
+const LIST = 320
 /** What the wall has: all of it but the edges, the side and the value that is open. */
-const wallWide = () => iii.env.width - 32 - (treed() ? 249 : 0) - (room() === 'desk' ? WORTH + 1 : 0)
+const wallWide = (open: boolean) =>
+  // With a value open beside it, a phone on its side gives the wall what the app gives a list.
+  (open && iii.env.windowClass === 'wide' ? LIST : iii.env.width) -
+  32 -
+  (treed() ? 249 : 0) -
+  (room() === 'desk' ? WORTH + 1 : 0)
 /** As many projects as are read at once: each environment is a question or two. */
 const PROJECTS = 10
 
@@ -243,17 +253,24 @@ function Beside(props: {
   const counts = createMemo(() => FILTERS.map((f) => ({ ...f, n: rows().filter((r) => litBy(f.id, r)).length })))
 
   const [picked, setPicked] = createSignal<Picked | null>(null)
+  /** Picked by the person, not by the page. */
+  const [asked, setAsked] = createSignal(false)
+  const pick = (p: Picked | null) => {
+    setAsked(!!p)
+    setPicked(p)
+  }
   // What is missing is open at once; a desk always has one open beside the wall.
   let shown = ''
   createEffect(() => {
-    const [who, all] = [whose(), sections()]
+    const [who, all, desk] = [whose(), sections(), room() === 'desk']
     const first = all[0]?.rows[0]
-    if (!first || shown === who) return
+    if (!first || (shown === who && (!desk || untrack(picked)))) return
     shown = who
     const lacks = (id: string | null) => !!id && first.plates.get(id)?.kind === 'missing'
     untrack(() => {
       const at = (one() ? env().id : (all[0].slots.find(lacks) ?? all[0].slots.find((id) => id))) ?? ''
-      setPicked(lacks(at) || room() === 'desk' ? { name: first.name, env: at } : null)
+      setAsked(false)
+      setPicked(lacks(at) || desk ? { name: first.name, env: at } : null)
     })
   })
   const section = () => {
@@ -280,11 +297,43 @@ function Beside(props: {
   const beside = () => (section()?.slots ?? []).flatMap((id) => envs().get(id ?? '') ?? [])
   const nameOf = (e: Env) => (across() ? e.project : e.name)
 
+  const draft = useDraft(worth)
+  /** On a phone a value has a page of its own, with its own way back; it opens when a person asks for it, or began on it. */
+  const onTop = () => phone() && !!worth() && (asked() || draft.begun())
+  const Says = (at: { of: Worth }) => (
+    <Text role="small" tone="muted" testTag="worth-says">
+      {worthText(at.of)}
+    </Text>
+  )
+  /** What is missing, one press away on a phone. */
+  const lacking = () => {
+    // Who can't set it has no button that says so: the wall says what is missing.
+    const may = one() && props.world.can(SAVE) && mine()?.value?.save === 'ok'
+    const row = may ? rows().find((r) => r.plates.get(env().id)?.kind === 'missing') : undefined
+    return row ? { name: row.name, env: env().id } : null
+  }
+  const Lacking = (at: { foot?: boolean }) => (
+    <Show when={lacking()}>
+      {(what) => (
+        <>
+          <Show when={at.foot}>
+            <Divider />
+          </Show>
+          <Row padding={at.foot ? [12, 16] : 0}>
+            <Button testTag="missing-one" kind="primary" weight={1} onPress={() => pick(what())}>
+              Set what is missing
+            </Button>
+          </Row>
+        </>
+      )}
+    </Show>
+  )
+
   let field: NodeRef | undefined
   props.keys((key) => {
     const w = worth()
     const step = STEPS[key]
-    if (step) setPicked((p) => stepFrom(sections(), p, step[0], step[1]))
+    if (step) pick(stepFrom(sections(), picked(), step[0], step[1]))
     else if (key === 'change' && field && w?.save === 'ok') iii.ui.focus(field)
     else if (key === 'copy' && w?.save === 'ok') {
       const from = sourceOf(w, beside())
@@ -318,8 +367,11 @@ function Beside(props: {
     one()
       ? many(total() - envs().size, 'more environment')
       : many(projects().length - (across() ? heads().length : plan().length), 'more project')
-  const scopes = () =>
-    room() === 'desk' ? (['project', 'every', 'production'] as const) : (['project', 'production'] as const)
+  /** What was chosen on a desk is still there when it is turned: with the way back to one project. */
+  const scopes = (): readonly Scope[] =>
+    (['project', 'every', 'production'] as const).filter(
+      (s) => s !== 'every' || room() === 'desk' || props.scope === 'every',
+    )
 
   const Body = () => (
     <Scroll weight={1} gap={16} padding={phone() ? [10, 16, 24, 16] : [14, 16, 24, 16]} testTag="values-body">
@@ -348,15 +400,23 @@ function Beside(props: {
           <Segmented
             testTag="scope"
             compact
-            width={room() === 'desk' ? 330 : 240}
+            width={scopes().length > 2 ? 330 : 240}
             options={scopes().map((s) =>
               s === 'project' ? env().project : s === 'every' ? 'Every project' : 'All production',
             )}
-            selected={(scopes() as readonly Scope[]).indexOf(props.scope)}
+            selected={scopes().indexOf(props.scope)}
             onSelect={(i) => props.onScope(scopes()[i])}
           />
         </Show>
       </Row>
+      <Show when={phone() && !one()}>
+        <Row>
+          <Chip testTag="only-project" text={`Only ${env().project}`} onPress={() => props.onScope('project')} />
+        </Row>
+      </Show>
+      <Show when={low()}>
+        <Lacking />
+      </Show>
       <Show when={room() === 'desk'}>
         <Row gap={8} wrap testTag="filters">
           <For each={counts()}>
@@ -384,11 +444,11 @@ function Beside(props: {
             : undefined
         }
         hue={(id) => hueOf()(id)}
-        width={wallWide()}
+        width={wallWide(onTop())}
         id={env().id}
         filter={room() === 'desk' ? filter() : null}
-        picked={picked()}
-        onPick={setPicked}
+        picked={phone() && !onTop() ? null : picked()}
+        onPick={pick}
         onHead={(e) => props.onEnv(e.id)}
       />
       <Text role="small" tone="muted" visible={!left().startsWith('0 ')} testTag="more-envs">
@@ -453,80 +513,87 @@ function Beside(props: {
         </Show>
       }
     >
-      <Show
-        when={room() === 'desk'}
-        fallback={
-          <>
-            <Body />
-            <Show when={worth()}>
-              {(w) => (
-                <>
-                  <Divider />
-                  <Show
-                    when={!phone()}
-                    fallback={
-                      <Column gap={8} padding={[12, 16]} testTag="worth">
-                        <WorthHead of={w()} onClose={() => setPicked(null)} />
-                        <Text role="small" tone="muted" testTag="worth-says">
-                          {worthText(w())}
-                        </Text>
-                        <GiveIt of={w()} envs={beside()} world={props.world} />
-                      </Column>
-                    }
-                  >
-                    <Row gap={24} padding={16} align="start" testTag="worth">
-                      <Column weight={1} gap={12}>
-                        <WorthHead of={w()} />
-                        <Text role="small" tone="muted" testTag="worth-says">
-                          {worthText(w())}
-                        </Text>
-                        <Story of={w()} flat />
-                      </Column>
-                      <Column weight={1}>
-                        <GiveIt of={w()} envs={beside()} world={props.world} />
-                      </Column>
-                    </Row>
-                  </Show>
-                </>
-              )}
-            </Show>
-          </>
-        }
-      >
-        <Row weight={1} align="stretch">
+      {/* One body for every size: turned or folded, it stays where it was read. A desktop loses the height of a list right in a row. */}
+      <ListDetail
+        weight={1}
+        listTitle="Values"
+        testTag="values-panes"
+        listFill
+        showDetail={onTop()}
+        onDismiss={() => pick(null)}
+        list={
           <Column weight={1}>
-            <Body />
-          </Column>
-          <Divider vertical />
-          <Column width={WORTH} testTag="worth">
-            <Show when={worth()}>
+            <Row weight={1} align="stretch">
+              <Column weight={1}>
+                <Body />
+              </Column>
+              <Show when={room() === 'desk'}>
+                <Divider vertical />
+                <Column width={WORTH} testTag="worth">
+                  <Show when={worth()}>
+                    {(w) => (
+                      <>
+                        <Scroll weight={1} gap={20} padding={16}>
+                          <WorthHead of={w()} />
+                          <Says of={w()} />
+                          <Story of={w()} />
+                          <About of={w()} rows={section()?.rows ?? []} envs={beside()} nameOf={nameOf} />
+                        </Scroll>
+                        <Divider />
+                        <Column padding={16}>
+                          <GiveIt
+                            of={w()}
+                            draft={draft}
+                            envs={beside()}
+                            world={props.world}
+                            field={(node) => {
+                              field = node
+                            }}
+                          />
+                        </Column>
+                      </>
+                    )}
+                  </Show>
+                </Column>
+              </Show>
+            </Row>
+            <Show when={room() === 'fold' && worth()}>
               {(w) => (
                 <>
-                  <Scroll weight={1} gap={20} padding={16}>
-                    <WorthHead of={w()} />
-                    <Text role="small" tone="muted" testTag="worth-says">
-                      {worthText(w())}
-                    </Text>
-                    <Story of={w()} />
-                    <About of={w()} rows={section()?.rows ?? []} envs={beside()} nameOf={nameOf} />
-                  </Scroll>
                   <Divider />
-                  <Column padding={16}>
-                    <GiveIt
-                      of={w()}
-                      envs={beside()}
-                      world={props.world}
-                      field={(node) => {
-                        field = node
-                      }}
-                    />
-                  </Column>
+                  <Row gap={24} padding={16} align="start" testTag="worth">
+                    <Column weight={1} gap={12}>
+                      <WorthHead of={w()} />
+                      <Says of={w()} />
+                      <Story of={w()} flat />
+                    </Column>
+                    <Column weight={1}>
+                      <GiveIt of={w()} draft={draft} envs={beside()} world={props.world} />
+                    </Column>
+                  </Row>
                 </>
               )}
             </Show>
+            <Show when={phone() && !low()}>
+              <Lacking foot />
+            </Show>
           </Column>
-        </Row>
-      </Show>
+        }
+        detail={
+          <Show when={onTop() && worth()}>
+            {(w) => (
+              <Page testTag="worth" title={w().row.name} subtitle={`${w().env.project} ${w().env.name}`}>
+                <Scroll weight={1} gap={20} padding={[12, 16, 24, 16]}>
+                  <Says of={w()} />
+                  <GiveIt of={w()} draft={draft} envs={beside()} world={props.world} />
+                  <Story of={w()} />
+                  <About of={w()} rows={section()?.rows ?? []} envs={beside()} nameOf={nameOf} />
+                </Scroll>
+              </Page>
+            )}
+          </Show>
+        }
+      />
     </Show>
   )
 }

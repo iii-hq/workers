@@ -79,6 +79,7 @@ import {
   Stretch,
   ToChat,
   toneOfVerify,
+  useAnswers,
   useQuestions,
 } from '../ui/agent'
 import { along } from '../ui/along'
@@ -183,6 +184,7 @@ function Work(props: Shared) {
   })
   useStream(() => (isOpen(h()) ? props.env() : undefined))
   const asks = () => stageOf(h()) === 'asks'
+  const answers = useAnswers()
   const was = createMemo(() => {
     const one = freeOne(h(), props.world.free())
     return one?.now ? null : one
@@ -199,7 +201,7 @@ function Work(props: Shared) {
   )
   const Asks = () => (
     <Show when={asks() && h().mine}>
-      <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} />
+      <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} answers={answers} />
     </Show>
   )
   // With a question its lines move with its options: over them, or beside them on a desk.

@@ -50,9 +50,8 @@ import { and, many, why } from '../model/words'
 import { commitsAsk, FN, planAsk, useCanWrite, useRead, useReads, useWorld, type World } from '../store'
 import { Brick, bricksIn, Hatch, ROW, Shell } from '../ui/bricks'
 import { EnvFrame } from '../ui/envframe'
-import { Footed } from '../ui/footed'
-import { Lack } from '../ui/lack'
-import { EnvTag, Heading, HoldButton, room, Small } from '../ui/parts'
+import { type Begun, Lack, useBegun } from '../ui/lack'
+import { EnvTag, Footed, Heading, HoldButton, room, Small } from '../ui/parts'
 
 export function UpPage(props: { params: JsonObject }) {
   const p = (name: string) => (typeof props.params[name] === 'string' ? String(props.params[name]) : null)
@@ -147,6 +146,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
   const taken = () => (c()?.waiting.length ?? 0) - chosen()
   const sha = () => c()?.waiting[chosen()]?.sha ?? null
   const [all, setAll] = createSignal(false)
+  const begun = useBegun()
 
   // ── What it does there ──
   const [read, setRead] = createSignal<readonly string[]>([])
@@ -236,7 +236,9 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
       </Show>
     </Column>
   )
-  const Side = () => <Needs way={way()} review={review()} error={unread()} taken={taken()} world={props.world} />
+  const Side = () => (
+    <Needs way={way()} review={review()} error={unread()} taken={taken()} world={props.world} begun={begun} />
+  )
   const Foot = () => (
     <Send
       way={way()}
@@ -282,7 +284,18 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
         <Show
           when={room() !== 'phone'}
           fallback={
-            <Footed footed foot={<Foot />} gap={20} padding={[12, 16, 24, 16]}>
+            <Footed
+              gap={20}
+              padding={[12, 16, 24, 16]}
+              foot={
+                <>
+                  <Divider />
+                  <Column padding={[12, 16]}>
+                    <Foot />
+                  </Column>
+                </>
+              }
+            >
               <Head />
               <Table />
               <Side />
@@ -512,7 +525,14 @@ function Stems(props: {
 
 // ── What it needs there ─────────────────────────────────────────────────────
 
-function Needs(props: { way: Ready; review: Review | null; error: Error | null; taken: number; world: World }) {
+function Needs(props: {
+  way: Ready
+  review: Review | null
+  error: Error | null
+  taken: number
+  world: World
+  begun: (name: string) => Begun
+}) {
   const r = () => props.review
   return (
     <Column gap={20} testTag="needs">
@@ -533,7 +553,16 @@ function Needs(props: { way: Ready; review: Review | null; error: Error | null; 
         )}
       </For>
       <For each={r()?.lacks ?? []}>
-        {(x) => <Lack name={x.name} readers={x.readers} to={props.way.to} from={props.way.from} world={props.world} />}
+        {(x) => (
+          <Lack
+            name={x.name}
+            readers={x.readers}
+            to={props.way.to}
+            from={props.way.from}
+            world={props.world}
+            begun={props.begun(`${props.way.to.id} ${x.name}`)}
+          />
+        )}
       </For>
       <For each={r()?.replaces ?? []}>
         {(x) => (
@@ -599,7 +628,7 @@ function Send(props: {
   }
   const github = () => pullRequest(props.way)
   return (
-    <Column gap={8} weight={room() === 'phone' ? 1 : undefined} testTag="send">
+    <Column gap={8} testTag="send">
       <Show when={failed()}>
         {(text) => (
           <Text role="small" tone="danger" maxLines={4} testTag="send-failed">

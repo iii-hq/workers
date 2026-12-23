@@ -6,6 +6,7 @@
  */
 
 import {
+  type Accessor,
   Button,
   Card,
   Chart,
@@ -23,6 +24,7 @@ import {
   Meter,
   onCleanup,
   Row,
+  type Setter,
   Sheet,
   Show,
   Spacer,
@@ -329,6 +331,34 @@ export function useQuestions(of: () => Hand, world: World): () => readonly Quest
   return () => (asks() ? (feed().value?.ask?.questions ?? null) : null)
 }
 
+/** What a person has begun to answer. */
+interface Answering {
+  /** The ones it began with: a later reading of the same question changes nothing under the finger. */
+  questions: readonly Question[]
+  picked: Accessor<readonly (readonly string[])[]>
+  setPicked: Setter<readonly (readonly string[])[]>
+  own: Accessor<readonly string[]>
+  setOwn: Setter<readonly string[]>
+}
+export type Answers = (id: string, questions: readonly Question[]) => Answering
+/** As `useDraft` for a value: the page's, so that an answer is still there when the page is turned. It goes with the page. */
+export function useAnswers(): Answers {
+  const all = new Map<string, Answering>()
+  return (id, questions) => {
+    const had = all.get(id)
+    if (had) return had
+    const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
+      questions.map((q) =>
+        q.choices.flatMap((c) => (c.recommended ? [c.label] : [])).slice(0, q.several ? undefined : 1),
+      ),
+    )
+    const [own, setOwn] = createSignal<readonly string[]>(questions.map(() => ''))
+    const one: Answering = { questions, picked, setPicked, own, setOwn }
+    all.set(id, one)
+    return one
+  }
+}
+
 /** The card of its question. On its own page the question is over it, and here is only the answer. */
 export function Ask(props: {
   of: Hand
@@ -338,6 +368,8 @@ export function Ask(props: {
   brief?: boolean
   /** Where its lines are drawn beside it: the option they are to show. */
   onPicked?: (label: string | null) => void
+  /** The page's (`useAnswers`): the card is drawn again somewhere else when the page is turned. */
+  answers: Answers
 }) {
   const h = () => props.of
   const feed = useRead<Feed>(() => (props.world.can(FN.feed) ? feedAsk(h().handoff) : null))
@@ -380,11 +412,11 @@ export function Ask(props: {
         {(id: string) => (
           <Questions
             id={id}
-            questions={ask()?.questions ?? []}
             of={h()}
             hue={props.hue}
             brief={props.brief}
             onPicked={props.onPicked}
+            draft={props.answers(id, ask()?.questions ?? [])}
           />
         )}
       </Show>
@@ -397,20 +429,13 @@ export const ANSWER = 'It needs an answer to go on'
 
 function Questions(props: {
   id: string
-  questions: readonly Question[]
   of: Hand
   hue: Hue
   brief?: boolean
   onPicked?: (label: string | null) => void
+  draft: Answering
 }) {
-  // The ones it began with: a later reading of the same question changes nothing under the finger.
-  const questions = props.questions
-  const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
-    questions.map((q) =>
-      q.choices.flatMap((c) => (c.recommended ? [c.label] : [])).slice(0, q.several ? undefined : 1),
-    ),
-  )
-  const [own, setOwn] = createSignal<readonly string[]>(questions.map(() => ''))
+  const { questions, picked, setPicked, own, setOwn } = props.draft
   const put = <T,>(all: readonly T[], i: number, v: T): T[] => all.map((x, k) => (k === i ? v : x))
   const toggle = (i: number, label: string, on: boolean) => {
     const rest = questions[i].several ? picked()[i].filter((l) => l !== label) : []
@@ -472,31 +497,29 @@ function Questions(props: {
                   </For>
                 }
               >
-                {(m) => (
-                  <>
-                    <Show when={!low()}>
-                      <Lines />
-                    </Show>
-                    {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
-                    <Row gap={8} wrap testTag="dial">
-                      <For each={q.choices}>
-                        {(c, k) => (
-                          <Chip
-                            testTag={`choice:${i()}:${k()}`}
-                            selected={mine()[0] === c.label}
-                            icon={mine()[0] === c.label ? 'check' : undefined}
-                            onPress={() => toggle(i(), c.label, true)}
-                          >
-                            {oneLine(c.label, SHORT)}
-                          </Chip>
-                        )}
-                      </For>
-                    </Row>
-                    <Text tone="secondary" visible={!!said()} testTag="choice-said">
-                      {said() ?? ''}
-                    </Text>
-                  </>
-                )}
+                <>
+                  <Show when={!low()}>
+                    <Lines />
+                  </Show>
+                  {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
+                  <Row gap={8} wrap testTag="dial">
+                    <For each={q.choices}>
+                      {(c, k) => (
+                        <Chip
+                          testTag={`choice:${i()}:${k()}`}
+                          selected={mine()[0] === c.label}
+                          icon={mine()[0] === c.label ? 'check' : undefined}
+                          onPress={() => toggle(i(), c.label, true)}
+                        >
+                          {oneLine(c.label, SHORT)}
+                        </Chip>
+                      )}
+                    </For>
+                  </Row>
+                  <Text tone="secondary" visible={!!said()} testTag="choice-said">
+                    {said() ?? ''}
+                  </Text>
+                </>
               </Show>
               <Show when={!props.brief || !q.choices.length}>
                 <TextField

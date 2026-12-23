@@ -1,7 +1,7 @@
 /** The way up: what waits, where a person stops, what is missing there, and what the one press does. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, paths, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, hold, PHONE, paths, read, tagged, throughEvery, type Worker, worker } from './fake'
 import { type Inside, inside, SECRET } from './inside'
 import { giveUp, MARK, rising, WAIT } from './up'
 import { type Json, status, TEAM } from './world'
@@ -124,6 +124,17 @@ describe('what waits', () => {
 })
 
 describe('what is missing there', () => {
+  it('is still in its field whatever the page is turned into, and so is where it stops', async () => {
+    const of = inside()
+    await open({ of, env: PHONE })
+    await host.press('stop:6b12ef9')
+    await host.press(`type:${NAME}`)
+    await host.type(`field:${NAME}`, 'made-up-0f9d')
+    await throughEvery(host, () => [read(host, 'up-title'), host.prop(`field:${NAME}`, 'value'), there(`set:${NAME}`)])
+    // It is for that environment alone.
+    await host.press(`back:${NAME}`)
+    expect(JSON.stringify(host.tree())).not.toContain('made-up-0f9d')
+  })
   it('comes first: made at random, held, and then the way is open', async () => {
     const of = inside()
     await open({ of })

@@ -383,6 +383,12 @@ describe('the page beside one', () => {
     expect(read(host, 'store-title')).toEqual(['128 wait in it'])
     await host.press('vault:store-main')
     expect(read(host, 'store-title')).toEqual(['Postgres is nearly out of sessions'])
+    // How much and how many are one sentence, not two figures side by side.
+    host.dispose()
+    await open({ env: DESK, stores: [bucket(AT, 40)] })
+    expect(read(host, 'store-title')).toEqual(['18 MiB in 40 files'])
+    host.dispose()
+    await open({ env: DESK, stores: [postgres(AT, 17, 20), queue(AT, 128, 0)] })
     expect(read(host).filter((t) => t.startsWith('128 messages')).length).toBe(1)
   })
 })

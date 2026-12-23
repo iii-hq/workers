@@ -27,7 +27,7 @@ import { clock, pageOf, type Turn } from '../model/deploys'
 import { backTo, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
 import { grouped, lasting, many, titleOf, why } from '../model/words'
 import { againEnv, FN, now, useCrossings, type World } from '../store'
-import { How, room, Small } from '../ui/parts'
+import { How, low, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
 import { WayUp } from '../ui/up'
@@ -122,6 +122,7 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
               <Column gap={20} padding={[16, 16, 24, 16]}>
                 <Head />
                 <Newest turns={turns()} usual={usual()} hue={props.hue()} selected={turn()} onSelect={choose} />
+                <Show when={low() && turn()}>{(t) => <Next history={h} turn={t()} inside />}</Show>
                 <Divider />
                 <Show when={turn()?.d.id} keyed>
                   {(_id: string) => (
@@ -130,7 +131,7 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
                 </Show>
               </Column>
             </Scroll>
-            <Show when={turn()}>{(t) => <Next history={h} turn={t()} />}</Show>
+            <Show when={!low() && turn()}>{(t) => <Next history={h} turn={t()} />}</Show>
           </Column>
         }
       >
@@ -343,7 +344,13 @@ export function nextOf(
 }
 
 /** The foot of the page: one button at most, and no foot without one. */
-function Next(props: { history: History; turn: Turn; small?: boolean }) {
+function Next(props: {
+  history: History
+  turn: Turn
+  small?: boolean
+  /** Among what is read, on a page too low for a foot. */
+  inside?: boolean
+}) {
   const h = () => props.history
   const env = () => h().env()
   const d = () => props.turn.d
@@ -375,8 +382,10 @@ function Next(props: { history: History; turn: Turn; small?: boolean }) {
   }
   return (
     <Show when={next()}>
-      <Divider />
-      <Row padding={props.small ? 16 : [12, 16]} testTag="next">
+      <Show when={!props.inside}>
+        <Divider />
+      </Show>
+      <Row padding={props.inside ? 0 : props.small ? 16 : [12, 16]} testTag="next">
         <Choose>
           <Match when={is('see')}>
             <Button

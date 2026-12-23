@@ -23,7 +23,7 @@ import {
 import { copy, isBusy, openUrl, signIn } from '../actions'
 import { codeSize, LETTER_GAP, rowsOf } from '../model/begin'
 import type { World } from '../store'
-import { Footed } from './footed'
+import { Centered } from './centered'
 import { low, room, Small } from './parts'
 
 type Code = { code: string; url: string; until: number | null }
@@ -63,16 +63,12 @@ function Typed(props: { of: Accessor<Code> }) {
     </Column>
   )
   return (
-    <Footed
+    <Centered
       testTag="code"
       footed
       foot={<Go />}
-      after={!phone()}
-      align={start()}
-      gap={low() ? 14 : phone() ? 28 : 36}
-      padding={
-        low() ? [12, 24] : phone() ? [24, 24] : [Math.max(40, Math.round((iii.env.height - 520) / 2)), 40, 40, 40]
-      }
+      align="center"
+      over={Math.max(40, Math.round((iii.env.height - 520) / 2))}
     >
       <Column gap={8} align={start()}>
         <Text role="display">{there() ? 'Waiting for you there' : 'Type this at iii cloud'}</Text>
@@ -120,7 +116,7 @@ function Typed(props: { of: Accessor<Code> }) {
           onPress={() => void signIn()}
         />
       </Row>
-    </Footed>
+    </Centered>
   )
 }
 

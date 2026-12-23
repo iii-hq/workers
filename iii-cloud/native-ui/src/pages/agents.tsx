@@ -31,7 +31,7 @@ import {
 import { isCounted, lastHours, startOf } from '../model/day'
 import { grouped, lasting, many, why } from '../model/words'
 import { allHandoffsAsk, FN, now, useRead, useWorld, type World } from '../store'
-import { Ask, lookOf, reachText, StageMark, Stretch } from '../ui/agent'
+import { Ask, lookOf, reachText, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { openAgent } from '../ui/hand'
@@ -137,6 +137,7 @@ const STATE = 130
 
 /** One of them: on a desk side by side, elsewhere under each other. */
 function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }) {
+  const answers = useAnswers()
   const h = () => props.of
   const env = () => props.world.env(h().environmentId)
   const hue = () => props.hue(env()?.projectId ?? '')
@@ -193,7 +194,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
   )
   const Asks = () => (
     <Show when={stageOf(h()) === 'asks'}>
-      <Ask of={h()} world={props.world} hue={hue()} brief />
+      <Ask of={h()} world={props.world} hue={hue()} answers={answers} brief />
     </Show>
   )
   return (

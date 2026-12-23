@@ -43,7 +43,7 @@ import { Approve, LetGo, useWaitingFor, waitTitle } from '../ui/approve'
 import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
-import { Heading, HoldButton, How, room, Small, StateMark } from '../ui/parts'
+import { Footed, Heading, HoldButton, How, room, Small, StateMark } from '../ui/parts'
 import { type History, logOf, OpenChanges, pairOf, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
 export function DeployPage(props: { params: JsonObject }) {
@@ -105,17 +105,20 @@ function Frame(props: { children: JSX.Element; foot?: JSX.Element; footed: boole
   return (
     <Row weight={1} align="stretch">
       <Column weight={6}>
-        <Scroll weight={1}>
-          <Column gap={20} padding={room() === 'phone' ? [16, 16, 24, 16] : [20, 24, 28, 24]}>
-            {props.children}
-          </Column>
-        </Scroll>
-        <Show when={props.footed}>
-          <Divider />
-          <Row gap={8} align="center" padding={[12, 16]} testTag="foot">
-            {props.foot}
-          </Row>
-        </Show>
+        <Footed
+          gap={20}
+          padding={room() === 'phone' ? [16, 16, 24, 16] : [20, 24, 28, 24]}
+          foot={
+            <Show when={props.footed}>
+              <Divider />
+              <Row gap={8} align="center" padding={[12, 16]} testTag="foot">
+                {props.foot}
+              </Row>
+            </Show>
+          }
+        >
+          {props.children}
+        </Footed>
       </Column>
       <Show when={props.aside && room() === 'desk'}>
         <Divider vertical />

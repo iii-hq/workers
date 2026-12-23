@@ -1,7 +1,21 @@
 /** The agent at work, on its page and in the lists: what it is at, how far it goes, its question, and what it did. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, confirms, DESK, FOLD, hold as press, read, TURNED, tagged, type Worker, worker } from './fake'
+import {
+  app,
+  called,
+  confirms,
+  DESK,
+  FOLD,
+  PHONE,
+  hold as press,
+  read,
+  TURNED,
+  tagged,
+  throughEvery,
+  type Worker,
+  worker,
+} from './fake'
 import {
   act,
   asked,
@@ -246,6 +260,14 @@ describe('its question', () => {
     expect(read(host, 'send-answer')).toEqual(['Answer in your words'])
     await host.press('choice:0:1')
     expect([chosen().length, host.prop('own:0', 'value')]).toEqual([1, ''])
+  })
+  it('keeps what was answered so far, chosen or in one’s own words, whatever the page is turned into', async () => {
+    await question({}, {}, { env: PHONE })
+    await host.press('choice:0:4')
+    await throughEvery(host, () => [chosen(), read(host, 'send-answer')])
+    await host.type('own:0', 'Keep them for two days')
+    await throughEvery(host, () => [chosen(), host.prop('own:0', 'value'), read(host, 'send-answer')])
+    expect(chosen()).toEqual([])
   })
   it('stands before everything else on a phone on its side, where nothing is pinned', async () => {
     await question({}, {}, { env: TURNED })

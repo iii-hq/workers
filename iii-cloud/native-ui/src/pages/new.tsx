@@ -15,7 +15,6 @@ import {
   EmptyState,
   For,
   iii,
-  type JSX,
   ListRow,
   Page,
   Row,
@@ -48,8 +47,8 @@ import { inOrder } from '../model/versions'
 import { and, many, why } from '../model/words'
 import { again, FN, reposAsk, useReads, useWorld, type World } from '../store'
 import { mayBegin, teamsOf } from '../ui/begin'
+import { Centered } from '../ui/centered'
 import { FirstFoot, FirstView, useFirst } from '../ui/first'
-import { Footed } from '../ui/footed'
 import { column, FrameView } from '../ui/frame'
 import { Gate } from '../ui/gate'
 import { Each, room, Small } from '../ui/parts'
@@ -231,7 +230,8 @@ function Begin(props: { world: World }) {
       <Show
         when={made()}
         fallback={
-          <Frame
+          <Centered
+            width={column()}
             footed={can()}
             foot={
               <Show when={can() && repo()}>
@@ -267,7 +267,7 @@ function Begin(props: { world: World }) {
                 {(s) => <NotReady standing={s()} />}
               </Show>
             </Show>
-          </Frame>
+          </Centered>
         }
       >
         {(m) => (
@@ -290,20 +290,6 @@ const Say = (props: { parts: ReturnType<typeof sentenceOf>; slot?: Slot | null; 
   />
 )
 
-/** What is read, and the one thing to do: always in reach under it on a phone, right after it in the middle of a wider page. */
-const Frame = (props: { children: JSX.Element; foot: JSX.Element; footed: boolean }) => (
-  <Footed
-    foot={props.foot}
-    footed={props.footed}
-    after={room() !== 'phone'}
-    width={column()}
-    gap={room() === 'phone' ? 24 : 32}
-    padding={room() === 'phone' ? [16, 16, 24, 16] : [40, 32]}
-  >
-    {props.children}
-  </Footed>
-)
-
 /** From here on it is a project: its parts, what it waits for, and the hold. */
 function Made(props: { world: World; id: string; parts: ReturnType<typeof sentenceOf> }) {
   const me = usePage()
@@ -312,7 +298,8 @@ function Made(props: { world: World; id: string; parts: ReturnType<typeof senten
   const online = () => !!env()?.current
   const see = () => void iii.nav.replace(me, 'env', { id: props.id })
   return (
-    <Frame
+    <Centered
+      width={column()}
       footed
       foot={
         <Show when={online()} fallback={<FirstFoot of={first} />}>
@@ -339,7 +326,7 @@ function Made(props: { world: World; id: string; parts: ReturnType<typeof senten
         </Show>
       </Show>
       <FirstView of={first} />
-    </Frame>
+    </Centered>
   )
 }
 
