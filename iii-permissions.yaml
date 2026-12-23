@@ -99,6 +99,16 @@ rules:
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # iii::durable::publish under the queue worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says. The other
+  # queue::* functions have no rule, as engine::queue::* and iii::queue::* have
+  # none: they ask.
+  - '!queue::publish'
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # settings offer.
+  - '!queue::native-ui'
+  - '!queue::options'
   # judge-typesafe's and judge-openai's own secrets::on-changed observers (drop
   # a rotated key).
   - '!judge-typesafe::on-secret-change'

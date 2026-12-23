@@ -39,6 +39,7 @@ packages:
   - storage/ui
   - cron/ui
   - cron/native-ui
+  - queue/native-ui
   - ide/ui
   - claude-code/ui
   - pi/ui
