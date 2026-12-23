@@ -3,7 +3,10 @@
 use super::{
     Dictionary, Fetch, FetchError, FetchResult, LIST_FN, LIST_TIMEOUT_MS, Store, Verified,
 };
-use crate::{config::WorkerConfig, configuration::ConfigCell};
+use crate::{
+    config::{DictionaryConfig, WorkerConfig},
+    configuration::ConfigCell,
+};
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -87,6 +90,25 @@ struct Selection {
 }
 
 impl Selection {
+    fn for_request(
+        &mut self,
+        live: &Arc<WorkerConfig>,
+        request: &Arc<DictionaryConfig>,
+        make: impl FnOnce(String) -> Fetch,
+    ) -> Arc<Dictionary> {
+        // Config clones made for language selection or key resolution share
+        // this identity. An earlier recipient cannot take a newer list.
+        if live
+            .dictionary
+            .as_ref()
+            .is_some_and(|setting| Arc::ptr_eq(setting, request))
+        {
+            self.current(live, make)
+        } else {
+            Arc::default()
+        }
+    }
+
     fn current(
         &mut self,
         cfg: &Arc<WorkerConfig>,
@@ -127,6 +149,18 @@ pub async fn install(iii: Arc<IIIClient>, cfg: ConfigCell) {
     }
 }
 
+pub(crate) async fn for_request(request: Option<&Arc<DictionaryConfig>>) -> Arc<Dictionary> {
+    let (Some(source), Some(request)) = (SOURCE.get(), request) else {
+        return Arc::default();
+    };
+    let live = source.cfg.read().await;
+    let mut selection = source.selection.lock().unwrap_or_else(|e| e.into_inner());
+    selection.for_request(&live, request, |name| {
+        engine_fetch(source.iii.clone(), name)
+    })
+}
+
+/// Warm the current configuration on startup and reload.
 pub async fn current() -> Arc<Dictionary> {
     let Some(source) = SOURCE.get() else {
         return Arc::default();
@@ -173,6 +207,56 @@ mod tests {
         let mut missing = info("words", "1");
         missing["functions"] = json!([]);
         assert_eq!(owner_id(&missing, "words", "demo"), None);
+    }
+
+    #[tokio::test]
+    async fn an_old_recognizer_cannot_take_a_new_list_even_for_the_same_worker_name() {
+        let mut selected = Selection::default();
+        let first = WorkerConfig::from_json(&json!({
+            "dictionary":{"worker":"words"},
+            "stt":{"backend":"router","router":{"model":"old::model"}}
+        }))
+        .unwrap();
+        let cell = Arc::new(tokio::sync::RwLock::new(Arc::new(first.clone())));
+        let mut next = first.clone();
+        next.stt.router.model = "new::model".into();
+        crate::configuration::apply_config(&cell, next).await;
+        let live = cell.read().await.clone();
+        let cloned = (*live).clone();
+        let new_request = cloned.dictionary.as_ref().unwrap();
+        let old_request = first.dictionary.as_ref().unwrap();
+        let make = |_: String| -> Fetch {
+            Arc::new(|| {
+                Box::pin(async {
+                    Ok(Verified {
+                        owner: "new".into(),
+                        reply: Ok(json!([{"word":"new"}])),
+                    })
+                })
+            })
+        };
+        selected.for_request(&live, new_request, make);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            selected
+                .for_request(&live, new_request, make)
+                .hints(None)
+                .as_deref(),
+            Some("new")
+        );
+        assert!(
+            selected
+                .for_request(&live, old_request, |_| panic!("old route"))
+                .is_empty()
+        );
+        assert!(
+            selected
+                .for_request(&Arc::new(WorkerConfig::default()), new_request, |_| panic!(
+                    "off"
+                ))
+                .is_empty()
+        );
+        assert!(for_request(None).await.is_empty());
     }
 
     #[tokio::test]

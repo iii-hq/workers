@@ -99,7 +99,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             .await?
     };
     // The dictionary fixes what recognisers keep mishearing.
-    let dictionary = crate::dictionary::current().await;
+    let dictionary = crate::dictionary::for_request(cfg.dictionary.as_ref()).await;
     let segments = transcript
         .segments
         .into_iter()

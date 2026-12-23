@@ -45,7 +45,7 @@ pub struct WorkerConfig {
     /// Trusted source for recogniser hints, transcript replacements and
     /// pronunciation. Omit to disable all dictionary access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dictionary: Option<DictionaryConfig>,
+    pub dictionary: Option<std::sync::Arc<DictionaryConfig>>,
 
     /// Largest inline audio payload accepted by `voice::transcribe`, in bytes
     /// (decoded). Larger files must be passed by path.

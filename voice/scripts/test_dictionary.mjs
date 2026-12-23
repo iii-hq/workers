@@ -113,10 +113,17 @@ async function checkTranscripts(caller, prompts, events, trusted) {
   assert.deepEqual(prompts, [hint]);
   checkText(file);
 
+  const stopped = await dictate(caller, events, pcm, expected);
+  assert.deepEqual(prompts, [hint, hint]);
+  checkText(stopped);
+}
+
+async function dictate(caller, events, pcm, expected, afterStart = async () => {}) {
   const { session_id, live_words } = await call(caller, "voice::dictation::start", {
     output_function_id: "reader::transcript", language: "en",
   });
   assert.equal(live_words, false);
+  await afterStart();
   for (let seq = 0; seq < 10; seq++) {
     const chunk = pcm.subarray(seq * 3200, (seq + 1) * 3200);
     await call(caller, "voice::dictation::push", {
@@ -124,11 +131,10 @@ async function checkTranscripts(caller, prompts, events, trusted) {
     });
   }
   const stopped = await call(caller, "voice::dictation::stop", { session_id, cleanup: false });
-  assert.deepEqual(prompts, [hint, hint]);
-  checkText(stopped);
   const finals = () => events.filter((e) => e.session_id === session_id && e.kind === "final");
   await until("dictation final", () => finals().length > 0);
   assert.deepEqual(finals().map((e) => e.text), [expected]);
+  return stopped;
 }
 
 async function run(owner) {
@@ -159,15 +165,21 @@ dictionary: {worker: words}
     sockets.push(worker);
     await register(worker, owner);
     let lists = 0;
+    let reloaded = false;
     serve(worker, "dictionary::list", () => {
       lists++;
-      return { entries: [{ word: "iii", replaces: ["triple i"], languages: ["en"], say: { respell: "triple eye" } }] };
+      const respell = reloaded ? "new reading" : "triple eye";
+      const entries = [{ word: "iii", replaces: ["triple i"], languages: ["en"], say: { respell } }];
+      if (reloaded) entries.push({ word: "future" });
+      return { entries };
     });
     serve(worker, "router::speak", ({ text }) => ({
       provider: "test", model: "echo", audio_base64: Buffer.from(text).toString("base64"),
     }));
     const prompts = [];
-    serve(worker, "router::transcribe", ({ prompt }) => {
+    const models = [];
+    serve(worker, "router::transcribe", ({ prompt, model }) => {
+      models.push(model ?? null);
       prompts.push(prompt ?? null);
       return { provider: "test", model: "listener", text: "triple i" };
     });
@@ -215,6 +227,28 @@ dictionary: {worker: words}
         const result = await speak(language);
         assert.equal(Buffer.from(result.audio_base64, "base64").toString(), "iii");
       }
+      // Move to another recognizer with new vocabulary while a
+      // dictation still holds the old destination.
+      const { pcm, wav } = tone();
+      const old = await dictate(caller, events, pcm, "triple i", async () => {
+        const { value } = await call(caller, "configuration::get", { id: "voice", raw: true });
+        value.stt.router = { model: "test::next" };
+        reloaded = true;
+        await call(caller, "configuration::set", { id: "voice", value });
+        await until("replacement vocabulary", async () => {
+          const result = await speak("en-US");
+          return Buffer.from(result.audio_base64, "base64").toString() === "new reading";
+        });
+      });
+      assert.equal(old.text, "triple i");
+      assert.equal(models.at(-1), null);
+      assert.equal(prompts.at(-1), null);
+      const next = await call(caller, "voice::transcribe", {
+        audio_base64: wav.toString("base64"), language: "en",
+      });
+      assert.equal(models.at(-1), "test::next");
+      assert.ok(prompts.at(-1).split(", ").includes("future"));
+      assert.equal(next.text, "iii");
     } else {
       assert.equal(lists, 0);
     }

@@ -168,7 +168,10 @@ pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
 }
 
 /// Swap the config snapshot under the write lock.
-pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
+pub async fn apply_config(cell: &ConfigCell, mut cfg: WorkerConfig) {
+    // A running session keeps the dictionary identity of its recognizer.
+    // Give even a reload of the same worker name a fresh identity.
+    cfg.dictionary = cfg.dictionary.as_deref().cloned().map(Arc::new);
     *cell.write().await = Arc::new(cfg);
 }
 

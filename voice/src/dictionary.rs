@@ -6,7 +6,7 @@
 //! Off by default. When enabled, the list is shared by callers and fetched in
 //! the background, at start and once it is older than [`TTL`]; nothing waits
 //! for it. Missing or unverified ownership clears the list. A transient
-//! list error from a verified worker keeps the previous list until retry.
+//! list error keeps the previous list only for the same verified worker.
 //!
 //! The reply is `{entries: [...]}` (or a bare array) of
 //! `{word, replaces?, say?: {respell?}, languages?, status?, uses?, added_at?}`.
@@ -25,6 +25,7 @@ mod matching;
 mod reply;
 mod source;
 use matching::substitute;
+pub(crate) use source::for_request;
 pub use source::{current, install};
 
 pub const LIST_FN: &str = "dictionary::list";
@@ -237,7 +238,7 @@ pub enum FetchError {
     Missing,
     /// The worker answered but did not supply a usable list.
     Malformed(&'static str),
-    /// Anything else: the last list stays.
+    /// A transient failure. Only the same worker can retain a cached list.
     Failed,
 }
 

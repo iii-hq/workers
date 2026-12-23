@@ -24,7 +24,7 @@ use iii_sdk::IIIClient;
 use tokio::sync::{Mutex, mpsc};
 
 use crate::audio::{self, TARGET_SAMPLE_RATE};
-use crate::config::{SttBackend, WorkerConfig};
+use crate::config::{DictionaryConfig, SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
 use crate::events::{
@@ -400,6 +400,7 @@ impl RefineQueue {
 
 pub struct Session {
     pub id: String,
+    dictionary: Option<Arc<DictionaryConfig>>,
     pub output_function_id: Output,
     pub model: String,
     /// The language the caller named.
@@ -909,6 +910,7 @@ impl Sessions {
         tracing::info!(session_id = %id, model = %model, output = %output_function_id, live_words = live || by_service.is_some(), "dictation session started");
         let session = Session {
             id,
+            dictionary: cfg.dictionary.clone(),
             output_function_id,
             model,
             language,
@@ -1185,7 +1187,8 @@ impl Sessions {
         tokio::spawn(async move {
             let index = job.index;
             let pass = job.run().await;
-            let dictionary = crate::dictionary::current().await;
+            let setting = handle.lock().await.dictionary.clone();
+            let dictionary = crate::dictionary::for_request(setting.as_ref()).await;
             let mut session = handle.lock().await;
             let output = session.output_function_id.clone();
             for event in session.settle(index, pass, &dictionary) {

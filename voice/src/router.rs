@@ -377,7 +377,9 @@ pub async fn transcribe_within(
         .and_then(non_empty)
         .or_else(|| non_empty(&cfg.stt.router.language));
     // The dictionary's words, as hints for providers that take a prompt.
-    let prompt = crate::dictionary::current().await.hints(language);
+    let prompt = crate::dictionary::for_request(cfg.dictionary.as_ref())
+        .await
+        .hints(language);
     let reply = invoke(
         iii,
         "router::transcribe",

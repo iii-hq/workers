@@ -73,7 +73,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
     // The dictionary's respellings, so the voice says words as they are said;
     // left out when they would take the text past its cap.
-    let respelled = crate::dictionary::current()
+    let respelled = crate::dictionary::for_request(cfg.dictionary.as_ref())
         .await
         .pronounce(&text, req.language.as_deref());
     let text = if respelled.chars().count() <= cfg.tts.max_speak_chars {

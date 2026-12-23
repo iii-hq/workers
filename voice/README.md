@@ -601,6 +601,7 @@ and respellings over 512 bytes are skipped.
   it settles, so its `final` event and the `voice::dictation::stop` reply
   (before the clean-up pass) carry it: whole words, ignoring case, the
   longest match first, once, from every active entry whatever its language.
+  Matching uses Unicode simple case folding, one character at a time.
 - **Pronunciation.** `voice::speak` replaces each word that has a
   `say.respell` with the respelling before synthesis, unless that would
   take the text past `tts.max_speak_chars`. Entries without a language
@@ -609,10 +610,14 @@ and respellings over 512 bytes are skipped.
 
 Only entries whose `status` is `active` (or absent) apply. Voice fetches
 in the background on startup and configuration reload, then on use after
-30 seconds. A reload drops the old list. A missing function or failed
-ownership check clears the list. With verified ownership, a failed call,
-a malformed reply or a nonempty list with no valid rows keeps the last
-list. The next use after five seconds retries. A valid empty list clears
+30 seconds. The cache can serve the previous list until the background
+refresh checks ownership. A reload drops the old list. A request or dictation still
+using the previous configuration gets no new dictionary words. Restart
+dictation to use the new settings. Work already sent cannot be recalled.
+A missing function, failed ownership check or change of worker ID clears
+the old list on refresh. Only the same verified worker can keep its last
+list after a failed call, a malformed reply or a nonempty list with no valid
+rows. The next use after five seconds retries. A valid empty list clears
 it. Voice uses the valid rows of a partial reply and logs rejection
 counts by reason without recording the words. Identical warnings
 are suppressed until the outcome or counts change.

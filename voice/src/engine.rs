@@ -1144,7 +1144,7 @@ pub async fn remote_transcribe(
         .filter(|l| !l.trim().is_empty())
         .or_else(|| (!remote.language.trim().is_empty()).then(|| remote.language.clone()));
     // The dictionary's words, as a hint the endpoint reads as its prompt.
-    let prompt = crate::dictionary::current()
+    let prompt = crate::dictionary::for_request(cfg.dictionary.as_ref())
         .await
         .hints(language.as_deref());
     if let Some(words) = &prompt {
