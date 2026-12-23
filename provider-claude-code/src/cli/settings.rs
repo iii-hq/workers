@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -38,6 +39,9 @@ use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
 use crate::cli::sess::{Deleted, Left};
 use crate::cli::worker::{Worker, World};
+
+/// How old a temporary file is that nobody is writing any more.
+const HALF_WRITTEN: Duration = Duration::from_secs(10 * 60);
 
 impl World {
     /// The conversation `id`, deleted, has these sessions left. One with
@@ -117,17 +121,29 @@ impl Worker {
     }
 
     /// Drops what a crash left of a settings file being written
-    /// (`rules::write_atomic`). For the boot, before anything writes one.
+    /// (`rules::write_atomic_private`): only old ones, for another worker may
+    /// be writing its own now (the one an update replaces still runs), and
+    /// only files of these folders, never through a link.
     fn drop_half_written(&self) {
         let shared = &self.config.state_dir;
         for (folder, name) in [
             (shared.clone(), ".claude-settings"),
             (shared.join("claude-settings"), "."),
         ] {
+            if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
             for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let found = file.file_name();
                 let found = found.to_string_lossy();
-                if found.starts_with(name) && found.ends_with(".tmp") {
+                let old = || {
+                    let found = file.metadata().ok().filter(|m| m.is_file())?;
+                    found.modified().ok()?.elapsed().ok()
+                };
+                if found.starts_with(name)
+                    && found.ends_with(".tmp")
+                    && old().is_some_and(|age| age > HALF_WRITTEN)
+                {
                     let _ = std::fs::remove_file(file.path());
                 }
             }
@@ -251,6 +267,7 @@ impl Worker {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use serde_json::{Value, json};
 
@@ -530,21 +547,73 @@ esac
         let made = |url| hooks::settings(Path::new("/bin/p"), Some(&socket), None, Some(url));
         hooks::write_settings(&file, &made("ws://127.0.0.1:1")).unwrap();
         let before = read(file.clone());
-        // What a crash left of a file half written.
-        let half = [
-            file.with_file_name(".s_ana.json.0a1b2c3d.tmp"),
-            root.join("state/.claude-settings.json.0a1b2c3d.tmp"),
-        ];
-        half.iter().for_each(|f| std::fs::write(f, "{").unwrap());
         w.refresh_conversation_settings();
         assert_eq!(read(file.clone()), before);
-        assert!(!half.iter().any(|f| f.exists()));
         w.settings.set(made("ws://127.0.0.1:2")).unwrap();
         w.refresh_conversation_settings();
         let after: Value = serde_json::from_str(&read(file)).unwrap();
         assert_eq!(after["env"]["III_URL"], "ws://127.0.0.1:2");
         assert_eq!(after["env"]["III_SESSION_ID"], "s_ana");
         assert!(after["hooks"]["PreToolUse"].is_array());
+    }
+
+    // Prevents: a file for good for each crash while settings are written;
+    // the one another worker is writing now, or somebody else's file, swept.
+    #[tokio::test]
+    async fn a_file_a_crash_left_half_written_goes_once_it_is_old() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let (state, others) = (root.join("state"), root.join("others"));
+        let own = state.join("claude-settings");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&others).unwrap();
+        // Of the link itself, for one.
+        let age = |file: &Path, minutes: u64| {
+            let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+            let at = at.duration_since(std::time::UNIX_EPOCH).unwrap();
+            let at = libc::timespec {
+                tv_sec: at.as_secs() as _,
+                tv_nsec: 0,
+            };
+            let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+            let (times, flag) = ([at, at], libc::AT_SYMLINK_NOFOLLOW);
+            let set =
+                unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), flag) };
+            assert_eq!(set, 0);
+        };
+        let half = |folder: &Path, name: &str, minutes: u64| {
+            let file = folder.join(name);
+            std::fs::write(&file, "{").unwrap();
+            age(&file, minutes);
+            file
+        };
+        let gone = [
+            half(&own, ".s_ana.json.0a1b2c3d.tmp", 11),
+            half(&state, ".claude-settings.json.0a1b2c3d.tmp", 11),
+        ];
+        let theirs = half(&others, ".s_leo.json.0a1b2c3d.tmp", 11);
+        let link = own.join(".s_leo.json.0a1b2c3d.tmp");
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
+        age(&link, 11);
+        let kept = [
+            half(&own, ".s_mira.json.0a1b2c3d.tmp", 9),
+            half(&state, ".claude-settings.json.4e5f6a7b.tmp", 0),
+            half(&state, ".sessions.json.0a1b2c3d.tmp", 11),
+            half(&own, "s_ana.json", 11),
+            theirs.clone(),
+            link,
+        ];
+        w.refresh_conversation_settings();
+        assert!(!gone.iter().any(|f| f.exists()));
+        for file in &kept {
+            assert!(file.exists(), "{}", file.display());
+        }
+        // The folder itself a link to another.
+        std::fs::remove_dir_all(&own).unwrap();
+        std::os::unix::fs::symlink(&others, &own).unwrap();
+        w.refresh_conversation_settings();
+        assert!(theirs.exists());
     }
 
     // Prevents: a file for good for each deleted conversation Claude Code

@@ -126,18 +126,28 @@ pub fn for_conversation(settings: &mut Value, session_id: &str, harness_id: &str
     settings["env"]["III_HARNESS_ID"] = json!(harness_id);
 }
 
-/// Writes a settings file, readable by its owner only. One that says the
-/// same already is left alone. Another is renamed over it, never half
+/// Writes a settings file, readable by its owner only, also when somebody
+/// had opened it to others. One that says the same already, and is so, is
+/// left alone. Another is renamed over it, never half
 /// written: a session its daemon starts just then would have no hooks, so no
 /// permission gate. One that runs reads neither (Claude Code 2.1.357 doesn't
 /// watch the file of `--settings`, renamed over or written in place).
 pub fn write_settings(file: &Path, settings: &Value) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let text = format!("{}\n", serde_json::to_string_pretty(settings)?);
-    if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
+    let private = std::fs::symlink_metadata(file)
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o600);
+    if private && std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
         return Ok(());
     }
-    crate::cli::rules::write_atomic(file, text.as_bytes())
-        .with_context(|| format!("writing {}", file.display()))
+    let write = || crate::cli::rules::write_atomic_private(file, text.as_bytes());
+    match write() {
+        // Its temporary file went before the rename: another worker's boot
+        // may have taken it for one a crash left.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => write(),
+        written => written,
+    }
+    .with_context(|| format!("writing {}", file.display()))
 }
 
 /// Writes `bytes` to `file`, readable by its owner only.
@@ -576,8 +586,56 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "{\n  \"a\": 2\n}\n"
         );
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600);
+        // Somebody opened it to others: not after this, changed or not.
+        for a in [2, 3] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_settings(&file, &json!({ "a": a })).unwrap();
+            assert_eq!(mode(), 0o600, "{a}");
+        }
+        // Nor through a link to a file that is.
+        let open = dir.path().join("open.json");
+        std::fs::copy(&file, &open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&open, &file).unwrap();
+        write_settings(&file, &json!({ "a": 3 })).unwrap();
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
+        assert_eq!(mode(), 0o600);
+    }
+
+    // Prevents: every turn refused because another worker's boot swept the
+    // temporary file of the shared settings as they were written.
+    #[test]
+    fn a_settings_file_whose_temporary_file_went_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude-settings.json");
+        let swept = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !swept.load(Ordering::SeqCst) {
+                    for found in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                        let temporary = found.path().extension().is_some_and(|e| e == "tmp");
+                        // Gone before its rename, or this would fail.
+                        if temporary && std::fs::remove_file(found.path()).is_ok() {
+                            return swept.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut n = 0;
+            while !swept.load(Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < deadline, "none was swept");
+                n += 1;
+                let written = write_settings(&file, &json!({ "n": n }));
+                swept.fetch_or(written.is_err(), Ordering::SeqCst);
+                written.unwrap();
+            }
+            let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(now["n"], n);
+        });
     }
 
     // Prevents: a session that starts while its settings are written finding

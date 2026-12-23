@@ -170,6 +170,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     replace_file(path, bytes, || true).map(|_| ())
 }
 
+/// [`write_atomic`], and `path` is then its owner's only, whatever its mode
+/// was.
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, false, || true).map(|_| ())
+}
+
 /// A new temporary file `.<name>.<random>.tmp` in `dir`, created by this
 /// call only and readable by its owner only, whatever the umask: what it
 /// holds (a copy of private settings) is never readable by others.
@@ -195,6 +201,15 @@ pub(crate) fn replace_file(
     bytes: &[u8],
     unchanged: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
+    replace(path, bytes, true, unchanged)
+}
+
+fn replace(
+    path: &Path,
+    bytes: &[u8],
+    keep_mode: bool,
+    unchanged: impl FnOnce() -> bool,
+) -> std::io::Result<bool> {
     use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
@@ -208,7 +223,7 @@ pub(crate) fn replace_file(
     let (tmp, mut file) = create_temp(dir, &name)?;
     let written = (|| -> std::io::Result<bool> {
         file.write_all(bytes)?;
-        if let Ok(meta) = std::fs::metadata(path) {
+        if keep_mode && let Ok(meta) = std::fs::metadata(path) {
             file.set_permissions(meta.permissions())?;
         }
         file.sync_all()?;
