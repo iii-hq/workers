@@ -51,6 +51,20 @@ fn authorize(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authoriz
     }
 }
 
+/// [`authorize`] for an entry with a `journal`: no call may set the mode that
+/// [`keep_journal`] chose. The connection would keep the other mode, and in a
+/// sealed run the writes of all later callers would fail.
+fn authorize_kept(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction, Authorization};
+    match ctx.action {
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value: Some(_),
+        } if pragma_name.eq_ignore_ascii_case("journal_mode") => Authorization::Deny,
+        _ => authorize(ctx),
+    }
+}
+
 /// A held connection from the pool. Closures run synchronously; callers wrap
 /// in `tokio::task::spawn_blocking`.
 #[derive(Debug)]
@@ -181,6 +195,7 @@ impl SqlitePool {
             c.authorizer(Some(authorize))?;
             if journal {
                 keep_journal(c)?;
+                c.authorizer(Some(authorize_kept))?;
             }
             Ok(())
         });
@@ -707,6 +722,33 @@ mod tests {
         let err = kept.pool(true).err().unwrap().to_string();
         assert!(err.contains("could not keep the journal file"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(3), "{err}");
+    }
+
+    /// Many programs set the mode at their start. The connection goes back to
+    /// the pool, so the mode of one caller would stop the writes of the others.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_caller_cannot_change_the_mode_of_a_kept_journal() {
+        use crate::driver::sqlite::{execute, query};
+        let kept = Kept::new(|db| {
+            let c = rusqlite::Connection::open(db).unwrap();
+            c.execute_batch("CREATE TABLE t (a INT)").unwrap();
+        });
+        let pool = kept.pool(true).unwrap();
+        for value in ["WAL", "delete", "off", "persist"] {
+            // A read before it: the rule stays on the connection.
+            let read = query(&pool, "SELECT a FROM t", &[], Default::default());
+            read.await.unwrap();
+            let set = format!("PRAGMA journal_mode = {value}");
+            let err = execute(&pool, &set, &[], &[]).await.unwrap_err();
+            assert!(err.to_string().contains("not authorized"), "{err}");
+            sql(&pool, "INSERT INTO t VALUES (1)").await.unwrap();
+        }
+        // With no journal in the entry a caller sets what it wants.
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite:{}", dir.path().join("app.db").display());
+        let plain = SqlitePool::new(&url, &PoolConfig::default()).unwrap();
+        sql(&plain, "PRAGMA journal_mode = WAL").await.unwrap();
     }
 
     /// A program that holds the database at the start delays the pool, and
