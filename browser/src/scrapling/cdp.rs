@@ -855,3 +855,58 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gives what it holds a few bytes at a time, as a pipe may.
+    struct Drip(Vec<u8>, usize);
+
+    impl Read for Drip {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.1.min(buffer.len()).min(self.0.len());
+            buffer[..count].copy_from_slice(&self.0[..count]);
+            self.0.drain(..count);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn frames_come_whole_however_the_pipe_cuts_them() {
+        for step in 1..12 {
+            let mut frames = NulFrames::new(Drip(b"one\0\0three\0fourth\0".to_vec(), step));
+            for expected in ["one", "", "three", "fourth"] {
+                let frame = frames.next().unwrap().expect("a frame");
+                assert_eq!(frame, expected.as_bytes(), "{step} bytes at a time");
+            }
+            assert!(frames.next().unwrap().is_none());
+        }
+        let mut cut = NulFrames::new(Drip(b"one\0tw".to_vec(), 3));
+        assert_eq!(cut.next().unwrap().as_deref(), Some(&b"one"[..]));
+        assert!(cut.next().is_err());
+    }
+
+    /// A picture is one frame of tens of megabytes, which a pipe gives 64 KiB
+    /// at a time.
+    #[test]
+    fn a_frame_of_a_picture_is_read_in_a_moment() {
+        struct Picture(usize);
+        impl Read for Picture {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = buffer.len().min(4096).min(self.0);
+                buffer[..count].fill(b'x');
+                self.0 -= count;
+                if self.0 == 0 {
+                    buffer[count - 1] = 0;
+                }
+                Ok(count)
+            }
+        }
+        let size = 48 << 20;
+        let from = std::time::Instant::now();
+        let frame = NulFrames::new(Picture(size)).next().unwrap().unwrap();
+        assert_eq!(frame.len(), size - 1);
+        assert!(from.elapsed().as_secs() < 20, "{:?}", from.elapsed());
+    }
+}
