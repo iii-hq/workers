@@ -5,8 +5,29 @@
  * gone through.
  */
 
-/** Said before anything left this device, or by who runs the function. */
-const HERE = 'not_connected offline denied function_not_found invalid_argument NOT_GIVEN NOT_COPIED'
+import { SECOND } from './words'
+
+/**
+ * How long the worker may still be at it after it was asked, in the worst
+ * case: it looks up who asks, sends each request over its socket, and where
+ * that one breaks once more over HTTP. Only after that may what shows nowhere be
+ * called not done. `test/became-model.test.ts` reads the worker's own numbers.
+ */
+export const lasts = (requests = 1): number => (WHO + requests * (SOCKET + HTTP) + SPARE) * SECOND
+export const [WHO, SOCKET, HTTP] = [10, 60, 60]
+/** The way to the worker, and what iii cloud does with it once it has it. */
+const SPARE = 20
+/** A value: where its environment is, how it is, what is set there, and then the value itself. */
+export const VALUE = 4
+/** A hand-off: the same, what went wrong, and a folder for the agent. */
+export const HANDOFF = 5
+
+/** Said before anything left this device, or by who runs the function: this try did nothing, and says nothing of one before it. */
+const HERE: ReadonlySet<string> = new Set('not_connected offline denied function_not_found invalid_argument'.split(' '))
+export const isHere = (error: unknown): boolean =>
+  HERE.has(String((error as { code?: unknown } | null)?.code)) && !statusOf(error as { status?: unknown } | null)
+/** What is made out here of an answer that came. */
+const READ = 'NOT_GIVEN NOT_COPIED'
 /** What the worker says no with, before or instead of doing it. `test/became-model.test.ts` reads its source: a new one has to be put here, or there among what leaves it open. */
 const WORKER = `AGENT_BUSY ALREADY_BOUND ALREADY_SET ASK_AN_OWNER ASK_THE_PERSON BOUND_BY_CLOUD BRANCH_MOVED BROWSER_SESSION_ONLY
 BROWSER_SIGN_IN_UNAVAILABLE CHAT_CANT_ACT CHECK_FIRST CLONE_FAILED CONFIRM_AGAIN CONFLICT DATABASE_FROM_CLOUD
@@ -19,7 +40,7 @@ NOT_SAVED NOT_TRIED NOT_YOUR_HANDOFF NO_ACCESS NO_AGENT NO_COMMITS NO_ENVIRONMEN
 NO_PROJECT NO_REPOSITORY PERSONS_DATA PERSON_ONLY PRODUCTION_IS_THE_PERSONS PROJECT_DELETED REPOSITORY_MISMATCH
 ROLE_REQUIRED SECRET_VIA_API SIGN_IN_REQUIRED TOOL_MISSING VALIDATION_FAILED VAULT_UNAVAILABLE WHAT_TO_FIX
 WORKTREE_FAILED WORKTREE_PATH_TAKEN`
-const NO: ReadonlySet<string> = new Set(`${HERE} ${WORKER}`.split(/\s+/))
+const NO: ReadonlySet<string> = new Set([...HERE, ...`${READ} ${WORKER}`.split(/\s+/)])
 
 /** The worker puts iii cloud's status in its sentence: `… (HTTP 409)`. */
 const statusOf = (e: { status?: unknown; message?: unknown } | null): number =>

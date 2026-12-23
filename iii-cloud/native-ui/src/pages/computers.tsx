@@ -26,8 +26,8 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { copy, isBusy } from '../actions'
-import { computersPath, create, createKey, turnKey, turnOff, turnOn } from '../actions-computers'
+import { copy, isBusy, isLooking } from '../actions'
+import { computersPath, create, createKey, madeKey, turnKey, turnOff, turnOn } from '../actions-computers'
 import type { Came } from '../change'
 import type { Team } from '../model/api'
 import {
@@ -55,7 +55,7 @@ import { type Ask, again, cloud, now, sure, toast, useCanWrite, useRead, useWorl
 import { roomOf, Tower } from '../ui/computer'
 import { Field } from '../ui/field'
 import { Gate } from '../ui/gate'
-import { Choice, Dated, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
+import { Choice, Dated, Each, Footed, Heading, HoldButton, LOOKING, low, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 import { Refused } from '../ui/until'
 
@@ -397,6 +397,7 @@ function Making(props: { team: Team; onDone: () => void }) {
   })
   const gib = () => disk() ?? sizes().value?.disk.first ?? 20
   const making = () => isBusy(createKey(t()))
+  const looking = () => isLooking(madeKey(t(), typed()))
   const make = async () => {
     const s = size()
     if (!s || s.no || !typed() || problem()) return
@@ -431,10 +432,10 @@ function Making(props: { team: Team; onDone: () => void }) {
             kind="primary"
             weight={phone() ? 1 : undefined}
             loading={making()}
-            enabled={can() && iii.env.online && !!typed() && !problem() && !!size() && !size()?.no}
+            enabled={can() && iii.env.online && !looking() && !!typed() && !problem() && !!size() && !size()?.no}
             onPress={() => void make()}
           >
-            {typed() && !problem() ? `Make ${typed()}` : 'Make it'}
+            {looking() ? LOOKING : typed() && !problem() ? `Make ${typed()}` : 'Make it'}
           </Button>
         </Row>
         <Small testTag="then" align={phone() ? 'center' : 'start'}>

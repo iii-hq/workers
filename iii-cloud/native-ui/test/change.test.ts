@@ -2,186 +2,27 @@
 
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { computer, farm, giveComputers } from './computers'
+import { lasts } from '../src/model/became'
+import { CASES, type Case, lossy, plain, WRITE } from './changes'
 import { app, called, hold, read, type Worker, worker } from './fake'
 import { hand, mended, withHands } from './hands'
-import { giveInside, type Inside, inside } from './inside'
-import { giveUp, rising } from './up'
-import { type Json, world } from './world'
+import { giveInside, inside } from './inside'
+import { world } from './world'
 
 let host: TestHost
+let page: number
 afterEach(() => host?.dispose())
-const WRITE = 'iii-cloud::api::write'
 const said = () => host.toasts.map((t) => t.text)
 const MAYBE = 'It may have gone through.'
 
-/**
- * iii cloud under a connection that drops: the same key is the same change,
- * answered with what was said the first time. `took`: whether the first one
- * got there. Its answer never comes, either way.
- */
-function lossy(w: Worker, code: string, took: boolean): Json[] {
-  const did: Json[] = []
-  const was = w.more[WRITE]
-  const stored = new Map<unknown, unknown>()
-  let first = true
-  w.more[WRITE] = (p, h) => {
-    if (stored.has(p.idempotency_key)) return stored.get(p.idempotency_key)
-    const lost = first
-    first = false
-    if (!lost || took) {
-      did.push(p)
-      stored.set(p.idempotency_key, was(p, h))
-    }
-    if (lost) throw new HostError(code, 'The connection dropped')
-    return stored.get(p.idempotency_key)
-  }
-  return did
-}
-
-interface Case {
-  /** What was asked, after `No answer about`. */
-  about: string
-  /** What is said once it is seen that it was done. */
-  done: string
-  /** The same once it is seen that it wasn't, before `it didn’t go through`. */
-  not: string
-  page: [string, Record<string, string>]
-  /** What is on the screen and in iii cloud before. */
-  make?: () => Worker
-  /** Up to the last press. */
-  ask: () => Promise<unknown>
-  /** Said at another place than in passing. */
-  tag?: string
-}
-const plain = (edit?: (of: Inside, w: Worker) => void) => () => {
-  const of = inside()
-  const w = giveInside(worker(world()), of)
-  edit?.(of, w)
-  return w
-}
-const APPROVED = plain((of, w) => {
-  w.cloud.deployments['supp-prod'][0].plan_issues = []
-  of.values['supp-prod'].CHAT_WEBHOOK_SECRET = { type: 'secret', value: 'made-up', at: 1, by: 'Ana' }
-})
-const oneBranch = () => {
-  const w = worker(rising())
-  for (const p of w.cloud.projects) if (p.name === 'shop') for (const e of p.envs) e.branch = 'main'
-  const of = inside()
-  of.values['shop-prod'].CARD_SIGNING_KEY = { type: 'secret', value: 'made-up', at: 1, by: 'Ana' }
-  of.values['shop-prod'].GIFT_CARD_SIGNING_KEY = { type: 'secret', value: 'made-up', at: 1, by: 'Ana' }
-  return giveUp(w, of) as Worker
-}
-const CASES: Record<string, Case> = {
-  'going back': {
-    about: 'going back to #56',
-    done: '#56 is coming back. #57 serves until it is live.',
-    not: 'Couldn’t go back to #56',
-    page: ['env', { id: 'cour-prod' }],
-    ask: () => hold(host, 'back:cour-prod'),
-  },
-  'a yes to a version that waits': {
-    about: 'sending #88 again',
-    done: 'You approved it. It goes up as #89',
-    not: 'Couldn’t send #88 again',
-    page: ['deploy', { env: 'supp-prod', id: 'dep-supp-prod-88' }],
-    make: APPROVED,
-    ask: () => hold(host, 'send:dep-supp-prod-88'),
-  },
-  'a restart': {
-    about: 'restarting live',
-    done: 'live restarts on courier production',
-    not: 'Couldn’t restart live',
-    page: ['machine', { id: 'cour-prod', group: 'live' }],
-    ask: () => hold(host, 'restart'),
-  },
-  'another size': {
-    about: 'the size of live',
-    done: 'live gets 2 GiB on courier production',
-    not: 'live keeps its size',
-    page: ['machine', { id: 'cour-prod', group: 'live' }],
-    ask: async () => {
-      await host.slide('size', [2])
-      await hold(host, 'resize')
-    },
-  },
-  'what the workers are told': {
-    about: 'applying the changes',
-    done: 'courier production takes the changes',
-    not: 'Nothing changed',
-    page: ['config', { id: 'cour-prod' }],
-    make: plain((of) => of.config['cour-prod'].draft.push(['notify', 'near_km', 1])),
-    ask: () => hold(host, 'apply'),
-  },
-  'a new password': {
-    about: 'Postgres’s new password',
-    done: 'Postgres gets a new password. The old one works until everybody has it.',
-    not: 'Postgres’s password stays',
-    page: ['store', { id: 'cour-prod', store: 'store-main' }],
-    ask: () => hold(host, 'change:store-main:main'),
-  },
-  'a value taken away': {
-    about: 'taking WAREHOUSE_KEY away',
-    done: 'shop production has no WAREHOUSE_KEY any more',
-    not: 'shop production keeps WAREHOUSE_KEY',
-    page: ['values', { id: 'shop-prod' }],
-    ask: async () => {
-      await host.press('plate:WAREHOUSE_KEY:shop-prod')
-      await host.tick(50)
-      await host.press('away')
-      await hold(host, 'away-yes')
-    },
-  },
-  'a stop': {
-    about: 'stopping courier production',
-    done: 'courier production is stopping',
-    not: 'courier production goes on running',
-    page: ['settings', { id: 'cour-prod' }],
-    ask: async () => {
-      await host.select('sentence:1', 'power' as never)
-      await hold(host, 'power')
-    },
-  },
-  'a setting': {
-    about: 'the change',
-    done: 'Saved. It counts from the next deploy on.',
-    not: 'It stays as it was',
-    page: ['settings', { id: 'cour-prod' }],
-    ask: async () => {
-      await host.select('sentence:0', 'timeout' as never)
-      await host.type('word', '15')
-      await host.press('save')
-    },
-  },
-  'a new computer': {
-    about: 'ana-box',
-    done: 'ana-box is being made',
-    not: 'ana-box isn’t made',
-    page: ['computer-new', { team: 'team-acme' }],
-    make: () => giveComputers(worker(world()), farm({ computers: [computer('studio')] })),
-    ask: async () => {
-      await host.type('name', 'ana-box')
-      await host.press('make')
-    },
-    tag: 'failed',
-  },
-  'a commit sent up': {
-    about: 'sending it to shop production',
-    done: 'shop production gets it as #215',
-    not: 'Couldn’t send it',
-    page: ['up', { project: 'shop', from: 'shop-stg', to: 'shop-prod' }],
-    make: oneBranch,
-    ask: () => hold(host, 'send-up'),
-  },
-}
 const open = async (c: Case, code: string, took: boolean, edit?: (w: Worker) => void) => {
   const w = c.make ? c.make() : plain()()
   edit?.(w)
   const did = lossy(w, code, took)
   host = await app(w, {})
-  await host.mount(...c.page)
+  page = await host.mount(...c.page)
   await host.tick(600)
-  await c.ask()
+  await c.ask(host)
   await host.tick(300)
   return { w, did }
 }
@@ -200,16 +41,22 @@ describe.each(Object.entries(CASES))('%s, whose answer got lost', (_, c) => {
     await host.tick(6 * 60_000)
     expect([said().length, did.length]).toEqual([all, 1])
   })
-  it('is said not to have gone through once that is sure, and may be asked for anew', async () => {
+  it('is said not to have gone through once that is sure, and may be asked for again', async () => {
     const { did } = await open(c, 'connection_lost', false)
     expect([first(c), did]).toEqual([`No answer about ${c.about}. ${MAYBE}`, []])
-    await host.tick(30_000)
-    // It may still be on its way there.
+    // The worker may still be at it.
+    await host.tick(lasts() - 2000)
     expect(said().at(-1) ?? '').not.toContain('didn’t go through')
-    await host.tick(30_000)
+    await host.tick(2000)
     expect(said().at(-1)).toBe(`${c.not}: it didn’t go through`)
-    const [, key] = called(host, WRITE).map((p) => p.idempotency_key)
-    expect(key).toBeUndefined()
+    await host.unmount(page)
+    page = await host.mount(...c.page)
+    await host.tick(600)
+    await c.ask(host)
+    await host.tick(300)
+    // Should iii cloud take the first one after all, it is still one.
+    const keys = called(host, WRITE).map((p) => p.idempotency_key)
+    expect([did.length, keys.length, new Set(keys).size]).toEqual([1, 2, 1])
   })
 })
 
@@ -232,14 +79,15 @@ describe('a reading that can’t be made out', () => {
 describe('the key of a change', () => {
   const back = CASES['a restart']
   it('is the same while nobody knows, so that a second yes is no second change', async () => {
-    const { did } = await open(back, 'timeout', true)
-    await hold(host, 'restart')
+    const size = CASES['another size']
+    const { did } = await open(size, 'timeout', false)
+    await size.ask(host)
     await host.tick(300)
     const keys = called(host, WRITE).map((p) => p.idempotency_key)
     expect([did.length, keys.length, new Set(keys).size]).toEqual([1, 2, 1])
-    expect(said().at(-1)).toBe('live restarts on courier production')
+    expect(said().at(-1)).toBe(size.done)
     // The first try has nothing more to say.
-    await host.tick(60_000)
+    await host.tick(4 * 60_000)
     expect(said()).toHaveLength(2)
   })
   it('is of one thing: another change of the same place hides nothing of the one before', async () => {
@@ -390,7 +238,7 @@ describe('production given to an agent, and the answer lost', () => {
   })
   it('says on the sheet that it goes as far as before, once that is known', async () => {
     await agent('timeout', false)
-    await host.tick(60_000)
+    await host.tick(lasts())
     expect(read(host, 'reach-note')).toEqual(['It goes as far as before: it didn’t go through.'])
   })
 })

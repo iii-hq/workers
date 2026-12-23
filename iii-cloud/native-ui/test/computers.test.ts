@@ -1,6 +1,7 @@
 /** The team's computers on screen: turning one on and off, going in, and making a new one. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { lasts } from '../src/model/became'
 import { computer, type Farm, farm, giveComputers, sizes } from './computers'
 import { app, called, DESK, hold, PHONE, read, TURNED, tagged, worker } from './fake'
 import { at, iso, NOW, world } from './world'
@@ -219,13 +220,17 @@ describe('a new computer', () => {
     expect(read(host, 'failed')).toEqual(['other isn’t made: A deploy needs the room. Try again when it has finished.'])
     expect(host.prop('name', 'value')).toBe('other')
   })
-  it('asked again after no answer it is the same one', async () => {
+  it('isn’t asked again until it is known that there is none, and is the same one then', async () => {
     const w = await make()
     w.cloud.refused['/computers'] = { status: 502, code: 'BAD_GATEWAY', message: 'x' }
     await host.type('name', 'other')
     await host.press('make')
     await host.tick(300)
     expect(read(host, 'failed')[0]).toBe('No answer about other. It may have gone through.')
+    expect([host.prop('make', 'text'), host.prop('make', 'enabled')]).toEqual(['No answer yet. Looking.', false])
+    w.cloud.refused = {}
+    await host.tick(lasts())
+    expect(read(host, 'failed')[0]).toBe('other isn’t made: it didn’t go through.')
     await host.press('make')
     await host.tick(300)
     const keys = called(host, 'iii-cloud::api::write').map((p) => p.idempotency_key)

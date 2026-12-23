@@ -26,7 +26,7 @@ import {
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
-import { isBusy, sendAgain, sendKey } from '../actions'
+import { isBusy, isLooking, sendAgain, sendKey } from '../actions'
 import { GENERATE, type Give, give, restart, restartKey, SAVE, type Seen, setKey, takeValue } from '../actions-inside'
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
@@ -37,7 +37,7 @@ import { anyTextWorks } from '../model/values'
 import { and, lasting, notFromHere } from '../model/words'
 import { FN, now, type World } from '../store'
 import { Field } from './field'
-import { EnvTag, Heading, HoldButton, room, type Sends, sendNow } from './parts'
+import { EnvTag, Heading, HoldButton, LOOKING, room, type Sends, sendNow } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -392,6 +392,7 @@ export function GiveIt(props: {
             kind="outline"
             icon="rotate-cw"
             loading={isBusy(restartKey(w().env, groups()))}
+            looking={isLooking(...groups().map((g) => restartKey(w().env, [g])))}
             what={[w().env, groups()]}
             send={restart}
           >
@@ -404,6 +405,7 @@ export function GiveIt(props: {
               testTag="send-again"
               production={w().env.production}
               loading={isBusy(sendKey(w().env))}
+              looking={isLooking(sendKey(w().env))}
               what={[w().env, d()]}
               send={sendAgain}
               onSent={(as, env) => as?.id && openDeploy(env, as.id)}
@@ -465,6 +467,7 @@ export function HoldOr<A extends readonly unknown[], R>(
     kind?: 'destructive'
     hold?: boolean
     loading?: boolean
+    looking?: boolean
     enabled: boolean
     /** Its share of the row it stands in. */
     weight?: number
@@ -480,10 +483,10 @@ export function HoldOr<A extends readonly unknown[], R>(
           kind={kind()}
           weight={props.weight}
           loading={props.loading}
-          enabled={props.enabled}
+          enabled={props.enabled && !props.looking}
           onPress={() => void sendNow(props)}
         >
-          {props.text}
+          {props.looking ? LOOKING : props.text}
         </Button>
       }
     >
@@ -493,6 +496,7 @@ export function HoldOr<A extends readonly unknown[], R>(
         weight={props.weight}
         production={props.env.production}
         loading={props.loading}
+        looking={props.looking}
         enabled={props.enabled}
         what={props.what}
         send={props.send}

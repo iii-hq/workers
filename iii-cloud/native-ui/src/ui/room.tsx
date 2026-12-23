@@ -23,7 +23,7 @@ import {
   Spinner,
   Text,
 } from '@iii-dev/native-ui'
-import { isBusy } from '../actions'
+import { isBusy, isLooking } from '../actions'
 import { ENGINE, machinesKey, mayChange, moveWorker, resize, restart, restartKey } from '../actions-inside'
 import { iso, memoryOfSize } from '../model/api'
 import { page } from '../model/logs-feed'
@@ -76,6 +76,7 @@ function Restart(props: { house: House; m: Machine }) {
         text={`Restart ${props.m.own ? ENGINE : whoIn(props.m)}`}
         enabled={iii.env.online}
         loading={isBusy(restartKey(env(), [who()]))}
+        looking={isLooking(restartKey(env(), [who()]))}
         what={[env(), [who()]]}
         send={restart}
       />

@@ -2,7 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { isNo, isSilent } from '../src/model/became'
+import { HTTP, isNo, isSilent, lasts, SOCKET, WHO } from '../src/model/became'
 import { Refusal } from '../src/model/words'
 
 /** What it answers with when it doesn't know either, or when something broke on the way. */
@@ -36,6 +36,22 @@ const FILES = [
 /** Codes that say something else than how a change came out. */
 const ELSE = new Set(['LOCAL_NOT_SAVED', 'FILE_CHANGED', 'NO_URL', 'AGENT_COPY'])
 const SOURCE = new URL('../../src/', import.meta.url)
+
+describe('how long the worker may still be at it', () => {
+  const read = (file: string, number: RegExp) =>
+    Number(number.exec(readFileSync(new URL(`${file}.rs`, SOURCE), 'utf8'))?.[1].replace('_', ''))
+  it('is as long as its own source says, and longer', () => {
+    const who = read('ctx', /fn secret_resolve<[^;]*\{[\s\S]*?timeout_ms: Some\(([\d_]+)\)/) / 1000
+    const socket = read('cloud', /async fn by_function[\s\S]*?timeout_ms: Some\(self\.secs\((\d+)\)/)
+    const http = read('ctx', /REQUEST_TIMEOUT_SECS: u64 = (\d+);/)
+    expect(
+      read('ctx', /\.connect_timeout\(Duration::from_secs\((\d+)\)\)\s*\.timeout\(Duration::from_secs\(REQUEST/),
+    ).toBe(10)
+    expect([WHO, SOCKET, HTTP]).toEqual([who, socket, http])
+    expect(lasts()).toBeGreaterThan((who + socket + http) * 1000)
+    expect(lasts(3) - lasts(2)).toBe((socket + http) * 1000)
+  })
+})
 
 describe('what an error says of a change', () => {
   it('is known of every code the worker refuses with', () => {

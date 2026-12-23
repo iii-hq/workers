@@ -58,10 +58,13 @@ export interface NewOne {
   shared: boolean
 }
 export const createKey = (team: Pick<Team, 'id'>): string => `create ${team.id}`
+/** Another name is another computer. */
+export const madeKey = (team: Pick<Team, 'id'>, name: string): string => `${createKey(team)} ${name}`
 /** Asked again while nobody knows what became of it, it is the same one, never two. */
 export const create = (team: Team, one: NewOne): Promise<Came<unknown> | null> =>
   change<unknown>({
     key: createKey(team),
+    alone: madeKey(team, one.name),
     about: one.name,
     not: `${one.name} isn’t made`,
     own: 'all',

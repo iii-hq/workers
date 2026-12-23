@@ -447,6 +447,8 @@ export const sendNow = async <A extends readonly unknown[], R>(of: Sends<A, R>, 
   of.onSent?.(came, ...sent)
 }
 const CHANGED = 'It changed meanwhile. Nothing was sent.'
+/** On a button, for as long as `isLooking`. */
+export const LOOKING = 'No answer yet. Looking.'
 
 /**
  * What changes production: held, not tapped. Letting go before the time, or
@@ -466,6 +468,8 @@ export function HoldButton<A extends readonly unknown[], R>(
     icon?: IconName
     small?: boolean
     loading?: boolean
+    /** Nobody knows yet what became of the last one, and one more would be a second one. */
+    looking?: boolean
     enabled?: boolean
     weight?: number
     testTag?: string
@@ -475,7 +479,7 @@ export function HoldButton<A extends readonly unknown[], R>(
   let timer: ReturnType<typeof setTimeout> | undefined
   /** The words, what is sent, and its mark, as they were when the finger came down. */
   let held: { says: string; what: Sends<A, R>['what']; mark: string } | null = null
-  const enabled = () => (props.enabled ?? true) && !props.loading
+  const enabled = () => (props.enabled ?? true) && !props.loading && !props.looking
   const stop = () => {
     clearTimeout(timer)
     held = null
@@ -494,7 +498,7 @@ export function HoldButton<A extends readonly unknown[], R>(
       weight={props.weight}
       loading={props.loading}
       enabled={enabled()}
-      a11yLabel={`${props.children}. Press and hold.`}
+      a11yLabel={props.looking ? LOOKING : `${props.children}. Press and hold.`}
       onPress={() => toast(props.production ? 'Press and hold: this changes production' : 'Press and hold')}
       onHold={(phase) => {
         if (phase !== 'start') return void (phase === 'back' ? undefined : stop())
@@ -510,7 +514,7 @@ export function HoldButton<A extends readonly unknown[], R>(
         }, HOLD_MS)
       }}
     >
-      {holding() ? 'Keep holding…' : props.children}
+      {props.looking ? LOOKING : holding() ? 'Keep holding…' : props.children}
     </Button>
   )
 }
