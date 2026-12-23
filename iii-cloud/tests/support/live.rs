@@ -71,6 +71,14 @@ pub struct Cloud {
     pub behind: Duration,
     /// iii cloud's own clock is this far ahead of this computer's.
     pub ahead: Duration,
+    /// iii's own lines, of the engine: when, and which deployment's it is. Each version that serves starts with one.
+    pub own: Vec<(DateTime<Utc>, String)>,
+    /// How long before it serves that is.
+    pub early: Duration,
+    /// None of them arrives.
+    pub mute: bool,
+    /// The functions of its queue, as `resources.data_topic` tells them. With none, it has no queue.
+    pub queue: Vec<Value>,
     /// Every write: `POST /deployments/<id>/rollback`, and its body.
     pub writes: Vec<(String, Value)>,
     /// The next id a deployment gets.
@@ -156,20 +164,43 @@ impl Cloud {
                 let (from, to) = (time("since"), time("until"));
                 // To the millisecond, as it tells it.
                 let told = |l: &Line| l.at.duration_trunc(Duration::milliseconds(1)).unwrap();
-                let mut lines: Vec<&Line> = self
-                    .lines
-                    .iter()
-                    .filter(|l| self.behind.is_zero() || l.at + self.behind <= Utc::now())
-                    .filter(|l| from.is_none_or(|f| told(l) >= f))
-                    .filter(|l| to.is_none_or(|t| told(l) < t))
-                    .filter(|l| query("worker").is_none_or(|w| w == l.worker))
-                    .filter(|l| query("q").is_none_or(|t| !self.blind && l.message.contains(&t)))
-                    .filter(|l| {
+                // The version that was live then wrote it.
+                let live = self.deployments[1]["finished_at"]
+                    .as_str()
+                    .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+                let mine = self.lines.iter().map(|l| {
+                    let by = if live.is_some_and(|t| l.at < t) {
+                        V1
+                    } else {
+                        V2
+                    };
+                    (l.clone(), by, "worker")
+                });
+                let own = self.own.iter().filter(|_| !self.mute).map(|(at, by)| {
+                    let line = Line {
+                        at: *at,
+                        worker: "",
+                        level: "info",
+                        message: "Engine listening on address: 0.0.0.0:49134".into(),
+                    };
+                    (line, by.as_str(), "engine")
+                });
+                let mut lines: Vec<(Line, &str, &str)> = mine
+                    .chain(own)
+                    .filter(|(_, by, _)| query("deployment_id").is_none_or(|d| d == *by))
+                    .filter(|(l, ..)| self.behind.is_zero() || l.at + self.behind <= Utc::now())
+                    .filter(|(l, ..)| from.is_none_or(|f| told(l) >= f))
+                    .filter(|(l, ..)| to.is_none_or(|t| told(l) < t))
+                    .filter(|(l, ..)| query("worker").is_none_or(|w| w == l.worker))
+                    .filter(|(l, ..)| {
+                        query("q").is_none_or(|t| !self.blind && l.message.contains(&t))
+                    })
+                    .filter(|(l, ..)| {
                         query("level").as_deref() != Some("warn")
                             || matches!(l.level, "warn" | "error")
                     })
                     .collect();
-                lines.sort_by_key(|l| std::cmp::Reverse(l.at));
+                lines.sort_by_key(|(l, ..)| std::cmp::Reverse(l.at));
                 // A page after the first is asked for up to a nanosecond after a line; a window ends at a millisecond.
                 let older = to.is_some_and(|t| t.timestamp_subsec_nanos() % 1_000_000 != 0);
                 let search = self.down.contains("search") && query("q").is_some();
@@ -179,22 +210,28 @@ impl Cloud {
                 }
                 let more = lines.len() > self.page;
                 lines.truncate(self.page);
-                // The version that was live then wrote it.
-                let live = self.deployments[1]["finished_at"]
-                    .as_str()
-                    .and_then(|t| t.parse::<DateTime<Utc>>().ok());
-                let by = |l: &Line| {
-                    if live.is_some_and(|t| l.at < t) {
-                        V1
-                    } else {
-                        V2
-                    }
-                };
+                let name = |of: &str, own: &str| (*own != *"engine").then(|| of.to_string());
                 ok(
-                    json!({"lines": lines.iter().map(|l| json!({"time": text_of(l.at), "source": "worker", "deployment_id": by(l),
-                    "group": "web", "worker": l.worker, "level": l.level, "message": l.message, "trace_id": null})).collect::<Vec<_>>(), "next_cursor": more.then_some("older")}),
+                    json!({"lines": lines.iter().map(|(l, by, source)| json!({"time": text_of(l.at), "source": source, "deployment_id": by,
+                    "group": name("web", source), "worker": name(l.worker, source), "level": l.level, "message": l.message, "trace_id": null})).collect::<Vec<_>>(), "next_cursor": more.then_some("older")}),
                 )
             }
+            ["resources"] => {
+                let of = |kind: &str| json!({"id": format!("cccccccc-0000-4000-8000-{kind:0>12}"), "kind": kind, "alias": "main"});
+                let kinds: &[&str] = match self.queue.is_empty() {
+                    true => &["database"],
+                    false => &["database", "queue"],
+                };
+                ok(json!({"resources": kinds.iter().map(|k| of(k)).collect::<Vec<_>>()}))
+            }
+            ["resources", id, "data", what] if id.ends_with("queue") => ok(match *what {
+                "topics" => json!({"read_at": text_of(Utc::now()),
+                    "topics": [{"name": "order.paid", "kind": "topic", "state": "idle", "failed": 0}]}),
+                _ => {
+                    assert_eq!(query("name").as_deref(), Some("order.paid"));
+                    json!({"name": "order.paid", "kind": "topic", "consumers": 1, "functions": self.queue})
+                }
+            }),
             _ => ResponseTemplate::new(404)
                 .set_body_json(json!({"code": "NOT_FOUND", "message": "no"})),
         }
@@ -266,7 +303,14 @@ impl Cloud {
                 d["status"] = json!("canceled");
                 ResponseTemplate::new(200).set_body_json(d.clone())
             }
-            ("POST", ["machines", ..]) => ResponseTemplate::new(202).set_body_json(json!({})),
+            ("POST", ["machines", ..]) => {
+                let id = self.machines["current_deployment_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                self.starts(&id);
+                ResponseTemplate::new(202).set_body_json(json!({}))
+            }
             ("PUT", ["variables", name]) => {
                 self.variables.retain(|v| v["name"] != *name);
                 self.variables.push(json!({"name": name, "type": body["type"], "value": body["value"], "status": "set"}));
@@ -276,6 +320,12 @@ impl Cloud {
             _ => ResponseTemplate::new(404)
                 .set_body_json(json!({"code": "NOT_FOUND", "message": "no"})),
         }
+    }
+
+    /// The engine of this version wrote a line, by the log's clock.
+    pub fn starts(&mut self, id: &str) {
+        let at = Utc::now() + self.ahead - self.behind - self.early;
+        self.own.push((at, id.to_string()));
     }
 
     /// This version serves now.
@@ -288,6 +338,7 @@ impl Cloud {
             }
         }
         self.machines["current_deployment_id"] = json!(id);
+        self.starts(id);
     }
 }
 
@@ -471,6 +522,10 @@ pub async fn setup() -> Setup {
         blind: false,
         behind: Duration::zero(),
         ahead: Duration::zero(),
+        own: vec![],
+        early: Duration::zero(),
+        mute: false,
+        queue: vec![],
         writes: vec![],
         next: 0,
         refuse: None,
