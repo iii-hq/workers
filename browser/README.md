@@ -539,8 +539,9 @@ a page in it would slow down the tabs.
   256 MiB for the tabs. With less, one at a time, so in a container of 4 GiB a
   page that never ends holds the next one for its `timeout_ms`.
 - A page is ended when it takes over 2 GiB, or when less than 256 MiB are left.
-- With less than 768 MiB free, none is drawn: the call fails. Behind another
-  page it waits its turn first, as there may be more free by then.
+- With less than 768 MiB free, counting what the Chromium that waits for it
+  holds, none is drawn: the call fails. Behind another page it waits its turn
+  first, as there may be more free by then.
 
 This is looked at on Linux only. Elsewhere two are drawn at once, with no bound
 but their time.
