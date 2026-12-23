@@ -1500,7 +1500,7 @@ fn hex(b: &[u8]) -> bool {
 }
 
 /// Nobody wrote it as a word: letters, cases and digits change too often.
-fn random(b: &[u8]) -> bool {
+pub fn random(b: &[u8]) -> bool {
     let digits = b.iter().any(u8::is_ascii_digit);
     if b.len() < if digits { 10 } else { 16 } || !b.is_ascii() {
         return false;

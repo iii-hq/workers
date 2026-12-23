@@ -11,6 +11,7 @@ use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::secret::Written;
 use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, WorkspaceMode};
+use crate::veil;
 
 /// An environment one of the person's teams has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,17 +331,41 @@ pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf>
 const ENV_BYTES: u64 = 2 << 20;
 const FOLDERS: usize = 100;
 
+/// What is hidden in the lines and the files of an environment.
+#[derive(Default)]
+pub struct Hidden {
+    pub values: Vec<String>,
+    /// The `.env` files that are there and weren't read, or not to their end, in plain words: what
+    /// they hold may be shown.
+    pub unread: Option<String>,
+}
+
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
 /// those of the project's `.env` files, but for the ordinary ones (`LOG_LEVEL=info`), which would
 /// hide the words of half the lines.
 pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
+    hidden(ctx, folder).values
+}
+
+/// `secrets`, and what couldn't be read of them.
+pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
+    use crate::bounded::{Own, own};
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
+    let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
     for dir in env_dirs(ctx, folder) {
         let max = room.min(crate::values::MAX_ENV_FILE);
-        let Some(text) = crate::bounded::file(&dir.join(".env"), max) else {
-            continue;
+        let file = dir.join(".env");
+        let (text, more) = match own(&file, max) {
+            Own::Absent => continue,
+            Own::Bytes(text, more) => (text, more),
+            Own::Unread => (Vec::new(), true),
         };
+        if more {
+            let name = folder.and_then(|f| file.strip_prefix(f).ok());
+            let name = name.unwrap_or(Path::new(".env")).to_string_lossy();
+            unread.push(crate::error::cut(&format!("`{name}`"), 100));
+        }
         room -= text.len() as u64;
         let pairs = crate::local::parse_env(&String::from_utf8_lossy(&text));
         let secret = pairs.into_iter().filter(|(n, v)| !ordinary(n, v));
@@ -348,7 +373,19 @@ pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
     }
     out.sort();
     out.dedup();
-    out
+    unread.sort();
+    unread.dedup();
+    let unread = unread.split_first().map(|(one, rest)| {
+        let more = match rest.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!("{one}{more} couldn't be read whole, so a value kept there may be shown here.")
+    });
+    Hidden {
+        values: out,
+        unread,
+    }
 }
 
 /// The folders whose `.env` is the project's: its own, those in it, and where the environment in use
@@ -393,7 +430,7 @@ fn env_dirs(ctx: &Ctx, folder: Option<&Path>) -> Vec<PathBuf> {
 pub fn secret_name(name: &str) -> bool {
     const SIGNS: [&str; 5] = ["PASS", "PWD", "AUTH", "DSN", "SALT"];
     // Whole words of a name: `PIN` is in `SHIPPING` too.
-    const WORDS: [&str; 16] = [
+    const WORDS: [&str; 17] = [
         "CERT",
         "COOKIE",
         "CRED",
@@ -403,6 +440,7 @@ pub fn secret_name(name: &str) -> bool {
         "LOGIN",
         "NONCE",
         "OTP",
+        "PAT",
         "PEM",
         "PEPPER",
         "PIN",
@@ -421,25 +459,18 @@ pub fn secret_name(name: &str) -> bool {
             .any(|w| WORDS.contains(&w))
 }
 
-/// A value that is no secret: neither its name nor its shape says so.
-fn ordinary(name: &str, value: &str) -> bool {
-    // What a value with letters and digits may be, and be no secret: `us-east-1`, `gpt-4o`, `db1`.
-    const PLAIN: [&str; 28] = [
-        "ADDR", "ADDRESS", "BRANCH", "BUCKET", "DIR", "ENV", "FORMAT", "HOST", "HOSTNAME", "IMAGE",
-        "INTERVAL", "LEVEL", "LOCALE", "MODE", "MODEL", "NAME", "PATH", "PORT", "PREFIX", "QUEUE",
-        "REGION", "SIZE", "TABLE", "TAG", "TIMEOUT", "TTL", "VERSION", "ZONE",
-    ];
-    let last = name.to_uppercase();
-    let last = last.rsplit(|c: char| !c.is_ascii_alphanumeric()).next();
-    let any = |is: fn(&u8) -> bool| value.as_bytes().iter().any(is);
-    let mixed = any(u8::is_ascii_alphabetic) && any(u8::is_ascii_digit);
-    !secret_name(name)
-        && (!mixed || last.is_some_and(|w| PLAIN.contains(&w)))
-        && value.len() <= 24
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_./:".contains(&c))
-        && !crate::console::credential_like(&Value::String(value.to_string()))
+/// A value that is no secret: neither its name nor its look says so. A word everybody has, a port
+/// and a plain address never are.
+pub fn ordinary(name: &str, value: &str) -> bool {
+    let value = value.trim();
+    if veil::common(value) {
+        return true;
+    }
+    if crate::console::credential_like(&Value::String(value.to_string())) || veil::tells(value) {
+        return false;
+    }
+    (!secret_name(name) || veil::about_one(name) || veil::plain_address(value))
+        && !veil::random(value)
 }
 
 /// The code of an answer about the team's account.
@@ -448,14 +479,15 @@ pub const ASK_AN_OWNER: &str = "ASK_AN_OWNER";
 /// iii cloud's refusal as the person may read it: one about the team's account is for an owner of
 /// the team, and says nothing more.
 pub fn owner(e: CloudError) -> CloudError {
-    const CODES: [&str; 5] = [
+    const CODES: [&str; 6] = [
         "BILLING_FROZEN",
+        "LARGER_THAN_MACHINE",
         "LIMIT_EXCEEDED",
         "PLAN_LIMIT_REACHED",
         "TEAM_SUSPENDED",
         "TRIAL_ENDED",
     ];
-    const WORDS: [&str; 12] = [
+    const WORDS: [&str; 15] = [
         " billing",
         " invoice",
         " past due",
@@ -466,7 +498,10 @@ pub fn owner(e: CloudError) -> CloudError {
         " suspended",
         " team's plan",
         " trial",
-        " upgrade",
+        " upgrade the plan",
+        " upgrade the team",
+        " upgrade this team",
+        " upgrade your",
         " your plan",
     ];
     // A name in it is no word of iii cloud's: `PAYMENT_KEY`, `"trial"`.
@@ -512,6 +547,8 @@ mod tests {
             (402, "No."),
             (409, "Reached (PLAN_LIMIT_REACHED)"),
             (403, "This team is suspended. (TEAM_SUSPENDED)"),
+            (409, "More than the team's machine. (LARGER_THAN_MACHINE)"),
+            (403, "Upgrade your team first."),
         ] {
             let e = cloud(status, message);
             assert_eq!(
@@ -527,6 +564,7 @@ mod tests {
             "SUSPENDED_KEY can't be stored.",
             "\"suspended\" is no environment of this project.",
             "The branch `suspended` isn't there.",
+            "The branch has no upgrade path.",
         ] {
             let e = cloud(404, message);
             assert_eq!((e.code.as_str(), e.status), ("CLOUD_ERROR", Some(404)));
@@ -542,6 +580,26 @@ mod tests {
             ("AWS_REGION", "us-east-1"),
             ("DB_HOST", "db1"),
             ("FEATURE", "on"),
+            ("AUTH_ENABLED", "true"),
+            ("COOKIE_SECURE", "true"),
+            ("SESSION_DRIVER", "redis"),
+            ("HASH_ALGORITHM", "sha256"),
+            ("TOKEN_TTL", "3600"),
+            ("AUTH_PROVIDER", "github"),
+            ("STAGE", "dev2"),
+            ("QUEUE", "labels-v2"),
+            ("API_VERSION", "2024-06-20"),
+            ("JWT_ISSUER", "courier"),
+            ("SESSION_COOKIE_NAME", "courier_session"),
+            ("PASSWORD_MIN_LENGTH", "12"),
+            ("S3_BUCKET", "acme-labels1"),
+            ("PUBLIC_URL", "https://courier.acme.test/orders"),
+            ("AUTH_URL", "http://auth:3000/login"),
+            ("APP_NAME", "Courier for Acme"),
+            ("FEATURES", "a,b"),
+            ("CORS", "*"),
+            ("DB_PASSWORD", "postgres"),
+            ("DB_PASSWORD_FILE", "/run/secrets/db"),
         ] {
             assert!(ordinary(name, value), "{name}");
         }
@@ -550,11 +608,17 @@ mod tests {
             ("VAULT_PIN", "482913"),
             ("PEPPER", "natal"),
             ("SMTP_PW", "natal"),
-            ("ANYTHING", "hunter2"),
+            ("VAULT_PIN", "Natal"),
+            ("SMTP_PW", "Natal-2026"),
+            ("GH_PAT", "natal57"),
+            ("STRIPE", "aB3xK9mQ2vL7"),
+            ("SENTRY_DSN", "https://8f14e45fceea167a@o1.test/2"),
+            ("SHOP_URL", "https://8f14e45fceea167a@o1.test/2"),
+            ("ALERTS_URL", "https://hooks.acme.test/T0A1/aB3xK9mQ2vL7"),
             ("API_KEY", "abc"),
             ("DB_PASS", "hunter2"),
             ("DATABASE_URL", "postgres://a:b@db/x"),
-            ("NOTE", "two words"),
+            ("ADMIN_PASSWORD", "two words"),
             ("THING", "ghp_0123456789"),
         ] {
             assert!(!ordinary(name, value), "{name}");

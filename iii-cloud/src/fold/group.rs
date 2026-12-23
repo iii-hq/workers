@@ -445,8 +445,14 @@ mod tests {
         ] {
             assert_eq!(new(&[before], &[], &[since]), [[told]], "{since}");
             // It was there before the deployment, in either window.
-            assert_eq!(new(&[before, since], &[], &[since]), [none.clone()]);
-            assert_eq!(new(&[before], &[since], &[since, before]), [none.clone()]);
+            assert_eq!(
+                new(&[before, since], &[], &[since]),
+                std::slice::from_ref(&none)
+            );
+            assert_eq!(
+                new(&[before], &[since], &[since, before]),
+                std::slice::from_ref(&none)
+            );
         }
         // Who it was, and which one, change every time.
         for (before, since) in [
@@ -461,14 +467,21 @@ mod tests {
                 r#"{"msg":"call failed","url":"https://labels.acme.test/orders/58"}"#,
             ),
         ] {
-            assert_eq!(new(&[before], &[], &[since]), [none.clone()], "{since}");
+            assert_eq!(
+                new(&[before], &[], &[since]),
+                std::slice::from_ref(&none),
+                "{since}"
+            );
         }
         // Many new ones, or names that never come back, are no news.
         let many: Vec<String> = ["a", "b", "c", "d", "e", "f"]
             .map(|n| format!("host={n}x lost"))
             .to_vec();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert_eq!(new(&["host=db lost"], &[], &many), [none.clone()]);
+        assert_eq!(
+            new(&["host=db lost"], &[], &many),
+            std::slice::from_ref(&none)
+        );
         assert_eq!(new(&["host=db lost"], &[], &many[1..]).concat().len(), 5);
         assert_eq!(new(&many, &[], &["host=db lost"]), [none]);
     }

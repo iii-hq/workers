@@ -54,7 +54,7 @@
             ]
           },
           "hidden": {
-            "description": "The value reads like a secret, so neither is shown.",
+            "description": "A value is a secret, or has one in it, so neither is shown.",
             "type": "boolean"
           },
           "key": {
@@ -272,6 +272,13 @@
           "$ref": "#/definitions/VersionCommit"
         },
         "type": "array"
+      },
+      "unhidden": {
+        "description": "A `.env` of the project couldn't be read, so a value of it may be shown here: which, in plain words.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

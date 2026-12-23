@@ -131,6 +131,9 @@ pub struct Said {
     /// Set when there are more sentences than an answer holds: the ones left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 /// Whether every line of a kind was read. A sentence of a kind that wasn't is told by what was found of it: `count`
@@ -340,6 +343,9 @@ pub struct SaidLines {
     pub cursor: Option<String>,
     /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from there.
     pub capped: Option<Capped>,
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1239,8 +1245,8 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
         place::id("deployment_id", id)?;
     }
     let _turn = turn(ctx, limits.read).await?;
-    let (place, secrets) = known(ctx, &request.environment_id, limits.read).await?;
-    let reader = Reader::new(ctx, &place, query, secrets, limits.read);
+    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let reader = Reader::new(ctx, &known.place, query, known.secrets, limits.read);
     let level = request.level;
     let now = Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
     // What went wrong first, before the version and since; the other lines with what that leaves.
@@ -1276,6 +1282,7 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
         loose: request.search.is_some(),
         level,
         total,
+        unhidden: known.unhidden,
     };
     // Folding is work for a thread of its own: the engine's other calls go on meanwhile.
     tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
@@ -1295,13 +1302,23 @@ async fn turn(ctx: &Ctx, until: Instant) -> Res<tokio::sync::SemaphorePermit<'_>
     }
 }
 
-/// Where the environment is, and what is hidden in its lines.
-async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<(Place, Arc<Hider>)> {
+/// Where the environment is, what is hidden in its lines, and what couldn't be.
+struct Known {
+    place: Place,
+    secrets: Arc<Hider>,
+    unhidden: Option<String>,
+}
+
+async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
     let known = async {
         let place = place::find(ctx, environment).await?;
         let folder = place::home(ctx, &place).await?;
-        let secrets = Hider::new(&place::secrets(ctx, folder.as_deref()));
-        Ok((place, Arc::new(secrets)))
+        let hidden = place::hidden(ctx, folder.as_deref());
+        Ok(Known {
+            place,
+            secrets: Arc::new(Hider::new(&hidden.values)),
+            unhidden: hidden.unread,
+        })
     };
     tokio::time::timeout_at(until, known)
         .await
@@ -1402,6 +1419,7 @@ struct Asked {
     loose: bool,
     level: Option<LogLevel>,
     total: Option<u64>,
+    unhidden: Option<String>,
 }
 
 /// The two kinds of lines: a warning or worse, and the others.
@@ -1516,7 +1534,7 @@ fn fold(
 }
 
 fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
-    let Asked { window, now, .. } = asked;
+    let (window, now) = (asked.window, asked.now);
     let version = compared.version.as_ref();
     let live = version.and_then(|v| v.live).unwrap_or(i64::MAX);
     let ours = |l: &Line| version.is_some_and(|v| l.deployment.as_deref() == Some(v.id.as_str()));
@@ -1715,6 +1733,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         }),
         groups,
         rest,
+        unhidden: asked.unhidden,
     }
 }
 
@@ -1878,8 +1897,8 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
     let _turn = turn(ctx, limits.read).await?;
-    let (place, secrets) = known(ctx, &request.environment_id, limits.read).await?;
-    let reader = Reader::new(ctx, &place, query, secrets, limits.read);
+    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let reader = Reader::new(ctx, &known.place, query, known.secrets, limits.read);
     let loose = request.search.is_some();
     // Two seconds more: the frames of the first trace come after it.
     let newest = Window {
@@ -1944,6 +1963,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         lines: found,
         cursor: next.map(|(at, n)| format!("{at}.{n}")),
         capped: capped.map(|s| s.told(false, false)),
+        unhidden: known.unhidden,
     })
 }
 

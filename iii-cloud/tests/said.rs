@@ -1424,7 +1424,7 @@ async fn the_values_of_the_folder_are_hidden_for_every_environment_of_its_projec
 /// read, and not for long.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_env_file_that_is_a_link_a_pipe_or_endless_is_not_read() {
+async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
     use std::os::unix::fs::symlink;
     let w = world(
         3600.0,
@@ -1439,43 +1439,77 @@ async fn an_env_file_that_is_a_link_a_pipe_or_endless_is_not_read() {
         make(dir.path());
         used(&w, dir.path(), ENV);
         let started = Instant::now();
-        let found = iii_cloud::place::secrets(&w.h.ctx, Some(dir.path()));
+        let found = iii_cloud::place::hidden(&w.h.ctx, Some(dir.path()));
         let took = started.elapsed();
         assert!(took < Duration::from_secs(2), "{name}: {took:?}");
-        found
+        (found.values, found.unread)
     };
-    let none = case("nothing", &|_| {});
+    let (known, none) = case("nothing", &|_| {});
+    assert_eq!(none, None);
+    let unread = |name: &str| {
+        let why = "couldn't be read whole, so a value kept there may be shown here.";
+        (known.clone(), Some(format!("`{name}` {why}")))
+    };
     let outside = out.path().join(".env");
     let linked = |target: std::path::PathBuf| {
         move |dir: &std::path::Path| symlink(&target, dir.join(".env")).unwrap()
     };
-    assert_eq!(case("a link", &linked(outside.clone())), none);
-    assert_eq!(case("endless", &linked("/dev/zero".into())), none);
+    // One `.env` for several apps is written so: beside it, or in another folder.
+    let (values, told) = case("a link", &linked(outside.clone()));
+    assert!(values.contains(&"only-in-another-folder".to_string()));
+    assert_eq!(told, None);
+    assert_eq!(case("endless", &linked("/dev/zero".into())), unread(".env"));
+    assert_eq!(case("to nothing", &linked("gone".into())), unread(".env"));
     let folder = |dir: &std::path::Path| symlink(out.path(), dir.join("inner")).unwrap();
-    assert_eq!(case("a folder that is a link", &folder), none);
+    assert_eq!(
+        case("a folder that is a link", &folder),
+        (known.clone(), None)
+    );
     let pipe = |dir: &std::path::Path| {
         let made = std::process::Command::new("mkfifo")
             .arg(dir.join(".env"))
             .status();
         assert!(made.unwrap().success());
     };
-    assert_eq!(case("a pipe", &pipe), none);
+    assert_eq!(case("a pipe", &pipe), unread(".env"));
+    // The first of a long one is hidden, and it says that the rest isn't.
+    let long = |dir: &std::path::Path| {
+        std::fs::create_dir(dir.join("courier")).unwrap();
+        let text = format!("DB_PASSWORD=at-its-beginning\n{}", "# x\n".repeat(300_000));
+        std::fs::write(dir.join("courier/.env"), text).unwrap();
+    };
+    let (values, told) = case("a long one", &long);
+    assert!(values.contains(&"at-its-beginning".to_string()));
+    assert_eq!(told, unread("courier/.env").1);
+    // The answers about the log say it too, and nothing when all was read.
+    let folder = tempfile::tempdir().unwrap();
+    symlink("/dev/zero", folder.path().join(".env")).unwrap();
+    for (dir, why) in [(folder.path(), unread(".env").1), (out.path(), None)] {
+        used(&w, dir, ENV);
+        let said = w.said(3600.0, 0.0).await;
+        assert_eq!(said.unhidden, why);
+        let request = ask_lines(&w, &said.groups[0].id, 3600.0, None);
+        let lines = lines_within(&w.h.ctx, request, LONG).await.unwrap();
+        assert_eq!(lines.unhidden, why);
+        let shown = lines.lines[0].text.contains("only-in-another-folder");
+        assert_eq!(shown, why.is_some(), "{lines:?}");
+    }
     // A name on each line of a large one, and a hundred of them.
     let many = |dir: &std::path::Path| {
-        let text: String = (0..60_000).map(|n| format!("K{n}=v{n}-x\n")).collect();
+        let text: String = (0..50_000).map(|n| format!("K{n}_KEY=v{n}-x\n")).collect();
         for n in 0..100 {
             let inner = dir.join(format!("w{n}"));
             std::fs::create_dir(&inner).unwrap();
             std::fs::write(inner.join(".env"), &text).unwrap();
         }
     };
-    assert!(case("large ones", &many).len() >= 60_000);
+    assert!(case("large ones", &many).0.len() >= 50_000);
     // The one that is a file of the folder is.
     let own = |dir: &std::path::Path| {
         std::fs::create_dir(dir.join("courier")).unwrap();
         std::fs::write(dir.join("courier/.env"), "X_KEY=only-here\n").unwrap();
     };
-    let found = case("its own", &own);
+    let (found, _) = case("its own", &own);
     assert!(found.contains(&"only-here".to_string()), "{found:?}");
 }
 
