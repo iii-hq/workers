@@ -35,8 +35,8 @@ import { awayText, does, lateText, type Row as Named, type Plate, type Reads, th
 import { shortName } from '../model/text'
 import type { Value } from '../model/values'
 import { anyTextWorks } from '../model/values'
-import { and, notFromHere } from '../model/words'
-import { FN, type World } from '../store'
+import { and, lasting, notFromHere } from '../model/words'
+import { FN, now, type World } from '../store'
 import { EnvTag, Heading, HoldButton, room } from './parts'
 import { Release } from './release'
 
@@ -101,9 +101,11 @@ function stepsOf({ env, row, plate, reads }: Worth): Step[] {
 /** What serves, the value and what comes, in the order they happened: why a change isn't in use is read from it. */
 export function Story(props: { of: Worth; flat?: boolean }) {
   const steps = createMemo(() => stepsOf(props.of))
+  /** A step is one thing for a screen reader: its mark, its time and its words. */
+  const heard = (s: Step) => `${s.at ? `${lasting(now() - s.at)} ago` : 'Then'}, ${s.what}`
   const Mark = (at: { step: Step }) => (
     <Show when={at.step.mark !== 'set' && at.step.mark} fallback={<Icon name="pencil" size={16} tone="muted" />}>
-      {(m) => <Release state={m() as 'live' | 'coming'} />}
+      {(m) => <Release state={m() as 'live' | 'coming'} label={null} />}
     </Show>
   )
   const Said = (at: { step: Step }) => (
@@ -123,7 +125,7 @@ export function Story(props: { of: Worth; flat?: boolean }) {
         <Column gap={12} testTag="story">
           <For each={steps()}>
             {(s) => (
-              <Row gap={12} align="center">
+              <Row gap={12} align="center" a11yLabel={heard(s)}>
                 <Column width={20} align="center">
                   <Mark step={s} />
                 </Column>
@@ -139,7 +141,7 @@ export function Story(props: { of: Worth; flat?: boolean }) {
       <Row gap={8} align="start" testTag="story">
         <For each={steps()}>
           {(s, i) => (
-            <Column weight={1} gap={6}>
+            <Column weight={1} gap={6} a11yLabel={heard(s)}>
               <Row gap={8} align="center">
                 <Mark step={s} />
                 <Divider weight={1} visible={i() < steps().length - 1} />

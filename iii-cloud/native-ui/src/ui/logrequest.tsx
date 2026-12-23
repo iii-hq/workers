@@ -97,7 +97,7 @@ export function Rails(props: {
         <Show when={s.who === at.who} fallback={<Piece span={s} tall={at.tall} on={s.first < at.n && s.last > at.n} />}>
           <Column width={LANE} align="center">
             <Piece span={s} tall={(at.tall - MARK) / 2} on={s.first < at.n} />
-            <Boxes color={ink(s.who)} width={MARK} height={MARK} of={[{ x: 0, y: 0, w: MARK, h: MARK }]} />
+            <Boxes color={ink(s.who)} width={MARK} height={MARK} />
             <Piece span={s} tall={(at.tall - MARK) / 2} on={s.last > at.n} />
           </Column>
         </Show>

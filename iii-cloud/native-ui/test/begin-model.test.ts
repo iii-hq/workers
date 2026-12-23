@@ -7,6 +7,7 @@ import {
   firstReady,
   frameOfFile,
   heard,
+  LETTER_GAP,
   readRepos,
   repoLine,
   rowsOf,
@@ -189,4 +190,11 @@ it('sets the code as large as its page takes: in one row where that is large eno
   // On its side a phone has room for one low row, and what is pressed under it.
   expect(codeSize(8, 796, 84)).toEqual({ across: 8, cell: 87, size: 84 })
   expect(codeSize(8, 280).size).toBeGreaterThan(80)
+  // Whatever the page is, and however low, it is never wider than it.
+  for (let wide = 280; wide <= 1000; wide += 1)
+    for (const most of [84, 120]) {
+      const { across, cell, size } = codeSize(8, wide, most)
+      expect(across * cell + (across - 1) * LETTER_GAP).toBeLessThanOrEqual(wide)
+      expect(size * 0.6).toBeLessThanOrEqual(cell)
+    }
 })

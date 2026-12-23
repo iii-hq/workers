@@ -262,8 +262,9 @@ export function read(host: TestHost, target?: string): string[] {
     if (!node || node.props?.visible === false) return
     for (const name of ['title', 'text', 'subtitle', 'headline', 'detail', 'description', 'badge']) {
       const value = node.props?.[name]
-      // The "i" of a version is drawn with two blocks: a screen reader hears its label.
-      if (typeof value === 'string' && value && !/^[ ▃█\n]+$/.test(value)) out.push(value)
+      // The "i" of a version is drawn with two blocks, under its number at times: a screen reader hears its label.
+      const words = typeof value === 'string' ? value.replace(/(^|\n)[ ▃█\n]+$/, '') : ''
+      if (words) out.push(words)
     }
     for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
   }

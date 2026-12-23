@@ -80,7 +80,6 @@ export function goOf(e: Event, env: Env | undefined): (() => void) | null {
 }
 
 const TALL = 40
-const LINE: readonly Rect[] = [{ x: 0, y: 0, w: 2, h: TALL }]
 /** The requests before and after it, with a line where it was. */
 function Beside(props: { around: Around; at: number; hue: Hue; label: string }) {
   const b = () => props.around.bars
@@ -90,7 +89,7 @@ function Beside(props: { around: Around; at: number; hue: Hue; label: string }) 
       <Box width={-1} height={TALL} contentAlign="bottomStart">
         <DayBars bars={b()} hue={props.hue} height={TALL - 6} at={null} label={`${props.label}, before and after`} />
         <AtMoment at={props.at} span={{ from: b().from, to: startOf(b(), b().requests.length) }}>
-          <Boxes color="grey" width={2} height={TALL} of={LINE} label="" />
+          <Boxes color="grey" width={2} height={TALL} />
         </AtMoment>
       </Box>
       <Show when={went()}>
@@ -219,7 +218,7 @@ export function EventRow(props: {
               {(text) => (
                 <Row gap={GAP} align="center" padding={[2, 0, 6, before()]}>
                   <Column width={MARK} align="center">
-                    <Boxes color="red" width={2} height={26} of={DOTS} label="" />
+                    <Boxes color="red" width={2} height={26} of={DOTS} />
                   </Column>
                   <Text role="smallStrong" tone="danger" weight={1} testTag="after">
                     {text()}

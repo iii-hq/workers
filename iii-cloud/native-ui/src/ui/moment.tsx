@@ -240,7 +240,14 @@ export function StateLine(props: {
         {(h) => (
           <Row gap={8} align="center">
             <StageMark of={h()} />
-            <Text role="small" weight={1} maxLines={2} testTag="at-it" onPress={() => openAgent(h().handoff)}>
+            <Text
+              role="small"
+              weight={1}
+              maxLines={2}
+              padding={room() === 'desk' ? 0 : [14, 0]}
+              testTag="at-it"
+              onPress={() => openAgent(h().handoff)}
+            >
               {`An agent has it. ${sentenceOf(h(), () => null)}`}
             </Text>
             <Icon name="chevron-right" size={14} tone="muted" />
@@ -340,7 +347,7 @@ export function Memory(props: {
       <For each={restarts()}>
         {(at) => (
           <AtMoment at={at} span={props.span}>
-            <Boxes color="red" width={KILL} height={KILL} of={[{ x: 0, y: 0, w: KILL, h: KILL }]} label="killed" />
+            <Boxes color="red" width={KILL} height={KILL} />
           </AtMoment>
         )}
       </For>
@@ -516,17 +523,21 @@ export function ChangeCard(props: { place: Place }) {
     const ago = (at ?? p().moment().to) - (d.finishedAt as number)
     return { d, text: ago >= MINUTE ? `went live ${lasting(ago)} before` : 'went live then' }
   })
+  const what = (c: { d: Deployment; text: string }) => `#${c.d.number} ${c.text}`
+  const about = (d: Deployment) => [titleOf(d, p().deployments().value ?? []), p().who(d)].filter((x) => x).join(' · ')
   return (
     <Show when={change()}>
       {(c) => (
         <Card testTag="change">
-          <Row gap={12} align="center">
-            <Release state={c().d.current ? 'live' : 'past'} size="large" />
+          <Row gap={12} align="center" a11yLabel={`${what(c())}. ${about(c().d)}`}>
+            <Release state={c().d.current ? 'live' : 'past'} size="large" label={null} />
             <Column weight={1} gap={2}>
-              <Text role="strong" maxLines={2}>{`#${c().d.number} ${c().text}`}</Text>
-              <Small maxLines={2}>
-                {[titleOf(c().d, p().deployments().value ?? []), p().who(c().d)].filter((x) => x).join(' · ')}
-              </Small>
+              <Text role="strong" maxLines={2}>
+                {what(c())}
+              </Text>
+              <Text role="small" tone="secondary" maxLines={2}>
+                {about(c().d)}
+              </Text>
             </Column>
             <Timestamp at={c().d.finishedAt} style="short" role="small" tone="muted" />
           </Row>

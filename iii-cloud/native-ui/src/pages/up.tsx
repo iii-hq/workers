@@ -350,8 +350,11 @@ function servesText(e: Env): string {
 
 // ── The stems ───────────────────────────────────────────────────────────────
 
-/** A stem of a phone: `#213` in twice the text, as a number that is cut is another one. */
+/** The least a stem takes: `#213` in twice the text, as a number that is cut is another one. */
 const WHOLE = 56
+/** What the name of a commit has before a stem grows: most are whole in it. */
+const NAMES = 340
+const numberOf = (e: Env): string => (e.current ? `#${e.current.number}` : 'none')
 const shortName = (e: Env): string => (e.production && /^production$/i.test(e.name) ? 'prod' : e.name)
 
 function Stems(props: {
@@ -370,11 +373,8 @@ function Stems(props: {
   const h = () => (room() === 'desk' ? ROW.low : ROW.tall)
   const { from, to } = props.way
   const envs = (): Env[] => [...(props.before ? [props.before] : []), props.way.from, props.way.to]
-  const cell = () =>
-    room() === 'phone'
-      ? WHOLE
-      : Math.floor((props.wide - Math.max(210, Math.min(340, props.wide * 0.42))) / envs().length)
-  const across = () => (room() === 'phone' ? 1 : bricksIn(h(), cell() - 14))
+  const cell = () => Math.max(WHOLE, Math.floor((props.wide - NAMES) / envs().length))
+  const across = () => bricksIn(h(), cell() - 34)
   const side = () => (across() > 1 ? 'start' : 'center')
   /** The last row stands for all that is older: every stem goes on in it. */
   const last = () => props.lines.length
@@ -388,19 +388,21 @@ function Stems(props: {
   const headAt = (e: Env): number => (e.id === props.way.to.id ? reach() : topOf(e)) - 1
   const Name = (of: { env: Env }) => {
     const target = () => of.env.id === props.way.to.id
-    const version = () =>
-      target()
-        ? `+${props.crossing.waiting.length - props.chosen}`
-        : of.env.current
-          ? `#${of.env.current.number}`
-          : 'none'
+    const version = () => (target() ? `+${props.crossing.waiting.length - props.chosen}` : numberOf(of.env))
     const Named = () => (
       <Text role="small" tone={target() ? 'default' : 'muted'} maxLines={1}>
-        {room() === 'desk' ? of.env.name : shortName(of.env)}
+        {across() > 1 ? of.env.name : shortName(of.env)}
       </Text>
     )
     return (
-      <Column width={cell()} height={h()} align={side()} justify="end" gap={0} testTag={`stem:${of.env.id}`}>
+      <Column
+        width={cell()}
+        height={h()}
+        align={side()}
+        justify="end"
+        padding={[0, 0, 4, 0]}
+        testTag={`stem:${of.env.id}`}
+      >
         <Show
           when={across() > 1}
           fallback={
@@ -432,7 +434,12 @@ function Stems(props: {
       <Show when={headAt(of.env) !== of.row} fallback={<Name env={of.env} />}>
         <Column width={cell()} height={h()} align={side()}>
           <Show when={of.row >= topOf(of.env)}>
-            <Brick h={h()} n={across()} tone={target() ? 'default' : 'secondary'} label={`${of.env.name} has it`} />
+            <Brick
+              h={h()}
+              n={across()}
+              tone={target() ? 'default' : 'secondary'}
+              label={target() ? `${of.env.name} has it` : null}
+            />
           </Show>
           <Show when={target() && of.row >= reach() && of.row < last()}>
             <Show
@@ -446,7 +453,27 @@ function Stems(props: {
       </Show>
     )
   }
-  const Cells = (at: { row: number }) => <For each={envs()}>{(e) => <Cell env={e} row={at.row} />}</For>
+  /** Those it goes through, beside the one it is about. */
+  const others = () => envs().slice(0, -1)
+  const Cells = (at: { row: number }) => {
+    /** What is drawn there, for who doesn't see it: `staging, #213. dev has it`. */
+    const said = () => {
+      const heads = others().filter((e) => headAt(e) === at.row)
+      const has = others().filter((e) => at.row >= topOf(e))
+      return [
+        ...heads.map((e) => `${e.name}, ${numberOf(e)}`),
+        ...(has.length ? [`${and(has.map((e) => e.name))} ${has.length === 1 ? 'has' : 'have'} it`] : []),
+      ].join('. ')
+    }
+    return (
+      <>
+        <Row gap={0} testTag={`have:${at.row}`} a11yLabel={said() || undefined}>
+          <For each={others()}>{(e) => <Cell env={e} row={at.row} />}</For>
+        </Row>
+        <Cell env={props.way.to} row={at.row} />
+      </>
+    )
+  }
   return (
     <Column gap={0} testTag="stems">
       <Row gap={0} align="end">

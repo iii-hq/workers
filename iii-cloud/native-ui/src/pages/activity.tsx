@@ -49,7 +49,7 @@ import {
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
-import { Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
+import { Dated, Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
 import { EventRow } from '../ui/thread'
 
 const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
@@ -265,10 +265,14 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
               </Small>
               <Show when={newest().error}>
                 {(e) => (
-                  <Row gap={4} wrap testTag="record-old">
-                    <Small tone="warning">{`Couldn’t read it again: ${why(e())}. This is from`}</Small>
-                    <Timestamp at={newest().at} style="relative" role="small" tone="warning" />
-                  </Row>
+                  <Dated
+                    testTag="record-old"
+                    words={`Couldn’t read it again: ${why(e())}. This is from`}
+                    at={newest().at}
+                    style="relative"
+                    tone="warning"
+                    wrap
+                  />
                 )}
               </Show>
             </Column>

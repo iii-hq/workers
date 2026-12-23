@@ -27,11 +27,13 @@ import {
   StatusDot,
   StatusPanel,
   Text,
+  type TimeStyle,
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
 import type { Env, Level, Project } from '../model/api'
 import { beganAt, type State, WORD } from '../model/day'
+import { whenHeard } from '../model/heard'
 import { sameList } from '../model/same'
 import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
@@ -332,18 +334,25 @@ export function How(props: {
         </Show>
         <EnvTag env={props.env} />
         <Show when={!props.children} fallback={props.children}>
-          <StateMark state={state()} />
-          <Text role="smallStrong" tone={toneOf(state())}>
-            {since() === null ? WORD[state()] : 'Failing since'}
-          </Text>
-          <Show when={since()}>
-            {(at) => (
-              <>
-                <Timestamp at={at()} style="time" role="code" tone="danger" />
-                <Small testTag="for">{`for ${short(now() - at())}`}</Small>
-              </>
-            )}
-          </Show>
+          <Row
+            gap={8}
+            align="center"
+            wrap
+            a11yLabel={since() === null ? WORD[state()] : `Failing for ${short(now() - (since() as number))}`}
+          >
+            <StateMark state={state()} />
+            <Text role="smallStrong" tone={toneOf(state())}>
+              {since() === null ? WORD[state()] : 'Failing since'}
+            </Text>
+            <Show when={since()}>
+              {(at) => (
+                <>
+                  <Timestamp at={at()} style="time" role="code" tone="danger" />
+                  <Small testTag="for">{`for ${short(now() - at())}`}</Small>
+                </>
+              )}
+            </Show>
+          </Row>
         </Show>
       </Row>
     </Column>
@@ -367,6 +376,43 @@ export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boo
     </Row>
   )
 }
+
+/**
+ * Some words and the moment they are about, as one thing for a screen reader:
+ * a moment alone is a stop of its own, read with its whole date.
+ */
+export const Dated = (props: {
+  words: string
+  at: number | null | undefined
+  style?: TimeStyle
+  tone?: Tone
+  strong?: boolean
+  wrap?: boolean
+  testTag?: string
+}) => (
+  <Row
+    gap={4}
+    align="center"
+    wrap={props.wrap}
+    testTag={props.testTag}
+    a11yLabel={props.at ? whenHeard(props.words, now() - props.at) : props.words}
+  >
+    <Text
+      visible={!!props.words}
+      role={props.strong ? 'strong' : 'small'}
+      tone={props.tone ?? 'muted'}
+      maxLines={props.wrap ? undefined : 1}
+    >
+      {props.words}
+    </Text>
+    <Timestamp
+      at={props.at}
+      style={props.style ?? 'dateTime'}
+      role={props.strong ? 'strong' : 'small'}
+      tone={props.tone ?? 'muted'}
+    />
+  </Row>
+)
 
 // ── Holding ─────────────────────────────────────────────────────────────────
 
@@ -471,12 +517,14 @@ export function Figure(props: { value: string; label: string; tone?: Tone; testT
         role="heading"
         tone={props.tone}
         maxLines={1}
+        width={-1}
         testTag={props.onPress && `${props.testTag}:open`}
         onPress={props.onPress}
       >
         {props.value}
       </Text>
-      <Small maxLines={2} onPress={props.onPress}>
+      {/* Both are pressed, as wide as their share: together they are as tall as a finger. */}
+      <Small maxLines={2} width={-1} tone={props.tone ? 'secondary' : 'muted'} onPress={props.onPress}>
         {props.label}
       </Small>
     </Column>

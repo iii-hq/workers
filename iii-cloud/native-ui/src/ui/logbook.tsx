@@ -175,8 +175,12 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
       >
         <Column weight={1} testTag={`page-${side.only}`}>
           <Column gap={8} padding={[10, 16]}>
-            <Row gap={10} align="center">
-              <Release state={side.only === 'new' ? 'live' : 'past'} label={`#${d()?.number}`} />
+            <Row
+              gap={10}
+              align="center"
+              a11yLabel={`#${d()?.number ?? ''}, ${d()?.message || 'Sent without a commit'}, live for ${lasting(now() - (d()?.finishedAt ?? now()))}`}
+            >
+              <Release state={side.only === 'new' ? 'live' : 'past'} label={null} />
               <Text role="title">{`#${d()?.number ?? ''}`}</Text>
               <Column weight={1}>
                 <Text role="small" maxLines={1}>

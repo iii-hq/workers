@@ -6,9 +6,9 @@
  */
 
 import { Box, Card, Column, Divider, For, iii, Row, Show, Text } from '@iii-dev/native-ui'
-import { bodyOf, type Frame, type House, heard, houseLine, STEM, type Stem, stemEdge, stemHeight } from '../model/begin'
+import { type Frame, type House, heard, houseLine, STEM, type Stem, stemEdge, stemOf } from '../model/begin'
 import { stripes } from './bricks'
-import { Boxes } from './ink'
+import { Boxes, Ink } from './ink'
 import { room, Small } from './parts'
 
 /** Five of them stand side by side on a phone. */
@@ -18,42 +18,38 @@ export const COLUMN = 720
 export const column = () =>
   room() === 'phone' ? iii.env.width - 32 : Math.min(COLUMN, iii.env.width - (room() === 'desk' ? 314 : 64))
 
+/** What it says, its picture says once for all of them. */
 function Mark(props: { stem: Stem; up: boolean }) {
   const own = () => props.stem.own
+  const at = () => stemOf(own())
   return (
     <Show
       when={props.up}
       fallback={
         <Show
           when={props.stem.waits.length}
-          fallback={<Boxes color="grey" width={STEM.w} height={stemHeight(own())} of={stemEdge(own())} />}
+          fallback={<Boxes color="grey" width={at().w} height={at().h} of={stemEdge(own())} />}
         >
           {/* A picture has one color: the dot is one, and the body another. */}
-          <Column gap={STEM.gap}>
-            <Boxes color="amber" width={STEM.w} height={STEM.dot} of={stripes(STEM.w, STEM.dot)} />
+          <Column gap={at().gap}>
+            <Boxes color="amber" width={at().w} height={at().dot} of={stripes(at().w, at().dot)} />
             <Boxes
               color="grey"
-              width={STEM.w}
-              height={bodyOf(own())}
-              of={[{ x: 0, y: 0, w: STEM.w, h: bodyOf(own()), edge: 1.5 }]}
+              width={at().w}
+              height={at().body}
+              of={[{ x: 0, y: 0, w: at().w, h: at().body, edge: 1.5 }]}
             />
           </Column>
         </Show>
       }
     >
       <Column>
-        <Text role="codeSmall" size={STEM.font}>
-          {own() ? '▃' : '▃\n█'}
-        </Text>
+        <Ink of={own() ? 'd' : 'd/b'} size={STEM.font} label={null} />
         {/* Two letters leave a line between them: a third one stands over it. */}
         <Show when={own()}>
           <Box contentAlign="center">
-            <Text role="codeSmall" size={STEM.font}>
-              {'█\n█'}
-            </Text>
-            <Text role="codeSmall" size={STEM.font}>
-              █
-            </Text>
+            <Ink of="b/b" size={STEM.font} label={null} />
+            <Ink of="b" size={STEM.font} label={null} />
           </Box>
         </Show>
       </Column>

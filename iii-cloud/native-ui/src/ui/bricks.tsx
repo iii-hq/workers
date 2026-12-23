@@ -1,39 +1,29 @@
 /**
  * What an environment has, built of bricks one on the other: solid for what
  * is there, an edge for what would come, amber stripes where something is
- * missing. A brick is a letter of the code face, for only letters have the
- * theme's ink and square corners; the edges and the stripes are pictures.
+ * missing. A brick is in the ink; the edges and the stripes are pictures of
+ * its size (ui/ink.tsx).
  */
 
-import { Text, type Tone } from '@iii-dev/native-ui'
+import type { Tone } from '@iii-dev/native-ui'
 import type { Rect } from '../model/png'
-import { Boxes } from './ink'
+import { Boxes, Ink, letterOf } from './ink'
 
-/** A row's height by the room it has; the letter that stands in it is 4/3 of its size tall with its line, 3/5 wide. */
+/** A row's height by the room it has. */
 export const ROW = { tall: 56, low: 48 } as const
 export type RowHeight = (typeof ROW)[keyof typeof ROW]
+/** How much of it a brick covers, as a letter or a picture: what is left parts one commit from the next. */
+const inkOf = (h: RowHeight) => Math.round(h * 0.82)
 /** `n` letters side by side are one wider brick. */
-const wide = (h: RowHeight, n = 1) => Math.round((n * h * 3 * 3) / (4 * 5))
+const wide = (h: RowHeight, n = 1) => n * letterOf(inkOf(h)).w
 /** How many stand in so much room: one at least, and no wider than a hand. */
 export const bricksIn = (h: RowHeight, room: number) => Math.max(1, Math.min(8, Math.floor(room / wide(h))))
 
-export const Brick = (props: { h: RowHeight; n?: number; tone?: Tone; label?: string; testTag?: string }) => (
-  <Text
-    testTag={props.testTag}
-    a11yLabel={props.label}
-    role="codeSmall"
-    size={(props.h * 3) / 4}
-    tone={props.tone}
-    maxLines={1}
-    overflow="clip"
-  >
-    {'█'.repeat(props.n ?? 1)}
-  </Text>
+export const Brick = (props: { h: RowHeight; n?: number; tone?: Tone; label: string | null }) => (
+  <Ink of={'b'.repeat(props.n ?? 1)} size={letterOf(inkOf(props.h)).size} tone={props.tone} label={props.label} />
 )
 
 const LINE = 1.5
-/** A letter leaves a little of its line free: the pictures leave the same, so that one commit is one brick. */
-const inkOf = (h: RowHeight) => Math.round(h * 0.82)
 interface Edge {
   h: RowHeight
   n?: number

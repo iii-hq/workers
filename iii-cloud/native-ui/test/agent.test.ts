@@ -816,6 +816,27 @@ describe('handing it over', () => {
     await host.tick(200)
     expect(read(host, 'no-hand')).toEqual(['It can’t be read', 'iii cloud took too long to answer'])
   })
+  it('has room for its whole answer in a list: the way to its page is under it, not beside', async () => {
+    const w = withHands(worker(mended()), () => [asking()], { feed: () => feed([asked()]) })
+    /** The things of the row a button is in. */
+    const beside = (tag: string): number => {
+      let n = 0
+      const walk = (node: ReturnType<TestHost['find']>) => {
+        const kids = Object.values(node.slots ?? {}).flat() as ReturnType<TestHost['find']>[]
+        if (kids.some((k) => k.props?.testTag === tag)) n = kids.length
+        for (const k of kids) walk(k)
+      }
+      walk(host.tree() as ReturnType<TestHost['find']>)
+      return n
+    }
+    for (const env of [PHONE, DESK]) {
+      await open('agents', {}, w, { env })
+      expect([beside('send-answer'), tagged(host, 'see-work').length]).toEqual([2, 1])
+      host.dispose()
+    }
+    await open('agents', {}, w, { env: FOLD })
+    expect(beside('send-answer')).toBe(3)
+  })
   it('leads to the one that is at work there already', async () => {
     const w = withHands(worker(world(), { without: new Set() }), () => [hand()])
     w.more['iii-cloud::handoff'] = () => {

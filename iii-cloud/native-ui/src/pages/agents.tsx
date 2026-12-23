@@ -31,7 +31,7 @@ import {
 import { isCounted, lastHours, startOf } from '../model/day'
 import { grouped, lasting, many, TOO_OLD, why } from '../model/words'
 import { allHandoffsAsk, FN, now, useRead, useWorld, type World } from '../store'
-import { Ask, lookOf, reachText, StageMark, Stretch, useAnswers } from '../ui/agent'
+import { Ask, Goes, lookOf, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { openAgent } from '../ui/hand'
@@ -166,9 +166,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
               </>
             )}
           </Show>
-          <Small visible={isOpen(h())} testTag="goes">
-            {reachText(h())}
-          </Small>
+          <Goes of={h()} />
           <Small visible={!h().mine}>Another person’s</Small>
         </Row>
       </Column>

@@ -18,7 +18,6 @@ import {
   Scroll,
   Show,
   Text,
-  Timestamp,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { pullRequest } from '../actions'
@@ -27,7 +26,7 @@ import { clock, pageOf, type Turn } from '../model/deploys'
 import { backTo, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
 import { firstComes, grouped, lasting, many, titleOf, why } from '../model/words'
 import { againEnv, FN, now, useCrossings, type World } from '../store'
-import { How, low, room, Small } from '../ui/parts'
+import { Dated, How, low, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
 import { WayUp } from '../ui/up'
@@ -207,12 +206,11 @@ function Known(props: { env: Env }) {
               <Text maxLines={2} onPress={() => openDeploy(props.env, d.id)}>
                 {`#${d.number}, ${titleOf(d)}`}
               </Text>
-              <Row gap={4} align="center" wrap>
-                <Small maxLines={1}>
-                  {d.current ? 'Serves since' : isGoing(d) ? 'On its way since' : 'Newest, from'}
-                </Small>
-                <Timestamp at={d.finishedAt ?? d.createdAt} style="dateTime" role="small" tone="muted" />
-              </Row>
+              <Dated
+                words={d.current ? 'Serves since' : isGoing(d) ? 'On its way since' : 'Newest, from'}
+                at={d.finishedAt ?? d.createdAt}
+                wrap
+              />
             </Column>
           </Row>
         )}

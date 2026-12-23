@@ -94,7 +94,7 @@ function PlateOf(props: {
       >
         <Row gap={props.brief ? 4 : 6} align="center" height={tall() - 2}>
           <Show when={waits()}>
-            <Release state="coming" />
+            <Release state="coming" label={null} />
           </Show>
           <Icon name="lock" size={14} tone="muted" visible={there() && p().secret} />
           <Show

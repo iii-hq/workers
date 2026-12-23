@@ -18,13 +18,12 @@ import {
   Row,
   Show,
   Text,
-  Timestamp,
 } from '@iii-dev/native-ui'
 import { copy, isBusy, openUrl, signIn } from '../actions'
 import { codeSize, LETTER_GAP, rowsOf } from '../model/begin'
 import type { World } from '../store'
 import { Centered } from './centered'
-import { low, room, Small } from './parts'
+import { Dated, low, room, Small } from './parts'
 
 type Code = { code: string; url: string; until: number | null }
 
@@ -100,14 +99,7 @@ function Typed(props: { of: Accessor<Code> }) {
         <Text role="codeSmall" selectable testTag="address">
           {addressOf(c().url)}
         </Text>
-        <Show when={c().until}>
-          {(at) => (
-            <Row gap={4} align="center">
-              <Small>good until</Small>
-              <Timestamp at={at()} style="time" role="small" tone="muted" testTag="until" />
-            </Row>
-          )}
-        </Show>
+        <Show when={c().until}>{(at) => <Dated words="good until" at={at()} style="time" testTag="until" />}</Show>
         <IconButton
           testTag="another-code"
           icon="refresh-cw"

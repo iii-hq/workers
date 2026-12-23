@@ -19,7 +19,7 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { backKey, goBack, isBusy } from '../actions'
-import type { Changes, Env, Preview } from '../model/api'
+import type { Changes, Deployment, Env, Preview } from '../model/api'
 import { isBad } from '../model/day'
 import { countOf, fewer, servedFor, type Turn } from '../model/deploys'
 import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
@@ -171,6 +171,7 @@ function Nowhere(props: { history: History }) {
   )
 }
 
+const shaOf = (d: Deployment) => d.sha?.slice(0, 7) ?? 'no commit'
 /** One of the two: its "i", how long it served and what failed meanwhile. */
 function Side(props: { history: History; id: string; word: string; hue: Hue }) {
   const h = () => props.history
@@ -188,14 +189,14 @@ function Side(props: { history: History; id: string; word: string; hue: Hue }) {
         return (
           <Card weight={1} testTag={`side:${t().d.number}`} gap={8} selected={!t().d.current}>
             <Small maxLines={1}>{props.word}</Small>
-            <Row gap={8} align="center">
-              <Release state={t().d.current ? 'live' : 'past'} size="large" />
+            <Row gap={8} align="center" a11yLabel={`#${t().d.number}, ${shaOf(t().d)}`}>
+              <Release state={t().d.current ? 'live' : 'past'} size="large" label={null} />
               <Column weight={1}>
                 <Text role="heading" maxLines={1}>
                   {`#${t().d.number}`}
                 </Text>
                 <Text role="codeSmall" tone="muted" maxLines={1}>
-                  {t().d.sha?.slice(0, 7) ?? 'no commit'}
+                  {shaOf(t().d)}
                 </Text>
               </Column>
             </Row>

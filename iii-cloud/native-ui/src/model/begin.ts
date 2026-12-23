@@ -282,14 +282,20 @@ export const goingWords = (d: Deployment): string => {
 // ── The "i" of a worker, bigger ─────────────────────────────────────────────
 
 /** What is solid is letters of the code face at this size: what isn't there yet is a picture as wide and as tall as their ink. */
-export const STEM = { font: 36, w: 22, dot: 17, gap: 6, body: 49, own: 102 } as const
-export const bodyOf = (own: boolean): number => (own ? STEM.own : STEM.body)
-export const stemHeight = (own: boolean): number => STEM.dot + STEM.gap + bodyOf(own)
+export const STEM = { font: 30, w: 18, dot: 15, gap: 4, body: 40, own: 83 } as const
+export function stemOf(own: boolean) {
+  const { w, dot, gap } = STEM
+  const body = own ? STEM.own : STEM.body
+  return { w, dot, gap, body, h: dot + gap + body }
+}
 /** The edge of one that isn't there yet. */
-export const stemEdge = (own: boolean): Rect[] => [
-  { x: 0, y: 0, w: STEM.w, h: STEM.dot, edge: 1.5 },
-  { x: 0, y: STEM.dot + STEM.gap, w: STEM.w, h: bodyOf(own), edge: 1.5 },
-]
+export function stemEdge(own: boolean): Rect[] {
+  const { w, dot, gap, body } = stemOf(own)
+  return [
+    { x: 0, y: 0, w, h: dot, edge: 1.5 },
+    { x: 0, y: dot + gap, w, h: body, edge: 1.5 },
+  ]
+}
 
 // ── Signing in ──────────────────────────────────────────────────────────────
 

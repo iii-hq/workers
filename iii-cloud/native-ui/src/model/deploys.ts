@@ -3,7 +3,7 @@
 import type { Bars, Deployment, Line, Stage } from './api'
 import { slice, startOf, sum } from './day'
 import { isGoing, wentLive } from './versions'
-import { SECOND, stageName } from './words'
+import { lasting, SECOND, stageName } from './words'
 
 /** `3:56`, `1:02:09`: how long something took, as a clock has it. */
 export function clock(ms: number): string {
@@ -205,6 +205,19 @@ export function laidOut(steps: readonly Step[], now: number): { from: number; to
     end = Math.max(to, s.status === 'passed' ? to : from + (s.usual ?? 0))
     return { from, to, usualTo: s.usual === null ? null : from + s.usual }
   })
+}
+
+/** `workers, being made, api and web`: what a row of the tower says to who doesn't see it. */
+export function stepHeard(s: Step, says: string | null): string {
+  const how = { passed: 'done', running: 'being made', pending: 'to come' } as Partial<Record<Step['status'], string>>
+  return [
+    s.title,
+    `${how[s.status] ?? s.status}${s.took ? ` in ${lasting(s.took)}` : ''}`,
+    says,
+    s.took === null && s.usual !== null && `usually ${lasting(s.usual)}`,
+  ]
+    .filter((x) => x)
+    .join(', ')
 }
 
 /** How much of a stage is done, 0 to 1: by its count where it has one, else by the time it usually takes, never whole before it is. */

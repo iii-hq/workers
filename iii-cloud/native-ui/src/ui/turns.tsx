@@ -27,12 +27,13 @@ import {
 import type { Bars } from '../model/api'
 import { clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
 import { requestsHeard, servedHeard, tookHeard } from '../model/heard'
+import type { Rect } from '../model/png'
 import { edgeOf } from '../model/release'
 import { sameList } from '../model/same'
 import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
 import { along, left, right } from './along'
 import { Axis } from './clock'
-import { Boxes } from './ink'
+import { Boxes, Ink } from './ink'
 import { Small } from './parts'
 
 /** In a chart and a meter `default` is a color of their own; the ink of the theme is `secondary`. */
@@ -55,9 +56,14 @@ const saysOf = (t: Turn): string => {
 /** How tall a version stands, in minutes: one on its way as tall as it usually gets. */
 const heightOf = (t: Turn, usual: number | null): number => minutes(t.went === 'coming' ? (usual ?? 0) : (t.took ?? 0))
 
-/** What stands over a bar, or in its place: the dot, or the whole edge of one on its way. */
-function Over(props: { turn: Turn; px: number; width: number }) {
+/** A bar of the chart has a word of its own for its color: one drawn here says only what `saysOf` does. */
+const drawn = (t: Turn): boolean => t.went === 'coming' || t.went === 'failed'
+const BAR = 7
+
+/** What stands over a bar, or in its place: the dot, the body of one that failed, or the whole edge of one on its way. */
+function Over(props: { turn: Turn; px: number; chosen: boolean }) {
   const t = () => props.turn
+  const px = () => props.px + (props.chosen ? RING : 0)
   const done = () => {
     const steps = stepsOf(t().d, [])
     return steps.length ? steps.reduce((a, s) => a + doneOf(s, 0), 0) / steps.length : 0
@@ -67,22 +73,37 @@ function Over(props: { turn: Turn; px: number; width: number }) {
       when={t().went === 'coming'}
       fallback={
         <>
-          <Text role="codeSmall" tone={TONE[t().went]} visible={t().went === 'live' || t().went === 'past'}>
-            ▃
-          </Text>
-          <Spacer size={props.px + (t().went === 'failed' || t().went === 'never' ? 0 : GAP)} />
+          <Show when={t().went === 'live' || t().went === 'past'}>
+            <Ink of="d" tone={TONE[t().went]} label={null} />
+          </Show>
+          <Show when={t().went === 'failed'} fallback={<Spacer size={px() + (t().went === 'never' ? 0 : GAP)} />}>
+            <Boxes
+              color="red"
+              width={BAR + (props.chosen ? 2 * RING : 0)}
+              height={Math.max(2, Math.round(px()))}
+              of={failedOf(Math.max(2, Math.round(px())), props.chosen)}
+            />
+          </Show>
         </>
       }
     >
       <Boxes
         color="grey"
-        width={props.width}
-        height={Math.max(24, Math.round(props.px))}
-        of={edgeOf({ w: props.width, h: Math.max(24, Math.round(props.px)), dot: 6, gap: 3 }, done())}
+        width={BAR}
+        height={Math.max(24, Math.round(px()))}
+        of={edgeOf({ w: BAR, h: Math.max(24, Math.round(px())), dot: 6, gap: 3 }, done())}
       />
     </Show>
   )
 }
+/** A body without its dot; chosen, with the line around it that the chart gives the others. */
+const failedOf = (h: number, chosen: boolean): Rect[] =>
+  chosen
+    ? [
+        { x: RING, y: RING, w: BAR, h: Math.max(1, h - RING) },
+        { x: 0, y: 0, w: BAR + 2 * RING, h, edge: 1.5 },
+      ]
+    : [{ x: 0, y: 0, w: BAR, h }]
 
 /** The newest versions side by side, oldest first. */
 export function Turns(props: {
@@ -114,11 +135,16 @@ export function Turns(props: {
   return (
     <Column gap={4} testTag="turns">
       <Box width={-1} height={props.height}>
-        <Row width={-1} height={props.height}>
+        {/* What each of them is, its number under it says. */}
+        <Row
+          width={-1}
+          height={props.height}
+          a11yLabel={`${props.turns.filter((t) => t.went === 'live' || t.went === 'past').length} of ${props.turns.length} went live`}
+        >
           <For each={along(props.turns)}>
             {(t) => (
               <Column weight={1} height={props.height} justify="end" align="center">
-                <Over turn={t} px={px(t) + (t.d.id === props.selected ? RING : 0)} width={7} />
+                <Over turn={t} px={px(t)} chosen={t.d.id === props.selected} />
               </Column>
             )}
           </For>
@@ -134,7 +160,7 @@ export function Turns(props: {
             kind="bar"
             width={-1}
             height={room()}
-            series={wide<number | null>((t) => (t.went === 'coming' ? null : heightOf(t, null) || null), null)}
+            series={wide<number | null>((t) => (drawn(t) ? null : heightOf(t, null) || null), null)}
             tones={wide<Tone>((t) => TONE[t.went], 'dim')}
             labels={wide<string>(saysOf, '')}
             unit="min"
@@ -283,7 +309,7 @@ export function Week(props: {
               const place = createMemo(() => numberAt(slots(), i(), under()))
               const served = () => t().went !== 'failed' && t().went !== 'never'
               return (
-                <Column width={-1} height={props.height} justify="end">
+                <Column width={-1} height={props.height} justify="end" a11yLabel={saysOf(t())}>
                   <Row width={-1} visible={place().free || chosen()}>
                     {along([
                       <Spacer weight={i() + 0.5} visible={!place().left} />,
@@ -308,7 +334,7 @@ export function Week(props: {
                     {along([
                       <Spacer weight={Math.max(0.001, i())} />,
                       <Column weight={1} align="center">
-                        <Over turn={t()} px={tall()} width={7} />
+                        <Over turn={t()} px={px(t())} chosen={chosen()} />
                       </Column>,
                       <Spacer weight={Math.max(0.001, SLOTS - i() - 1)} />,
                     ])}
@@ -324,7 +350,7 @@ export function Week(props: {
               kind="bar"
               width={-1}
               height={room()}
-              series={slots().map((t) => (t && t.went !== 'coming' ? heightOf(t, null) || 0.1 : null))}
+              series={slots().map((t) => (t && !drawn(t) ? heightOf(t, null) || 0.1 : null))}
               tones={slots().map((t) => (t ? TONE[t.went] : 'dim'))}
               labels={slots().map((t) => (t ? saysOf(t) : ''))}
               unit="min"

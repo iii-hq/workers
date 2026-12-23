@@ -32,8 +32,9 @@ import { failedHeard, requestsHeard } from '../model/heard'
 import { fraction } from '../model/versions'
 import { grouped, many } from '../model/words'
 import { along } from './along'
+import { Ink } from './ink'
 import { Small } from './parts'
-import { Release } from './release'
+import { DRAWN, Release, type ReleaseState, WORD } from './release'
 
 /** The stretch of time a page's charts share. */
 export interface Span {
@@ -87,7 +88,7 @@ function BadLine(props: { bars: Bars }) {
     return along(out)
   })
   return (
-    <Row width={-1} height={LINE} testTag="bad">
+    <Row width={-1} height={LINE} testTag="bad" a11yLabel="Red where requests failed">
       <For each={parts()}>
         {(p) =>
           p.bad ? (
@@ -208,29 +209,20 @@ export function Marks(props: {
       <For each={props.versions}>
         {(d) => (
           <AtMoment at={d.finishedAt ?? props.span.to} span={props.span}>
-            <Flow small={props.small}>
-              <Text
-                role="codeSmall"
-                tone={d.status === 'failed' ? 'danger' : 'muted'}
-                maxLines={1}
-                testTag={`mark:${d.number}`}
-                onPress={props.onMoment ? () => props.onMoment?.(d.finishedAt ?? props.span.to - 1) : undefined}
-              >
-                {`#${d.number}`}
-              </Text>
-              <Release
-                state={
-                  d.status === 'failed'
-                    ? 'failed'
-                    : d.id === props.serving
-                      ? 'live'
-                      : d.status === 'ready'
-                        ? 'past'
-                        : 'coming'
-                }
-                label={`#${d.number}`}
-              />
-            </Flow>
+            <Mark
+              d={d}
+              small={props.small}
+              state={
+                d.status === 'failed'
+                  ? 'failed'
+                  : d.id === props.serving
+                    ? 'live'
+                    : d.status === 'ready'
+                      ? 'past'
+                      : 'coming'
+              }
+              onPress={props.onMoment && (() => props.onMoment?.(d.finishedAt ?? props.span.to - 1))}
+            />
           </AtMoment>
         )}
       </For>
@@ -238,13 +230,36 @@ export function Marks(props: {
   )
 }
 
-const Flow = (props: { small?: boolean; children: JSX.Element }) => (
-  <Show when={props.small} fallback={<Column align="center">{props.children}</Column>}>
-    <Row gap={2} align="center">
-      {props.children}
-    </Row>
-  </Show>
-)
+/** The number over its "i": one thing to press and to hear, but for one on its way, whose edge is a picture. */
+function Mark(props: { d: Deployment; state: ReleaseState; small?: boolean; onPress?: () => void }) {
+  const own = () => ({
+    testTag: `mark:${props.d.number}`,
+    tone:
+      ({ live: 'default', failed: 'danger' } as Partial<Record<ReleaseState, Tone>>)[props.state] ?? ('muted' as Tone),
+    onPress: props.onPress,
+  })
+  const label = () => `#${props.d.number} ${WORD[props.state]}`
+  const Both = () => (
+    <>
+      <Text role="codeSmall" maxLines={1} a11yLabel={label()} {...own()}>
+        {`#${props.d.number}`}
+      </Text>
+      <Release state={props.state} label={null} />
+    </>
+  )
+  return (
+    <Show
+      when={props.small || props.state === 'coming'}
+      fallback={<Ink of={`#${props.d.number}/${DRAWN[props.state as 'live']}`} label={label()} {...own()} />}
+    >
+      <Show when={props.small} fallback={<Column align="center">{Both()}</Column>}>
+        <Row gap={2} align="center">
+          {Both()}
+        </Row>
+      </Show>
+    </Show>
+  )
+}
 
 /** The moment, in words and hours: `14:00 to 14:15`, or now. */
 export function MomentLine(props: { at: number | null; every: number; tone?: Tone; onNow?: () => void }) {

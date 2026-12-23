@@ -77,7 +77,7 @@ import { FN, feedAsk, now, useCanWrite, useRead, useSeen, type World } from '../
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Each, Heading, HoldButton, low, room, Small } from './parts'
+import { Dated, Each, Heading, HoldButton, low, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -119,7 +119,13 @@ const REACH: Record<Reach, { squares: string; word: string; says: string }> = {
 }
 const reachOf = (h: Hand) => REACH[h.reach === 'prepare' && !h.production ? 'production' : h.reach]
 /** `■■□ Prepares` */
-export const reachText = (h: Hand): string => `${reachOf(h).squares} ${reachOf(h).word}`
+const reachText = (h: Hand): string => `${reachOf(h).squares} ${reachOf(h).word}`
+/** How far it may go, on a hand-off's line: its squares are for who sees them. */
+export const Goes = (props: { of: Hand }) => (
+  <Small visible={isOpen(props.of)} testTag="goes" a11yLabel={reachOf(props.of).word}>
+    {reachText(props.of)}
+  </Small>
+)
 /** Stops it with one press, whatever it is at. */
 function StopIt(props: { of: Hand; world: World; numbered: Numbered; small?: boolean; weight?: number }) {
   return (
@@ -154,8 +160,7 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
           <Show when={f().let}>
             {(l) => (
               <Row gap={4} align="center" wrap>
-                <Small>{l().on ? `Given ${l().on} at` : 'Given at'}</Small>
-                <Timestamp at={l().at} style={hourOf(l().at)} role="small" tone="muted" />
+                <Dated words={l().on ? `Given ${l().on} at` : 'Given at'} at={l().at} style={hourOf(l().at)} />
                 {/* A hand-off begun on the computer and given production from the phone is one of these too: nobody is blamed. */}
                 <Small visible={!!l().stranger}>{l().stranger ?? ''}</Small>
                 <Text role="small" visible={!!l().stranger && f().now && f().hand.mine}>
@@ -548,14 +553,15 @@ function Questions(props: {
           <Text role="small" testTag="then">
             {thenText(props.of)}
           </Text>
-          <Show when={room() !== 'phone'}>
+          <Show when={room() === 'fold'}>
             <SeeIt />
           </Show>
         </Row>
         <Small visible={over()} testTag="used-up-then">
           {`It deploys again once you let it, under “${REACH.production.word}”.`}
         </Small>
-        <Show when={room() === 'phone'}>
+        {/* A phone, and a column of a desk, have no room for it in one row with the answer. */}
+        <Show when={room() !== 'fold'}>
           <SeeIt />
         </Show>
       </Column>

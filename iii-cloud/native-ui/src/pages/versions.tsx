@@ -31,7 +31,7 @@ import { commitsAsk, FN, useCrossings, useRead, useReads, useWorld, valuesAsk, t
 import { Gate } from '../ui/gate'
 import { useKept } from '../ui/kept'
 import { openEnv, readyTitle } from '../ui/need'
-import { Choice, Each, EnvTag, Heading, huesOf, room, ShortTag, Silence, Small, StateMark } from '../ui/parts'
+import { Choice, Dated, Each, EnvTag, Heading, huesOf, room, ShortTag, Silence, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 import { WayUp } from '../ui/up'
 
@@ -196,10 +196,7 @@ function Take(props: { project: Project; projects: readonly Project[]; world: Wo
             {(c) => (
               <Column gap={2}>
                 <Text maxLines={2}>{c.message || c.sha.slice(0, 7)}</Text>
-                <Row gap={4} align="center">
-                  <Small maxLines={1}>{c.author ? `${c.author},` : c.sha.slice(0, 7)}</Small>
-                  <Timestamp at={c.at} style="relative" role="small" tone="muted" />
-                </Row>
+                <Dated words={c.author ? `${c.author},` : c.sha.slice(0, 7)} at={c.at} style="relative" />
               </Column>
             )}
           </For>
@@ -293,12 +290,7 @@ function Board(props: {
         <Text weight={1} maxLines={1}>
           {row.of.message || row.of.sha.slice(0, 7)}
         </Text>
-        <Row gap={4} align="center">
-          <Small maxLines={1} visible={!!row.of.author}>
-            {`${row.of.author},`}
-          </Small>
-          <Timestamp at={row.of.at} style="short" role="small" tone="muted" />
-        </Row>
+        <Dated words={row.of.author ? `${row.of.author},` : ''} at={row.of.at} style="short" />
         <Text role="codeSmall" tone="muted">
           {row.of.sha.slice(0, 7)}
         </Text>

@@ -617,7 +617,7 @@ function MemoryView() {
             // The vessel: as full as its machine, from the ground up.
             <Box width={-1} weight={1}>
               <Column width={-1} height={-1} justify="end">
-                <Boxes color={color()} width={h.box().w} height={2} of={[{ x: 0, y: 0, w: h.box().w, h: 2 }]} />
+                <Boxes color={color()} width={h.box().w} height={2} />
                 <Boxes
                   color={color()}
                   tint

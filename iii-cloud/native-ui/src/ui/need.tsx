@@ -29,7 +29,7 @@ import { useCanWrite, type World } from '../store'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
-import { Deed, EnvTag, HoldButton, Small, share } from './parts'
+import { Dated, Deed, EnvTag, HoldButton, Small, share } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
 import { openDeploy } from './version'
@@ -208,8 +208,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
           when={n().kind === 'failing' && n().since}
           fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
         >
-          <Small>since</Small>
-          <Timestamp at={n().since} style="time" role="small" tone="muted" />
+          <Dated words="since" at={n().since} style="time" />
         </Show>
       </Row>
       {/* What an agent asks is its own text: large, and never bold. */}
@@ -251,7 +250,7 @@ export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue })
   return (
     <Card testTag={`going:${d().id}`} gap={10} onPress={() => openDeploy(props.env, d().id)}>
       <Row gap={12} align="center">
-        <Release state="coming" done={farOf(d())} size="large" />
+        <Release state="coming" done={farOf(d())} size="large" label={null} />
         <Column weight={1} gap={2}>
           <Text role="strong" maxLines={2}>
             {`#${d().number} is going live on ${props.env.project}${props.env.production ? '' : ` ${props.env.name}`}`}

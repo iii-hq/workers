@@ -1,11 +1,14 @@
 /**
- * Square boxes the catalogue has no piece for: it rounds everything it fills.
- * A picture has one color for both themes, because every host of the iii app
- * says `dark` whatever its theme is: a grey and a red that read on black and
- * on white. What must have the ink itself is not a picture (ui/release.tsx).
+ * Square boxes, which the catalogue has no piece for: it rounds everything it
+ * fills, and its Box has nothing behind what is in it. So a box in the ink is
+ * a letter of the code face (`Ink`), as only letters have the theme's ink, and
+ * any other is a picture (`Boxes`): one color for both themes, because every
+ * host of the iii app says `dark` whatever its theme is, a grey and a red that
+ * read on black and on white. No letter that is a drawing is written anywhere
+ * else. A picture without a `label` is silent for a screen reader.
  */
 
-import { type Hue, Image } from '@iii-dev/native-ui'
+import { type Hue, Image, iii, Text, type Tone } from '@iii-dev/native-ui'
 import { picture, type Rect } from '../model/png'
 
 const COLOR = {
@@ -41,7 +44,8 @@ export const Boxes = (props: {
   tint?: boolean
   width: number
   height: number
-  of: readonly Rect[]
+  /** None: all of it is one box. */
+  of?: readonly Rect[]
   label?: string
   testTag?: string
   onPress?: () => void
@@ -50,9 +54,71 @@ export const Boxes = (props: {
     testTag={props.testTag}
     onPress={props.onPress}
     a11yLabel={props.label}
-    src={shape(COLOR[props.color] + (props.tint ? '59' : ''), props.width, props.height, props.of)}
+    src={shape(
+      COLOR[props.color] + (props.tint ? '59' : ''),
+      props.width,
+      props.height,
+      props.of ?? [{ x: 0, y: 0, w: props.width, h: props.height }],
+    )}
     fit="contain"
     width={props.width}
     height={props.height}
   />
 )
+
+/** Of the size of a letter: how tall `b` is, how wide, and a line of it from `BIG` on; under it a line holds all of it. */
+const [FACE, WIDE, LINE, BIG] = [1.32, 0.6, 1.1, 32]
+/**
+ * Every host but Apple's cuts a letter at its line: there a big one is 1.1 of
+ * its size tall, and on an iPhone 1.32 (55.4 pt at 42), over the next brick and
+ * the number on top. So there it is made this much smaller, and what stands
+ * beside it as a picture as much narrower: the one place that knows.
+ */
+export const fit = (size: number): number => (size >= BIG && /^(ios|ipados)$/.test(iii.env.platform) ? LINE / FACE : 1)
+/** How far over its line an iPhone draws it, of its size (7.7 pt at 42). */
+const OVER = 0.183
+/** The letter that is a box `h` tall: its size, and how wide the box is. */
+export function letterOf(h: number): { size: number; w: number } {
+  const size = h / LINE >= BIG ? h / LINE : h / FACE
+  return { size, w: Math.round(size * WIDE * fit(size)) }
+}
+
+/**
+ * Boxes in the ink: `b` is a whole one, `d` the dot over it, and `/` goes on
+ * under it. Its `label` is a word, never missing: without one a screen reader
+ * reads the letter. It is null only where what is around it says all of it.
+ * Lines on each other are never `BIG`: there the next one covers the dot.
+ * Pressed, it is as wide as a finger; `of` may begin with a number then, so
+ * that both are one thing to press and to hear.
+ */
+export const Ink = (props: {
+  of: string
+  size?: number
+  tone?: Tone
+  label: string | null
+  /** Its lines touch: a body goes on without a gap. */
+  close?: boolean
+  testTag?: string
+  onPress?: () => void
+}) => {
+  const by = () => fit(props.size ?? 0)
+  const size = () => props.size && props.size * by()
+  const over = () => (by() < 1 ? Math.round(OVER * (size() as number)) : 0)
+  const one = () => !props.of.includes('/')
+  return (
+    <Text
+      testTag={props.testTag}
+      a11yLabel={props.label ?? undefined}
+      role={props.close ? 'micro' : 'codeSmall'}
+      size={size()}
+      padding={[over(), props.onPress ? 12 : 0, 0, props.onPress ? 12 : 0]}
+      align="center"
+      onPress={props.onPress}
+      tone={props.tone}
+      maxLines={one() ? 1 : undefined}
+      overflow={one() ? 'clip' : undefined}
+    >
+      {props.of.replace(/b/g, '█').replace(/d/g, '▃').replace(/\//g, '\n')}
+    </Text>
+  )
+}

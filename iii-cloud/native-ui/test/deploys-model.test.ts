@@ -17,6 +17,7 @@ import {
   slotsOf,
   spoken,
   spotIn,
+  stepHeard,
   stepsOf,
   turnsOf,
   usualOf,
@@ -175,6 +176,16 @@ describe('one on its way', () => {
     expect(steps[4]).toMatchObject({ status: 'running', detail: '3 of 5', took: null })
     expect(clock(steps[1].took ?? 0)).toBe('1:46')
     expect(steps[5].usual).toBeGreaterThan(10_000)
+  })
+  it('is one sentence a stage for who doesn’t see its blocks', () => {
+    expect(steps.map((s) => stepHeard(s, s.detail))).toEqual([
+      expect.stringMatching(/^Validation, done in \d+ seconds$/),
+      'Build, done in 1 minute',
+      expect.stringMatching(/^Resources, done in /),
+      expect.stringMatching(/^Config and secrets, done in /),
+      expect.stringMatching(/^Workers, being made, 3 of 5, usually /),
+      expect.stringMatching(/^Address, to come, usually /),
+    ])
   })
   it('fills a stage by its count, else by the clock, and never whole before it is done', () => {
     expect(steps.map((s) => doneOf(s, NOW))).toEqual([1, 1, 1, 1, 0.6, 0])

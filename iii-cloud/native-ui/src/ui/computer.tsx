@@ -1,9 +1,9 @@
 /** A computer as a tower: in the ink while it is on, an edge while it is off, and the taller the more memory it has. */
 
-import { type Accessor, Box, Show, Text } from '@iii-dev/native-ui'
+import { type Accessor, Box, Show } from '@iii-dev/native-ui'
 import { type Power, STEPS, tallOf } from '../model/computers'
 import type { Rect } from '../model/png'
-import { Boxes, type InkColor } from './ink'
+import { Boxes, Ink, type InkColor, letterOf } from './ink'
 
 const SAYS: Record<Power, string> = {
   on: 'on',
@@ -12,8 +12,8 @@ const SAYS: Record<Power, string> = {
   off: 'off',
   failed: 'didn’t start',
 }
-/** Of the block of the code face, by how tall it is drawn: its width, the size of the letter, and its line (ui/bricks.tsx). */
-const [WIDE, LETTER, LINE] = [0.549, 0.915, 1.22]
+/** Its place, of how tall it is: as wide as the widest one, and with room over and under it. */
+const [WIDE, ROOM] = [0.549, 1.22]
 export const roomOf = (scale: number): number => Math.round(tallOf(32) * scale * WIDE)
 
 export function Tower(props: {
@@ -29,7 +29,7 @@ export function Tower(props: {
   const scale = () => props.scale ?? 1
   const h = () => Math.round(tallOf(props.memory) * scale())
   const edge = (): { color: InkColor; w: number; of: Rect[] } => {
-    const w = Math.round(h() * WIDE)
+    const { w } = letterOf(h())
     const done = props.power === 'coming' ? ((props.step ?? 0) + 0.5) / STEPS.length : 0
     const full = Math.round(h() * done)
     return {
@@ -40,22 +40,10 @@ export function Tower(props: {
   }
   const label = () => props.label ?? SAYS[props.power]
   return (
-    <Box width={roomOf(scale())} height={Math.round(h() * LINE)} contentAlign="center">
+    <Box width={roomOf(scale())} height={Math.round(h() * ROOM)} contentAlign="center">
       <Show
         when={props.power !== 'on' && edge()}
-        fallback={
-          // Only a letter has the ink of the theme and square corners.
-          <Text
-            testTag={props.testTag}
-            a11yLabel={label()}
-            role="codeSmall"
-            size={h() * LETTER}
-            maxLines={1}
-            overflow="clip"
-          >
-            █
-          </Text>
-        }
+        fallback={<Ink of="b" size={letterOf(h()).size} label={label()} testTag={props.testTag} />}
       >
         {(e: Accessor<{ color: InkColor; w: number; of: Rect[] }>) => (
           <Boxes testTag={props.testTag} label={label()} color={e().color} width={e().w} height={h()} of={e().of} />

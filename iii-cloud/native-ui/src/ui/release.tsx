@@ -5,19 +5,18 @@
  * without its dot where it never went live.
  *
  * `Release` comes with catalogue 8: this file draws it from today's pieces,
- * and is the only one to change when it does. A solid one is two blocks of
- * the code face, one on the other: only letters have the ink of the theme and
- * square corners on every host, and they grow with the person's text. The
- * edge of one on its way is a picture (ui/ink.tsx).
+ * and is the only one to change when it does. A solid one is in the ink, and
+ * grows with the person's text; the edge of one on its way is a picture
+ * (ui/ink.tsx).
  */
 
 import { Meter, Row, Show, Text, type Tone } from '@iii-dev/native-ui'
 import { BOX, edgeOf, type Size } from '../model/release'
-import { Boxes } from './ink'
+import { Boxes, Ink } from './ink'
 
 export type ReleaseState = 'live' | 'past' | 'coming' | 'missing' | 'failed'
 
-const WORD: Record<ReleaseState, string> = {
+export const WORD: Record<ReleaseState, string> = {
   live: 'serves',
   past: 'served before',
   coming: 'on its way',
@@ -30,12 +29,11 @@ const TONE: Record<Exclude<ReleaseState, 'coming'>, Tone> = {
   missing: 'faint',
   failed: 'danger',
 }
-const [DOT, BODY] = ['▃', '█']
-const GLYPHS: Record<Exclude<ReleaseState, 'coming'>, string> = {
-  live: `${DOT}\n${BODY}`,
-  past: `${DOT}\n${BODY}`,
-  // Without its dot: it never served.
-  failed: ` \n${BODY}`,
+/** Without its dot where it never served. */
+export const DRAWN: Record<Exclude<ReleaseState, 'coming'>, string> = {
+  live: 'd/b',
+  past: 'd/b',
+  failed: ' /b',
   missing: '-',
 }
 
@@ -44,19 +42,19 @@ export function Release(props: {
   size?: Size
   /** How much of its body is there, while it is on its way. */
   done?: number
-  /** What a screen reader says; missing = the state's word. */
-  label?: string
+  /** What a screen reader says; missing = the state's word, null = what is around it says so. */
+  label?: string | null
   testTag?: string
 }) {
   const size = () => props.size ?? 'small'
-  const label = () => props.label ?? WORD[props.state]
+  const label = () => (props.label === undefined ? WORD[props.state] : props.label)
   return (
     <Show
       when={props.state !== 'coming' && props.state}
       fallback={
         <Boxes
           testTag={props.testTag}
-          label={label()}
+          label={label() ?? undefined}
           color="grey"
           width={BOX[size()].w}
           height={BOX[size()].h}
@@ -65,15 +63,13 @@ export function Release(props: {
       }
     >
       {(state) => (
-        <Text
+        <Ink
           testTag={props.testTag}
-          a11yLabel={label()}
-          role="codeSmall"
+          label={label()}
+          of={DRAWN[state()]}
           size={{ small: undefined, large: 16, home: 22 }[size()]}
           tone={TONE[state()]}
-        >
-          {GLYPHS[state()]}
-        </Text>
+        />
       )}
     </Show>
   )
@@ -98,9 +94,7 @@ export function Block(props: { part: 'top' | 'stem' | ReleaseState; label: strin
       }
     >
       {/* The lines of this face touch: the body goes on without a gap. */}
-      <Text testTag={props.testTag} a11yLabel={props.label} role="micro" size={16} tone="default">
-        {`${BODY}\n${BODY}`}
-      </Text>
+      <Ink testTag={props.testTag} label={props.label} of="b/b" size={16} close />
     </Show>
   )
 }
@@ -108,8 +102,8 @@ export function Block(props: { part: 'top' | 'stem' | ReleaseState; label: strin
 /** The "i" with its number beside it. */
 export function ReleaseTag(props: { number: number; state: ReleaseState; testTag?: string }) {
   return (
-    <Row gap={6} align="center" testTag={props.testTag}>
-      <Release state={props.state} />
+    <Row gap={6} align="center" testTag={props.testTag} a11yLabel={`#${props.number} ${WORD[props.state]}`}>
+      <Release state={props.state} label={null} />
       <Text role="codeSmall" tone={props.state === 'live' ? 'default' : 'muted'} maxLines={1}>
         {`#${props.number}`}
       </Text>

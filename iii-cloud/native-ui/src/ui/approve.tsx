@@ -18,7 +18,6 @@ import {
   Show,
   Spinner,
   Text,
-  Timestamp,
 } from '@iii-dev/native-ui'
 import { given, isBusy, nowHas, sendAgain, sendKey } from '../actions'
 import { mayChange, SAVE } from '../actions-inside'
@@ -32,7 +31,7 @@ import { again, type Kept, planAsk, useCanWrite, useRead, type World } from '../
 import { Brick, Hatch, ROW, Shell } from './bricks'
 import { Value } from './held'
 import { Lack } from './lack'
-import { HoldButton, room, Small } from './parts'
+import { Dated, HoldButton, room, Small } from './parts'
 
 export interface Waiting {
   env: Accessor<Env>
@@ -77,21 +76,14 @@ export function Approve(props: { of: Waiting }) {
   const steps = createMemo(() => bringsOf(review(), env().current?.number ?? null, hostOf(env().url)))
   /** What it does before it serves, as said on any page; what it makes has a brick of its own here. */
   const does = () => steps().slice(review()?.makes.length ? 1 : 0, -1)
-  const Line = (row: {
-    brick: JSX.Element
-    title: string
-    detail?: string
-    children?: JSX.Element
-    testTag?: string
-  }) => (
-    <Row gap={16} align="start" testTag={row.testTag}>
+  const Line = (row: { brick: JSX.Element; title: string; detail?: string; testTag?: string }) => (
+    <Row gap={16} align="start" testTag={row.testTag} a11yLabel={[row.title, row.detail].filter((x) => x).join('. ')}>
       {row.brick}
       <Column weight={1} gap={2} padding={[2, 0, 10, 0]}>
         <Text role="strong" maxLines={3}>
           {row.title}
         </Text>
         <Show when={row.detail}>{(text) => <Small maxLines={3}>{text()}</Small>}</Show>
-        {row.children}
       </Column>
     </Row>
   )
@@ -101,13 +93,13 @@ export function Approve(props: { of: Waiting }) {
       {brick}
     </Column>
   )
-  const solid = () => cell(<Brick h={ROW.tall} />)
-  const lacking = () => cell(<Hatch h={ROW.tall} label="missing" />)
+  const solid = () => cell(<Brick h={ROW.tall} label={null} />)
+  const lacking = () => cell(<Hatch h={ROW.tall} />)
   return (
     <Column gap={0} testTag="approve">
       <Line
         testTag="brick:address"
-        brick={cell(<Shell h={ROW.tall} label="to come" />)}
+        brick={cell(<Shell h={ROW.tall} />)}
         title={hostOf(env().url) ?? 'Its address'}
         detail={
           env().current ? `#${env().current?.number} serves until then, and is kept` : 'Nothing serves there so far'
@@ -180,10 +172,7 @@ export function Approve(props: { of: Waiting }) {
           <Row gap={16} align="start" testTag="brick:tried">
             {solid()}
             <Column weight={1} gap={2} padding={[2, 0, 10, 0]}>
-              <Row gap={5} align="center" wrap>
-                <Text role="strong">{`In ${t().name} since`}</Text>
-                <Timestamp at={t().current?.finishedAt ?? null} style="dateTime" role="strong" />
-              </Row>
+              <Dated words={`In ${t().name} since`} at={t().current?.finishedAt} tone="default" strong wrap />
               <Small visible={sum(t().bars.requests) > 0}>
                 {`${shareText(sum(t().bars.errors), sum(t().bars.requests))} there in the last 24 h.`}
               </Small>

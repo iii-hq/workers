@@ -59,6 +59,33 @@ describe('where a language is read from right to left', () => {
   })
 })
 
+describe('for who hears it', () => {
+  /** What the bars of a chart say, and in what color: a color that means something is a word there. */
+  const bars = (tag: string) => {
+    const [labels, tones] = [host.prop(tag, 'labels'), host.prop(tag, 'tones')] as [string[], string[]]
+    const values = host.prop(tag, 'series') as (number | null)[]
+    return labels.map((l, i) => [l, values[i], tones[i]]).filter(([l]) => l)
+  }
+  it('has a version that failed said once, and not as “danger”', async () => {
+    await deploys('shop-prod')
+    const failed = bars('took').filter(([l]) => /didn’t go live/.test(String(l)))
+    expect(failed.length).toBeGreaterThan(0)
+    // Its body is a picture then, so the chart has no value to put a word on.
+    expect(failed.every(([, v]) => v === null)).toBe(true)
+    expect(
+      bars('took')
+        .filter(([, v]) => v !== null)
+        .map(([, , tone]) => tone),
+    ).not.toContain('danger')
+  })
+  it('has a version and what it does once, over a day', async () => {
+    await open('env', { id: 'cour-prod' })
+    const said = tagged(host, 'mark:').map((n) => [n, host.prop(`mark:${n}`, 'a11yLabel')])
+    expect(said).toContainEqual(['57', '#57 serves'])
+    for (const [n, words] of said) expect(words).toMatch(new RegExp(`^#${n} [a-z]`))
+  })
+})
+
 describe('the list', () => {
   it('is a tab of the environment, and opens on what serves', async () => {
     await open('env', { id: 'shop-prod' })

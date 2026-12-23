@@ -70,10 +70,11 @@ import { grouped, LEVEL, lasting, many, why } from '../model/words'
 import { now, toast } from '../store'
 import { AtMoment } from './clock'
 import { HandButton } from './hand'
+import { Ink } from './ink'
 import { Narrowed } from './loghead'
 import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
-import { Heading, low, room, StateMark, TONE } from './parts'
+import { Dated, Heading, low, room, StateMark, TONE } from './parts'
 import { Release } from './release'
 
 // ── The rows ────────────────────────────────────────────────────────────────
@@ -307,12 +308,14 @@ export function Caveats(props: { place: LogPlace }) {
     <Column gap={6} visible={!!(part() || error())}>
       <Show when={error()}>
         {(e) => (
-          <Row gap={4} wrap testTag="old">
-            <Text role="small" tone="warning">
-              {`Couldn’t read it again: ${why(e())}. This is from`}
-            </Text>
-            <Timestamp at={p().said().at} style="relative" role="small" tone="warning" />
-          </Row>
+          <Dated
+            testTag="old"
+            words={`Couldn’t read it again: ${why(e())}. This is from`}
+            at={p().said().at}
+            style="relative"
+            tone="warning"
+            wrap
+          />
         )}
       </Show>
       <Show when={part()}>
@@ -379,12 +382,7 @@ function VersionOver(props: { place: LogPlace }) {
     <Show when={liveAt(props.place) !== null && c()?.number}>
       <Column width={CHART} testTag="version-over">
         <AtMoment at={liveAt(props.place)} span={LINE}>
-          <Column align="center" gap={2}>
-            <Text role="codeSmall" maxLines={1}>
-              {`#${c()?.number}`}
-            </Text>
-            <Release state="live" label={`#${c()?.number} went live here`} />
-          </Column>
+          <Ink of={`#${c()?.number}/d/b`} label={`#${c()?.number} went live here`} />
         </AtMoment>
       </Column>
     </Show>

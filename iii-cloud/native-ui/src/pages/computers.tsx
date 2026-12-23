@@ -48,11 +48,12 @@ import {
   STEPS,
   whoseText,
 } from '../model/computers'
+import { whenHeard } from '../model/heard'
 import { DAY, MINUTE, OWNER_ASKED, SECOND, why } from '../model/words'
 import { type Ask, again, cloud, now, sure, useCanWrite, useRead, useWorld } from '../store'
 import { roomOf, Tower } from '../ui/computer'
 import { Gate } from '../ui/gate'
-import { Choice, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
+import { Choice, Dated, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
 const computersAsk = (t: Team): Ask<Computers> => ({
@@ -172,10 +173,14 @@ function OfTeam(props: { team: Team; named: boolean; can: boolean }) {
       >
         <Show when={read().error}>
           {(e) => (
-            <Row gap={4} wrap testTag="old">
-              <Small tone="warning">{`Couldn’t read them again: ${why(e())}. This is from`}</Small>
-              <Timestamp at={read().at} style="relative" role="small" tone="warning" />
-            </Row>
+            <Dated
+              testTag="old"
+              words={`Couldn’t read them again: ${why(e())}. This is from`}
+              at={read().at}
+              style="relative"
+              tone="warning"
+              wrap
+            />
           )}
         </Show>
         <Show
@@ -223,21 +228,25 @@ function Unit(props: { c: Computer; team: Team; sizes: Sizes | null | undefined;
   const c = () => props.c
   const busy = () => isBusy(turnKey(c()))
   const off = () => c().power === 'off' || c().power === 'failed'
+  const power = () =>
+    c().power === 'on'
+      ? c().since === null
+        ? 'On'
+        : 'On since'
+      : { coming: 'Starting', going: 'Turning off', off: 'Off', failed: 'It didn’t start' }[c().power as 'off']
   const far = () => c().since !== null && now() - (c().since as number) > DAY
   return (
     <Card testTag={`computer:${c().id}`} width={props.width} gap={14}>
       <Row gap={16} align="start">
         <Tower testTag={`tower:${c().id}`} memory={c().memory} power={c().power} step={c().step} />
         <Column weight={1} gap={2}>
-          <Row gap={4} align="center">
+          <Row
+            gap={4}
+            align="center"
+            a11yLabel={c().since === null ? power() : whenHeard(power(), now() - (c().since ?? 0))}
+          >
             <Small maxLines={1} tone={c().power === 'failed' ? 'danger' : 'muted'} testTag="power">
-              {c().power === 'on'
-                ? c().since === null
-                  ? 'On'
-                  : 'On since'
-                : { coming: 'Starting', going: 'Turning off', off: 'Off', failed: 'It didn’t start' }[
-                    c().power as 'off'
-                  ]}
+              {power()}
             </Small>
             <Timestamp
               visible={c().since !== null}

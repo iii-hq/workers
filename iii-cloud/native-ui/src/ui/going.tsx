@@ -21,33 +21,21 @@ import {
 } from '@iii-dev/native-ui'
 import { cancel, cancelKey, isBusy } from '../actions'
 import type { Deployment, Env, Group } from '../model/api'
-import { canCancel, clock, doneOf, laidOut, type Step, stepsOf, usualOf } from '../model/deploys'
+import { canCancel, clock, doneOf, laidOut, type Step, stepHeard, stepsOf, usualOf } from '../model/deploys'
 import { and, doing, titleOf } from '../model/words'
 import { groupsAsk, now, useCanWrite, useRead } from '../store'
 import { along } from './along'
-import { Boxes } from './ink'
+import { Boxes, Ink } from './ink'
 import { Deed, HoldButton, room, Small, share } from './parts'
 import type { History } from './version'
 
 const BLOCK = { w: 36, h: 40 }
-/** Solid: two letters of the code face, for only letters have the ink with square corners. They leave a line between one and the next. */
-const Solid = (props: { tone: Tone }) => (
-  <Text role="codeSmall" size={30} tone={props.tone} maxLines={1} overflow="clip">
-    ██
-  </Text>
-)
+/** Solid, with a line between one and the next. What it says, its row says. */
+const Solid = (props: { tone: Tone }) => <Ink of="bb" size={30} tone={props.tone} label={null} />
 const Part = (props: { step: Step }) => (
   <Show
     when={props.step.status === 'passed' || props.step.status === 'failed'}
-    fallback={
-      <Boxes
-        color="grey"
-        width={BLOCK.w}
-        height={BLOCK.h}
-        of={partOf(doneOf(props.step, now()))}
-        label={props.step.status === 'running' ? 'being made' : 'to come'}
-      />
-    }
+    fallback={<Boxes color="grey" width={BLOCK.w} height={BLOCK.h} of={partOf(doneOf(props.step, now()))} />}
   >
     <Solid tone={props.step.status === 'failed' ? 'danger' : 'default'} />
   </Show>
@@ -128,7 +116,12 @@ export function Tower(props: { history: History; d: Deployment }) {
       <For each={down()}>
         {(s, i) => (
           <>
-            <Row gap={room() === 'phone' ? 6 : 12} align="center" testTag={`step:${s.name}`}>
+            <Row
+              gap={room() === 'phone' ? 6 : 12}
+              align="center"
+              testTag={`step:${s.name}`}
+              a11yLabel={stepHeard(s, saysStep(s, workers()))}
+            >
               <Show when={room() === 'fold'}>
                 <Column weight={1} align="end">
                   <Small maxLines={1}>

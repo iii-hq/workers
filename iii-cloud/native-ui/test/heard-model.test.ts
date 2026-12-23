@@ -9,6 +9,7 @@ import {
   requestsHeard,
   servedHeard,
   tookHeard,
+  whenHeard,
 } from '../src/model/heard'
 import { HOUR, MINUTE, NOW } from './world'
 
@@ -59,5 +60,20 @@ describe('a chart', () => {
     expect(problemsHeard([], [])).toBe('Warnings and errors in the log: none')
     expect(quickHeard([40, null, 92])).toBe('The share of requests answered within 0.3 seconds: from 40% to 92%')
     expect(quickHeard([55, 55])).toMatch(/: 55%$/)
+  })
+})
+
+describe('some words and their moment', () => {
+  it('are one sentence with how long ago it was, and never the whole date', () => {
+    expect(whenHeard('since', 16 * MINUTE)).toBe('since 16 minutes ago')
+    expect(whenHeard('Given on Android at', 16 * MINUTE)).toBe('Given on Android, 16 minutes ago')
+    expect(whenHeard('Leo,', 20 * HOUR)).toBe('Leo, 20 hours ago')
+    expect(whenHeard('Newest, from', 2 * HOUR)).toBe('Newest, 2 hours ago')
+    expect(whenHeard('In production since', 2 * HOUR)).toBe('In production since 2 hours ago')
+    expect(whenHeard('', 2 * HOUR)).toBe('2 hours ago')
+  })
+  it('say how long is left of what is still good', () => {
+    expect(whenHeard('good until', -10 * MINUTE)).toBe('good for 10 minutes')
+    expect(whenHeard('good until', MINUTE)).toBe('good until')
   })
 })
