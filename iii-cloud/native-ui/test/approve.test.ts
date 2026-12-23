@@ -109,12 +109,15 @@ describe('after the yes', () => {
   }
   it('who opens it later reads what came of it, one press away', async () => {
     await later({})
-    expect([title(), read(host, 'never-live')]).toEqual(['#88 went up as #89', ['It was approved and goes up as #89']])
+    expect([title(), read(host, 'never-live')]).toEqual([
+      '#88 goes up as #89',
+      ['It got what it waited for and goes up as #89'],
+    ])
     await host.press('see-next')
     expect(page().at(-1)).toEqual(['deploy', 'dep-supp-prod-89'])
     host.dispose()
     await later({ replaced_by: null }, { status: 'ready', current: true })
-    expect(read(host, 'never-live')).toEqual(['It was approved and went up as #89'])
+    expect(read(host, 'never-live')).toEqual(['It was sent again and went up as #89'])
     host.dispose()
     // Another commit in its place is no yes to this one.
     await later({}, { commit: { sha: 'aaaaaaa', branch: 'main', message: 'Another' } })

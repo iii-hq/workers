@@ -27,7 +27,7 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { isBusy, type Problem, sendAgain, sendKey } from '../actions'
 import type { Changes, Deployment, Env, FileSide, Line } from '../model/api'
-import { around, clock, nextOf, type Spot, spotIn, stepsOf, turnsOf } from '../model/deploys'
+import { around, cameTo, clock, type Spot, spotIn, stepsOf, turnsOf, wentTo } from '../model/deploys'
 import { beforeIt, isGoing } from '../model/versions'
 import { failedTitle, reasonOf, stageName, titleOf } from '../model/words'
 import {
@@ -85,7 +85,7 @@ function Version(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
   const onSent = (as: { id: string | null }) => (as.id ? goOn(as.id) : setSent(true))
   const newer = () => {
     const v = d()
-    return v ? (nextOf(v, h.all())?.d ?? h.all().find((x) => x.number > v.number)) : null
+    return v && wentTo(v, h.all())
   }
   createEffect(() => {
     const id = sent() && newer()?.id
@@ -229,7 +229,7 @@ function Over(props: { history: History; d: Deployment; hue: Hue; onSent: OnSent
     if (props.d.current) return `${n} is live`
     if (props.d.status === 'ready') return `${n} served before`
     const next = turn().next
-    return next?.same ? `${n} went up as #${next.d.number}` : `${n} never went live`
+    return next?.same ? `${n} ${cameTo(next.d)}` : `${n} never went live`
   }
   const Detail = () => <VersionDetail history={h()} turn={turn()} most={12} bare />
   /** On a desk what is in it stands beside what it waits for. */
