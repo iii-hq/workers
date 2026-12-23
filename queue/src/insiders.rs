@@ -21,6 +21,7 @@ use tokio::sync::Mutex;
 
 use crate::overview::OverviewQueue;
 use crate::subscribers::{EngineChanges, EngineEvents};
+use crate::tries::now_ms;
 
 const LIST_FUNCTIONS_FN: &str = "engine::functions::list";
 /// The overview waits no longer than this for the engine's list.
@@ -28,29 +29,54 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Functions kept for one named queue. A worker's own has one or two: one with
 /// so many is nobody's, as the next ones are not known.
 const MAX_FUNCTIONS: usize = 32;
+/// A queue whose rules change hands out again what it holds: within this, a
+/// function that was missing before still is.
+const HANDED_OUT_AGAIN: Duration = Duration::from_secs(10);
 
 /// The functions each named queue was asked to run since the worker started:
 /// the ones its messages named when they were sent, or handed out.
 #[derive(Clone, Default)]
 pub struct Asked {
     by_queue: Arc<StdMutex<HashMap<String, BTreeSet<String>>>>,
-    /// How many messages wait for each function that nobody runs now, by
-    /// queue and function.
-    missed: Arc<StdMutex<HashMap<(String, String), usize>>>,
+    /// By queue and function.
+    missing: Arc<StdMutex<HashMap<(String, String), Missing>>>,
+}
+
+/// A function that nobody runs now, for the messages of one queue.
+struct Missing {
+    /// How many messages wait for it.
+    messages: usize,
+    /// When the first of them found it missing, epoch ms.
+    since: u64,
+    /// When the last of them was dropped, epoch ms.
+    dropped: u64,
 }
 
 /// One message that waits for a function nobody runs now, until it is dropped.
 pub struct Missed {
-    all: Arc<StdMutex<HashMap<(String, String), usize>>>,
+    all: Arc<StdMutex<HashMap<(String, String), Missing>>>,
     key: (String, String),
+    there: bool,
+}
+
+impl Missed {
+    /// Its function is there: what misses it from now on counts anew.
+    pub fn there(mut self) {
+        self.there = true;
+    }
 }
 
 impl Drop for Missed {
     fn drop(&mut self) {
         let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = all.get_mut(&self.key) {
-            *count -= 1;
-            if *count == 0 {
+        let Some(function) = all.get_mut(&self.key) else {
+            return;
+        };
+        function.messages -= 1;
+        function.dropped = now_ms();
+        if self.there {
+            function.since = function.dropped;
+            if function.messages == 0 {
                 all.remove(&self.key);
             }
         }
@@ -75,24 +101,39 @@ impl Asked {
     /// A message of `queue` waits for this function: nobody runs it now.
     pub fn miss(&self, queue: &str, function_id: &str) -> Missed {
         let key = (queue.to_string(), function_id.to_string());
-        let mut all = self.missed.lock().unwrap_or_else(PoisonError::into_inner);
-        *all.entry(key.clone()).or_default() += 1;
+        let mut all = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = now_ms();
+        let again = HANDED_OUT_AGAIN.as_millis() as u64;
+        all.retain(|_, one| one.messages > 0 || now.saturating_sub(one.dropped) <= again);
+        let function = all.entry(key.clone()).or_insert(Missing {
+            messages: 0,
+            since: now,
+            dropped: now,
+        });
+        function.messages += 1;
         Missed {
-            all: self.missed.clone(),
+            all: self.missing.clone(),
             key,
+            there: false,
         }
     }
 
-    /// The functions that messages of `queue` wait for, by name.
-    pub fn missed(&self, queue: &str) -> Vec<String> {
-        let all = self.missed.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut functions: Vec<_> = all
-            .keys()
-            .filter(|(of, _)| of == queue)
-            .map(|(_, function)| function.clone())
+    /// The functions that messages of `queue` wait for, by name, and since
+    /// when the first of them is missing, epoch ms.
+    pub fn missed(&self, queue: &str) -> (Vec<String>, Option<u64>) {
+        let all = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_queue = || {
+            all.iter()
+                .filter(|((of, _), missing)| of == queue && missing.messages > 0)
+        };
+        let mut functions: Vec<_> = of_queue()
+            .map(|((_, function), _)| function.clone())
             .collect();
         functions.sort();
-        functions
+        (
+            functions,
+            of_queue().map(|(_, missing)| missing.since).min(),
+        )
     }
 
     pub(crate) fn of(&self, queue: &str) -> BTreeSet<String> {
@@ -405,6 +446,53 @@ mod tests {
         // Its listener is gone with it: only what it left is there.
         known.functions = Functions::default();
         assert_eq!(told(&mut known, topic(), &[], &[]), [by("memory")]);
+    }
+
+    #[test]
+    fn a_function_is_missing_since_the_first_that_waits_for_it() {
+        let asked = Asked::default();
+        let missed = || asked.missed("turns");
+        let later = || std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(missed(), (vec![], None));
+
+        let before = now_ms();
+        let first = asked.miss("turns", "harness::turn");
+        let since = missed().1.unwrap();
+        assert!((before..=now_ms()).contains(&since));
+        later();
+        let second = asked.miss("turns", "harness::turn");
+        // Of two functions, the one that is missing for longer counts.
+        let other = asked.miss("turns", "harness::sweep");
+        let both = vec!["harness::sweep".to_string(), "harness::turn".to_string()];
+        assert_eq!(missed(), (both, Some(since)));
+        // It is there: what misses it later counts anew, and the other stays.
+        later();
+        first.there();
+        second.there();
+        let (functions, others) = missed();
+        assert_eq!(functions, ["harness::sweep"]);
+        assert!(others.unwrap() > since);
+        later();
+        let again = asked.miss("turns", "harness::turn");
+        other.there();
+        let since = missed().1;
+        assert!(since > others);
+
+        // Dropped with the consumer of its queue, and handed out again.
+        drop(again);
+        assert_eq!(missed(), (vec![], None));
+        later();
+        let again = asked.miss("turns", "harness::turn");
+        assert_eq!(missed().1, since);
+        drop(again);
+        // Long after, nothing tells that it was missing all the time.
+        let key = ("turns".to_string(), "harness::turn".to_string());
+        let mut all = asked.missing.lock().unwrap();
+        all.get_mut(&key).unwrap().dropped -= 11_000;
+        drop(all);
+        let _again = asked.miss("turns", "harness::turn");
+        assert!(missed().1 > since);
+        assert_eq!(asked.missed("emails"), (vec![], None));
     }
 
     #[test]

@@ -36,6 +36,9 @@ const SAMPLES: usize = 31;
 /// So long one step of a worker's own work may take: a call to a model holds a
 /// turn of the harness for up to 25 minutes.
 const LONG: Duration = Duration::from_secs(30 * 60);
+/// So long the function its messages wait for may be missing: the worker that
+/// runs it may only be starting again.
+const AWAY: Duration = Duration::from_secs(60);
 /// Queues beyond this many are answered without their last minutes.
 const MAX_QUEUES: usize = 500;
 /// How the ids of the observers the engine itself opens begin.
@@ -246,6 +249,11 @@ pub struct OverviewQueue {
     /// them now. They go on when somebody does. Absent when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nobody_runs: Vec<String>,
+    /// Since when messages wait for one of `nobody_runs`, epoch ms: the one
+    /// missing for longest counts. It starts anew once the function was there,
+    /// and with this worker. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nobody_runs_since: Option<u64>,
     /// How many run: their function is called and did not answer yet. `null`
     /// when the transport doesn't say.
     pub running: Option<u64>,
@@ -282,11 +290,12 @@ impl OverviewQueue {
         kept && !self.no_listener && !left && self.dlq_depth == Some(0) && self.moves(now)
     }
 
-    /// Whether a queue another worker keeps goes on by itself. One step of its
-    /// work may take long, and hold the ones behind it: it stands still only
-    /// when some wait, none was settled in the last minutes though some were
-    /// there all that time, and none runs or the oldest that runs is known to
-    /// run for longer than [`LONG`].
+    /// Whether a queue another worker keeps goes on by itself. It stands still
+    /// only when some wait and none was settled in the last minutes though some
+    /// were there all that time. One step of its work may take long, and hold
+    /// the ones behind it: not while one runs, unless the oldest is known to run
+    /// for longer than [`LONG`]. Nor while the function they wait for has been
+    /// missing for less than [`AWAY`].
     fn moves(&self, now: u64) -> bool {
         // Settled one, or has only what came in meanwhile: the worker that
         // keeps it may be starting again.
@@ -297,8 +306,11 @@ impl OverviewQueue {
         if self.depth == Some(0) || self.recent.as_ref().is_some_and(goes_on) {
             return true;
         }
-        let long = |since: u64| now.saturating_sub(since) > LONG.as_millis() as u64;
-        self.running.is_some_and(|n| n > 0) && !self.running_since.is_some_and(long)
+        let ago = |at: Option<u64>| at.map(|at| Duration::from_millis(now.saturating_sub(at)));
+        if self.running.is_some_and(|n| n > 0) {
+            return ago(self.running_since).is_none_or(|ago| ago <= LONG);
+        }
+        ago(self.nobody_runs_since).is_some_and(|ago| ago < AWAY)
     }
 }
 
@@ -394,6 +406,7 @@ pub async fn overview(
             left_behind: left,
             depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
             nobody_runs: Vec::new(),
+            nobody_runs_since: None,
             running: running.map(|(count, _)| count),
             running_since: running.and_then(|(_, since)| since),
             dlq_depth: stats
@@ -419,6 +432,7 @@ pub async fn overview(
             left_behind: Some(counts),
             depth: Some(counts.depth),
             nobody_runs: Vec::new(),
+            nobody_runs_since: None,
             running: Some(0),
             running_since: None,
             dlq_depth: Some(counts.dlq_depth),
@@ -498,7 +512,7 @@ pub fn register(
             insiders.mark(&mut answer.queues, &listeners).await;
             let asked = runtime.asked();
             for queue in &mut answer.queues {
-                queue.nobody_runs = asked.missed(&queue.name);
+                (queue.nobody_runs, queue.nobody_runs_since) = asked.missed(&queue.name);
                 queue.apart = queue.is_apart(now_ms());
             }
             Ok::<_, Error>(answer)
@@ -669,6 +683,31 @@ mod tests {
         assert!(!fresh.is_apart(NOW));
         fresh.running = Some(1);
         assert!(fresh.is_apart(NOW));
+    }
+
+    /// A turn of over five minutes was cut by the harness, which starts again:
+    /// that it was there for so long says nothing of how long nobody runs it.
+    #[test]
+    fn a_line_stands_still_only_once_its_function_is_missing_for_a_minute() {
+        let away = |running: u64, ago: Option<u64>| {
+            let mut queue = turns(1, running, &[0; 30], &[0; 30]);
+            queue.nobody_runs = vec!["harness::turn".to_string()];
+            queue.nobody_runs_since = ago.map(|ago| NOW - ago);
+            queue
+        };
+        for ago in [0, 2_000, 59_999] {
+            assert!(away(0, Some(ago)).is_apart(NOW), "{ago}");
+        }
+        for ago in [60_000, 300_000] {
+            assert!(!away(0, Some(ago)).is_apart(NOW), "{ago}");
+        }
+        // Another one runs for too long: it stood still before.
+        let mut one_hangs = away(1, Some(2_000));
+        assert!(one_hangs.is_apart(NOW));
+        one_hangs.running_since = Some(NOW - 31 * 60_000);
+        assert!(!one_hangs.is_apart(NOW));
+        // Their worker is there, and none of them runs.
+        assert!(!away(0, None).is_apart(NOW));
     }
 
     fn at(depth: u64, running: u64, delivered: u64, failed: u64) -> Reading {

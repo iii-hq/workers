@@ -15,7 +15,7 @@ use tracing::Instrument;
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, Stage, SwappableAdapter};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
-use crate::insiders::Asked;
+use crate::insiders::{Asked, Missed};
 use crate::subscribers::{Invoker, Subscribers};
 use crate::tries::{self, Delivery};
 
@@ -1302,12 +1302,15 @@ async fn wait_for_function(
     let namespace = message.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
     let mut changes = invoker.engine_changes();
     let mut waiting = false;
-    let mut missed = None;
+    let mut missed: Option<Missed> = None;
     loop {
         let check_failed = match invoker.function_available(function_id, namespace).await {
             Ok(true) => {
                 if waiting {
                     tracing::info!(queue = %queue, function_id = %function_id, "function queue target became available");
+                }
+                if let Some(missed) = missed {
+                    missed.there();
                 }
                 return true;
             }
@@ -2489,15 +2492,17 @@ mod tests {
                 asked.clone(),
                 receiver,
             ));
-            for (i, session) in ["a", "a", "a", "b"].into_iter().enumerate() {
+            let send = async |receipt: &str, session: &str| {
                 let data = json!({ "session_id": session });
-                let receipt = format!("receipt-{i}");
                 builtin
                     .publish_to_function_queue(
-                        queue, function, data, &receipt, 2, 1, None, None, None, None,
+                        queue, function, data, receipt, 2, 1, None, None, None, None,
                     )
                     .await
                     .unwrap();
+            };
+            for (i, session) in ["a", "a", "a", "b"].into_iter().enumerate() {
+                send(&format!("receipt-{i}"), session).await;
             }
             let adapter = Arc::new(SwappableAdapter::new(builtin.clone(), "builtin"));
 
@@ -2505,7 +2510,7 @@ mod tests {
             until(&adapter, queue, |now| *now == all_wait).await;
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(counts(&adapter, queue).await, all_wait, "{queue}");
-            assert_eq!(asked.missed(queue), [function]);
+            assert_eq!(asked.missed(queue).0, [function]);
             let line = adapter.waiting(queue, Look::First(3)).await.unwrap();
             let line = line.unwrap();
             assert_eq!((line.waiting, line.jobs.len()), (4, 3));
@@ -2521,13 +2526,21 @@ mod tests {
             let (wait, run) = if kind == "fifo" { (2, 2) } else { (0, 4) };
             let now = until(&adapter, queue, |now| now.1 == Some(run)).await;
             assert_eq!((now.0, now.3), (Some(wait), wait));
-            assert!(asked.missed(queue).is_empty());
-            worker.ends.0.add_permits(4);
+            assert_eq!(asked.missed(queue), (vec![], None));
+
+            // It goes again: it is missing since then.
+            let gone = crate::tries::now_ms();
+            worker.is_there(false);
+            send("receipt-4", "c").await;
+            until(&adapter, queue, |_| asked.missed(queue).1.is_some()).await;
+            assert!(asked.missed(queue).1.unwrap() >= gone);
+            worker.is_there(true);
+            worker.ends.0.add_permits(5);
             until(&adapter, queue, |now| {
                 (now.0, now.1, now.2) == (Some(0), Some(0), None)
             })
             .await;
-            assert_eq!(builtin.topic_stats(queue).await.unwrap().delivered, 4);
+            assert_eq!(builtin.topic_stats(queue).await.unwrap().delivered, 5);
             consumer.abort();
         }
     }

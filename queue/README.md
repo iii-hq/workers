@@ -200,6 +200,9 @@ A message of a named queue runs from when its function is called. Until then it
 waits, also when it was handed out: while nobody runs its function, or behind
 another one of its group. `nobody_runs` has the functions that messages wait
 for because no worker runs them now; they go on by themselves when one does.
+`nobody_runs_since` is when messages began to wait for the one that is missing
+for longest (epoch ms). It starts anew once that function was there, and when
+this worker starts.
 `queue::waiting` and `queue::stats` count the same way. One whose answer the
 store could not write counts as running until this worker restarts.
 
@@ -226,13 +229,15 @@ step of a worker's own work may take long (a call to a model holds a turn of the
 harness for up to 25 minutes) and hold the ones behind it, so it moves when
 
 - nothing waits, however long the ones that run take;
-- some were settled in the last five minutes; or
+- some were settled in the last five minutes;
 - some wait and some run, unless the oldest that runs is known to run for over
-  30 minutes.
+  30 minutes; or
+- none runs because the function they wait for is missing, for less than a
+  minute (`nobody_runs_since`): its worker may only be starting again.
 
-Some that wait for five minutes (or since this worker started, when that is
+Others that wait for five minutes (or since this worker started, when that is
 less) while none runs and none is settled stand still, as they do while the
-worker that keeps the queue is away. `apart` is absent when one of these is not
+worker that keeps the queue stays away. `apart` is absent when one of these is not
 so, or can't be told: then the queue belongs among the others. RabbitMQ says
 neither how many run nor how many were settled, so there it is absent while
 some wait. What a worker took there for a function that nobody runs is counted
