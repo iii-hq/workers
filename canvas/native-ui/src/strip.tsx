@@ -3,7 +3,7 @@
 import { type Block, Blocks, Card, Column, createMemo, Divider, For, Row, Scroll, Show, Text } from '@iii-dev/native-ui'
 import type { Desk } from './desk'
 import type { Round } from './model/api'
-import { blocksLabel, count, openBlocks, roundLine } from './model/words'
+import { blocksLabel, count, isBlank, openBlocks, roundLine } from './model/words'
 
 /** Cells side by side before they scroll. */
 const SIDE_BY_SIDE = 4
@@ -12,11 +12,12 @@ const MOST_BLOCKS = 12
 
 export function RoundStrip(props: { desk: Desk }) {
   const { desk } = props
-  const rounds = createMemo(() => [...(desk.drawing()?.rounds ?? [])].reverse())
+  const rounds = createMemo(() => (desk.drawing()?.rounds ?? []).filter((r) => !isBlank(r)).reverse())
+  const newest = () => rounds()[rounds().length - 1]?.round
   /** The notes being written are a round to be, once there is one. */
   const coming = () => desk.drafts().length > 0
   const many = () => rounds().length + (coming() ? 1 : 0)
-  const isNow = (r: Round) => desk.past() === null && !coming() && r.round === desk.last()
+  const isNow = (r: Round) => desk.past() === null && !coming() && r.round === newest()
   const cells = () => (
     <>
       <For each={rounds()}>
@@ -29,7 +30,7 @@ export function RoundStrip(props: { desk: Desk }) {
             blocks={blocksOf(r, desk, isNow(r))}
             label={blocksLabel(r)}
             selected={desk.past() === r.round || isNow(r)}
-            onPress={() => desk.seePast(r.round === desk.last() || r.status !== 'done' ? null : r.round)}
+            onPress={() => desk.seePast(r.round === newest() || r.status !== 'done' ? null : r.round)}
             onLongPress={() => desk.openRound(r.round)}
           />
         )}

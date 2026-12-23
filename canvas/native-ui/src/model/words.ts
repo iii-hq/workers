@@ -174,6 +174,10 @@ export const pinState = (note: Note): PinState =>
   note.state === 'asked' || note.state === 'not_answered' ? 'waiting' : note.state
 
 /** Where it points: a screen's name, or the whole canvas. */
+/** Over, with nothing drawn and nothing asked: there is nothing to say of it, and it is in no list. */
+export const isBlank = (r: Round): boolean =>
+  (r.status === 'done' || r.status === 'stopped') && r.kind !== 'brought' && !r.changes && !r.notes && !r.about
+
 export const noteWhere = (note: Note): string => note.boardTitle ?? 'The whole canvas'
 
 /** A note's beginnings, for one who would rather tap than type. */
