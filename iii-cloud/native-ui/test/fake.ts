@@ -4,6 +4,7 @@ import { createTestHost, HostError, type TestHost, type TestHostOptions } from '
 import { afterEach, expect, inject } from 'vitest'
 import { changesOf, fileOf } from './history'
 import { golden, misfits } from './schemas'
+import { valuesOf } from './values'
 import { answer, type Json, NOW, status, type World } from './world'
 
 export interface Worker {
@@ -87,6 +88,7 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       return changesOf(env, w.cloud.deployments[env] ?? [], p.from, p.to)
     },
     'iii-cloud::version::file': (p) => fileOf(String(p.environment_id), String(p.path), p.from, p.to),
+    'iii-cloud::values': (p) => valuesOf(String(p.environment_id)),
     'iii-cloud::connect': () => w.status.connection,
     'iii-cloud::stream::follow': (p) => ({ follow_id: p.follow_id }),
     'iii-cloud::stream::unfollow': () => ({ closed: true }),

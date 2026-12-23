@@ -26,13 +26,13 @@ import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
 import { activityAsk, groupsAsk, usageAsk, useRead, useReads, type World } from '../store'
 import { Axis, DayBars, Marks } from '../ui/clock'
+import { briefly } from '../ui/envrow'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
 import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { openDeploy } from '../ui/version'
 import { worstFirst } from './day'
-import { briefly } from './home'
 
 const ORDERS = ['Needs first', 'By project', 'By environment'] as const
 const HOURS = [3, 6, 12, 24] as const

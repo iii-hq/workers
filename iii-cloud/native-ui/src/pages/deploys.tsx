@@ -16,15 +16,17 @@ import {
   Scroll,
   Show,
   Text,
+  Timestamp,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { pullRequest } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { clock, pageOf, type Turn } from '../model/deploys'
-import { backTo, between, inTheWay, type Ready, readyOf, wayBack } from '../model/versions'
-import { grouped, lasting, many, why } from '../model/words'
-import { commitsAsk, now, useRead, type World } from '../store'
-import { room, Whose } from '../ui/parts'
+import { backTo, between, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
+import { grouped, lasting, many, titleOf, why } from '../model/words'
+import { againEnv, commitsAsk, now, useRead, type World } from '../store'
+import { How, room } from '../ui/parts'
+import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
 import { WayUp } from '../ui/up'
 import { type History, openBack, openDeploy, useHistory, VersionDetail } from '../ui/version'
@@ -62,18 +64,25 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
   const usual = () => h.stats()?.usual ?? null
   const Head = () => (
     <Column gap={8} testTag="deploys-head">
-      <Whose env={props.env()} hue={props.hue()} strong />
+      <How env={props.env()} hue={props.hue()} world={props.world} />
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={3} testTag="deploys-title">
         {titleNow(h, now())}
       </Text>
       <Text role="small" tone="muted" maxLines={3} visible={!!rhythm(h)} testTag="rhythm">
         {rhythm(h) ?? ''}
       </Text>
-      <Text role="small" tone="warning" maxLines={2} visible={!!h.kept().error} testTag="deploys-old">
-        {h.kept().error
-          ? `Couldn’t read the versions: ${why(h.kept().error)}${h.all().length ? '. These are from before' : ''}`
-          : ''}
-      </Text>
+      <Show when={h.kept().error}>
+        {(e) => (
+          <Row gap={12} align="center">
+            <Text role="small" tone="warning" weight={1} maxLines={3} testTag="deploys-old">
+              {`Couldn’t read the versions: ${why(e())}${h.all().length ? '. These are from before' : ''}`}
+            </Text>
+            <Button testTag="read-again" small kind="outline" onPress={() => againEnv(props.env().id)}>
+              Try again
+            </Button>
+          </Row>
+        )}
+      </Show>
     </Column>
   )
   return (
@@ -84,11 +93,18 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
           <Column gap={12} padding={room() === 'phone' ? [16, 16] : [20, 24]}>
             <Show when={h.kept().value !== null || h.kept().error !== null}>
               <Head />
-              <Text tone="muted" testTag="no-versions" visible={h.kept().error === null}>
-                {props.env().branch
-                  ? `Push to ${props.env().branch}, and its first version goes up here.`
-                  : 'Its first version shows here when it goes up.'}
-              </Text>
+              <Show
+                when={h.kept().error}
+                fallback={
+                  <Text tone="muted" testTag="no-versions">
+                    {props.env().branch
+                      ? `Push to ${props.env().branch}, and its first version goes up here.`
+                      : 'Its first version shows here when it goes up.'}
+                  </Text>
+                }
+              >
+                <Known env={props.env()} />
+              </Show>
             </Show>
           </Column>
         </Scroll>
@@ -164,6 +180,44 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
   )
 }
 
+/** Without the list, what the project itself says of its versions: the one that serves and the newest. */
+function Known(props: { env: Env }) {
+  const all = () => [props.env.latest, props.env.current].filter((d): d is Deployment => d !== null)
+  return (
+    <Column gap={12} testTag="known">
+      <For each={all()}>
+        {(d) => (
+          <Row gap={12} align="center" testTag={`known:${d.number}`}>
+            <Release
+              size="large"
+              state={
+                d.current
+                  ? 'live'
+                  : isGoing(d) || d.status === 'needs_action'
+                    ? 'coming'
+                    : d.status === 'failed'
+                      ? 'failed'
+                      : 'missing'
+              }
+            />
+            <Column weight={1} gap={2}>
+              <Text role="strong" maxLines={2} onPress={() => openDeploy(props.env, d.id)}>
+                {`#${d.number}, ${titleOf(d)}`}
+              </Text>
+              <Row gap={4} align="center">
+                <Text role="small" tone="muted" maxLines={1}>
+                  {d.current ? 'Serves since' : isGoing(d) ? 'On its way since' : 'Newest, from'}
+                </Text>
+                <Timestamp at={d.finishedAt ?? d.createdAt} style="dateTime" role="small" tone="muted" />
+              </Row>
+            </Column>
+          </Row>
+        )}
+      </For>
+    </Column>
+  )
+}
+
 /** The newest ones side by side; an older page is one tap away. */
 function Newest(props: {
   turns: readonly Turn[]
@@ -174,34 +228,30 @@ function Newest(props: {
 }) {
   const [back, setBack] = createSignal(0)
   const page = createMemo(() => pageOf(props.turns, MOST[room()], back()))
-  return (
-    <Column gap={8}>
-      <Turns
-        turns={page().items}
-        usual={props.usual}
-        now={now()}
-        hue={props.hue}
-        selected={props.selected?.d.id ?? null}
-        onSelect={props.onSelect}
-        height={room() === 'phone' ? 150 : 170}
+  const more = () => page().older || back() > 0
+  const Step = (step: { by: 1 | -1 }) => (
+    <Show when={more()}>
+      <IconButton
+        testTag={step.by > 0 ? 'older' : 'newer'}
+        icon={step.by > 0 ? 'chevron-left' : 'chevron-right'}
+        label={step.by > 0 ? 'Older versions' : 'Newer versions'}
+        enabled={step.by > 0 ? page().older : back() > 0}
+        onPress={() => setBack((n) => Math.max(0, n + step.by))}
       />
-      <Row align="center" justify="spaceBetween" visible={page().older || back() > 0}>
-        <IconButton
-          testTag="older"
-          icon="chevron-left"
-          label="Older versions"
-          enabled={page().older}
-          onPress={() => setBack((n) => n + 1)}
-        />
-        <IconButton
-          testTag="newer"
-          icon="chevron-right"
-          label="Newer versions"
-          enabled={back() > 0}
-          onPress={() => setBack((n) => Math.max(0, n - 1))}
-        />
-      </Row>
-    </Column>
+    </Show>
+  )
+  return (
+    <Turns
+      turns={page().items}
+      usual={props.usual}
+      now={now()}
+      hue={props.hue}
+      selected={props.selected?.d.id ?? null}
+      onSelect={props.onSelect}
+      height={room() === 'phone' ? 150 : 170}
+      older={<Step by={1} />}
+      newer={<Step by={-1} />}
+    />
   )
 }
 

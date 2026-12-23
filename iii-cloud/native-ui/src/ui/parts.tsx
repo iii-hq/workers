@@ -26,10 +26,10 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import type { Env, Level, Project } from '../model/api'
-import { type State, WORD } from '../model/day'
+import { beganAt, type State, WORD } from '../model/day'
 import { sameList } from '../model/same'
-import { why } from '../model/words'
-import { again, OnScreen, toast, useNews, usePlace, type World } from '../store'
+import { short, why } from '../model/words'
+import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
 
 /** A page of the app: it hears the worker's news, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => (
@@ -148,25 +148,67 @@ export function EnvTag(props: { env: Pick<Env, 'name' | 'production'>; onPress?:
   )
 }
 
-/** Whose environment it is: the project's dot, its name, and the environment's tag. */
-export function Whose(props: { env: Env; hue: Hue; strong?: boolean; onPress?: () => void }) {
-  const Tag = () => <EnvTag env={props.env} onPress={props.onPress} />
+/**
+ * How an environment is, in the first line of its pages: the project's dot,
+ * the environment and the state in one row. The bar over it says the
+ * project's name, and nothing says it twice.
+ */
+export function How(props: {
+  env: Env
+  hue: Hue
+  world: World
+  /** Where no bar says whose it is. */
+  named?: boolean
+  /** When the trouble began, where the page reads it closer than the list does. */
+  since?: number | null
+  /** Another sentence, where the page is about something else than how it is now. */
+  children?: JSX.Element
+}) {
+  const state = () => props.world.state(props.env)
+  const since = () =>
+    state() !== 'failing'
+      ? null
+      : (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals ?? null))
+  const apart = () => !!props.named && isLong(props.env)
+  const Name = () => (
+    <>
+      <StatusDot hue={props.hue} />
+      <Text role="strong" maxLines={1}>
+        {props.env.project}
+      </Text>
+    </>
+  )
   return (
-    <Column gap={6} testTag="whose">
-      <Row gap={8} align="center">
-        <StatusDot hue={props.hue} />
-        <Text role={props.strong ? 'strong' : 'small'} maxLines={1}>
-          {props.env.project}
-        </Text>
-        <Show when={!isLong(props.env)}>
-          <Tag />
-        </Show>
-      </Row>
-      <Show when={isLong(props.env)}>
-        <Row>
-          <Tag />
+    <Column gap={6} testTag="how">
+      <Show when={apart()}>
+        <Row gap={8} align="center">
+          <Name />
         </Row>
       </Show>
+      <Row gap={8} align="center" wrap>
+        <Show when={!apart()}>
+          <Show when={props.named} fallback={<StatusDot hue={props.hue} />}>
+            <Name />
+          </Show>
+        </Show>
+        <EnvTag env={props.env} />
+        <Show when={!props.children} fallback={props.children}>
+          <StateMark state={state()} />
+          <Text role="smallStrong" tone={toneOf(state())}>
+            {since() === null ? WORD[state()] : 'Failing since'}
+          </Text>
+          <Show when={since()}>
+            {(at) => (
+              <>
+                <Timestamp at={at()} style="time" role="code" tone="danger" />
+                <Text role="small" tone="muted" testTag="for">
+                  {`for ${short(now() - at())}`}
+                </Text>
+              </>
+            )}
+          </Show>
+        </Show>
+      </Row>
     </Column>
   )
 }

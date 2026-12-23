@@ -7,9 +7,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Json } from './world'
 
-/** Written by another branch of this worker: its schema is not the one here yet. */
-const SOON = new Set(['iii-cloud::handoff', 'iii-cloud::handoffs'])
-
 interface Golden {
   request_schema: Json
   response_schema: Json
@@ -19,7 +16,7 @@ export function golden(fn: string): Golden | null {
   let found = read.get(fn)
   if (found === undefined) {
     const path = join(import.meta.dirname, '../../tests/golden/schemas', `${fn.replaceAll('::', '.')}.json`)
-    found = !SOON.has(fn) && existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as Golden) : null
+    found = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as Golden) : null
     read.set(fn, found)
   }
   return found

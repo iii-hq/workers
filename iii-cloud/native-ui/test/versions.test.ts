@@ -2,7 +2,8 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, read, tagged, type Worker, worker } from './fake'
-import { world } from './world'
+import { item, valuesOf } from './values'
+import { type Json, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -97,6 +98,80 @@ describe('by project', () => {
   })
 })
 
+describe('its values', () => {
+  const words = (tag: string) => read(host, tag).slice(0, 2)
+  it('are said where they aren’t the same, and only those', async () => {
+    await open()
+    expect(tagged(host, 'value:')).toEqual([
+      'GIFT_CARD_SIGNING_KEY',
+      'HTTP_TIMEOUT_MS',
+      'LOG_LEVEL',
+      'WAREHOUSE_URL',
+      'PUSH_KEY',
+    ])
+    expect(words('value:GIFT_CARD_SIGNING_KEY')).toEqual([
+      'GIFT_CARD_SIGNING_KEY',
+      'production not set, staging and dev set',
+    ])
+    expect(words('value:HTTP_TIMEOUT_MS')[1]).toBe('production 5000, staging and dev 10000')
+    // Nothing is set there: what the code takes then, for this name is a variable elsewhere.
+    expect(words('value:LOG_LEVEL')[1]).toBe('production info, staging and dev debug')
+    expect(read(host, 'even:shop')).toEqual(['2 values are the same everywhere.'])
+  })
+  it('say what the waiting commits don’t find in production, before the way up', async () => {
+    await open()
+    expect(read(host, 'lacking:shop')).toEqual([
+      'GIFT_CARD_SIGNING_KEY',
+      'production has no value for it. The commits would wait there until it has',
+    ])
+    const all = read(host, 'board:shop')
+    expect(all.indexOf('production has no value for it. The commits would wait there until it has')).toBeLessThan(
+      all.indexOf('Open the pull request to production'),
+    )
+  })
+  it('never show a secret’s value nor its length, whatever the worker says', async () => {
+    const w = worker(world())
+    w.more['iii-cloud::values'] = (p) =>
+      valuesOf(
+        String(p.environment_id),
+        p.environment_id === 'shop-prod'
+          ? [
+              item('TOKEN', '*', { value: 'hunter2-hunter2' }),
+              item('PASSWORD', null, { need: 'has_default', default: 'dev-secret' }),
+            ]
+          : [item('TOKEN', null), item('PASSWORD', '*')],
+      )
+    await open(w)
+    expect(words('value:TOKEN')[1]).toBe('production set, staging and dev not set')
+    expect(words('value:PASSWORD')[1]).toBe('production its default, staging and dev set')
+    expect(/hunter2|dev-secret/.test(JSON.stringify(host.tree()))).toBe(false)
+  })
+  it('of a project further down are read only when somebody asks', async () => {
+    const w = await open()
+    const read = () => called(host, 'iii-cloud::values').map((p) => p.environment_id)
+    expect(read().sort()).toEqual(['cour-prod', 'cour-stg', 'shop-dev', 'shop-prod', 'shop-stg'])
+    await host.press('compare:support')
+    await host.tick(100)
+    expect(read()).toEqual(expect.arrayContaining(['supp-prod', 'supp-stg']))
+    expect(words('value:CHAT_WEBHOOK_SECRET')[1]).toBe('production not set, staging set')
+    expect(w.cloud.writes).toEqual([])
+  })
+  it('say which environment couldn’t be read, and go on with the others', async () => {
+    const w = worker(world())
+    w.more['iii-cloud::values'] = (p) => {
+      if (p.environment_id === 'shop-dev') throw new HostError('CLOUD_UNREACHABLE', 'x')
+      return valuesOf(String(p.environment_id))
+    }
+    await open(w)
+    expect(words('value:HTTP_TIMEOUT_MS')[1]).toBe('production 5000, staging 10000')
+    expect(read(host, 'even:shop')).toEqual(['2 values are the same everywhere. Couldn’t read the values of dev.'])
+  })
+  it('aren’t there with a worker that can’t say them', async () => {
+    await open(worker(world(), { without: new Set(['iii-cloud::values']) }))
+    expect([tagged(host, 'value'), tagged(host, 'compare:'), tagged(host, 'lacking:')]).toEqual([[], [], []])
+  })
+})
+
 describe('by environment', () => {
   it('puts every project’s production together', async () => {
     await open()
@@ -121,8 +196,29 @@ describe('on a desk', () => {
       'Mira,',
     ])
     expect(read(host, 'odd')).toEqual(['ALSO NOT THE SAME', 'courier’s #57 isn’t on staging'])
-    // Its button is in the panel, once.
+    // Its button is in the panel, once, and what stands in its way is said over it.
     expect(tagged(host, 'take:')).toEqual(['shop'])
+    expect([tagged(host, 'lacking:'), read(host, 'take').includes('GIFT_CARD_SIGNING_KEY')]).toEqual([['shop'], true])
+  })
+  it('has a commit in one line, its columns right after it, and production filled', async () => {
+    host = await app(worker(world()), { env: DESK })
+    await host.mount('root')
+    await host.tick(200)
+    await host.select('tab', 1)
+    await host.tick(200)
+    expect(read(host, 'commit:51ad9c0')).toEqual(['Split the address form', 'Ana,', '51ad9c0', '#212'])
+    expect(read(host, 'column:shop-prod')).toEqual(['production'])
+    expect(tagged(host, 'tag:production').length).toBeGreaterThan(0)
+    const cells = (tag: string) =>
+      ((host.find(tag).slots?.children ?? []) as { props?: Json }[]).map((c) => c.props?.width)
+    // The commit's own width, then the columns: nothing between them takes what is left of the page.
+    expect(cells('commit:51ad9c0')).toEqual([460, 148, 148, 148])
+    expect(read(host, 'value:WAREHOUSE_URL')).toEqual([
+      'WAREHOUSE_URL',
+      'https://wh2.acme.example',
+      'https://wh-test.acme.example',
+      'https://wh-test.acme.example',
+    ])
   })
   it('has no panel when production lacks nothing', async () => {
     const w = worker(world())

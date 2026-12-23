@@ -28,6 +28,7 @@ import { isLive, type Window } from '../model/logs-read'
 import { wentLive } from '../model/versions'
 import { SECOND } from '../model/words'
 import { now, useWorld, type World } from '../store'
+import { Tree } from '../ui/envrow'
 import { Gate } from '../ui/gate'
 import { Book } from '../ui/logbook'
 import { LineView, lineOf } from '../ui/logline'
@@ -35,7 +36,6 @@ import { KEYS, type Stream, StreamColumn, useStream } from '../ui/loglines'
 import { type LogPlace, useLogPlace, type View, worst } from '../ui/logplace'
 import { Asleep, HandAll, SaidColumn, SaidDesk, SentenceSteps, SentenceView, WindowPick } from '../ui/logsaid'
 import { huesOf, room, Silence } from '../ui/parts'
-import { Tree } from './env'
 
 export function LogsPage(props: { params: JsonObject }) {
   const [id, setId] = createSignal(String(props.params.id ?? ''))

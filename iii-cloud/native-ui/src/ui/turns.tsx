@@ -16,6 +16,7 @@ import {
   For,
   type Hue,
   iii,
+  type JSX,
   Row,
   Show,
   Spacer,
@@ -27,6 +28,7 @@ import type { Bars } from '../model/api'
 import { clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
 import { edgeOf } from '../model/release'
 import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
+import { along, left, right } from './along'
 import { Axis } from './clock'
 import { Boxes } from './ink'
 
@@ -88,6 +90,9 @@ export function Turns(props: {
   selected: string | null
   onSelect: (id: string) => void
   height: number
+  /** At the ends of the line under it, so that they take no band of their own. */
+  older?: JSX.Element
+  newer?: JSX.Element
 }) {
   const at = () => props.turns.findIndex((t) => t.d.id === props.selected)
   const top = createMemo(() => Math.max(1, ...props.turns.map((t) => heightOf(t, props.usual))))
@@ -107,7 +112,7 @@ export function Turns(props: {
     <Column gap={4} testTag="turns">
       <Box width={-1} height={props.height}>
         <Row width={-1} height={props.height}>
-          <For each={props.turns}>
+          <For each={along(props.turns)}>
             {(t) => (
               <Column weight={1} height={props.height} justify="end" align="center">
                 <Over turn={t} px={px(t) + (t.d.id === props.selected ? RING : 0)} width={7} />
@@ -134,7 +139,7 @@ export function Turns(props: {
         </Column>
       </Box>
       <Row width={-1}>
-        <For each={props.turns}>
+        <For each={along(props.turns)}>
           {(t) => (
             <Column weight={1} align="center">
               {/* In a large type a number that doesn't fit ends in dots: cut, it would be another number. */}
@@ -171,10 +176,14 @@ export function Turns(props: {
         unit={unit() === DAY ? 'days' : 'h'}
         onSelect={pick}
       />
-      <Row width={-1}>
-        <Text role="small" tone="muted" weight={1} maxLines={2}>
-          {`Up, how long it took to go live${props.usual ? ', the line is the usual' : ''}. Down, how long it served.`}
-        </Text>
+      <Row width={-1} gap={4} align="center">
+        {along([
+          props.older,
+          <Text role="small" tone="muted" weight={1} maxLines={2} align="center">
+            {`Up, how long it took to go live${props.usual ? ', the line is the usual' : ''}. Down, how long it served.`}
+          </Text>,
+          props.newer,
+        ])}
       </Row>
     </Column>
   )
@@ -255,28 +264,32 @@ export function Week(props: {
               return (
                 <Column width={-1} height={props.height} justify="end">
                   <Row width={-1} visible={place().free || t.d.id === props.selected}>
-                    <Spacer weight={i + 0.5} visible={!place().left} />
-                    <Column weight={place().left ? i + 0.5 : SLOTS - i - 0.5} align={place().left ? 'end' : 'start'}>
-                      <Text
-                        role="codeSmall"
-                        tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'muted'}
-                        maxLines={1}
-                      >
-                        {String(t.d.number)}
-                      </Text>
-                    </Column>
-                    <Spacer weight={SLOTS - i - 0.5} visible={place().left} />
+                    {along([
+                      <Spacer weight={i + 0.5} visible={!place().left} />,
+                      <Column weight={place().left ? i + 0.5 : SLOTS - i - 0.5} align={place().left ? right() : left()}>
+                        <Text
+                          role="codeSmall"
+                          tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'muted'}
+                          maxLines={1}
+                        >
+                          {String(t.d.number)}
+                        </Text>
+                      </Column>,
+                      <Spacer weight={SLOTS - i - 0.5} visible={place().left} />,
+                    ])}
                   </Row>
                   <Spacer
                     size={Math.max(0, place().over - tall() - (t.went === 'failed' || t.went === 'never' ? 0 : DOT))}
                   />
                   {/* As wide as its bar's slot, so that it stands right over it. */}
                   <Row width={-1}>
-                    <Spacer weight={Math.max(0.001, i)} />
-                    <Column weight={1} align="center">
-                      <Over turn={t} px={tall()} width={7} />
-                    </Column>
-                    <Spacer weight={Math.max(0.001, SLOTS - i - 1)} />
+                    {along([
+                      <Spacer weight={Math.max(0.001, i)} />,
+                      <Column weight={1} align="center">
+                        <Over turn={t} px={tall()} width={7} />
+                      </Column>,
+                      <Spacer weight={Math.max(0.001, SLOTS - i - 1)} />,
+                    ])}
                   </Row>
                 </Column>
               )

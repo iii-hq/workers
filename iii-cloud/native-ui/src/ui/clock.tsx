@@ -30,6 +30,7 @@ import type { Bars, Deployment } from '../model/api'
 import { badStretches, indexAt, startOf } from '../model/day'
 import { fraction } from '../model/versions'
 import { grouped, many } from '../model/words'
+import { along } from './along'
 import { Release } from './release'
 
 /** The stretch of time a page's charts share. */
@@ -44,9 +45,11 @@ export function AtMoment(props: { at: number | null; span: Span; children: JSX.E
   return (
     <Show when={f() !== null}>
       <Row width={-1} align="stretch">
-        <Spacer weight={Math.max(0.0001, f() ?? 0)} />
-        {props.children}
-        <Spacer weight={Math.max(0.0001, 1 - (f() ?? 0))} />
+        {along([
+          <Spacer weight={Math.max(0.0001, f() ?? 0)} />,
+          props.children,
+          <Spacer weight={Math.max(0.0001, 1 - (f() ?? 0))} />,
+        ])}
       </Row>
     </Show>
   )
@@ -66,29 +69,32 @@ export function Clocked(props: { at: number | null; span: Span; height: number; 
 
 /** A red line over each stretch that failed: a few errors among thousands of requests are too low to see as a bar. */
 function BadLine(props: { bars: Bars }) {
-  const bad = createMemo(() => badStretches(props.bars))
-  const end = () => props.bars.from + props.bars.requests.length * props.bars.every
+  const parts = createMemo(() => {
+    const end = props.bars.from + props.bars.requests.length * props.bars.every
+    let at = props.bars.from
+    const out: { bad: boolean; wide: number }[] = []
+    const to = (t: number, bad: boolean) => {
+      if (t > at) out.push({ bad, wide: (t - at) / props.bars.every })
+      at = Math.max(at, t)
+    }
+    for (const b of badStretches(props.bars)) {
+      to(b.from, false)
+      to(b.to, true)
+    }
+    to(end, false)
+    return along(out)
+  })
   return (
     <Row width={-1} height={LINE} testTag="bad">
-      <For each={bad()}>
-        {(b, i) => (
-          <>
-            <Show when={b.from > (i() ? bad()[i() - 1].to : props.bars.from)}>
-              <Spacer weight={(b.from - (i() ? bad()[i() - 1].to : props.bars.from)) / props.bars.every} />
-            </Show>
-            <Meter
-              weight={(b.to - b.from) / props.bars.every}
-              thickness={LINE}
-              values={[1]}
-              max={1}
-              tones={['danger']}
-            />
-          </>
-        )}
+      <For each={parts()}>
+        {(p) =>
+          p.bad ? (
+            <Meter weight={p.wide} thickness={LINE} values={[1]} max={1} tones={['danger']} />
+          ) : (
+            <Spacer weight={p.wide} />
+          )
+        }
       </For>
-      <Show when={bad().length === 0 || bad()[bad().length - 1].to < end()}>
-        <Spacer weight={(end() - (bad()[bad().length - 1]?.to ?? props.bars.from)) / props.bars.every} />
-      </Show>
     </Row>
   )
 }

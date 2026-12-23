@@ -24,6 +24,7 @@ import type { Deployment, Env, Group } from '../model/api'
 import { canCancel, clock, doneOf, laidOut, type Step, stepsOf, usualOf } from '../model/deploys'
 import { and, doing, titleOf } from '../model/words'
 import { groupsAsk, now, useRead } from '../store'
+import { along } from './along'
 import { Boxes } from './ink'
 import { HoldButton, room } from './parts'
 import type { History } from './version'
@@ -220,15 +221,17 @@ function Lane(props: {
     const from = props.at?.from ?? 0
     return (
       <Row width={-1}>
-        <Spacer weight={Math.max(0.001, from / props.end)} />
-        <Meter
-          weight={Math.max(0.004, (to - from) / props.end)}
-          thickness={thickness}
-          max={1}
-          values={[1]}
-          tones={[tone]}
-        />
-        <Spacer weight={Math.max(0.001, 1 - to / props.end)} />
+        {along([
+          <Spacer weight={Math.max(0.001, from / props.end)} />,
+          <Meter
+            weight={Math.max(0.004, (to - from) / props.end)}
+            thickness={thickness}
+            max={1}
+            values={[1]}
+            tones={[tone]}
+          />,
+          <Spacer weight={Math.max(0.001, 1 - to / props.end)} />,
+        ])}
       </Row>
     )
   }

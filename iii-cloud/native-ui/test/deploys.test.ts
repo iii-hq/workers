@@ -30,6 +30,35 @@ const drop = (w: Worker, env: string, n: number) => {
   w.cloud.deployments[env] = w.cloud.deployments[env].filter((d) => d.number !== n)
 }
 
+/** The marks over a chart, from the left of the screen to its right: a host that lays out from right to left turns its rows. */
+function marks(tag: string, turned: boolean): (string | number)[] {
+  const out: (string | number)[] = []
+  const walk = (node: ReturnType<TestHost['find']>) => {
+    if (node.props?.role === 'codeSmall' && typeof node.props.text === 'string' && /\d/.test(node.props.text))
+      out.push(node.props.text)
+    const kids = Object.values(node.slots ?? {}).flat() as ReturnType<TestHost['find']>[]
+    for (const kid of node.type === 'Row' && turned ? [...kids].reverse() : kids) walk(kid)
+  }
+  walk(host.find(tag))
+  return out
+}
+
+describe('where a language is read from right to left', () => {
+  it('has every version over its own bar: time runs to the right in a chart', async () => {
+    await deploys('shop-prod')
+    const usual = marks('turns', false)
+    expect(usual.length).toBeGreaterThan(5)
+    expect([...usual].map(Number).sort((a, b) => a - b)).toEqual(usual.map(Number))
+    host.dispose()
+    await deploys('shop-prod', undefined, { env: { platform: 'android', locale: 'ar-EG' } })
+    expect(marks('turns', true)).toEqual(usual)
+    host.dispose()
+    // The other apps are in English only: their rows stay as they are.
+    await deploys('shop-prod', undefined, { env: { platform: 'ios', locale: 'ar-EG' } })
+    expect(marks('turns', false)).toEqual(usual)
+  })
+})
+
 describe('the list', () => {
   it('is a tab of the environment, and opens on what serves', async () => {
     await open('env', { id: 'shop-prod' })
@@ -150,6 +179,18 @@ describe('the list', () => {
     expect(there('no-versions')).toBe(false)
     // The project says what serves; that nothing ever did would be made up.
     expect(read(host, 'deploys-title')[0]).toMatch(/^#57 live for /)
+    expect(read(host, 'known')).toEqual(['#57, Keep the route history in memory', 'Serves since'])
+  })
+  it('reads it again when it is asked to, and goes on from there', async () => {
+    const w = worker(world())
+    w.cloud.refused['/deployments'] = { status: 503, code: 'DOWN', message: 'x' }
+    await deploys('supp-prod', w)
+    // What is on its way or waits is told too.
+    expect(tagged(host, 'known:')).toEqual(['88', '87'])
+    delete w.cloud.refused['/deployments']
+    await host.press('read-again')
+    await host.tick(100)
+    expect([there('turn:87'), there('known'), there('deploys-old')]).toEqual([true, false, false])
   })
   it('doesn’t say that nothing went live when nobody knows', async () => {
     const w = worker(world())

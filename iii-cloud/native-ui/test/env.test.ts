@@ -23,8 +23,9 @@ const said = () => host.toasts.map((t) => t.text)
 describe('something that fails', () => {
   it('opens at the moment it began, with what was true then', async () => {
     await open('cour-prod')
+    // The bar says whose it is, once.
+    expect(host.prop('env', 'title')).toBe('courier')
     expect(read(host, 'state')).toEqual([
-      'courier',
       'production',
       'Failing since',
       'for 1 h 2 min',
