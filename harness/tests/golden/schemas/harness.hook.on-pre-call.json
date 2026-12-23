@@ -128,6 +128,26 @@
           "namespace"
         ],
         "type": "object"
+      },
+      "ParentLink": {
+        "description": "Sub-agent linkage recorded on a child turn (harness.md § Sub-agents).",
+        "properties": {
+          "function_call_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_call_id",
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
       }
     },
     "description": "`harness::hook::on-pre-call` input.",
@@ -157,6 +177,17 @@
           "string",
           "null"
         ]
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentLink"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The spawning call, on a sub-agent's turn: the harness's own link, which no caller writes."
       },
       "point": {
         "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
@@ -233,6 +264,26 @@
           "namespace"
         ],
         "type": "object"
+      },
+      "ParentLink": {
+        "description": "Sub-agent linkage recorded on a child turn (harness.md § Sub-agents).",
+        "properties": {
+          "function_call_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_call_id",
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
       }
     },
     "description": "`harness::hook::on-pre-call` input.",
@@ -262,6 +313,17 @@
           "string",
           "null"
         ]
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentLink"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The spawning call, on a sub-agent's turn: the harness's own link, which no caller writes."
       },
       "point": {
         "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",

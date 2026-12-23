@@ -210,6 +210,11 @@ impl HookRegistry {
         arguments: &Value,
     ) -> Value {
         let mut input = self.envelope(point, record, step);
+        // A gate reads for which session a sub-agent acts. Only the live
+        // link: whoever makes a session may say under which it is shown.
+        if point == HookPoint::PreCall {
+            crate::events::put_parent(&mut input, record.parent.as_ref(), None);
+        }
         input["call"] = serde_json::json!({
             "id": call_id,
             "function_id": function_id,
@@ -1849,6 +1854,42 @@ mod tests {
                 "{point:?}"
             );
         }
+    }
+
+    /// A gate knows a sub-agent's call by `parent`, which only a live spawn
+    /// link writes, never the session it is shown under.
+    #[test]
+    fn a_pre_call_input_names_the_turn_that_spawned_it() {
+        let hooks = HookRegistry::new(Arc::new(IIIClient::new("ws://127.0.0.1:0")));
+        let mut record = crate::types::turn::tests::record();
+        record.parent = None;
+        record.display_parent_session_id = Some("s_shown_under".into());
+        let input = |record: &TurnRecord, point| {
+            hooks.call_hook_input(
+                point,
+                record,
+                0,
+                "c_1",
+                "coder::update-file",
+                "default",
+                &json!({}),
+            )
+        };
+        let shown = input(&record, HookPoint::PreCall);
+        assert!(shown.get("parent").is_none(), "{shown}");
+        assert!(shown.get("parent_session_id").is_none(), "{shown}");
+        record.parent = Some(crate::types::turn::ParentLink {
+            session_id: "s_parent".into(),
+            turn_id: "t_parent".into(),
+            function_call_id: "c_spawn".into(),
+        });
+        let spawned = input(&record, HookPoint::PreCall);
+        assert_eq!(
+            spawned["parent"],
+            json!({ "session_id": "s_parent", "turn_id": "t_parent", "function_call_id": "c_spawn" })
+        );
+        assert!(spawned.get("parent_session_id").is_none(), "{spawned}");
+        assert!(input(&record, HookPoint::PostCall).get("parent").is_none());
     }
 
     /// Every envelope, and the input static injections are selected against,
