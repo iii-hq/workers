@@ -50,8 +50,6 @@ import {
   actNote,
   actSays,
   answerText,
-  DEPLOYS,
-  deploysOf,
   type Feed,
   type Free,
   type Hand,
@@ -66,6 +64,7 @@ import {
   stageOf,
   thenText,
   undoOf,
+  usedUp,
   type Verify,
 } from '../model/agents'
 import type { Deployment, Env } from '../model/api'
@@ -253,7 +252,7 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
     setOpen(false)
     setNote(null)
   }
-  const used = () => deploysOf(h())
+  const used = () => h().deploys.made
   const fixed = () => onlyReads(h()) || !props.world.can(FN.reach)
   const ways = (): Way[] => {
     const { production } = props.env
@@ -266,7 +265,9 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
               reach: 'production',
               wide: 3,
               label:
-                h().reach === 'production' ? `Hold to let it deploy ${DEPLOYS} more times` : 'Hold to let it deploy',
+                h().reach === 'production'
+                  ? `Hold to let it deploy ${h().deploys.most} more times`
+                  : 'Hold to let it deploy',
             } as const,
           ]
         : []),
@@ -430,7 +431,7 @@ function Questions(props: {
       </Button>
     </Show>
   )
-  const usedUp = () => props.of.production && props.of.reach === 'production' && deploysOf(props.of) >= DEPLOYS
+  const over = () => props.of.production && props.of.reach === 'production' && usedUp(props.of)
   return (
     <>
       <For each={questions}>
@@ -516,7 +517,7 @@ function Questions(props: {
             <SeeIt />
           </Show>
         </Row>
-        <Small visible={usedUp()} testTag="used-up-then">
+        <Small visible={over()} testTag="used-up-then">
           {`It deploys again once you let it, under “${REACH.production.word}”.`}
         </Small>
         <Show when={room() === 'phone'}>
@@ -608,23 +609,27 @@ export function Acts(props: {
   const h = () => props.of
   const can = useCanWrite()
   const undo = createMemo(() => (can() && h().mine ? undoOf(h(), props.all) : null))
-  const counts = () => props.env.production && (h().reach === 'production' || deploysOf(h()) > 0)
+  const counts = () => props.env.production && (h().reach === 'production' || h().deploys.made > 0)
   return (
     <Column gap={10} testTag="acts">
       <Heading
         title="WHAT IT DID THERE"
-        aside={counts() ? `${deploysOf(h())} of ${DEPLOYS} deploys to production` : undefined}
+        aside={counts() ? `${h().deploys.made} of ${h().deploys.most} deploys to production` : undefined}
       />
-      <Text
-        role="small"
-        tone="attention"
-        visible={counts() && isOpen(h()) && deploysOf(h()) >= DEPLOYS}
-        testTag="used-up"
-      >
+      <Text role="small" tone="attention" visible={counts() && isOpen(h()) && usedUp(h())} testTag="used-up">
         It used its deploys, and asks you before another one.
       </Text>
       <Loose of={props.was} />
       <Small visible={!h().acts.length}>{isOpen(h()) ? 'Nothing so far.' : 'Nothing.'}</Small>
+      <Show when={h().answered}>
+        {(a) => (
+          <Row gap={10} align="start" testTag="answered">
+            <Timestamp at={a().at} style="time" role="codeSmall" tone="muted" />
+            <Icon name="corner-down-right" tone="muted" size={14} />
+            <Text weight={1} maxLines={3}>{`${h().mine ? 'You' : (h().by ?? 'Its person')} answered ${a().said}`}</Text>
+          </Row>
+        )}
+      </Show>
       <For each={h().acts}>
         {(a) => (
           <Row gap={10} align="start" testTag={`act:${a.id}`}>

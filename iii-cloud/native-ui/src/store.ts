@@ -21,7 +21,7 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Feed, type Free, freeOf, type Given, type Hand, readFeed, readGiven } from './model/agents'
+import { type Feed, type Free, freeOf, type Given, type Hand, isOpen, readFeed, readGiven } from './model/agents'
 import {
   type Act,
   type Bars,
@@ -31,6 +31,7 @@ import {
   type Env,
   type FileInTwo,
   type Group,
+  type Json,
   type Line,
   type Look,
   list,
@@ -88,6 +89,8 @@ export const FN = {
   said: 'iii-cloud::logs::said',
   changes: 'iii-cloud::version::changes',
   file: 'iii-cloud::version::file',
+  copy: 'iii-cloud::handoff::changes',
+  copyFile: 'iii-cloud::handoff::file',
   values: 'iii-cloud::values',
   follow: 'iii-cloud::stream::follow',
   unfollow: 'iii-cloud::stream::unfollow',
@@ -441,6 +444,24 @@ export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<F
   run: async () =>
     sure(readFile, await iii.call(FN.file, { environment_id: e.id, path, from, to }, { timeoutMs: 60_000 })),
 })
+/** What an agent changed in its own copy, before any of it is a version: read again when its list says that it went on. */
+export const copyOf = (h: Hand) => {
+  const of = `${h.handoff} ${h.changed?.count} ${h.changed?.added} ${h.changed?.removed}`
+  const ask = async (fn: string, more?: Json) =>
+    await iii.call(fn, { handoff_id: h.handoff, ...more }, { timeoutMs: 60_000 })
+  return {
+    changes: {
+      key: `copy ${of}`,
+      every: isOpen(h) ? MINUTE : DAY,
+      run: async () => sure(readChanges, await ask(FN.copy)),
+    },
+    file: (path: string): Ask<FileInTwo> => ({
+      key: `copy file ${of} ${path}`,
+      every: isOpen(h) ? MINUTE : DAY,
+      run: async () => sure(readFile, await ask(FN.copyFile, { path })),
+    }),
+  }
+}
 export const previewAsk = (e: Place, id: string): Ask<Preview> => ({
   key: `preview ${e.id} ${id}`,
   every: MINUTE,

@@ -5,7 +5,6 @@ import {
   actNote,
   actSays,
   answerText,
-  deploysOf,
   type Free,
   freeOf,
   freeOne,
@@ -23,6 +22,7 @@ import {
   stretchOf,
   thenText,
   undoOf,
+  usedUp,
   watchedTo,
 } from '../src/model/agents'
 import { each, readDeployments } from '../src/model/api'
@@ -191,18 +191,22 @@ describe('what it did', () => {
     expect(sentSoFar(of({ acts: [act({ outcome: 'not_sent' })] }), numbered)).toBeNull()
     expect(proofOf(of({ state: 'stopped' }), NOW)).toBe('Nothing of it went to production.')
   })
-  it('counts deploys since the person last said how far it goes', () => {
-    const acts = [
-      act({}),
-      wentLive({ id: 'a', at: iso(at(0, 14, 50)) }),
-      wentLive({ id: 'b', outcome: 'unknown' }),
-      wentLive({ id: 'c', outcome: 'not_sent' }),
-      wentLive({ id: 'd', action: 'retry', outcome: 'failed' }),
-      wentLive({ id: 'e', production: false }),
-    ]
-    expect(deploysOf(of({ acts }))).toBe(3)
-    const given = [...(hand().given as Json[]), { at: iso(at(0, 14, 55)), reach: 'production', by: 'iii-app-ios' }]
-    expect(deploysOf(of({ acts, given }))).toBe(2)
+  it('takes the count of its deploys from the worker, and says what its answer leads to by it', () => {
+    const at2 = of({ acts: [act({})], deploys: { made: 2, most: 5 } })
+    expect([at2.deploys, usedUp(at2), thenText(at2)]).toEqual([{ made: 2, most: 5 }, false, 'Then it deploys'])
+    const at5 = of({ deploys: { made: 5, most: 5 } })
+    expect([usedUp(at5), thenText(at5)]).toEqual([true, 'Then it goes on'])
+  })
+  it('keeps what was answered in the words of the options, and one’s own only as that', () => {
+    const answered = (answers: Json[], own = true) =>
+      of({ own, answered: { question_id: 'q', at: iso(at(0, 15, 2)), answers } }).answered?.said
+    expect(answered([{ picked: ['2 GiB'] }])).toBe('“2 GiB”')
+    expect(answered([{ picked: ['2 GiB', '**now**\u202e'], own_words: true }])).toBe(
+      '“2 GiB”, “**now**” and in your own words',
+    )
+    expect(answered([{ picked: [], own_words: true }], false)).toBe('in their own words')
+    expect(answered([{ picked: ['Yes'] }, { skipped: true }])).toBe('“Yes”; nothing to one of them')
+    expect(of({ answered: { question_id: 'q', at: iso(NOW), answers: [] } }).answered).toBeNull()
   })
 })
 

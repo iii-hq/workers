@@ -23,7 +23,7 @@ import { canCancel } from './model/deploys'
 import { giveProduction } from './model/reach'
 import { type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
-import { called, Refusal, why } from './model/words'
+import { called, cloneWhy, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
@@ -485,6 +485,8 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
             ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
             intent: look ? 'investigate' : 'fix',
             ...(look ? {} : { reach }),
+            // Said for a version that failed: the worker leaves that one as a draft otherwise.
+            ...(fixes === 'deploy_fix' && !look ? { draft: false } : {}),
             text,
             moment: {
               from: iso(problem.from),
@@ -637,7 +639,7 @@ export async function clone(
     if ((e as { code?: unknown }).code === 'timeout') {
       return { failed: 'It takes longer than two minutes. It may still be on its way: look in that folder in a while' }
     }
-    return { failed: why(e) }
+    return { failed: cloneWhy(e, repository, path) }
   }
 }
 

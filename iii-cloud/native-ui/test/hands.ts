@@ -81,6 +81,9 @@ export const CHANGED: Json = {
 }
 
 /** One hand-off, at work since 14:46 and free to act in production. */
+/** As the worker counts them: what wasn't sent and going back aren't among them. */
+const madeOf = (acts: Json[]): number =>
+  acts.filter((a) => a.production && a.outcome !== 'not_sent' && (a.action === 'deploy' || a.action === 'retry')).length
 export const hand = (more: Json = {}): Json => ({
   id: 'hand-courier-7c1e',
   kind: 'live_fix',
@@ -100,7 +103,12 @@ export const hand = (more: Json = {}): Json => ({
   question: null,
   reach: 'production',
   given: [{ at: iso(GIVEN_AT), reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d', screen: 'android' }],
+  started_by: more.own === false ? 'Leo' : 'Ana',
+  moment: null,
+  answered: null,
   acts: [],
+  counted_from: 0,
+  deploys: { made: madeOf((more.acts ?? []) as Json[]), most: 3 },
   changed: null,
   measure: null,
   verify: null,

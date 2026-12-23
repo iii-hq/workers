@@ -278,6 +278,8 @@ export interface Changes {
     hidden: boolean
   }[]
   cut: boolean
+  /** An agent's own copy: files it changed and hasn't committed, in none of the lists. */
+  still: number
 }
 export function readChanges(raw: unknown): Changes | null {
   const o = obj(raw)
@@ -310,6 +312,7 @@ export function readChanges(raw: unknown): Changes | null {
         ? { container: str(c.container), key, before: str(c.before), after: str(c.after), hidden: c.hidden === true }
         : null
     }),
+    still: num(o.uncommitted) ?? 0,
     cut: o.cut === true,
   }
 }

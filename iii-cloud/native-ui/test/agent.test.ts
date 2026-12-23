@@ -7,6 +7,7 @@ import {
   asked,
   asking,
   BEGAN,
+  CHANGED,
   feed,
   hand,
   inProduction,
@@ -62,6 +63,62 @@ describe('what it is at', () => {
     // The same graph as the trouble, before and after, and the stretch it is watched.
     expect([there('trial-requests'), read(host, 'watched')]).toEqual([true, ['Watched until']])
     expect(read(host, 'acts')).toContain('1 of 3 deploys to production')
+  })
+  it('says when it came back, whose agent it is, and what was answered last', async () => {
+    const back = verify('came_back', { came_back_at: iso(at(0, 15, 11)) })
+    const answered = { question_id: 'q', at: iso(at(0, 15, 2)), answers: [{ picked: ['2 GiB'] }] }
+    await agent(watching({ own: false, started_by: 'Leo', verify: back, answered }))
+    expect(read(host, 'watched')).toEqual(['It came back at'])
+    expect(host.prop('watched-at', 'at')).toBe(at(0, 15, 11))
+    expect(read(host, 'head')[1]).toBe('Leo’s agent, since')
+    expect(read(host, 'answered')).toEqual(['Leo answered “2 GiB”'])
+    host.dispose()
+    await agent(watching({ own: false, started_by: null }))
+    expect(read(host, 'head')[1]).toBe('Another person’s agent, since')
+  })
+  it('draws its graph and can be handed over again when its brief can’t be read', async () => {
+    const moment = { from: iso(at(0, 14, 21)), to: iso(at(0, 14, 46)), worker: 'tracker' }
+    const w = withHands(worker(mended()), () => [watching({ state: 'stopped', result: 'stopped', moment })])
+    w.more['iii-cloud::handoff::brief'] = () => {
+      throw new HostError('NOT_FOUND', 'gone')
+    }
+    await open('agent', { id: ID }, w)
+    expect([there('trial-requests'), read(host, 'hand')]).toEqual([true, ['Hand it over again']])
+  })
+  it('shows the lines of its own copy before it is a version, and only its files where that copy is elsewhere', async () => {
+    const w = withHands(worker(mended(false)), () => [hand({ changed: CHANGED })])
+    const file = {
+      path: 'src/routes.ts',
+      status: 'changed',
+      added: 14,
+      removed: 3,
+      secret: false,
+      workers: ['tracker'],
+    }
+    w.more['iii-cloud::handoff::changes'] = () => ({
+      ...{ handoff_id: ID, read_from: 'folder', branch: 'iii/courier', base: '51ad9c0', commit: '9d2f0c1', cut: false },
+      files: [file],
+      commits: [],
+      undone: [],
+      compose: null,
+      uncommitted: 2,
+    })
+    w.more['iii-cloud::handoff::file'] = () => ({
+      path: file.path,
+      from: { state: 'text', text: 'a\nb\n', cut: false, hidden: 0 },
+      to: { state: 'text', text: 'a\nc\n', cut: false, hidden: 0 },
+    })
+    await open('agent', { id: ID }, w, { env: DESK })
+    expect(called(host, 'iii-cloud::handoff::changes')).toEqual([{ handoff_id: ID }])
+    expect(called(host, 'iii-cloud::handoff::file')).toEqual([{ handoff_id: ID, path: file.path }])
+    expect(read(host, 'still')).toEqual(['It is still at 2 files'])
+    expect(there(`patch:${file.path}`)).toBe(true)
+    host.dispose()
+    w.more['iii-cloud::handoff::changes'] = () => {
+      throw new HostError('NO_COPY', 'This agent has no copy of the code on this computer.')
+    }
+    await open('agent', { id: ID }, w, { env: DESK })
+    expect([there('no-lines'), read(host, 'its-change').length > 3]).toEqual([true, true])
   })
   it('says held, came back and not known in three ways, and none of them counts down', async () => {
     const over = async (state: string, result: string, note: string | null = null) => {
@@ -526,7 +583,7 @@ describe('how far it goes', () => {
       expect([tag, there(tag)]).toEqual([tag, false])
     expect(read(host, 'head')).toEqual([
       'production',
-      'Another person’s agent asks, since',
+      'Leo’s agent asks, since',
       'How long should a route stay in memory?',
       'The person it works for answers it.',
       'About: tracker keeps running out of memory',
