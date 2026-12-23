@@ -74,6 +74,20 @@ describe('what it keeps', () => {
     expect(host.prop('squares', 'a11yLabel')).toBe('9 of 20 sessions are open')
     expect(read(host, 'vault:store-default')).toEqual(['Redis', '128 MiB', 'of memory'])
   })
+  it('has its squares no wider than their card, on a tablet of two columns too', async () => {
+    const wide = (env: Json) => async () => {
+      await open({ stores: many, env })
+      const all = host.findAll('squares').flatMap((n) => Object.values(n.slots ?? {}).flat())
+      const w = Math.max(...all.map((n) => Number(n.props?.width)))
+      host.dispose()
+      return w
+    }
+    expect(await wide({ ...DESK, width: 1210, height: 834 })()).toBeLessThan(220)
+    expect(await wide(DESK)()).toBe(297)
+    expect(await wide({ width: 320 })()).toBeLessThan(260)
+    await open()
+    expect(Object.values(host.find('squares').slots ?? {}).flat()[0].props?.width).toBe(297)
+  })
   it('says the worst first, and marks it', async () => {
     await open({ stores: many })
     expect(read(host, 'data-title')).toEqual(['128 messages wait, and nobody takes them'])
