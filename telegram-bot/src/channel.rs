@@ -695,6 +695,7 @@ fn refusal_of(reason: Option<&str>) -> Answered {
         Some("item_closed") => "That one is already closed.",
         Some("invalid_input") => "That option does not exist.",
         Some("action_not_allowed") => "That answer is not available for this item.",
+        Some(channel::NO_ANSWER) => channel::MAYBE_DECIDED,
         _ => "That did not go through. Try again.",
     };
     Answered::Say(text.to_string())
@@ -1024,6 +1025,11 @@ mod tests {
         assert_eq!(
             refusal_of(Some("item_closed")),
             Answered::Say("That one is already closed.".into())
+        );
+        // One that may have counted is said to be neither.
+        assert_eq!(
+            refusal_of(Some(channel::NO_ANSWER)),
+            Answered::Say(channel::MAYBE_DECIDED.into())
         );
     }
 

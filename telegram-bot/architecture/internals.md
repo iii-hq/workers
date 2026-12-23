@@ -100,6 +100,8 @@ user taps a button ─► webhook handle_callback:
      d: → approval::resolve(Deny, reason)
      w: → approval::resolve(Allow) THEN, when it counted, approval::approve-always(function_id)
      answerCallbackQuery(toast); delete cb token
+     no answer from the gate → the toast says so (or, out of time, that it may or may
+     not have counted), no rule is saved, and the keyboard and cb token stay to try again
 
 approval-gate calls approval::on-pending-resolved ─► on-pending-resolved:
      clear the inline keyboard (editMessageReplyMarkup), if the message shows the

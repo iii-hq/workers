@@ -56,6 +56,8 @@ struct Bus {
     refuse_received: Option<&'static str>,
     /// What `approval::list-pending` answers.
     pending: Vec<Value>,
+    /// The functions that fail, with the error each gives; `null` never answers.
+    fail: HashMap<&'static str, Value>,
 }
 
 struct Rig {
@@ -144,6 +146,15 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             baggage: message["baggage"].as_str().map(str::to_string),
         });
         let key = |data: &Value| data["key"].as_str().unwrap_or_default().to_string();
+        let mut reply = json!({
+            "type": "invocationresult",
+            "invocation_id": message["invocation_id"],
+            "function_id": function_id,
+        });
+        if let Some(error) = bus.fail.get(function_id.as_str()) {
+            reply["error"] = error.clone();
+            return if error.is_null() { vec![] } else { vec![reply] };
+        }
         let result = match function_id.as_str() {
             missing if bus.missing.iter().any(|name| missing.starts_with(name)) => {
                 Err(missing.to_string())
@@ -192,14 +203,8 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             "approval::resolve" => {
                 Ok(json!({ "resolved": data["pending_at"].as_i64().is_none_or(|at| at == 1_800) }))
             }
-            "approval::approve-always" => Ok(json!({})),
             other => Err(other.to_string()),
         };
-        let mut reply = json!({
-            "type": "invocationresult",
-            "invocation_id": message["invocation_id"],
-            "function_id": function_id,
-        });
         match result {
             Ok(value) => reply["result"] = value,
             Err(code) if code == "invalid_request" => {
@@ -719,42 +724,6 @@ async fn a_message_answers_only_the_hold_it_shows() {
     assert_eq!(rig.telegram.calls("editMessageReplyMarkup").len(), 1);
 }
 
-/// An answer nobody took is told so, and the same button gives it again.
-#[tokio::test]
-async fn an_answer_that_failed_is_not_shown_as_given() {
-    let rig = rig(true, polling()).await;
-    rig.store("session:s_9:chat", json!(PAIRED));
-    let record = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
-        "function_id": "shell::fs::rm", "pending_at": 1_800 }))
-    .unwrap();
-    telegram_bot::functions::bindings::pending_created::handle_internal(&rig.deps, record)
-        .await
-        .unwrap();
-    let asked = &rig.telegram.calls("sendMessage")[0]["reply_markup"]["inline_keyboard"];
-    let always = (asked.as_array().unwrap().iter())
-        .flat_map(|row| row.as_array().unwrap())
-        .find_map(|button| {
-            button["callback_data"]
-                .as_str()
-                .filter(|d| d.starts_with("w:"))
-        })
-        .unwrap();
-
-    rig.missing(&["approval::resolve"]);
-    let _ = webhook::process_update(&rig.deps, press(PAIRED, always)).await;
-    assert_eq!(
-        answered_with(&rig),
-        "Your answer was not recorded. Try again."
-    );
-    assert!(rig.telegram.calls("editMessageReplyMarkup").is_empty());
-
-    rig.missing(&[]);
-    webhook::process_update(&rig.deps, press(PAIRED, always))
-        .await
-        .unwrap();
-    assert_eq!(answered_with(&rig), "Approved always");
-}
-
 /// "Approve always" becomes a rule only when the decision counted.
 #[tokio::test]
 async fn only_an_answer_that_counted_makes_a_rule() {
@@ -788,7 +757,7 @@ async fn only_an_answer_that_counted_makes_a_rule() {
 
     rig.missing(&["approval::approve-always"]);
     let said = press_always(1_800).await;
-    assert!(said.contains("The rule was not saved"), "{said}");
+    assert!(said.contains("was not saved"), "{said}");
 }
 
 /// The same call held since `at`, sent to the chat.
@@ -889,6 +858,107 @@ async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
             answered_with(&rig)
         );
         assert_eq!(rig.calls_of("approval::approve-always").len(), rules);
+    }
+}
+
+/// Taps "Approve always" on the last message sent, and gives what the person reads.
+async fn approve_always(rig: &Rig) -> String {
+    let sent = rig.telegram.calls("sendMessage").pop().unwrap();
+    let button = &sent["reply_markup"]["inline_keyboard"][1][0]["callback_data"];
+    let tap = press(PAIRED, button.as_str().unwrap());
+    webhook::process_update(&rig.deps, tap).await.unwrap();
+    answered_with(rig)
+}
+
+/// A tap the gate did not take is not said to count: the message keeps its
+/// buttons, and whoever tapped reads what happened in plain words.
+#[tokio::test]
+async fn a_tap_the_gate_did_not_answer_leaves_the_message_to_try_again() {
+    let rig = rig(true, polling()).await;
+    {
+        let mut cfg = rig.deps.config.write().await;
+        *cfg = Arc::new(WorkerConfig {
+            timeout_ms: 300,
+            ..(**cfg).clone()
+        });
+    }
+    hold(&rig, 1_800).await;
+    // The control plane says who may decide.
+    rig.bus.lock().unwrap().sends_to = Some("77");
+    let missing = json!({ "code": "function_not_found", "message": "approval::resolve" });
+    // The gate's own call, to the harness, ran out of time.
+    let late = json!({ "code": "invocation_failed", "message": "handler error: \
+        approval/harness_unavailable: harness::function::resolve failed: invocation timed out" });
+    for (at, error, said) in [
+        ("approval::resolve", missing.clone(), "Nothing was decided"),
+        ("state::get", missing.clone(), "Nothing was decided"),
+        (
+            "approval::resolve",
+            Value::Null,
+            "may or may not have counted",
+        ),
+        ("approval::resolve", late, "may or may not have counted"),
+    ] {
+        rig.bus.lock().unwrap().fail = HashMap::from([(at, error)]);
+        let text = approve_always(&rig).await;
+        assert!(text.contains(said) && text.contains("ry again"), "{text}");
+        // Telegram cuts what a tap answers at 200 characters.
+        assert!(!text.contains("::") && text.len() <= 200, "{text}");
+        assert!(rig.telegram.calls("editMessageReplyMarkup").is_empty());
+        assert!(rig.calls_of("approval::approve-always").is_empty());
+    }
+    // Nobody says who may decide, as while the machine starts: Telegram keeps
+    // the tap, so nothing is said of it yet.
+    {
+        let mut bus = rig.bus.lock().unwrap();
+        bus.sends_to = None;
+        bus.fail = HashMap::from([("state::get", missing)]);
+    }
+    let said = rig.telegram.calls("answerCallbackQuery").len();
+    let sent = rig.telegram.calls("sendMessage").pop().unwrap();
+    let button = &sent["reply_markup"]["inline_keyboard"][1][0]["callback_data"];
+    let tap = press(PAIRED, button.as_str().unwrap());
+    let kept = webhook::process_update(&rig.deps, tap).await;
+    assert!(
+        matches!(&kept, Err(iii_sdk::Error::Remote { code, .. }) if code == "not_taken"),
+        "{kept:?}"
+    );
+    assert_eq!(rig.telegram.calls("answerCallbackQuery").len(), said);
+    // The gate is back: the same button answers.
+    rig.bus.lock().unwrap().fail.clear();
+    assert_eq!(approve_always(&rig).await, "Approved always");
+    assert_eq!(rig.calls_of("approval::approve-always").len(), 1);
+}
+
+/// The end of the hold closes the message when the answer had counted after all.
+#[tokio::test]
+async fn the_end_of_a_hold_closes_a_message_whose_answer_was_not_heard() {
+    let rig = rig(true, polling()).await;
+    hold(&rig, 1_800).await;
+    let late = json!({ "code": "TIMEOUT", "message": "invocation timed out" });
+    rig.bus.lock().unwrap().fail = HashMap::from([("approval::resolve", late)]);
+    approve_always(&rig).await;
+    let own = json!({ "pending_at": 1_800, "resolved_at": 1_850 });
+    assert_eq!(end(&rig, own).await, 1);
+    assert_eq!(rig.telegram.calls("editMessageReplyMarkup").len(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_whose_rule_was_not_saved_says_so() {
+    let rig = rig(true, polling()).await;
+    for (error, said) in [
+        (
+            json!({ "code": "function_not_found", "message": "approval::approve-always" }),
+            "Approved. The rule for later calls was not saved.",
+        ),
+        (
+            json!({ "code": "TIMEOUT", "message": "invocation timed out" }),
+            "Approved. The rule for later calls may not have been saved.",
+        ),
+    ] {
+        hold(&rig, 1_800).await;
+        rig.bus.lock().unwrap().fail = HashMap::from([("approval::approve-always", error)]);
+        assert_eq!(approve_always(&rig).await, said);
     }
 }
 

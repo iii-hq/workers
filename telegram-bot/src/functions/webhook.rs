@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use iii_activity::channel;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
@@ -533,30 +534,25 @@ async fn handle_callback(
                 let id = message.message_id;
                 let _ = telegram::edit_message_reply_markup(deps, chat_id, id).await;
             }
-            let said = iii_activity::channel::CANNOT_ANSWER;
+            let said = channel::CANNOT_ANSWER;
             telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
             return Ok(());
         }
-        let taken = match resolve_callback(deps, token, decision, always, &cfg).await {
-            Ok(taken) => taken,
-            // The request still waits, and its buttons still answer.
-            Err(e) => {
-                let said = "Your answer was not recorded. Try again.";
-                telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
-                return Err(e);
-            }
-        };
+        let tapped = resolve_callback(deps, token, decision, always, &cfg).await;
         // Its buttons decide nothing any more; a newer message, if the call
         // is held for something else, keeps its own.
-        if let (Taken::No, Some(message)) = (&taken, &cb.message) {
+        if let (Tapped::Nothing, Some(message)) = (&tapped, &cb.message) {
             let _ = telegram::edit_message_reply_markup(deps, chat_id, message.message_id).await;
         }
-        let said = match taken {
-            Taken::Yes => word,
-            Taken::WithoutItsRule => "Approved. The rule was not saved: the next call asks again.",
-            Taken::No => "Nothing was decided: this request was already answered, or changed.",
+        let said = match tapped {
+            Tapped::Decided => word.to_owned(),
+            Tapped::DecidedOnce(unsaved) => format!("Approved. {unsaved}"),
+            Tapped::Nothing => {
+                "Nothing was decided: this request was already answered, or changed.".to_owned()
+            }
+            Tapped::Unanswered(why) => why.to_owned(),
         };
-        telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
+        telegram::answer_callback_query(deps, &cb.id, Some(&said)).await?;
         return Ok(());
     }
 
@@ -564,14 +560,18 @@ async fn handle_callback(
     Ok(())
 }
 
-/// What came of a pressed button.
-enum Taken {
-    Yes,
-    /// The call was approved, and the "always" was not saved.
-    WithoutItsRule,
+/// What came of a tap on a held call's button.
+enum Tapped {
+    Decided,
+    /// The call was approved, and the rule for later ones was not saved: what
+    /// to say of it.
+    DecidedOnce(&'static str),
     /// There is nothing left to decide, or the call is held for something else
     /// than the message shows.
-    No,
+    Nothing,
+    /// Nobody said it counted: what to say. The message keeps its buttons, to
+    /// try again, and the end of its hold closes it if it did count.
+    Unanswered(&'static str),
 }
 
 async fn resolve_callback(
@@ -580,15 +580,15 @@ async fn resolve_callback(
     decision: ResolveDecision,
     approve_always: bool,
     cfg: &WorkerConfig,
-) -> Result<Taken, Error> {
-    if !deps.approval_gate.is_available() {
-        return Ok(Taken::No);
-    }
-    let Some(data) = kv::load_approval_callback(deps, token).await else {
-        return Ok(Taken::No);
+) -> Tapped {
+    let data = match kv::load_approval_callback(deps, token).await {
+        Ok(Some(data)) => data,
+        Ok(None) => return Tapped::Nothing,
+        Err(error) => {
+            tracing::warn!(%error, "approval callback not read");
+            return Tapped::Unanswered(channel::NOT_DECIDED);
+        }
     };
-    let (session_id, function_id) = (data.session_id.clone(), data.function_id);
-    let namespace = data.namespace.clone();
     let reason = if decision == ResolveDecision::Deny {
         Some("rejected via telegram".into())
     } else {
@@ -597,35 +597,42 @@ async fn resolve_callback(
     let answer = approval::resolve(
         &deps.iii,
         approval::ResolveRequest {
-            session_id: data.session_id,
+            session_id: data.session_id.clone(),
             function_call_id: data.function_call_id,
             decision,
             reason,
-            namespace: data.namespace,
+            namespace: data.namespace.clone(),
             pending_at: data.pending_at,
         },
         cfg.timeout_ms,
     )
-    .await?;
+    .await;
+    let counted = match answer {
+        Ok(answer) => answer.resolved,
+        Err(error) => {
+            tracing::warn!(%error, "approval resolve failed");
+            return Tapped::Unanswered(channel::unanswered(&error));
+        }
+    };
     kv::delete_approval_callback(deps, token).await;
-    if !answer.resolved {
-        return Ok(Taken::No);
+    // A tap that decided nothing allows no later call either.
+    if !counted {
+        return Tapped::Nothing;
     }
-    // Only an answer that counted makes the rule.
     if approve_always
-        && let Err(e) = approval::approve_always(
+        && let Err(error) = approval::approve_always(
             &deps.iii,
-            &session_id,
-            &function_id,
-            namespace.as_deref(),
+            &data.session_id,
+            &data.function_id,
+            data.namespace.as_deref(),
             cfg.timeout_ms,
         )
         .await
     {
-        tracing::warn!(error = %e, "approve always failed");
-        return Ok(Taken::WithoutItsRule);
+        tracing::warn!(%error, "approve always failed");
+        return Tapped::DecidedOnce(channel::rule_not_saved(&error));
     }
-    Ok(Taken::Yes)
+    Tapped::Decided
 }
 
 pub async fn send_user_message(

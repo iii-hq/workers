@@ -304,19 +304,19 @@ pub async fn store_approval_callback(
     Ok(())
 }
 
+/// `None` when the hold the button shows was answered.
 pub async fn load_approval_callback(
     deps: &Deps,
     token: &str,
-) -> Option<crate::types::ApprovalCallbackData> {
+) -> Result<Option<crate::types::ApprovalCallbackData>, Error> {
     let v = state::get(
         &deps.iii,
         STATE_SCOPE,
         &format!("cb:{token}"),
         Some(deps.cfg().await.timeout_ms),
     )
-    .await
-    .ok()?;
-    serde_json::from_value(v).ok()
+    .await?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 pub async fn delete_approval_callback(deps: &Deps, token: &str) {
