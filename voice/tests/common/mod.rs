@@ -25,6 +25,8 @@ pub struct Bus {
     registered: Mutex<HashSet<String>>,
     /// Who is called for what: the function observed, and the target.
     observers: Mutex<HashSet<(String, String)>>,
+    /// Of the worker's functions, the ones a screen observes.
+    drawn: Mutex<HashSet<String>>,
     answered: Mutex<HashMap<String, Value>>,
     /// Frames for the workers. `None` ends their connections.
     to_workers: broadcast::Sender<Option<Value>>,
@@ -50,6 +52,12 @@ impl Bus {
     pub fn observes(&self, function_id: &str) -> bool {
         let observers = self.observers.lock().unwrap();
         observers.iter().any(|(source, _)| source == function_id)
+    }
+
+    /// A screen observes `function_id`, from the next time a worker registers
+    /// it. What it hears is in [`Self::asked`].
+    pub fn draws(&self, function_id: &str) {
+        self.drawn.lock().unwrap().insert(function_id.to_string());
     }
 
     /// Ends every connection, and is a new engine for whoever comes back.
@@ -129,6 +137,7 @@ impl Bus {
             lost_the_schema: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
+            drawn: Mutex::default(),
             answered: Mutex::default(),
             to_workers: broadcast::channel(64).0,
         });
@@ -179,8 +188,17 @@ impl Bus {
         let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
         match frame["type"].as_str()? {
             "registerfunction" => {
-                let mut registered = self.registered.lock().unwrap();
-                registered.insert(word(&frame["id"]));
+                let id = word(&frame["id"]);
+                self.registered.lock().unwrap().insert(id.clone());
+                if self.drawn.lock().unwrap().contains(&id) {
+                    let screen = json!({ "id": "o-1", "target": "screen::draw", "filters": {} });
+                    return Some(json!({
+                        "type": "functionregistered",
+                        "id": id,
+                        "revision": 1,
+                        "observers": [screen],
+                    }));
+                }
             }
             "observe" => {
                 let of = |side: &str| word(&frame[side]["function_id"]);
@@ -203,6 +221,10 @@ impl Bus {
                     Err(error) => answer["error"] = error,
                 }
                 return Some(answer);
+            }
+            // Nobody waits for its answer.
+            "invokefunction" => {
+                let _ = self.reply(&word(&frame["function_id"]), &frame["data"]);
             }
             _ => {}
         }

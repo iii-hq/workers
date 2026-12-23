@@ -1075,10 +1075,23 @@ async fn a_language_is_not_found_out_with_a_download_nobody_said_yes_to() {
             "Finding out your language takes Whisper tiny (multilingual), a download of 78 MB."
         );
     }
+    let has = |functions: Value| {
+        let count = functions.as_array().map(Vec::len);
+        let worker = json!({ "id": "c-browser:387093df", "function_count": count });
+        let answer = json!({ "worker": worker, "functions": functions });
+        world.bus.answer("engine::workers::info", answer);
+    };
+    let as_a_step = "voice::setup::detect_language is not supported as a step";
+    has(json!([]));
     let tried = detect(page, true)
         .await
         .expect_err("nothing can be written");
     assert!(Problem::of(&tried).is_none(), "{tried}");
+    assert!(!tried.contains("step"), "{tried}");
+    // Nor by a step that gave fp the name of a page.
+    has(json!([{ "function_id": "fp::batch" }]));
+    let refused = detect(page, true).await.expect_err("it is a step");
+    assert!(refused.starts_with(as_a_step), "{refused}");
 }
 
 #[tokio::test]
@@ -1220,10 +1233,18 @@ async fn a_step_spends_nothing_at_a_service() {
         for who in [Some("harness"), Some("iii-cli:call"), None] {
             world.bus.answer(
                 "engine::workers::info",
-                json!({ "worker": { "id": format!("c-{}", who.unwrap_or("")) }, "functions": [] }),
+                json!({
+                    "worker": { "id": format!("c-{}", who.unwrap_or("")), "function_count": 0 },
+                    "functions": [],
+                }),
             );
             let said = three_calls(&world, who).await;
             assert!(!said.iter().any(refused), "{who:?} {settings}: {said:?}");
+            let unknown = |answer: &Option<String>| {
+                let error = answer.as_deref().unwrap_or_default();
+                error.contains("didn't say who calls")
+            };
+            assert!(!said.iter().any(unknown), "{who:?} {settings}: {said:?}");
         }
     }
     for settings in here {

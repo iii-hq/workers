@@ -101,6 +101,7 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
     assert!(saved["error"].is_null(), "{saved}");
 
     // Edited while the worker was not there to hear of it.
+    worker.bus.draws("voice::on-choice");
     worker.bus.start_again();
     worker.bus.configuration.lock().unwrap()["stt"] = json!({ "backend": "off" });
     soon("the schema", || {
@@ -118,6 +119,12 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(backend, "off", "the edit was not read");
+    // Who draws the choices hears of it, as of an edit made in front of it.
+    soon("the word of the edit", || {
+        let told = worker.bus.asked("voice::on-choice");
+        told.iter().any(|event| event["state"] == "options")
+    })
+    .await;
     worker.hears(CAME, "c-2").await;
     let saved = worker.turn_reading_off("c-2").await;
     assert!(saved["error"].is_null(), "{saved}");
