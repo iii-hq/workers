@@ -26,10 +26,6 @@ test('registry notes follow a namespaced provider through the engine', async ({
   const root = path.resolve(import.meta.dirname, '..')
   const outDir = info.outputPath('web')
   const config = info.outputPath('engine.yaml')
-  await writeFile(
-    config,
-    `workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: ${port}\n`,
-  )
 
   // Keep the Workers UI fixture, but route every call through the real client.
   await build({
@@ -53,16 +49,38 @@ test('registry notes follow a namespaced provider through the engine', async ({
     build: { outDir },
     preview: { host: '127.0.0.1', port: 0 },
   })
-  const engine = spawn(binary, ['--config', config, '--no-update-check'], {
-    cwd: info.outputDir,
-    env: { HOME: info.outputDir, PATH: process.env.PATH, NO_COLOR: '1' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  const closed = new Promise<void>((resolve) =>
-    engine.once('close', () => resolve()),
-  )
   const clients: IIIClient[] = []
+  let stopEngine: (() => Promise<void>) | undefined
   try {
+    // The listener needs the browser's exact origin, including Vite's assigned port.
+    const pageUrl = new URL(
+      '/e2e/workers-harness/index.html',
+      web.resolvedUrls?.local[0],
+    )
+    await writeFile(
+      config,
+      `workers:
+  - name: iii-worker-manager
+    config:
+      host: 127.0.0.1
+      port: ${port}
+      allowed_origins: ["${pageUrl.origin}"]
+`,
+    )
+    const engine = spawn(binary, ['--config', config, '--no-update-check'], {
+      cwd: info.outputDir,
+      env: { HOME: info.outputDir, PATH: process.env.PATH, NO_COLOR: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const closed = new Promise<void>((resolve) =>
+      engine.once('close', () => resolve()),
+    )
+    stopEngine = async () => {
+      engine.kill('SIGTERM')
+      const force = setTimeout(() => engine.kill('SIGKILL'), 3000)
+      await closed
+      clearTimeout(force)
+    }
     let logs = ''
     engine.stdout.on('data', (chunk) => {
       logs += chunk
@@ -150,10 +168,7 @@ test('registry notes follow a namespaced provider through the engine', async ({
         }
       })
       .toMatchObject({ packages: [{ reason }] })
-    await page.goto(
-      new URL('/e2e/workers-harness/index.html', web.resolvedUrls?.local[0])
-        .href,
-    )
+    await page.goto(pageUrl.href)
     const table = page.getByRole('table')
     await expect(table).toContainText('Waiting for review')
     await expect.poll(() => provider.isObserved(changed)).toBe(true)
@@ -173,10 +188,7 @@ test('registry notes follow a namespaced provider through the engine', async ({
       page.close(),
       ...clients.map((client) => client.shutdown()),
     ])
-    engine.kill('SIGTERM')
-    const force = setTimeout(() => engine.kill('SIGKILL'), 3000)
-    await closed
-    clearTimeout(force)
+    await stopEngine?.()
     await web.close()
     await rm(outDir, { recursive: true, force: true })
   }
