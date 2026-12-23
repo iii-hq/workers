@@ -4,7 +4,7 @@ test "encodes the messages the engine expects" {
     assert json(wire.announce("state-blood", "0.1.0", .Some("blood"), 7))? == json(r#"{
         "type":"invokefunction","function_id":"engine::workers::register","action":{"type":"void"},
         "data":{"runtime":"blood","version":"0.1.0","name":"state-blood","os":"linux","pid":7,
-                "namespace":"blood","features":["large-messages.v1"]}}"#)?
+                "namespace":"blood","features":["observe.v1","observe.v2","large-messages.v1"]}}"#)?
     assert !wire.announce("state-blood", "0.1.0", .None, 7).contains("namespace")
     let spec = handlers.FunctionSpec { id: "state::get", description: "Read \"it\"", request_format: r#"{"type":"object"}"# }
     assert json(wire.register_function(spec))? == json(r#"{
@@ -16,6 +16,47 @@ test "encodes the messages the engine expects" {
     assert json(wire.result_err("i1", "f", "c", "m"))? == json(r#"{
         "type":"invocationresult","invocation_id":"i1","function_id":"f","error":{"code":"c","message":"m"}}"#)?
     assert json(wire.PONG)? == json(r#"{"type":"pong"}"#)?
+    assert json(wire.observer_ack("state::set", .Some("blood"), "o1", 3))? == json(r#"{
+        "type":"observerack","function_id":"state::set","namespace":"blood","id":"o1","revision":3}"#)?
+    assert json(wire.observer_ack("state::set", .None, "o1", 3))? == json(r#"{
+        "type":"observerack","function_id":"state::set","id":"o1","revision":3}"#)?
+}
+
+test "a call of ours names its place and wants an answer only with an id" {
+    let data = kept(r#"{"id":"state"}"#)?
+    // The engine's own functions are in its default namespace.
+    for id in ["configuration::get", "engine::workers::list"] {
+        assert json(wire.invoke(.Some("i9"), id, .Some("blood"), data, .None))? == json("{\"type\":\"invokefunction\",\"invocation_id\":\"i9\",\"function_id\":\"$id\",\"data\":{\"id\":\"state\"}}")?
+    }
+    assert json(wire.invoke(.None, "state::on-changed", .Some("blood"), data, .None))? == json(r#"{
+        "type":"invokefunction","action":{"type":"void"},"function_id":"state::on-changed","namespace":"blood","data":{"id":"state"}}"#)?
+    assert !wire.invoke(.None, "state::on-changed", .None, data, .None).contains("namespace")
+}
+
+test "a call made in another call says so" {
+    let from = received(r#"{"type":"invokefunction","invocation_id":"i1","function_id":"state::set","data":{"a":1},
+        "traceparent":"tp","baggage":"bg","observe_depth":2,"activation":{"observer_id":"o"},
+        "caller":{"worker_id":"w","worker_name":"n","function_id":"app::save","invocation_id":"i0","parent":{"worker_id":"x"}}}"#)?
+    assert from.activation
+    match from.caller {
+        .Some(who) => assert who.worker_id == .Some("w") && who.function_id == .Some("app::save"),
+        .None => assert false,
+    }
+    assert json(wire.invoke(.None, "state::on-changed", .None, kept("null")?, .Some(from)))? == json(r#"{
+        "type":"invokefunction","action":{"type":"void"},"function_id":"state::on-changed","data":null,
+        "traceparent":"tp","baggage":"bg","observe_depth":2,
+        "caller":{"function_id":"state::set","invocation_id":"i1","parent":{
+            "worker_id":"w","worker_name":"n","function_id":"app::save","invocation_id":"i0"}}}"#)?
+}
+
+test "a call from nobody in particular has no parent" {
+    for more in ["", ",\"caller\":null", ",\"caller\":{}", ",\"caller\":{\"parent\":{\"worker_id\":\"x\"}}"] {
+        let from = received("{\"type\":\"invokefunction\",\"invocation_id\":\"i1\",\"function_id\":\"f\"$more}")?
+        assert !from.activation
+        assert json(wire.invoke(.Some("i2"), "g", .None, kept("1")?, .Some(from)))? == json(r#"{
+            "type":"invokefunction","invocation_id":"i2","function_id":"g","data":1,
+            "caller":{"function_id":"f","invocation_id":"i1"}}"#)?
+    }
 }
 
 test "the namespace travels as unpadded base64url" {
@@ -25,19 +66,21 @@ test "the namespace travels as unpadded base64url" {
 
 test "reads what the engine sends" {
     match wire.parse_inbound(b"{\"type\":\"invokefunction\",\"invocation_id\":\"i1\",\"function_id\":\"state::get\",\"data\":{\"b\":1,\"a\":2},\"traceparent\":\"x\"}")? {
-        .Invoke { invocation_id, function_id, data } => {
-            assert invocation_id == .Some("i1")
-            assert function_id == "state::get"
-            assert data.encode() == "{\"a\":2,\"b\":1}"
+        .Invoke(call) => {
+            assert call.invocation_id == .Some("i1")
+            assert call.function_id == "state::get"
+            assert call.data.encode() == "{\"a\":2,\"b\":1}"
         },
         _ => assert false,
     }
     match wire.parse_inbound(b"{\"type\":\"invokefunction\",\"function_id\":\"f\"}")? {
-        .Invoke { invocation_id, data, .. } => assert invocation_id is .None && data.is_null(),
+        .Invoke(call) => assert call.invocation_id is .None && call.data.is_null(),
         _ => assert false,
     }
     match wire.parse_inbound(b"{\"type\":\"workerregistered\",\"worker_id\":\"w\",\"reattach_token\":\"t\",\"features\":[]}")? {
-        .Registered { worker_id, reattach_token } => assert worker_id == "w" && reattach_token == .Some("t"),
+        .Registered { worker_id, reattach_token, v1, v2 } => {
+            assert worker_id == "w" && reattach_token == .Some("t") && !v1 && !v2
+        },
         _ => assert false,
     }
     match wire.parse_inbound(b"{\"type\":\"registrationrejected\",\"code\":\"C\",\"namespace\":\"n\",\"owner_worker_id\":\"o\"}")? {
@@ -45,8 +88,73 @@ test "reads what the engine sends" {
         _ => assert false,
     }
     assert wire.parse_inbound(b"{\"type\":\"ping\"}")? is .Ping
-    for text in ["{\"type\":\"functionregistered\"}", "{\"type\":\"new\"}", "{}", "[]", "{\"type\":\"invokefunction\"}"] {
+    for text in [
+        "{\"type\":\"functionregistered\"}", "{\"type\":\"observeradded\",\"function_id\":\"f\",\"revision\":1}",
+        "{\"type\":\"invocationresult\",\"result\":1}", "{\"type\":\"new\"}", "{}", "[]", "{\"type\":\"invokefunction\"}",
+    ] {
         assert wire.parse_inbound(std.bytes.of_str(text))? is .Ignored
+    }
+}
+
+test "reads what the engine can do" {
+    // features, v1, v2. The second version includes the first.
+    for c in [
+        ("[\"observe.v1\",\"observe.v2\",\"local-dispatch.v1\"]", true, true),
+        ("[\"observe.v1\"]", true, false),
+        ("[\"observe.v2\",7]", true, true),
+        ("\"observe.v2\"", false, false),
+    ] {
+        let text = "{\"type\":\"workerregistered\",\"worker_id\":\"w\",\"features\":${c.0}}"
+        match wire.parse_inbound(std.bytes.of_str(text))? {
+            .Registered { v1, v2, .. } => assert v1 == c.1 && v2 == c.2,
+            _ => assert false,
+        }
+    }
+}
+
+test "reads the answers to our calls" {
+    // The rest of the message, and what the reply says.
+    for c in [
+        (",\"result\":{\"b\":1,\"a\":2}", "ok {\"a\":2,\"b\":1}"),
+        (",\"result\":null", "ok null"),
+        ("", "ok null"),
+        (",\"error\":null,\"result\":1", "ok 1"),
+        (",\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"none\"}", "failed NOT_FOUND: none"),
+    ] {
+        let text = "{\"type\":\"invocationresult\",\"invocation_id\":\"i1\",\"function_id\":\"f\"${c.0}}"
+        match wire.parse_inbound(std.bytes.of_str(text))? {
+            .Result { invocation_id, reply } => {
+                assert invocation_id == "i1"
+                let said = match reply {
+                    .Ok(value) => "ok ${value.encode()}",
+                    .Failed { code, message } => "failed $code: $message",
+                    .TimedOut => "timed out",
+                }
+                assert said == c.1
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "reads who observes our functions" {
+    match wire.parse_inbound(std.bytes.of_str(r#"{"type":"observeradded","function_id":"f","namespace":"blood","revision":2,
+        "observer":{"id":"o1","args":{},"filters":{},"target":"t"}}"#))? {
+        .ObserverAdded { function_id, ns, revision, id } => {
+            assert function_id == "f" && ns == .Some("blood") && revision == 2 && id == "o1"
+        },
+        _ => assert false,
+    }
+    match wire.parse_inbound(std.bytes.of_str(r#"{"type":"functionregistered","id":"f","namespace":"blood","revision":3,
+        "local_dispatch":true,"observers":[{"id":"o1"},{"id":"o2"}]}"#))? {
+        .FunctionRegistered { function_id, ns, revision, observers } => {
+            assert function_id == "f" && ns == .Some("blood") && revision == 3 && observers == ["o1", "o2"]
+        },
+        _ => assert false,
+    }
+    match wire.parse_inbound(b"{\"type\":\"functionregistered\",\"id\":\"f\",\"revision\":1}")? {
+        .FunctionRegistered { ns, observers, .. } => assert ns is .None && observers.is_empty(),
+        _ => assert false,
     }
 }
 
@@ -70,4 +178,9 @@ test "an oversized result becomes payload_too_large" {
     let id = r#""type":"invocationresult","invocation_id":"i1","function_id":"state::get""#
     assert json(wire.result_ok("i1", "state::get", full, false))? == json("{$id,$error}")?
     assert json(wire.result_ok("i1", "state::get", full, true))? == json("{$id,$error,\"matched\":[]}")?
+}
+
+priv fn received(text: str) -> wire.Invoke fails { canon.BadJson, std.NotFound } {
+    let .Invoke(call) = wire.parse_inbound(std.bytes.of_str(text))? else { fail std.NotFound {} }
+    call
 }

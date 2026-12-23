@@ -1,24 +1,41 @@
-/// One connection to the engine: connect, register, receive calls, send replies. It knows the
-/// protocol and nothing about state.
+/// The connection to the engine, and what must outlive one that is lost: who we are to the engine and
+/// the messages that did not go out. It knows the protocol and nothing about state.
 namespace state_blood.session
 
 pub struct Config { pub url: str, pub ns: Option<str>, pub name: str, pub version: str }
 
-/// What the engine called this worker, needed to take over after a lost connection.
-pub struct Identity { pub worker_id: Option<str>, pub reattach_token: Option<str> }
-
 pub enum Event {
-    Call { invocation_id: Option<str>, function_id: str, data: std.json.Value }
+    Call { invoke: state_blood.wire.Invoke }
+    /// How a call that we made ended.
+    Answer { invocation_id: str, reply: state_blood.wire.Reply }
     /// The wait ended with nothing to do.
     Idle
-    /// The connection is gone; a new one may work.
+    /// The connection is gone; connect again.
     Lost { why: str }
     /// The engine refused this worker; trying again cannot help.
-    Fatal { message: str }
+    Fatal { code: str }
+}
+
+pub linear struct Session {
+    priv cfg: Config
+    priv functions: Vec<state_blood.handlers.FunctionSpec>
+    /// .None before connect, and again when the connection is lost.
+    priv link: Option<Link>
+    /// What the engine called this worker, to take over from the lost connection.
+    priv worker_id: Option<str>
+    priv reattach_token: Option<str>
+    /// The messages that did not go out, for the next connection.
+    priv unsent: std.VecDeque<str>
+    /// What came while call_and_wait waited for its answer.
+    priv early: std.VecDeque<Event>
+    priv v2: bool
 }
 
 /// heard and pinged are clock readings: the last traffic from the engine and our last ping.
-pub linear struct Session { priv conn: state_blood.conn.Conn, priv heard: u64, priv pinged: u64 }
+priv linear struct Link { conn: state_blood.conn.Conn, heard: u64, pinged: u64 }
+
+/// The time between two attempts to connect.
+pub const RETRY_MS: u64 = 2_000
 
 priv const PING_EVERY_NS: u64 = 20_000_000_000
 priv const DEAD_AFTER_NS: u64 = 60_000_000_000
@@ -27,105 +44,226 @@ priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 priv const SEND_TIMEOUT_MS: u64 = 60_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
 
-pub fn Session.open(cfg: Config, id: Identity, functions: [state_blood.handlers.FunctionSpec]) -> Session
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
-    fails { state_blood.conn.ConnError }
-{
-    let headers: Vec<(str, str)> = []
-    if cfg.ns is .Some(ns) { headers.push(state_blood.wire.namespace_header(ns)) }
-    let conn = state_blood.conn.Conn.open(cfg.url, headers, CONNECT_TIMEOUT_MS)?
-    errdefer state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
-    if id.worker_id is .Some(old) {
-        conn.send_text(state_blood.wire.reattach(old, id.reattach_token), SEND_TIMEOUT_MS)?
+/// Not connected yet.
+pub fn Session.new(move cfg: Config, move functions: Vec<state_blood.handlers.FunctionSpec>) -> Session {
+    Session {
+        cfg: move cfg,
+        functions: move functions,
+        link: .None,
+        worker_id: .None,
+        reattach_token: .None,
+        unsent: std.VecDeque.new(),
+        early: std.VecDeque.new(),
+        v2: false,
     }
-    conn.send_text(state_blood.wire.announce(cfg.name, cfg.version, cfg.ns, std.sys.Process.pid()), SEND_TIMEOUT_MS)?
-    for f in functions { conn.send_text(state_blood.wire.register_function(f), SEND_TIMEOUT_MS)? }
-    let now = std.sys.Clock.now()
-    Session { conn: move conn, heard: now, pinged: now }
 }
 
-/// Waits up to wait_ms for the next thing the caller must act on. Pings, registration and
-/// messages that make no sense are dealt with here.
-pub fn Session.next(mut s: Session, mut id: Identity, wait_ms: u64) -> Event
+/// Tries once. The engine takes the worker over from the lost connection, then gets its functions
+/// and the messages that wait.
+pub fn Session.connect(mut s: Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    fails { state_blood.conn.ConnError }
+    requires s.link is .None
+{
+    s.connect_within(CONNECT_TIMEOUT_MS)?
+}
+
+/// Waits up to wait_ms for the next thing the caller must act on. Pings, registrations, observers
+/// and messages that make no sense are dealt with here.
+pub fn Session.next(mut s: Session, wait_ms: u64) -> Event
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
-    let deadline = http.read_deadline(std.sys.Clock.now(), wait_ms)
+    if s.early.pop_front() is .Some(event) { return event }
+    s.receive(http.read_deadline(std.sys.Clock.now(), wait_ms))
+}
+
+/// Sends the text now, or after the reconnection if it does not go out whole. The queue has no limit,
+/// as in the Rust SDK: without a connection no call comes that could make it grow.
+pub fn Session.enqueue(mut s: Session, move text: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    if text.len() > state_blood.wire.MAX_MESSAGE {
+        // It would end this connection and each one after it.
+        std.sys.Stdio.eprintln("state-blood: dropped a message of ${text.len()} bytes, which is over the limit")
+        return
+    }
+    if s.unsent.is_empty() && s.send(text) { return }
+    s.unsent.push_back(move text)
+}
+
+/// Calls a function of the engine and does nothing else until it answers, so this is only for the
+/// start. A lost connection does not end the wait: it connects again. What comes meanwhile waits for next.
+pub fn Session.call_and_wait(mut s: Session, function_id: str, data: state_blood.canon.Json, timeout_ms: u64) -> state_blood.wire.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+{
+    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    let ours = try { state_blood.calls.new_id()? } catch {
+        _ => return state_blood.wire.Reply.Failed { code: "no_random", message: "no random bytes" },
+    }
+    s.enqueue(state_blood.wire.invoke(.Some(ours.clone()), function_id, s.cfg.ns, data, .None))
     loop {
-        try {
-            keep_alive(mut s)?
-            let .Some(event) = s.conn.next_event(deadline)? else { return Event.Idle }
-            s.heard = std.sys.Clock.now()
-            match move event {
-                .Message(message) => {
-                    if act_on(mut s, mut id, move message)? is .Some(out) { return out }
-                },
-                .Closed(_) => return Event.Lost { why: "the engine closed the connection" },
-                _ => {},
-            }
-        } catch {
-            Silent {} => return Event.Lost { why: "no traffic for 60 s" },
-            state_blood.conn.ConnError { why } => return Event.Lost { why },
+        match s.receive(deadline) {
+            .Answer { invocation_id, reply } if invocation_id == ours => return reply,
+            .Idle => return state_blood.wire.Reply.TimedOut,
+            .Lost { .. } => if !s.connect_before(deadline) { return state_blood.wire.Reply.TimedOut },
+            .Fatal { code } => {
+                return state_blood.wire.Reply.Failed { code, message: "the engine refused this worker" }
+            },
+            other => s.early.push_back(other),
         }
     }
 }
 
-/// false when the connection is lost.
-pub fn Session.send(mut s: Session, text: str) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-{
-    try {
-        s.conn.send_text(text, SEND_TIMEOUT_MS)?
-        true
-    } catch {
-        _ => false,
-    }
-}
+/// Whether this engine has observe.v2.
+pub fn Session.v2(s: Session) -> bool { s.v2 }
 
 pub fn Session.close(move s: Session) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    let Session { conn, .. } = move s
-    state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
+    let Session { link, .. } = move s
+    if move link is .Some(l) { l.close() }
 }
 
-priv struct Silent {}
-
-priv fn keep_alive(mut s: Session)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-    fails { state_blood.conn.ConnError, Silent }
+priv fn Session.connect_within(mut s: Session, timeout_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    fails { state_blood.conn.ConnError }
+    requires s.link is .None
 {
+    let headers: Vec<(str, str)> = []
+    if s.cfg.ns is .Some(ns) { headers.push(state_blood.wire.namespace_header(ns)) }
+    let conn = state_blood.conn.Conn.open(s.cfg.url, headers, timeout_ms)?
+    errdefer state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
+    if s.worker_id is .Some(old) {
+        conn.send_text(state_blood.wire.reattach(old, s.reattach_token), SEND_TIMEOUT_MS)?
+    }
+    for f in s.functions { conn.send_text(state_blood.wire.register_function(f), SEND_TIMEOUT_MS)? }
+    while s.unsent.front() is .Some(text) {
+        // It stays the first until it went out whole.
+        conn.send_text(text, SEND_TIMEOUT_MS)?
+        let _ = s.unsent.pop_front()
+    }
+    conn.send_text(state_blood.wire.announce(s.cfg.name, s.cfg.version, s.cfg.ns, std.sys.Process.pid()), SEND_TIMEOUT_MS)?
+    s.v2 = false
     let now = std.sys.Clock.now()
-    if now - s.heard > DEAD_AFTER_NS { fail Silent {} }
-    if now - std.num.max(s.heard, s.pinged) > PING_EVERY_NS {
-        s.conn.send_ping(SEND_TIMEOUT_MS)?
-        s.pinged = now
+    s.keep(Link { conn: move conn, heard: now, pinged: now })
+}
+
+/// Tries until it connects. false when the deadline comes first.
+priv fn Session.connect_before(mut s: Session, deadline: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    requires s.link is .None
+{
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let left_ms = (deadline - now) / 1_000_000
+        if (try s.connect_within(std.num.min(left_ms, CONNECT_TIMEOUT_MS))) is .Ok(_) { return true }
+        std.sys.Clock.sleep(std.time.millis(std.num.min(left_ms, RETRY_MS).to_i64()))
     }
 }
 
-priv fn act_on(mut s: Session, mut id: Identity, move message: http.WsMessage) -> Option<Event>
+/// The next thing for the caller, or Idle when the deadline comes first.
+priv fn Session.receive(mut s: Session, deadline: u64) -> Event
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
-    fails { state_blood.conn.ConnError }
 {
-    let .Text(text) = move message else { return .None }
+    loop {
+        let .Some(link) = s.link.take() else { return Event.Lost { why: "not connected" } }
+        match move (try link.next_text(deadline)) {
+            .Ok(text) => {
+                s.keep(move link)
+                if text is .None { return Event.Idle }
+                if s.act_on(text ?? "") is .Some(event) { return event }
+            },
+            .Err(e) => {
+                link.close()
+                return Event.Lost { why: e.why }
+            },
+        }
+    }
+}
+
+priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
     let inbound = try { state_blood.wire.parse_inbound(std.bytes.of_str(text))? } catch {
         e => {
             std.sys.Stdio.eprintln("state-blood: ignored a broken message: ${e.why}")
             return .None
         },
     }
+    // The answers here are only for this connection. If one does not go out, the next read says why.
     match move inbound {
-        .Invoke { invocation_id, function_id, data } => {
-            return .Some(Event.Call { invocation_id: move invocation_id, function_id: move function_id, data: move data })
+        .Invoke(invoke) => return .Some(Event.Call(move invoke)),
+        .Result { invocation_id, reply } => {
+            return .Some(Event.Answer { invocation_id: move invocation_id, reply: move reply })
         },
-        .Ping => s.conn.send_text(state_blood.wire.PONG, SEND_TIMEOUT_MS)?,
-        .Registered { worker_id, reattach_token } => {
-            id = Identity { worker_id: .Some(move worker_id), reattach_token: move reattach_token }
+        .Ping => { let _ = s.send(state_blood.wire.PONG) },
+        .Registered { worker_id, reattach_token, v2, .. } => {
+            s.worker_id = .Some(move worker_id)
+            s.reattach_token = move reattach_token
+            s.v2 = v2
         },
         .Rejected { code, function_id } => {
-            let .Some(f) = move function_id else {
-                return .Some(Event.Fatal { message: "the engine refused this worker: $code" })
-            }
+            let .Some(f) = move function_id else { return .Some(Event.Fatal { code: move code }) }
             std.sys.Stdio.eprintln("state-blood: the engine refused $f: $code")
+        },
+        .FunctionRegistered { function_id, ns, revision, observers } => {
+            // After a reconnection the observers that were there are here, and wait to be accepted again.
+            for id in observers { let _ = s.send(state_blood.wire.observer_ack(function_id, ns, id, revision)) }
+        },
+        .ObserverAdded { function_id, ns, revision, id } => {
+            let _ = s.send(state_blood.wire.observer_ack(function_id, ns, id, revision))
         },
         .Ignored => {},
     }
     .None
+}
+
+/// The link comes out of the session to be used, and goes back in here.
+priv fn Session.keep(mut s: Session, move link: Link) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let before = std.mem.replace(mut s.link, .Some(move link))
+    if move before is .Some(old) { old.close() }
+}
+
+/// false when the text did not go out whole. Then nothing else can, and receive says why after what
+/// the engine sent before.
+priv fn Session.send(mut s: Session, text: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let .Some(link) = s.link.take() else { return false }
+    let sent = (try link.conn.send_text(text, SEND_TIMEOUT_MS)) is .Ok(_)
+    s.keep(move link)
+    sent
+}
+
+/// The next text, or .None when the deadline comes first.
+priv fn Link.next_text(mut l: Link, deadline: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { state_blood.conn.ConnError }
+{
+    loop {
+        let .Some(event) = l.conn.next_event(deadline)? else {
+            l.keep_alive()?
+            return .None
+        }
+        l.heard = std.sys.Clock.now()
+        match move event {
+            .Message(.Text(text)) => return .Some(text),
+            .Closed(_) => fail state_blood.conn.ConnError { why: "the engine closed the connection" },
+            _ => {},
+        }
+    }
+}
+
+priv fn Link.keep_alive(mut l: Link)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { state_blood.conn.ConnError }
+{
+    let now = std.sys.Clock.now()
+    if now - l.heard > DEAD_AFTER_NS { fail state_blood.conn.ConnError { why: "no traffic for 60 s" } }
+    if now - std.num.max(l.heard, l.pinged) > PING_EVERY_NS {
+        l.conn.send_ping(SEND_TIMEOUT_MS)?
+        l.pinged = now
+    }
+}
+
+priv fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Link { conn, .. } = move l
+    state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
 }

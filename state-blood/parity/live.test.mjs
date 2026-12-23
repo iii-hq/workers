@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { client, ready, sleep, startBlood, startEngine, startRelay, tempDir, waitFor } from './lib.mjs'
+import { client, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, tempDir, waitFor } from './lib.mjs'
 
 let engine, c
 const call = (fn, payload) => c.call('state::' + fn, payload, 'blood')
@@ -79,6 +79,117 @@ test('takes over after a cut connection', async () => {
       assert.equal(worker.proc.exitCode, null)
     })
   } finally {
+    relay.close()
+  }
+})
+
+test('delivers a reply that was cut off', async () => {
+  const MIB = 1024 * 1024
+  const relay = await startRelay(engine.url)
+  try {
+    await withWorker({ url: relay.url, saveMs: 60000 }, async (worker) => {
+      const value = 'x'.repeat(20 * MIB)
+      relay.cutAfter(5 * MIB)
+      // The engine ends the calls of a worker that leaves, so this caller never sees the reply.
+      await assert.rejects(call('set', { scope: 's', key: 'k', value }), { code: 'invocation_stopped' })
+      const before = relay.sent()
+      await ready(c, 'blood')
+      assert.ok(relay.sent() - before > 20 * MIB, 'the reply did not come again')
+      assert.ok((await call('get', { scope: 's', key: 'k' })) === value)
+      assert.deepEqual(await call('list_keys', { scope: 's' }), { keys: ['k'] })
+      assert.equal(worker.logs.match(/connected to/g).length, 2)
+      assert.match(worker.logs, /lost the connection: cannot send: /)
+      assert.equal(worker.proc.exitCode, null)
+    })
+  } finally {
+    relay.close()
+  }
+})
+
+/** Runs body against a worker whose engine is the test. */
+async function withFakeEngine(body) {
+  const fake = await startFakeEngine()
+  const worker = startBlood({ url: fake.url, dataDir: join(tempDir(), 'data'), saveMs: 60000 })
+  try {
+    await body(fake, await fake.link(0))
+  } catch (error) {
+    error.message += '\n--- worker log\n' + worker.logs
+    throw error
+  } finally {
+    await worker.stop()
+    fake.close()
+  }
+}
+
+test('sends what did not go out between its functions and its announcement', () =>
+  withFakeEngine(async (fake, first) => {
+    const value = 'x'.repeat(20 * 1024 * 1024)
+    const data = { scope: 's', key: 'k' }
+    first.send({ type: 'invokefunction', invocation_id: 'i0', function_id: 'state::set', data: { ...data, value } })
+    await waitFor(() => first.replies().length === 1, 10000)
+    // The worker gets three calls at once, and the engine reads no more. So the first reply stops halfway.
+    first.ws.pause()
+    first.ws._socket.cork()
+    for (const id of ['i1', 'i2']) first.send({ type: 'invokefunction', invocation_id: id, function_id: 'state::get', data })
+    first.send({ type: 'invokefunction', invocation_id: 'i3', function_id: 'state::list_keys', data })
+    first.ws._socket.uncork()
+    await sleep(500)
+    // The second attempt stops halfway too.
+    fake.failNext()
+    first.ws.terminate()
+    const { messages, replies } = await fake.link(1)
+    assert.deepEqual(messages[0], { type: 'reattach', previous_worker_id: 'w0', reattach_token: 't0' })
+    const types = [...Array(8).fill('registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction']
+    assert.deepEqual(messages.slice(1).map(({ type }) => type), types)
+    assert.deepEqual(replies().map((reply) => reply.invocation_id), ['i1', 'i2', 'i3'])
+    assert.ok(replies()[0].result === value && replies()[1].result === value)
+    assert.deepEqual(replies()[2].result, { keys: ['k'] })
+  }))
+
+test('answers in arrival order', () =>
+  withFakeEngine(async (_, link) => {
+    const data = { scope: 's', key: 'k' }
+    for (let i = 0; i < 200; i++) {
+      link.send({ type: 'invokefunction', invocation_id: 'i' + i, function_id: 'state::set', data: { ...data, value: i } })
+    }
+    link.send({ type: 'invokefunction', invocation_id: 'i200', function_id: 'state::get', data })
+    await waitFor(() => link.replies().length === 201, 10000)
+    assert.deepEqual(link.replies().map((reply) => reply.invocation_id), Array.from({ length: 201 }, (_, i) => 'i' + i))
+    assert.equal(link.replies()[200].result, 199)
+  }))
+
+test('says that a reply too long to send matched no observer', () =>
+  withFakeEngine(async (_, link) => {
+    const data = { scope: 's', key: 'k', value: 'x'.repeat(33 * 1024 * 1024) }
+    for (const [id, name] of [['i0', 'compare-and-set'], ['i1', 'set']]) {
+      link.send({ type: 'invokefunction', invocation_id: id, function_id: 'state::' + name, data })
+    }
+    await waitFor(() => link.replies().length === 2, 10000)
+    const { error, matched } = link.replies()[1]
+    assert.equal(error.code, 'payload_too_large')
+    assert.deepEqual(matched, [])
+  }))
+
+test('its functions can be observed', async () => {
+  const relay = await startRelay(engine.url)
+  const events = []
+  const set = (value) => call('set', { scope: 's', key: 'k', value })
+  let observer
+  try {
+    await withWorker({ url: relay.url }, async (worker) => {
+      observer = c.observe('state::set', 'blood', (event) => events.push(event.input.value))
+      await waitFor(() => observer.state === 'active', 5000)
+      for (let i = 0; i < 10; i++) await set(i)
+      await waitFor(() => events.length >= 10, 5000)
+      relay.cut()
+      await waitFor(() => worker.logs.match(/connected to/g).length === 2 && observer.state === 'active', 10000)
+      await set(10)
+      await waitFor(() => events.length >= 11, 5000)
+      await sleep(200) // an event too many would show here
+      assert.deepEqual(events, Array.from({ length: 11 }, (_, i) => i))
+    })
+  } finally {
+    await observer?.dispose()
     relay.close()
   }
 })

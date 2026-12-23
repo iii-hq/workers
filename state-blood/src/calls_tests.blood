@@ -1,0 +1,72 @@
+namespace state_blood
+
+test "a call is answered once" {
+    let c = calls.Calls.new()
+    c.add("i1", calls.Why.Reload, 10)
+    c.add("i2", claim("i7"), 10)
+    assert taken(mut c, "i3") == "nothing"
+    assert taken(mut c, "i2") == "claim i7"
+    assert taken(mut c, "i2") == "nothing"
+    assert taken(mut c, "i1") == "reload"
+    assert overdue(mut c, 100) == ""
+}
+
+test "a call that nobody answered in time ends once" {
+    let c = calls.Calls.new()
+    c.add("i1", claim("i7"), 20)
+    c.add("i2", calls.Why.Reload, 10)
+    c.add("i3", claim("i8"), 10)
+    assert overdue(mut c, 9) == ""
+    assert overdue(mut c, 10) == "reload, claim i8"
+    assert overdue(mut c, 10) == ""
+    assert taken(mut c, "i2") == "nothing"
+    assert overdue(mut c, 20) == "claim i7"
+}
+
+test "an id is a version 4 UUID" {
+    provide { std.sys.Random.Live } {
+        let ids = [calls.new_id()? for _ in 0..20]
+        for id in ids {
+            assert id.len() == 36
+            for i in 0..36 {
+                let c = id.byte(i)
+                match i {
+                    8 | 13 | 18 | 23 => assert c == '-',
+                    14 => assert c == '4',
+                    19 => assert c == '8' || c == '9' || c == 'a' || c == 'b',
+                    _ => assert std.enc.is_lower_hex_byte(c),
+                }
+            }
+        }
+        assert ids[0] != ids[1]
+    }
+}
+
+priv fn claim(invocation_id: str) -> calls.Why {
+    calls.Why.Claim(wire.Invoke {
+        invocation_id: .Some(invocation_id.clone()),
+        function_id: "state::claim-namespace",
+        data: std.json.Value.Null,
+        caller: .None,
+        activation: false,
+        observe_depth: 0,
+        traceparent: .None,
+        baggage: .None,
+    })
+}
+
+priv fn taken(mut c: calls.Calls, invocation_id: str) -> str {
+    match c.take(invocation_id) {
+        .Some(why) => reason(why),
+        .None => "nothing",
+    }
+}
+
+priv fn overdue(mut c: calls.Calls, now: u64) -> str { std.text.join([reason(why) for why in c.expired(now)], ", ") }
+
+priv fn reason(why: calls.Why) -> str {
+    match why {
+        .Reload => "reload",
+        .Claim(invoke) => "claim ${invoke.invocation_id ?? ""}",
+    }
+}

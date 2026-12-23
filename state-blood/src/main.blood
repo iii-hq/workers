@@ -17,7 +17,6 @@ priv const MIN_SAVE_MS: u64 = 100
 priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
-priv const RETRY_MS: u64 = 2_000
 
 /// save_at and retry_at are the clock readings of the next save and the next connection attempt.
 priv struct Worker {
@@ -104,75 +103,68 @@ priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8
 priv fn serve(mut w: Worker, signals: std.sys.SignalWatcher, writer: Writer) -> End
     needs { std.sys.Host, http.HostLookup }
 {
-    let functions = handlers.functions()
-    let id = session.Identity { worker_id: .None, reattach_token: .None }
+    let link = session.Session.new(w.cfg.clone(), handlers.functions())
+    defer session.Session.close(move link)
     loop {
-        let .Some(link) = connect(mut w, id, functions, signals, writer) else { return End.Stopped }
+        if !connect(mut w, mut link, signals, writer) { return End.Stopped }
         note("connected to ${w.cfg.url}")
-        let end = talk(mut w, mut link, mut id, signals, writer)
-        session.Session.close(move link)
-        if end is .Some(e) { return e }
+        if talk(mut w, mut link, signals, writer) is .Some(end) { return end }
     }
 }
 
-/// Tries until it connects. .None when a signal arrives first.
-priv fn connect(
-    mut w: Worker,
-    id: session.Identity,
-    functions: [handlers.FunctionSpec],
-    signals: std.sys.SignalWatcher,
-    writer: Writer,
-) -> Option<session.Session> needs { std.sys.Host, http.HostLookup } {
+/// Tries until it connects. false when a signal arrives first.
+priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWatcher, writer: Writer) -> bool
+    needs { std.sys.Host, http.HostLookup }
+{
     loop {
         // An attempt can hold this task for 10 s, and the writer would wait for its next scope.
         if !w.saver.busy() && std.sys.Clock.now() >= w.retry_at {
-            w.retry_at = after(RETRY_MS)
-            try { return .Some(session.Session.open(w.cfg, id, functions)?) } catch {
+            w.retry_at = after(session.RETRY_MS)
+            try {
+                link.connect()?
+                return true
+            } catch {
                 e => note("cannot connect to ${w.cfg.url}: ${e.why}"),
             }
         }
         save(mut w, writer)
-        if stopped(signals, turn_ms(w)) { return .None }
+        if stopped(signals, turn_ms(w)) { return false }
     }
 }
 
 /// Answers calls until the connection ends. .None means connect again.
-priv fn talk(
-    mut w: Worker,
-    mut link: session.Session,
-    mut id: session.Identity,
-    signals: std.sys.SignalWatcher,
-    writer: Writer,
-) -> Option<End> needs { std.sys.Host } {
+priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWatcher, writer: Writer) -> Option<End>
+    needs { std.sys.Host }
+{
     loop {
         save(mut w, writer)
         if stopped(signals, 0) { return .Some(End.Stopped) }
-        match link.next(mut id, turn_ms(w)) {
-            .Call { invocation_id, function_id, data } => {
-                let reply = answer(mut w.store, invocation_id ?? "", function_id, data)
-                if invocation_id is .Some(_) && !link.send(reply) {
-                    note("lost the connection while replying")
-                    return .None
-                }
+        match link.next(turn_ms(w)) {
+            .Call(invoke) => {
+                let reply = answer(mut w.store, invoke, link.v2())
+                if invoke.invocation_id is .Some(_) { link.enqueue(move reply) }
             },
+            // Nothing here makes a call yet.
+            .Answer { .. } => {},
             .Idle => {},
             .Lost { why } => {
                 note("lost the connection: $why")
                 return .None
             },
-            .Fatal { message } => {
-                note(message)
+            .Fatal { code } => {
+                note("the engine refused this worker: $code")
                 return .Some(End.Refused)
             },
         }
     }
 }
 
-priv fn answer(mut store: store.Store, invocation_id: str, function_id: str, data: std.json.Value) -> str {
+priv fn answer(mut store: store.Store, invoke: wire.Invoke, v2: bool) -> str {
+    let id = invoke.invocation_id ?? ""
     try {
-        wire.result_ok(invocation_id, function_id, handlers.dispatch(mut store, function_id, data)?, false)
+        wire.result_ok(id, invoke.function_id, handlers.dispatch(mut store, invoke.function_id, invoke.data)?, v2)
     } catch {
-        e => wire.result_err(invocation_id, function_id, e.code, e.message),
+        e => wire.result_err(id, invoke.function_id, e.code, e.message),
     }
 }
 

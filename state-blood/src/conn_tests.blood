@@ -242,12 +242,7 @@ priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
     let end = soon(60_000)
     let server = tls_server()?
     defer server.close()
-    let give_up = soon(10_000)
-    let fd = loop {
-        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) { break fd }
-        if std.sys.Clock.now() > give_up { return }
-        std.sys.Clock.sleep(std.time.millis(1))
-    }
+    let .Some(fd) = next_client(listener) else { return }
     let sock = if secure {
         std.sys.Net.set_nonblocking(fd, true) ?? ()
         http.Socket.handshake(tls.io.Handshake.server_manual(server, move fd, secret(3)), end)?
@@ -255,16 +250,7 @@ priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
         http.Socket.from_fd(move fd)?
     }
     defer sock.close_before(end)
-    let hello = std.bytes.Bytes.new()
-    loop {
-        let .Some(line) = sock.read_line_str(4_096, end)? else { return }
-        if line.len() == 0 { break }
-        if line.starts_with("Sec-WebSocket-Key: ") {
-            hello.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
-            hello.push_str(http.websocket_accept_key(line[19..line.len()]))
-            hello.push_str("\r\n\r\n")
-        }
-    }
+    let hello = upgrade(mut sock, end)?
     http.ws_encode_frame_into(mut hello, true, http.WS_OPCODE_PING, [1, 2], .None)
     http.ws_encode_frame_into(mut hello, true, http.WS_OPCODE_TEXT, b"welcome", .None)
     sock.write_all(hello.view_of(), end)?
@@ -295,6 +281,33 @@ priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
             let answer = if back == http.WS_OPCODE_TEXT { text.view_of() } else { frame.payload.view_of() }
             sock.write_all(http.ws_encode_frame(true, back, answer, .None).view_of(), end)?
             text.clear()
+        }
+    }
+}
+
+/// The next connection, or .None when none comes in 10 s.
+priv fn next_client(listener: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Clock } {
+    let give_up = soon(10_000)
+    loop {
+        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) { return .Some(move fd) }
+        if std.sys.Clock.now() > give_up { return .None }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// Reads the upgrade request and returns the answer to it.
+priv fn upgrade(mut sock: http.Socket, end: u64) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
+{
+    let hello = std.bytes.Bytes.new()
+    loop {
+        let .Some(line) = sock.read_line_str(4_096, end)? else { return hello }
+        if line.len() == 0 { return hello }
+        if line.starts_with("Sec-WebSocket-Key: ") {
+            hello.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+            hello.push_str(http.websocket_accept_key(line[19..line.len()]))
+            hello.push_str("\r\n\r\n")
         }
     }
 }

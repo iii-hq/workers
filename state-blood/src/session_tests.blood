@@ -1,0 +1,156 @@
+namespace state_blood
+
+test "a call at the start waits for its answer" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 1) }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            // It connects by itself.
+            assert said(s.call_and_wait("t::echo", kept(r#"{"a":1}"#)?, 5_000)) == r#"ok {"a":1}"#
+            assert s.v2()
+            assert said(s.call_and_wait("t::fail", kept("1")?, 5_000)) == "failed NOT_FOUND: none"
+            let from = std.sys.Clock.now()
+            assert said(s.call_and_wait("t::quiet", kept("1")?, 100)) == "timed out"
+            assert std.sys.Clock.now() - from >= 100_000_000
+            // What comes meanwhile is not lost: here the answer that was late, and a call.
+            assert said(s.call_and_wait("t::busy", kept("2")?, 5_000)) == "ok 2"
+            assert happened(s.next(0)) == "answer ok 1"
+            assert happened(s.next(0)) == "call i1"
+            assert happened(s.next(0)) == "idle"
+        }
+    }
+}
+
+test "a lost connection does not end the wait" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 2) }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            assert said(s.call_and_wait("t::first", kept("1")?, 5_000)) == "ok \"invokefunction\""
+            let from = std.sys.Clock.now()
+            assert said(s.call_and_wait("t::leave", kept("1")?, 500)) == "timed out"
+            assert std.sys.Clock.now() - from >= 500_000_000
+            // It is connected again, as the same worker.
+            assert said(s.call_and_wait("t::first", kept("1")?, 5_000)) == "ok \"reattach\""
+        }
+    }
+}
+
+test "a call at the start ends in time without an engine" {
+    provide { std.sys.Host, http.DnsLookup } {
+        let listener = listen()?
+        let port = try std.sys.Net.local_port(listener)
+        std.sys.Net.close_quiet(move listener)
+        let s = new_session(port?)
+        defer session.Session.close(move s)
+        let from = std.sys.Clock.now()
+        assert said(s.call_and_wait("t::echo", kept("1")?, 200)) == "timed out"
+        let took = std.sys.Clock.now() - from
+        assert took >= 200_000_000 && took < 1_000_000_000
+        assert happened(s.next(0)) == "lost: not connected"
+    }
+}
+
+test "a message that no engine takes is not kept" {
+    provide { std.sys.Host } {
+        let s = new_session(1)
+        defer session.Session.close(move s)
+        s.enqueue("x".repeat(wire.MAX_MESSAGE + 1))
+        assert s.unsent.is_empty()
+        s.enqueue("x")
+        s.enqueue("y")
+        assert s.unsent.len() == 2 && s.unsent.front() == .Some("x")
+    }
+}
+
+priv fn new_session(port: u16) -> session.Session {
+    session.Session.new(session.Config { url: "ws://127.0.0.1:$port", ns: .None, name: "n", version: "1" }, [])
+}
+
+priv fn said(reply: wire.Reply) -> str {
+    match reply {
+        .Ok(value) => "ok ${value.encode()}",
+        .Failed { code, message } => "failed $code: $message",
+        .TimedOut => "timed out",
+    }
+}
+
+priv fn happened(event: session.Event) -> str {
+    match event {
+        .Call(invoke) => "call ${invoke.invocation_id ?? ""}",
+        .Answer { reply, .. } => "answer ${said(reply)}",
+        .Idle => "idle",
+        .Lost { why } => "lost: $why",
+        .Fatal { code } => "fatal: $code",
+    }
+}
+
+priv fn answer_calls(listener: std.os.Fd, connections: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for _ in 0..connections {
+        try { answer_one_client(listener)? } catch { _ => {} }
+    }
+}
+
+/// An engine that knows what to do from the name of the function. "t::echo" gives the data back,
+/// "t::fail" fails, "t::quiet" does not answer, "t::busy" answers the quiet one and makes a call before it
+/// gives the data back, "t::first" tells the type of the first message, "t::leave" ends the connection.
+priv fn answer_one_client(listener: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, canon.BadJson, std.NotFound }
+{
+    let .Some(fd) = next_client(listener) else { return }
+    let end = soon(60_000)
+    let sock = http.Socket.from_fd(move fd)?
+    defer sock.close_before(end)
+    let hello = upgrade(mut sock, end)?
+    push_text(mut hello, r#"{"type":"workerregistered","worker_id":"w","reattach_token":"t","features":["observe.v2"]}"#)
+    sock.write_all(hello.view_of(), end)?
+    let input = std.bytes.Bytes.new()
+    let first: str = ""
+    let quiet: str = ""
+    while sock.read(mut input, 65_536, end)? > 0 {
+        while http.ws_decode_frame(input.view_of(), conn.FRAME_MAX) is .Frame { frame, consumed } {
+            input.consume(consumed)
+            if frame.opcode == http.WS_OPCODE_CLOSE { return }
+            let m = canon.parse(frame.payload)?
+            let kind = m.get("type")?.as_str() ?? ""
+            if first.len() == 0 { first = kind }
+            if (try m.get("invocation_id")) is .Err(_) { continue }
+            let id = m.get("invocation_id")?.encode()
+            let data = m.get("data")?.encode()
+            let out = std.bytes.Bytes.new()
+            match m.get("function_id")?.as_str() ?? "" {
+                "t::echo" => push_answer(mut out, id, "\"result\":$data"),
+                "t::fail" => push_answer(mut out, id, r#""error":{"code":"NOT_FOUND","message":"none"}"#),
+                "t::quiet" => quiet = id,
+                "t::busy" => {
+                    push_answer(mut out, quiet, "\"result\":1")
+                    push_text(mut out, r#"{"type":"invokefunction","invocation_id":"i1","function_id":"f","data":{}}"#)
+                    push_answer(mut out, id, "\"result\":$data")
+                },
+                "t::first" => push_answer(mut out, id, "\"result\":\"$first\""),
+                "t::leave" => return,
+                _ => {},
+            }
+            sock.write_all(out.view_of(), end)?
+        }
+    }
+}
+
+priv fn push_answer(mut out: std.bytes.Bytes, id: str, how: str) {
+    push_text(mut out, "{\"type\":\"invocationresult\",\"invocation_id\":$id,\"function_id\":\"f\",$how}")
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_TEXT, text, .None)
+}

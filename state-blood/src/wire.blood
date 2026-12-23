@@ -6,13 +6,38 @@ pub const MAX_MESSAGE: u64 = 67_108_864
 
 pub const PONG: str = "{\"type\":\"pong\"}"
 
+/// Who made a call. raw is all that the engine says about it.
+pub struct Caller { pub worker_id: Option<str>, pub function_id: Option<str>, pub raw: std.json.Value }
+
+/// A call of one of our functions. Without an invocation_id the caller wants no reply. activation:
+/// an observer made it. observe_depth: how many observers led to it, which is how the engine stops
+/// a loop of them.
+pub struct Invoke {
+    pub invocation_id: Option<str>
+    pub function_id: str
+    pub data: std.json.Value
+    pub caller: Option<Caller>
+    pub activation: bool
+    pub observe_depth: u64
+    pub traceparent: Option<str>
+    pub baggage: Option<str>
+}
+
+/// How a call of ours ended.
+pub enum Reply { Ok { value: std.json.Value }, Failed { code: str, message: str }, TimedOut }
+
 pub enum Inbound {
-    /// Without an invocation_id the caller wants no reply.
-    Invoke { invocation_id: Option<str>, function_id: str, data: std.json.Value }
+    Invoke { call: Invoke }
+    Result { invocation_id: str, reply: Reply }
     Ping
-    Registered { worker_id: str, reattach_token: Option<str> }
+    /// v1 and v2 say that the engine has observe.v1 and observe.v2.
+    Registered { worker_id: str, reattach_token: Option<str>, v1: bool, v2: bool }
     /// Without a function_id the whole worker was refused.
     Rejected { code: str, function_id: Option<str> }
+    /// The engine took this function. observers is everybody who observes it now.
+    FunctionRegistered { function_id: str, ns: Option<str>, revision: u64, observers: Vec<str> }
+    /// One observer more, with this id.
+    ObserverAdded { function_id: str, ns: Option<str>, revision: u64, id: str }
     Ignored
 }
 
@@ -24,21 +49,58 @@ pub fn parse_inbound(text: [u8]) -> Inbound fails { state_blood.canon.BadJson } 
         "ping" => Inbound.Ping,
         "invokefunction" => {
             let function_id = text_of(m, "function_id") ?? return Inbound.Ignored
-            let data: std.json.Value = std.json.Value.Null
-            if m.get_view("data") is .Some(v) { data = v.to_owned() }
-            Inbound.Invoke {
+            Inbound.Invoke(Invoke {
                 invocation_id: text_of(m, "invocation_id"),
                 function_id: move function_id,
-                data: move data,
-            }
+                data: value_of(m, "data") ?? std.json.Value.Null,
+                caller: caller_of(m),
+                activation: value_of(m, "activation") is .Some(_),
+                observe_depth: number_of(m, "observe_depth") ?? 0,
+                traceparent: text_of(m, "traceparent"),
+                baggage: text_of(m, "baggage"),
+            })
+        },
+        "invocationresult" => {
+            let invocation_id = text_of(m, "invocation_id") ?? return Inbound.Ignored
+            Inbound.Result { invocation_id: move invocation_id, reply: reply_of(m) }
         },
         "workerregistered" => {
             let worker_id = text_of(m, "worker_id") ?? return Inbound.Ignored
-            Inbound.Registered { worker_id: move worker_id, reattach_token: text_of(m, "reattach_token") }
+            let features = texts_of(m, "features")
+            let v2 = features.contains("observe.v2")
+            Inbound.Registered {
+                worker_id: move worker_id,
+                reattach_token: text_of(m, "reattach_token"),
+                v1: v2 || features.contains("observe.v1"),
+                v2,
+            }
         },
         "registrationrejected" => {
             let code = text_of(m, "code") ?? return Inbound.Ignored
             Inbound.Rejected { code: move code, function_id: text_of(m, "function_id") }
+        },
+        "functionregistered" => {
+            let function_id = text_of(m, "id") ?? return Inbound.Ignored
+            let revision = number_of(m, "revision") ?? return Inbound.Ignored
+            let observers: Vec<str> = []
+            if m.get_view("observers") is .Some(.List { items }) {
+                for i in 0..items.len() {
+                    if text_of(items[i], "id") is .Some(id) { observers.push(id) }
+                }
+            }
+            Inbound.FunctionRegistered {
+                function_id: move function_id,
+                ns: text_of(m, "namespace"),
+                revision,
+                observers: move observers,
+            }
+        },
+        "observeradded" => {
+            let function_id = text_of(m, "function_id") ?? return Inbound.Ignored
+            let revision = number_of(m, "revision") ?? return Inbound.Ignored
+            let .Some(observer) = m.get_view("observer") else { return Inbound.Ignored }
+            let id = text_of(observer, "id") ?? return Inbound.Ignored
+            Inbound.ObserverAdded { function_id: move function_id, ns: text_of(m, "namespace"), revision, id: move id }
         },
         _ => Inbound.Ignored,
     }
@@ -50,7 +112,7 @@ pub fn announce(name: str, version: str, ns: Option<str>, pid: u32) -> str {
     put(mut out, "name", name)
     put(mut out, "version", version)
     if ns is .Some(n) { put(mut out, "namespace", n) }
-    out.push(",\"pid\":$pid,\"features\":[\"large-messages.v1\"]}}")
+    out.push(",\"pid\":$pid,\"features\":[\"observe.v1\",\"observe.v2\",\"large-messages.v1\"]}}")
     out
 }
 
@@ -61,6 +123,38 @@ pub fn register_function(f: state_blood.handlers.FunctionSpec) -> str {
     out.push(",\"request_format\":")
     out.push(f.request_format)
     out.push("}")
+    out
+}
+
+/// A call of ours, from the worker in this namespace. Without an invocation_id nobody answers it.
+/// from is the call that we were running when we made it.
+pub fn invoke(
+    invocation_id: Option<str>,
+    function_id: str,
+    ns: Option<str>,
+    data: state_blood.canon.Json,
+    from: Option<view Invoke>,
+) -> str {
+    let out: str = "{\"type\":\"invokefunction\""
+    put(mut out, "function_id", function_id)
+    if invocation_id is .Some(id) { put(mut out, "invocation_id", id) } else { out.push(",\"action\":{\"type\":\"void\"}") }
+    // The engine's own functions are always in its default namespace.
+    let builtin = function_id.starts_with("engine::") || function_id.starts_with("configuration::")
+    if !builtin && ns is .Some(n) { put(mut out, "namespace", n) }
+    if from is .Some(f) { put_origin(mut out, f) }
+    out.push(",\"data\":")
+    out.push(data.text)
+    out.push("}")
+    out
+}
+
+/// Accepts an observer of one of our functions. The engine sends it nothing before this.
+pub fn observer_ack(function_id: str, ns: Option<str>, id: str, revision: u64) -> str {
+    let out: str = "{\"type\":\"observerack\""
+    put(mut out, "function_id", function_id)
+    if ns is .Some(n) { put(mut out, "namespace", n) }
+    put(mut out, "id", id)
+    out.push(",\"revision\":$revision}")
     out
 }
 
@@ -113,6 +207,28 @@ priv fn put_error(mut out: str, code: str, message: str) {
     out.push("}")
 }
 
+/// What a call of ours says about the call that it comes from.
+priv fn put_origin(mut out: str, from: Invoke) {
+    if from.traceparent is .Some(t) { put(mut out, "traceparent", t) }
+    if from.baggage is .Some(b) { put(mut out, "baggage", b) }
+    if from.observe_depth > 0 { out.push(",\"observe_depth\":${from.observe_depth}") }
+    out.push(",\"caller\":{\"function_id\":")
+    out.push(std.json.encode(from.function_id))
+    if from.invocation_id is .Some(id) { put(mut out, "invocation_id", id) }
+    if from.caller is .Some(who) {
+        // One level only: a parent has no parent of its own.
+        let parent = std.json.object()
+        for name in ["worker_id", "worker_name", "function_id", "invocation_id"] {
+            if who.raw.get_view(name) is .Some(v) { parent.push(name, v) }
+        }
+        if parent.keys.len() > 0 {
+            out.push(",\"parent\":")
+            out.push(parent.finish().encode())
+        }
+    }
+    out.push("}")
+}
+
 /// Adds a text member to an object that already has one.
 priv fn put(mut out: str, name: str, value: str) {
     out.push(",\"")
@@ -124,4 +240,38 @@ priv fn put(mut out: str, name: str, value: str) {
 priv fn text_of(m: std.json.Value, name: str) -> Option<str> {
     let .Some(v) = m.get_view(name) else { return .None }
     v.as_str()
+}
+
+/// null is the same as absent.
+priv fn value_of(m: std.json.Value, name: str) -> Option<std.json.Value> {
+    let .Some(v) = m.get_view(name) else { return .None }
+    if v.is_null() { .None } else { .Some(v.to_owned()) }
+}
+
+priv fn number_of(m: std.json.Value, name: str) -> Option<u64> {
+    let .Some(v) = m.get_view(name) else { return .None }
+    v.as_u64()
+}
+
+/// The texts of a list, without what else is in it.
+priv fn texts_of(m: std.json.Value, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.get_view(name) is .Some(.List { items }) {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(text) { out.push(text) }
+        }
+    }
+    out
+}
+
+priv fn caller_of(m: std.json.Value) -> Option<Caller> {
+    let raw = value_of(m, "caller") ?? return .None
+    .Some(Caller { worker_id: text_of(raw, "worker_id"), function_id: text_of(raw, "function_id"), raw: move raw })
+}
+
+priv fn reply_of(m: std.json.Value) -> Reply {
+    let .Some(error) = value_of(m, "error") else {
+        return Reply.Ok(value_of(m, "result") ?? std.json.Value.Null)
+    }
+    Reply.Failed { code: text_of(error, "code") ?? "", message: text_of(error, "message") ?? "" }
 }

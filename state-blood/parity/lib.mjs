@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerWorker } from 'iii-sdk'
+import { WebSocketServer } from 'ws'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ENGINE = process.env.III_BIN ?? 'iii'
@@ -123,16 +124,25 @@ export async function startEngine() {
 }
 
 /** A TCP relay to the engine whose connections the test can cut. The engine's first answer waits holdMs.
- * After silence() it cuts them, takes new ones and never answers. */
+ * After silence() it cuts them, takes new ones and never answers. sent() is the number of bytes from the
+ * worker, and cutAfter(bytes) cuts when that many more have come. */
 export async function startRelay(engineUrl, holdMs = 0) {
   const target = Number(new URL(engineUrl).port)
   const pairs = new Set()
   let silent = false
+  let sent = 0
+  let cutAt = Infinity
+  const count = (chunk) => {
+    sent += chunk.length
+    if (sent < cutAt) return
+    cutAt = Infinity
+    cut()
+  }
   const server = createServer((near) => {
     const pair = [near, connect(target, '127.0.0.1')]
     pairs.add(pair)
     pair.forEach((socket, i) => {
-      if (!silent) setTimeout(() => socket.pipe(pair[1 - i]), i * holdMs)
+      if (!silent) setTimeout(() => (socket.pipe(pair[1 - i]), i || socket.on('data', count)), i * holdMs)
       socket.on('error', () => {})
       socket.on('close', () => (pair[1 - i].destroy(), pairs.delete(pair)))
     })
@@ -140,7 +150,40 @@ export async function startRelay(engineUrl, holdMs = 0) {
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   const cut = () => pairs.forEach((pair) => pair.forEach((socket) => socket.destroy()))
   const silence = () => ((silent = true), cut())
-  return { url: 'ws://127.0.0.1:' + server.address().port, cut, silence, close: () => (cut(), server.close()) }
+  const cutAfter = (bytes) => (cutAt = sent + bytes)
+  const close = () => (cut(), server.close())
+  return { url: 'ws://127.0.0.1:' + server.address().port, cut, cutAfter, silence, sent: () => sent, close }
+}
+
+/** An engine that the test plays. link(n) resolves to the connection n when the worker has announced itself on it.
+ * After failNext() it reads nothing from the next connection and ends it, and does not count it. */
+export async function startFakeEngine() {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise((done) => server.on('listening', done))
+  const links = []
+  let fail = false
+  server.on('connection', (ws, { headers }) => {
+    if (fail) {
+      fail = false
+      ws.pause()
+      setTimeout(() => ws.terminate(), 500)
+      return
+    }
+    const n = links.length
+    const link = { ws, headers, messages: [], send: (message) => ws.send(JSON.stringify(message)) }
+    link.replies = () => link.messages.filter(({ type }) => type === 'invocationresult')
+    ws.on('message', (data) => link.messages.push(JSON.parse(data)))
+    ws.on('error', () => {})
+    links.push(link)
+    link.send({ type: 'workerregistered', worker_id: 'w' + n, reattach_token: 't' + n, features: ['observe.v1', 'observe.v2'] })
+  })
+  const announced = (link) => link?.messages.some((message) => message.function_id === 'engine::workers::register')
+  return {
+    url: 'ws://127.0.0.1:' + server.address().port,
+    link: (n) => waitFor(() => announced(links[n]) && links[n], 10000),
+    failNext: () => (fail = true),
+    close: () => (links.forEach(({ ws }) => ws.terminate()), server.close()),
+  }
 }
 
 export function startBlood({ url, dataDir, namespace = 'blood', saveMs = 200 }) {
@@ -154,11 +197,17 @@ export function startRust({ url, dataDir, saveMs = 200 }) {
   return start(RUST, ['--url', url, '--config', config])
 }
 
-/** call() rejects with the engine's error: { code, message }. */
+/** call() rejects with the engine's error: { code, message }. observe() runs seen for each event. */
 export function client(url) {
   const iii = registerWorker(url, { workerName: 'state-blood-tests', invocationTimeoutMs: 15000 })
+  let observers = 0
   return {
     call: (functionId, payload, namespace) => iii.trigger({ function_id: functionId, payload, namespace }),
+    observe: (functionId, namespace, seen) => {
+      const target = 'tests::seen-' + ++observers
+      iii.registerFunction(target, async (event) => (seen(event), null))
+      return iii.observe({ function_id: functionId, namespace }, target)
+    },
     close: () => iii.shutdown(),
   }
 }
