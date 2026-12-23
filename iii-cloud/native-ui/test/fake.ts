@@ -94,25 +94,6 @@ export function greedy(host: TestHost): string[] {
   return out
 }
 
-/**
- * What was meant to stand under something that scrolls and stands beside it, for both are straight in a row: it has
- * no width of its own there, and takes the page's.
- */
-export function aside(host: TestHost): string[] {
-  const out: string[] = []
-  const walk = (n: Drawn) => {
-    const kids = Object.values(n.slots ?? {})
-      .flat()
-      .filter((c) => c.props?.visible !== false)
-    if (n.type === 'Row' && kids.some((c) => c.type === 'Scroll'))
-      for (const c of kids)
-        if (!c.props?.weight && !c.props?.width && !c.props?.vertical) out.push(JSON.stringify(c).slice(0, 300))
-    kids.forEach(walk)
-  }
-  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
-  return out
-}
-
 /** How wide a letter is at twice the text, on a phone: about, by the size of the role it is said in. */
 const LETTER: Record<string, number> = { codeSmall: 13, micro: 12, code: 15.5, small: 13, smallStrong: 13.5 }
 const TIMES: Record<string, number> = { time: 8, date: 6, short: 6, dateTime: 16 }
@@ -145,6 +126,28 @@ export function tight(host: TestHost): string[] {
   }
   for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
   return [...new Set(out)]
+}
+
+/**
+ * What was meant to stand under something that scrolls and stands beside it, for both are straight in a row: it has
+ * no width of its own there, and takes the page's. And the other way round: what a line down the page parts stands
+ * beside it, and in a column it is under it.
+ */
+export function aside(host: TestHost): string[] {
+  const out: string[] = []
+  const walk = (n: Drawn) => {
+    const kids = Object.values(n.slots ?? {})
+      .flat()
+      .filter((c) => c.props?.visible !== false)
+    if (n.type === 'Row' && kids.some((c) => c.type === 'Scroll'))
+      for (const c of kids)
+        if (!c.props?.weight && !c.props?.width && !c.props?.vertical) out.push(JSON.stringify(c).slice(0, 300))
+    if (n.type !== 'Row' && kids.some((c) => c.type === 'Divider' && c.props?.vertical))
+      out.push(`a line down the page in ${JSON.stringify(n).slice(0, 300)}`)
+    kids.forEach(walk)
+  }
+  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
+  return out
 }
 
 /** Charts whose name doesn't say what they show: a screen reader would say `Chart, 12 points`. */
