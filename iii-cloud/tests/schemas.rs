@@ -59,6 +59,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::handoff::progress",
             "iii-cloud::handoff::brief",
             "iii-cloud::handoff::push",
+            "iii-cloud::handoff::allows",
             "iii-cloud::handoff::worktree",
             "iii-cloud::agent::feed",
             "iii-cloud::agent::send",

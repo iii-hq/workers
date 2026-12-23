@@ -47,6 +47,7 @@ pub const HANDOFF_BIND_ID: &str = "iii-cloud::handoff::bind";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
 pub const HANDOFF_BRIEF_ID: &str = "iii-cloud::handoff::brief";
 pub const HANDOFF_PUSH_ID: &str = "iii-cloud::handoff::push";
+pub const HANDOFF_ALLOWS_ID: &str = "iii-cloud::handoff::allows";
 pub const HANDOFF_WORKTREE_ID: &str = "iii-cloud::handoff::worktree";
 pub const AGENT_FEED_ID: &str = "iii-cloud::agent::feed";
 pub const AGENT_SEND_ID: &str = "iii-cloud::agent::send";
@@ -98,6 +99,7 @@ pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running tu
 pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
 pub const HANDOFF_BRIEF_DESC: &str = "Your brief, and only it: where to work, the base, the compose file, the problems (id, code, owner, severity, title, detail, file, line, fix) split into yours and the person's, the deploy failure when there is one, the next step, and run_failure ({stage, code, message, log_tail}) when your hand-off's latest local run failed. handoff_id is the id or the 8 characters of the marker line.";
 pub const HANDOFF_PUSH_DESC: &str = "Send your fix, in one call and instead of git and gh: commit the files it names in your worktree, push your fix branch, check and run that commit here and, on production with pull_request: true, open the pull request once the check is ready (an open one is updated by the push). With pull_request: false on production, you say that the person asked for none: the fix waits for them. The arguments but message come from `push` of iii-cloud::handoff::brief. It answers the check, the pull request and what to do next; when the check is not ready, fix it and call again: nothing is committed, sent or opened twice. Only your hand-off's own chat may call it. It refuses, with nothing committed or sent, when the arguments are not what would go, when a new file has a secret's name, when a line you add or a commit's message has a secret in it (it says the file, the line and the kind, in any commit that goes), and when the branch on GitHub has commits you don't have. It deploys nothing.";
+pub const HANDOFF_ALLOWS_DESC: &str = "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. Agents never call it.";
 pub const HANDOFF_WORKTREE_DESC: &str = "Your hand-off's own worktree: {path, branch, base, created, merged_from, conflict}. Work only there, never in the person's folder. A hand-off that points at the person's folder gets one now (from the environment's branch, the person's branch merged in) and works there from then on; the page's selection does not change. handoff_id defaults to the selected environment's open hand-off.";
 pub const AGENT_FEED_DESC: &str = "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.";
 pub const AGENT_SEND_DESC: &str = "The page's own: the person's text into the selected environment's agent chat, as one turn of an intent: a button's (`intent`), else read from the words (a question asks, \"fix it\" fixes, anything else keeps what the journey had). ask and investigate turns run under a read-only function policy and pause the worker's own checks and continues; fix authorizes the fix of the item the person is on (`context`). handoff_id: the hand-off the page shows (WRONG_CHAT when the selection moved). Answers the session and the intent. Agents never call it.";
@@ -187,6 +189,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<HandoffBriefRequest, HandoffBriefResponse>(HANDOFF_BRIEF_ID, HANDOFF_BRIEF_DESC),
         spec::<HandoffPushRequest, HandoffPushed>(HANDOFF_PUSH_ID, HANDOFF_PUSH_DESC),
+        spec::<HandoffAllowsRequest, HandoffAllows>(HANDOFF_ALLOWS_ID, HANDOFF_ALLOWS_DESC),
         spec::<HandoffWorktreeRequest, HandoffWorktree>(HANDOFF_WORKTREE_ID, HANDOFF_WORKTREE_DESC),
         spec::<AgentFeedRequest, AgentFeed>(AGENT_FEED_ID, AGENT_FEED_DESC),
         spec::<AgentSendRequest, AgentSent>(AGENT_SEND_ID, AGENT_SEND_DESC),
@@ -555,6 +558,15 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HANDOFF_PUSH_DESC,
         false,
         |c, r: HandoffPushRequest| async move { crate::push::push(&c, r).await },
+    );
+    // Hidden: it is asked for every file an agent changes, with what the file will hold.
+    register(
+        iii,
+        ctx,
+        HANDOFF_ALLOWS_ID,
+        HANDOFF_ALLOWS_DESC,
+        true,
+        |c, r: HandoffAllowsRequest| async move { crate::leave::allows(&c, r).await },
     );
     register(
         iii,

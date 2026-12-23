@@ -534,6 +534,29 @@ async fn the_worker_finds_the_session_by_its_marker_and_reports_only_description
     );
 }
 
+/// What a fix does with no OK is of the chat this worker started, or the page said it did. One that
+/// is found by the marker in it may be any chat that carries it.
+#[tokio::test]
+async fn a_chat_found_by_the_marker_does_not_have_the_persons_press() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let request = HandoffRequest {
+        text: Some("Get it ready.".into()),
+        ..ready_req()
+    };
+    let created = create(&h.ctx, request).await.unwrap();
+    let leave = || h.ctx.store.read(|s| s.handoffs[0].leave.clone());
+    // The page puts this in a new chat, where the person may change it before they send it.
+    let draft = format!("{}\nGet it ready.", created.marker);
+    assert_eq!(leave().draft, Some(draft));
+    h.ctx
+        .store
+        .update(|s| s.handoffs[0].leave.from = AskedFrom::Machine);
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    assert_eq!(leave(), Leave::default());
+}
+
 #[tokio::test]
 async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
     let (h, _s, _r, _ws) = setup().await;
@@ -5349,6 +5372,8 @@ async fn a_question_after_a_fix_reads_only_and_the_worker_changes_nothing_until_
     .await
     .unwrap();
     assert_eq!(out.intent, Some(Intent::Ask));
+    // From here on, what is sent to GitHub is for them to see first.
+    assert!(h.ctx.store.read(|s| s.handoffs[0].leave.said));
     let first = sends(&h);
     assert_eq!(first.len(), 1);
     assert!(read_only(&first[0]), "{}", first[0]["options"]);

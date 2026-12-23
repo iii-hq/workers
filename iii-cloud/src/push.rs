@@ -157,7 +157,7 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
 
 /// The chats the call says it comes from: the harness writes them on the calls it makes for one, in
 /// what goes with the whole chain of calls and on the call itself. An agent writes neither.
-fn callers() -> Vec<String> {
+pub(crate) fn callers() -> Vec<String> {
     let chain = iii_helpers::observability::get_all_baggage().remove("iii.session.id");
     let stamp = iii_sdk::current_invocation()
         .and_then(|call| call.metadata)
@@ -166,7 +166,7 @@ fn callers() -> Vec<String> {
 }
 
 /// The hand-off, when the call is of its own chat and it may change something now.
-fn own(ctx: &Ctx, handoff_id: &str, callers: &[String]) -> Res<Handoff> {
+pub(crate) fn own(ctx: &Ctx, handoff_id: &str, callers: &[String]) -> Res<Handoff> {
     let h = ctx
         .store
         .read(|s| s.handoffs.iter().find(|h| h.is(handoff_id)).cloned())
@@ -199,8 +199,8 @@ fn own(ctx: &Ctx, handoff_id: &str, callers: &[String]) -> Res<Handoff> {
 }
 
 /// Where a fix works, and where it goes.
-struct Copy {
-    sel: Selected,
+pub(crate) struct Copy {
+    pub(crate) sel: Selected,
     /// The person's own folder.
     folder: PathBuf,
     /// `owner/name`, as the worktree's origin says it.
@@ -208,7 +208,7 @@ struct Copy {
 }
 
 /// The hand-off's own copy of the code: nothing is committed or sent from another folder.
-async fn its_copy(ctx: &Ctx, h: &Handoff) -> Res<Copy> {
+pub(crate) async fn its_copy(ctx: &Ctx, h: &Handoff) -> Res<Copy> {
     let sel = selected_for(ctx, Some(&h.id)).await?;
     let main = crate::project::main_checkout(&sel.workspace).await?;
     let folder = match &h.fix {

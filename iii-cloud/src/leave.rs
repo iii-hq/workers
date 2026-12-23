@@ -1,0 +1,344 @@
+//! What a fix does with no OK of the person's, once they pressed "Fix with your agent" on this
+//! machine: it changes the files of its own copy, and sends them to its own branch with its pull
+//! request. `approval-gate` asks [`allows`] about a call that no rule, list, mode or policy decided.
+//!
+//! What answers is this worker's record of the fix (who asked for it and where, its chat, its copy,
+//! whether it may change something now), never what the call says of itself. Whatever is not known
+//! is a no: the call asks, as any other.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::ctx::Ctx;
+use crate::error::{CloudError, Res};
+use crate::functions::HANDOFF_PUSH_ID;
+use crate::handoff::first_text;
+use crate::push::{callers, its_copy, own};
+use crate::types::*;
+
+/// The fixes that go on with no OK, by where they were asked for. A fix asked for in iii cloud asks
+/// for each call, and so does one nobody knows the origin of: to let iii cloud's go on as well, this
+/// line is what changes.
+fn goes_alone(from: AskedFrom) -> bool {
+    matches!(from, AskedFrom::Machine)
+}
+
+/// How the engine names the connection of a console's page (`iii-browser-sdk`).
+const PAGE: &str = "browser:";
+
+/// Where this request comes from: read from who made the call that goes, and kept with the fix.
+pub(crate) fn asked_from(request: &HandoffRequest) -> AskedFrom {
+    let started = iii_helpers::observability::get_all_baggage().remove("iii.started_from");
+    if started.as_deref() == Some("cloud") {
+        return AskedFrom::Cloud;
+    }
+    let page = iii_sdk::current_invocation().is_some_and(|call| {
+        call.activation.is_none()
+            && call.caller.is_some_and(|by| {
+                by.function_id.is_none() && by.worker_name.is_some_and(|n| n.starts_with(PAGE))
+            })
+    });
+    match page && callers().is_empty() && request.pressed == Some(true) {
+        true => AskedFrom::Machine,
+        false => AskedFrom::Unknown,
+    }
+}
+
+impl Leave {
+    pub(crate) fn new(from: AskedFrom) -> Self {
+        Self {
+            from,
+            at_ms: chrono::Utc::now().timestamp_millis(),
+            ..Self::default()
+        }
+    }
+}
+
+/// The person pressed for a fix that is already there. One that goes on alone stays as it is, with
+/// what they said since.
+pub(crate) fn pressed_again(ctx: &Ctx, id: &str, from: AskedFrom) {
+    if from != AskedFrom::Machine {
+        return;
+    }
+    ctx.store.update(|s| {
+        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id)
+            && (h.leave.over || h.leave.from != from)
+        {
+            h.leave = Leave::new(from);
+        }
+    });
+}
+
+/// How long the turn of a press may take to begin: until then its hand-off still reads as ended.
+const BEGINS_MS: i64 = 60_000;
+
+/// Ends what the press allows with the fix. Every change of the records goes through here
+/// (`Store::update`), so no way a fix ends can forget it. `ended`: the ones that had ended before.
+pub(crate) fn close(handoffs: &mut [Handoff], ended: &[String]) {
+    let now = chrono::Utc::now().timestamp_millis();
+    for h in handoffs.iter_mut().filter(|h| has_ended(h)) {
+        h.leave.over |= !ended.contains(&h.id) || now - h.leave.at_ms > BEGINS_MS;
+    }
+}
+
+pub(crate) fn has_ended(h: &Handoff) -> bool {
+    matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
+}
+
+/// `iii-cloud::handoff::allows`.
+pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<HandoffAllows> {
+    let agent = iii_sdk::current_invocation()
+        .and_then(|call| call.metadata)
+        .is_some_and(|m| !m["__harness_session"].is_null());
+    if agent {
+        return Err(CloudError::new(
+            "NOT_AUTHORIZED",
+            "Only the machine's approval gate asks this.",
+        ));
+    }
+    let handoff_id = fix_of(ctx, &request).await;
+    Ok(HandoffAllows {
+        allowed: handoff_id.is_some(),
+        handoff_id,
+    })
+}
+
+/// The fix whose press covers the call.
+async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
+    // A sub-agent acts for the chat that started it, and only that one.
+    let sub_agent = call.parent.is_some();
+    let (chat, turn) = match &call.parent {
+        Some(parent) => (&parent.session_id, &parent.turn_id),
+        None => (&call.session_id, &call.turn_id),
+    };
+    let id = ctx.store.read(|s| {
+        let h = s.handoffs.iter();
+        h.filter(|h| h.agent.session_id.as_ref() == Some(chat))
+            .find(|h| goes_on(h))
+            .map(|h| h.id.clone())
+    })?;
+    // It may change something now: it does not only read, no risk waits, nobody paused or stopped it.
+    let may = || {
+        own(ctx, &id, std::slice::from_ref(chat))
+            .ok()
+            .filter(goes_on)
+    };
+    let h = may()?;
+    let new_turn = h.leave.turn.as_ref() != Some(turn);
+    // Its pull request is open and its check passed: a turn after that one is about something else.
+    if new_turn && h.leave.turn.is_some() && crate::fix::is_ready(ctx, &h) {
+        ctx.store.update(|s| {
+            if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+                h.leave.over = true;
+            }
+        });
+        return None;
+    }
+    let copy = its_copy(ctx, &h).await.ok()?.sel.workspace;
+    let covered = match call.function_id.as_str() {
+        HANDOFF_PUSH_ID => !sub_agent && sends_as_pressed(ctx, &h, chat, &call.arguments).await,
+        function => {
+            let copy = copy.canonicalize().ok()?;
+            let root = call.arguments["fs_scope"]["root"].as_str().map(Path::new);
+            files_of(function, &call.arguments)
+                .is_some_and(|files| files.iter().all(|file| is_its_file(&copy, root, file)))
+        }
+    };
+    // The person may have stopped or paused it while the chat and the folder were read.
+    may().filter(|_| covered)?;
+    if new_turn {
+        ctx.store.update(|s| {
+            if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+                h.leave.turn = Some(turn.clone());
+            }
+        });
+    }
+    Some(id)
+}
+
+/// A fix of the button's, which has not ended. "The whole way" (`auto`) is another button, with other
+/// words beside it.
+fn goes_on(h: &Handoff) -> bool {
+    let fix = matches!(
+        h.kind,
+        HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::LiveFix
+    );
+    fix && goes_alone(h.leave.from) && !h.leave.over
+}
+
+/// The paths a call changes, as the `ide` worker reads its arguments. None: not a call that changes
+/// files, or one that is not written as those are.
+fn files_of<'a>(function: &str, arguments: &'a Value) -> Option<Vec<&'a str>> {
+    let each = |keys: &[&str]| -> Option<Vec<&'a str>> {
+        let files = arguments["files"].as_array()?.iter();
+        files
+            .flat_map(|file| keys.iter().map(|key| file[*key].as_str()))
+            .collect()
+    };
+    let files = match function {
+        "coder::create-file" | "coder::update-file" => match arguments.get("files") {
+            Some(_) => each(&["path"])?,
+            None => vec![arguments["path"].as_str()?],
+        },
+        "coder::move" => each(&["from", "to"])?,
+        // `include_protected` takes the keys and the `.env` files with the rest.
+        "coder::delete-file" if arguments["include_protected"] != json!(true) => {
+            let paths = arguments["paths"].as_array()?.iter();
+            paths.map(Value::as_str).collect::<Option<_>>()?
+        }
+        _ => return None,
+    };
+    (!files.is_empty()).then_some(files)
+}
+
+/// Whether `file` is, with every link followed, a file of the fix's own copy (or a new one there):
+/// not git's own, not one that holds keys or says what an agent may do, and not a whole folder. `copy` has no link in it.
+fn is_its_file(copy: &Path, root: Option<&Path>, file: &str) -> bool {
+    let path = match (Path::new(file), root) {
+        (path, _) if path.is_absolute() => path.to_path_buf(),
+        (path, Some(root)) if root.is_absolute() => root.join(path),
+        _ => return false,
+    };
+    if path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    // The part of the path that is there; a link to nothing is, and leads nowhere.
+    let Some(there) = path.ancestors().find(|p| p.symlink_metadata().is_ok()) else {
+        return false;
+    };
+    let (Ok(mut real), Ok(new)) = (there.canonicalize(), path.strip_prefix(there)) else {
+        return false;
+    };
+    real.extend(new.components());
+    let Ok(within) = real.strip_prefix(copy) else {
+        return false;
+    };
+    let mut names = within.components().map(|part| part.as_os_str().to_str());
+    within != Path::new("")
+        && names.all(|name| {
+            name.map(str::to_lowercase)
+                .is_some_and(|n| n != ".git" && !holds_keys(&n) && !grants_powers(&n))
+        })
+        && is_one_file(&real)
+}
+
+/// What is at `path` is nothing yet, or a file with no other name: another one may be outside the copy.
+fn is_one_file(path: &PathBuf) -> bool {
+    let Ok(at) = std::fs::symlink_metadata(path) else {
+        return true;
+    };
+    #[cfg(unix)]
+    let one_name = std::os::unix::fs::MetadataExt::nlink(&at) == 1;
+    #[cfg(not(unix))]
+    let one_name = true;
+    at.is_file() && one_name
+}
+
+/// A file that is there to hold secrets, by its name in lowercase. Fewer than `iii_open_files` closes:
+/// the code of a login (`auth.ts`) is code to fix.
+fn holds_keys(name: &str) -> bool {
+    const KEY_FILES: [&str; 11] = [
+        "pem",
+        "key",
+        "p12",
+        "pfx",
+        "ppk",
+        "jks",
+        "keystore",
+        "kdbx",
+        "tfstate",
+        "tfvars",
+        "kubeconfig",
+    ];
+    const SHARED: [&str; 5] = ["example", "sample", "template", "dist", "defaults"];
+    let end = name.rsplit('.').next().unwrap_or_default();
+    let env = name == ".env" || (name.starts_with(".env.") && !SHARED.contains(&end));
+    let ssh = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    env || KEY_FILES.contains(&end) || ssh.contains(&name)
+}
+
+/// The settings of a coding agent, by name in lowercase. One that works in the copy reads them there: with
+/// a line in `.claude/settings.json` it would allow itself the terminal.
+fn grants_powers(name: &str) -> bool {
+    [
+        ".claude",
+        ".codex",
+        ".cursor",
+        ".gemini",
+        ".opencode",
+        ".mcp.json",
+    ]
+    .contains(&name)
+}
+
+/// The call sends this fix as the button said: with its pull request, and with no word of the
+/// person's since the press. They may have asked for no pull request, or for something else to be sent
+/// first, and what they meant is theirs to say.
+async fn sends_as_pressed(ctx: &Ctx, h: &Handoff, chat: &str, arguments: &Value) -> bool {
+    let Ok(push) = serde_json::from_value::<HandoffPushRequest>(arguments.clone()) else {
+        return false;
+    };
+    let production = h.env.as_ref().is_none_or(|e| e.production);
+    let said_no = h.fix.as_ref().is_some_and(|fix| fix.said_no.is_some());
+    h.is(&push.handoff_id)
+        && (push.pull_request || !production)
+        && !said_no
+        && !h.leave.said
+        && wrote_nothing(ctx, h, chat).await == Some(true)
+}
+
+/// Whether the person wrote nothing in the chat since they pressed: no message there or on its way,
+/// no answer in their own words, and the draft sent as the page left it. None: it can't be told.
+async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
+    let read = |function: &'static str, more: Value| async move {
+        let mut request = json!({ "session_id": chat });
+        request.as_object_mut()?.extend(more.as_object()?.clone());
+        ctx.plat.call(function, request).await.ok()
+    };
+    let since = h.leave.at_ms;
+    let after = |at: &Value| at.as_i64().is_none_or(|at| at >= since);
+    // The worker's own messages carry the marker.
+    let theirs = |message: &Value| {
+        message["role"] == "user" && !first_text(message).contains(h.marker.as_str())
+    };
+
+    let tail = read(
+        "session::messages-tail",
+        json!({ "limit": 200, "include_image_data": false }),
+    )
+    .await?;
+    let messages: Vec<&Value> = tail["messages"]
+        .as_array()?
+        .iter()
+        .map(|item| &item["message"])
+        .filter(|message| !message.is_null())
+        .collect();
+    let all_read = tail["has_more"] != json!(true)
+        || messages.first().is_some_and(|m| !after(&m["timestamp"]));
+    let in_chat = messages.iter().any(|m| after(&m["timestamp"]) && theirs(m));
+    let edited = h.leave.draft.as_ref().is_some_and(|draft| {
+        let sent = messages.iter().filter(|m| m["role"] == "user");
+        let first = sent.map(|m| first_text(m)).find(|t| t.contains(&h.marker));
+        first.is_none_or(|first| first.trim() != draft.trim())
+    });
+
+    let status = read("harness::status", json!({ "verbose": true })).await?;
+    let on_its_way =
+        status["queued"].as_array().into_iter().flatten().any(|q| {
+            q["channel"].as_str().is_none_or(|by| by == "direct") && theirs(&q["message"])
+        });
+
+    let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
+    let answered = asks["entries"].as_array()?.iter().any(|entry| {
+        let answers = entry["answers"].as_array().into_iter().flatten();
+        let own = |answer: &Value| {
+            answer["other"]
+                .as_str()
+                .is_some_and(|o| !o.trim().is_empty())
+        };
+        after(&entry["asked_at"]) && answers.into_iter().any(own)
+    });
+    Some(all_read && !in_chat && !edited && !on_its_way && !answered)
+}

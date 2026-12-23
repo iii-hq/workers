@@ -1,0 +1,80 @@
+{
+  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. Agents never call it.",
+  "function_id": "iii-cloud::handoff::allows",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ParentTurn": {
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.",
+    "properties": {
+      "arguments": true,
+      "function_id": {
+        "type": "string"
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentTurn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn that started this chat as its sub-agent, as the harness keeps it."
+      },
+      "session_id": {
+        "description": "The chat that makes the call, and its turn, as the harness says them.",
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "arguments",
+      "function_id",
+      "session_id",
+      "turn_id"
+    ],
+    "title": "HandoffAllowsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "allowed": {
+        "description": "The person's press covers this call: it needs no OK.",
+        "type": "boolean"
+      },
+      "handoff_id": {
+        "description": "The fix it is part of, when it is allowed.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "allowed"
+    ],
+    "title": "HandoffAllows",
+    "type": "object"
+  }
+}

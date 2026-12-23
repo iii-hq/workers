@@ -59,11 +59,18 @@ static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `iii-cloud::handoff` with a `target`.
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
+    // Read before anything else runs: it is of the call that goes.
+    let asked = crate::leave::asked_from(&request);
     let _one = STARTING.lock().await;
-    start(ctx, request, new_id()).await
+    start(ctx, request, new_id(), asked).await
 }
 
-async fn start(ctx: &Arc<Ctx>, request: HandoffRequest, id: String) -> Res<HandoffResponse> {
+async fn start(
+    ctx: &Arc<Ctx>,
+    request: HandoffRequest,
+    id: String,
+    asked: AskedFrom,
+) -> Res<HandoffResponse> {
     let target = request
         .target
         .clone()
@@ -104,7 +111,7 @@ async fn start(ctx: &Arc<Ctx>, request: HandoffRequest, id: String) -> Res<Hando
         project_id,
         ..target
     };
-    let previous = match join(ctx, &sel, &request, &target, &id).await? {
+    let previous = match join(ctx, &sel, &request, &target, &id, asked).await? {
         Joined::Answer(answer) => return Ok(answer),
         Joined::Chat(session) => Some(session),
         Joined::None => None,
@@ -142,6 +149,7 @@ async fn start(ctx: &Arc<Ctx>, request: HandoffRequest, id: String) -> Res<Hando
         None => Intent::Fix,
     };
     handoff.deployment_id = request.deployment_id.clone();
+    handoff.leave = Leave::new(asked);
     handoff.workspace_path = worktree.path;
     handoff.branch = worktree.branch;
     handoff.worktree_note = worktree.conflict;
@@ -398,6 +406,7 @@ async fn join(
     request: &HandoffRequest,
     target: &HandoffTarget,
     id: &str,
+    asked: AskedFrom,
 ) -> Res<Joined> {
     let Some((h, check)) = ctx.store.read(|s| {
         let h = s
@@ -495,6 +504,10 @@ async fn join(
                 }
             });
         }
+        // Ready, there is nothing left for the press to begin.
+        if busy {
+            crate::leave::pressed_again(ctx, &h.id, asked);
+        }
         return answer(&h.id, false);
     }
     if busy {
@@ -505,6 +518,7 @@ async fn join(
                     id: id.to_string(),
                     request: request.clone(),
                     why: None,
+                    from: asked,
                 }));
             }
         });
@@ -543,7 +557,7 @@ pub(crate) async fn start_next(ctx: &Arc<Ctx>, id: &str) {
     });
     let Some(next) = next else { return };
     let _one = STARTING.lock().await;
-    if let Err(e) = start(ctx, next.request.clone(), next.id.clone()).await {
+    if let Err(e) = start(ctx, next.request.clone(), next.id.clone(), next.from).await {
         let agent = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
             let n = h.next.as_mut().filter(|n| n.id == next.id)?;
@@ -1479,6 +1493,14 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
             false => (FixState::Failed, Some("not_ready")),
         },
     }
+}
+
+/// Whether a fix is ready to deploy, as whoever follows it is told.
+pub(crate) fn is_ready(ctx: &Ctx, h: &Handoff) -> bool {
+    h.fix.as_ref().is_some_and(|fix| {
+        ctx.store
+            .read(|s| state_of(h, fix, check_of(s, h, fix)).0 == FixState::Ready)
+    })
 }
 
 /// How many files the fix changes; `None` when the base was not read.

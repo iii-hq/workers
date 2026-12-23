@@ -179,15 +179,48 @@ Where the approval gate asks for an OK on every call, the agent of a hand-off re
 that one chat, because the person who asked for the work asked for it to be read. The machine's rules still decide: where
 they refuse the function, nothing is recorded. Every other call goes on asking.
 
+## What a fix does without asking
+
+Decided on 23/12: one press of "Fix with your agent" on this machine is the OK for everything up to an open pull
+request. Beside the button the person reads what the press allows, and two kinds of call then go on without asking:
+
+- creating, changing, moving and deleting files of the fix's own copy of the code (`coder::create-file`,
+  `coder::update-file`, `coder::move`, `coder::delete-file`);
+- `iii-cloud::handoff::push` of that fix, which opens its pull request.
+
+The approval gate asks this worker about such a call only when nothing else decided it: `never`, `always_ask`, a rule, a
+policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
+from what the call says of itself. No answer, or one it is not sure of, means the call asks. These always ask:
+
+- a command in the terminal, and any other function;
+- a file outside the copy, with every link followed; anything of `.git`; a whole folder; a file with a second name on the
+  disk; a file that is there to hold keys (`.env`, `*.pem`, `id_rsa`, `*.tfstate`, …); and the settings of a coding
+  agent (`.claude`, `.codex`, `.mcp.json`, …), where it could allow itself more;
+- another chat. A sub-agent the fix started may change the files, when the harness says that this chat started it. It
+  never sends;
+- a fix that only reads now (its first turn, a risk not answered, a question), or one the person paused;
+- a fix that ended, was stopped or was replaced, and the same chat used later for something else. Pressing the button
+  again begins again;
+- sending, once the person wrote anything to the agent since the press, changed the draft before sending it, or said no
+  to a pull request. The fix goes on changing its copy, and what it sends waits for them;
+- "The whole way", which has other words beside its button, and a fix nobody pressed for (the page starts one by itself
+  after a failed check, or an agent asked for it).
+
+A fix asked for in iii cloud ("Fix on Machine A") asks for every call, and so does one whose origin is not known. The
+record keeps where each was asked for; `goes_alone` in `src/leave.rs` is the one line that decides.
+
+The code reaches GitHub before the person reads it, on a branch of its own, and what the repository runs for a push runs
+then.
+
 ## The agent sends its fix in one call
 
 `iii-cloud::handoff::push` takes the fix from the worktree to GitHub: it commits the files the call names, pushes the
 fix's own branch, checks that commit and, when nothing blocks it, runs the app here. On production it then opens the pull
 request, or leaves the open one, which the push updated. It deploys nothing.
 
-What the person approves is what happens. The call says the repository, the branch, every file, the commit's message and
-whether it opens a pull request, the approval gate writes its line from that, and the worker compares it with the
-worktree and with GitHub before the first commit. Nothing is committed or sent when:
+What the call says is what happens. It names the repository, the branch, every file, the commit's message and
+whether it opens a pull request. When the approval gate asks, it writes its line from that. The worker compares it with
+the worktree and with GitHub before the first commit, whether a person was asked or not. Nothing is committed or sent when:
 
 - the call does not come from the chat the fix was handed to, or that chat only reads now (its first turn, a risk you
   have not answered, a question);

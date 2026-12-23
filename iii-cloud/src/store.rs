@@ -495,7 +495,10 @@ impl Store {
     /// Change the state and persist it atomically.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.lock().unwrap();
+        let ended = state.handoffs.iter().filter(|h| crate::leave::has_ended(h));
+        let ended: Vec<String> = ended.map(|h| h.id.clone()).collect();
         let out = f(&mut state);
+        crate::leave::close(&mut state.handoffs, &ended);
         if let Err(e) = self.persist(&state) {
             tracing::warn!(error = %e, "could not write state.json");
         }

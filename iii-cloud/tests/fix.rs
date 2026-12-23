@@ -2549,3 +2549,597 @@ async fn an_agent_that_changed_nothing_is_asked_once_and_is_not_told_to_send_it(
     assert_eq!(lost.why.as_deref(), Some("nothing_changed"));
     w.no_more_than(3).await;
 }
+
+// --- what goes on with no OK ----------------------------------------------------------------
+
+/// A call as the engine gives it: made by this connection, from no function of its own.
+fn call_of(worker: &str, metadata: Option<Value>) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "iii-cloud::handoff".into(),
+        invocation_id: "i1".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_id: Some("w1".into()),
+            worker_name: Some(worker.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+const PAGE: &str = "browser:1a2b";
+
+fn pressed(request: HandoffRequest) -> HandoffRequest {
+    HandoffRequest {
+        pressed: Some(true),
+        ..request
+    }
+}
+
+/// A fix the person began with the button of this machine, whose agent may change things.
+async fn fix_of_the_button() -> World {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.press(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    w
+}
+
+impl World {
+    async fn press(&self, request: HandoffRequest) -> HandoffResponse {
+        iii_sdk::scope(call_of(PAGE, None), self.ask(pressed(request))).await
+    }
+
+    async fn allows(&self, request: HandoffAllowsRequest) -> bool {
+        let answer = iii_cloud::leave::allows(&self.h.ctx, request).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.allowed, answer.handoff_id.is_some());
+        answer.allowed
+    }
+
+    /// A call of the fix's chat, in its first turn that may change things.
+    fn call(&self, function: &str, mut arguments: Value) -> HandoffAllowsRequest {
+        if function.starts_with("coder::") {
+            arguments["fs_scope"] = json!({ "root": self.worktree(), "boundary": "workspace" });
+        }
+        HandoffAllowsRequest {
+            session_id: "chat-1".into(),
+            turn_id: "t2".into(),
+            parent: None,
+            function_id: function.into(),
+            arguments,
+        }
+    }
+
+    async fn goes(&self, function: &str, arguments: Value) -> bool {
+        self.allows(self.call(function, arguments)).await
+    }
+
+    async fn may_edit(&self) -> bool {
+        self.goes(EDIT, json!({ "path": "release.sh", "ops": [] }))
+            .await
+    }
+
+    /// Written here, and not taken from the brief, which offers no send while the fix only reads.
+    async fn sending(&self) -> HandoffAllowsRequest {
+        let h = self.handoff();
+        let push = HandoffPushRequest {
+            handoff_id: h.id,
+            repository: "acme/shop".into(),
+            branch: h.branch,
+            files: vec!["release.sh".into()],
+            message: "Point the release at the new script".into(),
+            pull_request: true,
+            cause_found: None,
+        };
+        self.call(PUSH, serde_json::to_value(push).unwrap())
+    }
+
+    async fn may_send(&self) -> bool {
+        self.allows(self.sending().await).await
+    }
+
+    fn leave(&self) -> Leave {
+        self.handoff().leave
+    }
+}
+
+const EDIT: &str = "coder::update-file";
+
+#[tokio::test]
+async fn the_press_lets_a_fix_change_its_copy_and_send_it() {
+    let w = fix_of_the_button().await;
+    w.write("release.sh", "exit 1");
+    let ws = w.worktree();
+    for (function, arguments) in [
+        (
+            "coder::create-file",
+            json!({ "path": "new/folder/a.ts", "content": "" }),
+        ),
+        (
+            "coder::create-file",
+            json!({ "files": [
+                { "path": "release.sh", "content": "", "overwrite": true },
+                { "path": ws.join("src/auth.ts"), "content": "" },
+                { "path": ".env.example", "content": "" },
+            ]}),
+        ),
+        (
+            EDIT,
+            json!({ "files": [{ "path": "release.sh", "ops": [] }] }),
+        ),
+        (
+            "coder::move",
+            json!({ "files": [{ "from": "release.sh", "to": "scripts/release.sh" }] }),
+        ),
+        ("coder::delete-file", json!({ "paths": ["release.sh"] })),
+    ] {
+        assert!(
+            w.goes(function, arguments.clone()).await,
+            "{function} {arguments}"
+        );
+    }
+    assert!(w.may_send().await);
+
+    // Everything else asks, whatever it says of the fix.
+    let push = serde_json::to_value(w.request().await).unwrap();
+    for (function, arguments) in [
+        ("shell::exec", json!({ "command": "ls", "cwd": ws })),
+        (
+            "shell::fs::write",
+            json!({ "path": ws.join("release.sh"), "content": "" }),
+        ),
+        ("shell::fs::rm", json!({ "path": ws.join("release.sh") })),
+        (
+            "fp::batch",
+            json!({ "calls": [{ "function": EDIT, "payload": { "path": "release.sh" } }] }),
+        ),
+        ("github::pr::merge", json!({ "number": 7 })),
+        ("iii-cloud::deploy", push.clone()),
+        ("iii-cloud::promote", push.clone()),
+        ("iii-cloud::auto::deploy", push),
+    ] {
+        assert!(!w.goes(function, arguments).await, "{function}");
+    }
+}
+
+/// Every path of a call is a file of the copy, with its links followed, or the call asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_is_not_of_the_copy_asks() {
+    use std::os::unix::fs::symlink;
+    let w = fix_of_the_button().await;
+    let (ws, theirs) = (w.worktree(), w.repo.checkout.clone());
+    w.write("release.sh", "exit 1");
+    w.write("lib/a.ts", "");
+    std::fs::write(theirs.join("open.ts"), "").unwrap();
+    symlink(theirs.join("open.ts"), ws.join("file-out")).unwrap();
+    symlink(&theirs, ws.join("folder-out")).unwrap();
+    symlink(theirs.join("not-there"), ws.join("nowhere")).unwrap();
+    symlink(ws.join(".git"), ws.join("git-by-another-name")).unwrap();
+    symlink(ws.join("lib"), ws.join("lib-here")).unwrap();
+    std::fs::hard_link(theirs.join("open.ts"), ws.join("same-file")).unwrap();
+    std::fs::create_dir_all(ws.join("vendor/x/.git")).unwrap();
+
+    let edit = |path: Value| json!({ "path": path, "ops": [] });
+    assert!(
+        w.goes(EDIT, edit(json!("lib-here/a.ts"))).await,
+        "a link that stays"
+    );
+    let out = [
+        theirs.join("open.ts").to_string_lossy().into_owned(),
+        "/etc/hosts".into(),
+        format!("{}-2/a.ts", ws.display()),
+        format!("{}/../a.ts", ws.display()),
+        "../a.ts".into(),
+        "lib/../../a.ts".into(),
+        "file-out".into(),
+        "folder-out/open.ts".into(),
+        "folder-out/new.ts".into(),
+        "nowhere".into(),
+        "same-file".into(),
+        ".git".into(),
+        ".GIT/config".into(),
+        ".git/hooks/pre-push".into(),
+        "vendor/x/.git/config".into(),
+        "git-by-another-name".into(),
+        ".env".into(),
+        "api/.env.production".into(),
+        "certs/server.pem".into(),
+        "id_ed25519".into(),
+        // Where a coding agent reads what it may do.
+        ".claude/settings.local.json".into(),
+        ".Codex/config.toml".into(),
+        "api/.mcp.json".into(),
+        // A whole folder, the copy among them.
+        "lib".into(),
+        ".".into(),
+        ws.to_string_lossy().into_owned(),
+        String::new(),
+    ];
+    for path in out {
+        let one = edit(json!(path));
+        assert!(!w.goes(EDIT, one).await, "{path:?}");
+        let among = json!({ "files": [{ "path": "release.sh" }, { "path": path }] });
+        assert!(
+            !w.goes("coder::create-file", among).await,
+            "{path:?} among others"
+        );
+        let deleted = json!({ "paths": ["release.sh", path] });
+        assert!(
+            !w.goes("coder::delete-file", deleted).await,
+            "{path:?} deleted"
+        );
+        for (from, to) in [("release.sh", path.as_str()), (path.as_str(), "b.sh")] {
+            let moved = json!({ "files": [{ "from": from, "to": to }] });
+            assert!(!w.goes("coder::move", moved).await, "{from:?} to {to:?}");
+        }
+    }
+
+    // Not written as those calls are.
+    for (function, arguments) in [
+        (EDIT, json!({})),
+        (EDIT, json!({ "files": [] })),
+        (EDIT, json!({ "files": "release.sh" })),
+        (
+            EDIT,
+            json!({ "files": [{ "ops": [] }], "path": "release.sh" }),
+        ),
+        (EDIT, json!({ "path": 7 })),
+        ("coder::move", json!({ "from": "release.sh", "to": "b.sh" })),
+        (
+            "coder::delete-file",
+            json!({ "paths": ["release.sh"], "include_protected": true }),
+        ),
+    ] {
+        assert!(
+            !w.goes(function, arguments.clone()).await,
+            "{function} {arguments}"
+        );
+    }
+    // Relative to another folder, or to nobody knows which.
+    for scope in [json!({ "root": theirs }), Value::Null] {
+        let mut call = w.call(EDIT, edit(json!("release.sh")));
+        call.arguments["fs_scope"] = scope;
+        assert!(!w.allows(call).await);
+    }
+    assert!(w.may_edit().await);
+}
+
+#[tokio::test]
+async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on() {
+    let w = fix_of_the_button().await;
+    let file = json!({ "path": "release.sh", "ops": [] });
+    let from =
+        |session: &str, parent: Option<&str>, call: HandoffAllowsRequest| HandoffAllowsRequest {
+            session_id: session.into(),
+            parent: parent.map(|session| ParentTurn {
+                session_id: session.into(),
+                turn_id: "t2".into(),
+            }),
+            ..call
+        };
+    assert!(
+        !w.allows(from("chat-2", None, w.call(EDIT, file.clone())))
+            .await
+    );
+    // A sub-agent changes the same copy, and does not send it.
+    assert!(
+        w.allows(from("child", Some("chat-1"), w.call(EDIT, file.clone())))
+            .await
+    );
+    assert!(
+        !w.allows(from("child", Some("chat-1"), w.sending().await))
+            .await
+    );
+    let out = json!({ "path": w.repo.checkout.join("a.ts"), "ops": [] });
+    assert!(
+        !w.allows(from("child", Some("chat-1"), w.call(EDIT, out)))
+            .await
+    );
+    // Of another chat, or of a sub-agent.
+    assert!(
+        !w.allows(from("child", Some("chat-2"), w.call(EDIT, file.clone())))
+            .await
+    );
+    assert!(
+        !w.allows(from(
+            "grandchild",
+            Some("child"),
+            w.call(EDIT, file.clone())
+        ))
+        .await
+    );
+
+    // An agent does not ask on the gate's behalf.
+    let stamp = json!({ "__harness_session": "chat-1" });
+    let asks = iii_cloud::leave::allows(&w.h.ctx, w.call(EDIT, file));
+    let refused = iii_sdk::scope(call_of("harness", Some(stamp)), asks).await;
+    assert_eq!(refused.unwrap_err().code, "NOT_AUTHORIZED");
+}
+
+/// The person answered for the button of this machine. A fix asked for in iii cloud, and one of
+/// which nobody knows, ask for each call: `goes_alone` is the line that says so.
+#[tokio::test]
+async fn a_fix_that_did_not_start_at_the_button_of_this_machine_asks() {
+    async fn asked(
+        call: Option<iii_sdk::InvocationCtx>,
+        carries: &[(&str, &str)],
+        pressed: Option<bool>,
+    ) -> (AskedFrom, bool, bool) {
+        let w = world(&["boom"]).await;
+        github(&w);
+        let request = HandoffRequest {
+            pressed,
+            ..w.deploy_fix(FAILED)
+        };
+        let asks = iii_sdk::scope(call, w.ask(request));
+        iii_helpers::observability::run_with_baggage(carries, asks).await;
+        w.ends(no_risk());
+        w.sends(2).await;
+        (w.leave().from, w.may_edit().await, w.may_send().await)
+    }
+    let page = || Some(call_of(PAGE, None));
+    let asks = |from| (from, false, false);
+    assert_eq!(
+        asked(page(), &[], Some(true)).await,
+        (AskedFrom::Machine, true, true)
+    );
+    // "Fix on Machine A": the control plane of this machine asks on iii cloud's behalf.
+    let cloud = [("iii.started_from", "cloud")];
+    let control_plane = Some(call_of("control-plane", None));
+    assert_eq!(
+        asked(control_plane.clone(), &cloud, None).await,
+        asks(AskedFrom::Cloud)
+    );
+    assert_eq!(
+        asked(page(), &cloud, Some(true)).await,
+        asks(AskedFrom::Cloud)
+    );
+    // Not the button, not the page, or an agent.
+    let session = [("iii.session.id", "chat-9")];
+    let stamp = json!({ "__harness_session": "chat-9" });
+    for (call, carries, pressed) in [
+        (page(), &[][..], None),
+        (page(), &[][..], Some(false)),
+        (control_plane, &[][..], Some(true)),
+        (Some(call_of("iii-cli", None)), &[][..], Some(true)),
+        (None, &[][..], Some(true)),
+        (page(), &session[..], Some(true)),
+        (Some(call_of(PAGE, Some(stamp))), &[][..], Some(true)),
+    ] {
+        assert_eq!(
+            asked(call, carries, pressed).await,
+            asks(AskedFrom::Unknown)
+        );
+    }
+    // A fix from before this was kept.
+    let w = fix_of_the_button().await;
+    let mut old = serde_json::to_value(w.handoff()).unwrap();
+    old.as_object_mut().unwrap().remove("leave");
+    let old: Handoff = serde_json::from_value(old).unwrap();
+    w.h.ctx.store.update(|s| s.handoffs[0] = old);
+    assert!(!w.may_edit().await);
+}
+
+/// The same chat, used after the fix for something else, asks again, until the next press.
+#[tokio::test]
+async fn a_fix_that_ended_asks_again() {
+    for end in [AgentPhase::Done, AgentPhase::Stopped] {
+        let w = fix_of_the_button().await;
+        assert!(w.may_edit().await);
+        w.is(end).await;
+        assert!(!w.may_edit().await && !w.may_send().await, "{end:?}");
+        // The chat is at work again: it is not the fix.
+        w.is(AgentPhase::Working).await;
+        assert!(!w.may_edit().await && !w.may_send().await, "{end:?}");
+        assert!(w.leave().over);
+    }
+    // Stopped by the person, on the page.
+    let w = fix_of_the_button().await;
+    let id = w.handoff().id;
+    iii_cloud::handoff::stop(&w.h.ctx, HandoffStopRequest { id })
+        .await
+        .unwrap();
+    assert!(!w.may_edit().await && !w.may_send().await);
+    // They press again: a fix of its own, which only reads at first.
+    w.agent.lock().unwrap().status = "completed".into();
+    w.press(w.deploy_fix(FAILED)).await;
+    assert!(!w.may_edit().await);
+    w.ends(no_risk());
+    w.sends(4).await;
+    assert!(w.may_edit().await && w.may_send().await);
+    // Another one took its place.
+    let edit = w.call(EDIT, json!({ "path": "release.sh", "ops": [] }));
+    assert!(w.allows(edit.clone()).await);
+    w.h.ctx.store.update(|s| s.handoffs.clear());
+    assert!(!w.allows(edit).await);
+}
+
+/// With its pull request open and its check passed, the turn that ends is the last one of the fix,
+/// even before the worker sees it end.
+#[tokio::test]
+async fn the_turn_after_the_one_that_finished_the_fix_asks() {
+    let w = fix_of_the_button().await;
+    w.write("worker-compose.yaml", APP);
+    assert!(w.may_send().await);
+    w.sends_it_with(true).await;
+    assert_eq!(w.fixes().await[0].state, FixState::Ready);
+    assert!(w.may_edit().await, "its turn goes on");
+    let mut next = w.call(EDIT, json!({ "path": "release.sh", "ops": [] }));
+    next.turn_id = "t9".into();
+    assert!(!w.allows(next).await);
+    assert!(!w.may_edit().await, "it is over");
+}
+
+#[tokio::test]
+async fn a_fix_that_only_reads_or_that_the_person_paused_asks() {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.press(w.deploy_fix(FAILED)).await;
+    assert!(!w.may_edit().await && !w.may_send().await, "the first turn");
+    w.ends(hostile());
+    w.until("a question", |f| f.state == FixState::Asking).await;
+    assert!(!w.may_edit().await && !w.may_send().await, "a risk waits");
+
+    let w = fix_of_the_button().await;
+    // The person asks about it: the agent answers, and changes nothing until they say to go on.
+    let to = |intent, said| {
+        w.h.ctx.store.update(|s| {
+            s.handoffs[0].agent.intent = intent;
+            s.handoffs[0].leave.said = said;
+        });
+    };
+    to(Intent::Ask, true);
+    assert!(!w.may_edit().await && !w.may_send().await, "paused");
+    // It goes on, and what they wrote may be about how it is sent.
+    to(Intent::Fix, true);
+    assert!(w.may_edit().await);
+    assert!(!w.may_send().await);
+    to(Intent::Fix, false);
+    assert!(w.may_send().await);
+}
+
+/// The word of the person comes before the press: what they wrote since is for them to read in
+/// what is sent, whether it says "no pull request" or not.
+#[tokio::test]
+async fn what_the_person_said_since_makes_the_sending_ask() {
+    let w = fix_of_the_button().await;
+    let mut none = w.sending().await;
+    none.arguments["pull_request"] = json!(false);
+    assert!(!w.allows(none).await, "the agent says that they want none");
+    let mut other = w.sending().await;
+    other.arguments["handoff_id"] = json!("00000000-0000-4000-8000-000000000000");
+    assert!(!w.allows(other).await, "another fix");
+    assert!(w.may_send().await);
+
+    for no in [SaidNo::PullRequest, SaidNo::Call] {
+        let hears = |no| {
+            w.h.ctx.store.update(|s| {
+                s.handoffs[0].fix.as_mut().unwrap().said_no = no;
+            });
+        };
+        hears(Some(no));
+        assert!(!w.may_send().await, "{no:?}");
+        hears(None);
+    }
+
+    // In the chat, on its way there, and as an answer in their own words.
+    w.agent.lock().unwrap().said = Some("sem PR, por favor".into());
+    assert!(!w.may_send().await);
+    w.agent.lock().unwrap().said = None;
+    assert!(w.may_send().await);
+    let queued = |channel: &str, text: &str| {
+        let row = json!({ "channel": channel, "message": {
+            "role": "user", "content": [{ "type": "text", "text": text }],
+        }});
+        move |_| Ok(json!({ "status": "running", "queued": [row] }))
+    };
+    let (marker, fake) = (w.handoff().marker, &w.h.fake);
+    fake.on("harness::status", queued("direct", "no PR"));
+    assert!(!w.may_send().await);
+    for (channel, text) in [("notification", "a run ended"), ("direct", marker.as_str())] {
+        fake.on("harness::status", queued(channel, text));
+        assert!(w.may_send().await, "{channel}");
+    }
+    w.answered("answered", json!({ "choice": "Yes" }));
+    assert!(w.may_send().await);
+    w.answered("answered", json!({ "other": "yes, but open no PR" }));
+    assert!(!w.may_send().await);
+    w.agent.lock().unwrap().asks = vec![];
+    assert!(w.may_send().await);
+
+    // What can't be read is not taken for silence.
+    for read in [
+        "session::messages-tail",
+        "harness::status",
+        "harness::ask::list",
+    ] {
+        let w = fix_of_the_button().await;
+        w.h.fake.on(read, |_| {
+            Err(iii_cloud::error::CloudError::new("TIMEOUT", "no answer"))
+        });
+        assert!(!w.may_send().await, "{read}");
+        assert!(
+            w.may_edit().await,
+            "its files are not what they spoke about"
+        );
+    }
+    let w = fix_of_the_button().await;
+    w.h.fake.on("session::messages-tail", |_| {
+        let newest = json!({ "role": "assistant", "content": [], "timestamp": now_ms() });
+        Ok(json!({ "messages": [{ "message": newest }], "has_more": true }))
+    });
+    assert!(!w.may_send().await, "older messages were not read");
+}
+
+/// The page leaves the first message for the person to send: as it was, it is the press's.
+#[tokio::test]
+async fn a_draft_the_person_changed_makes_the_sending_ask() {
+    let w = fix_of_the_button().await;
+    let draft = format!("{}\nFix the release.", w.handoff().marker);
+    w.h.ctx
+        .store
+        .update(|s| s.handoffs[0].leave.draft = Some(draft.clone()));
+    let sent = |text: String| {
+        w.h.fake.on("session::messages-tail", move |_| {
+            let message = json!({ "role": "user", "timestamp": now_ms(),
+                "content": [{ "type": "text", "text": text }] });
+            Ok(json!({ "messages": [{ "message": message }], "has_more": false }))
+        });
+    };
+    sent(draft.clone());
+    assert!(w.may_send().await);
+    sent(format!("{draft} Open no pull request."));
+    assert!(!w.may_send().await);
+    assert!(w.may_edit().await);
+}
+
+/// Another button, with other words beside it.
+#[tokio::test]
+async fn the_whole_way_asks_as_before() {
+    let w = fix_of_the_button().await;
+    for kind in [HandoffKind::Ready, HandoffKind::LiveFix] {
+        w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
+        assert!(w.may_edit().await, "{kind:?}");
+    }
+    for kind in [
+        HandoffKind::Auto,
+        HandoffKind::Import,
+        HandoffKind::PullRequest,
+    ] {
+        w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
+        assert!(!w.may_edit().await && !w.may_send().await, "{kind:?}");
+    }
+}
+
+/// A fix that waits for the agent keeps where it was asked for, and one that is there takes the press.
+#[tokio::test]
+async fn the_press_goes_with_its_own_fix() {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    assert!(!w.may_edit().await, "nobody pressed");
+    let other = HandoffRequest {
+        kind: HandoffKind::LiveFix,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    };
+    w.press(other).await;
+    let next = w.handoff().next.expect("it waits");
+    assert_eq!(next.from, AskedFrom::Machine);
+    assert!(!w.may_edit().await, "it was another fix they pressed for");
+
+    // The same one, at work: now they did.
+    w.press(w.deploy_fix(FAILED)).await;
+    assert!(w.may_edit().await);
+    // And iii cloud asking for it takes nothing from them.
+    w.ask(w.deploy_fix(FAILED)).await;
+    assert!(w.may_edit().await);
+}

@@ -294,6 +294,14 @@
         "default": null,
         "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
       },
+      "pressed": {
+        "default": null,
+        "description": "true from a button of the page that says beside it what the press lets the fix do with no OK (`Leave`). Never for a hand-off the page starts by itself.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "problem_ids": {
         "default": null,
         "description": "The items to fix: `Problem.id`s, and `\"local_run\"` for the check's failed local run. Absent or empty: all of them.",

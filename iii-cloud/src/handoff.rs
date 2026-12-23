@@ -450,6 +450,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if request.target.is_some() || request.kind == HandoffKind::LiveFix {
         return crate::fix::create(ctx, request).await;
     }
+    let from = crate::leave::asked_from(&request);
     let sel = selected(ctx)?;
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
@@ -527,6 +528,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if request.kind == HandoffKind::Ready
         && let Some(done) = join_active(ctx, &sel.env.id, &request).await
     {
+        if done.delivered || done.sent == Some(true) {
+            crate::leave::pressed_again(ctx, &done.id, from);
+        }
         return Ok(done);
     }
     // A double click: an equal hand-off for this environment is still starting or
@@ -685,6 +689,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 (None, _) => false,
             }
         };
+        if delivered {
+            crate::leave::pressed_again(ctx, &h.id, from);
+        }
         return Ok(HandoffResponse {
             id: h.id,
             marker: h.marker,
@@ -734,6 +741,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         branch,
         candidate: request.candidate == Some(true),
         worktree_note,
+        leave: Leave::new(from),
         ..empty
     };
     // A follow-up goes into the chat the previous hand-off used, when it is still
@@ -788,6 +796,11 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         let_read(ctx, &session).await;
         handoff.agent.session_id = Some(session.clone());
         delivered_to = Some(session);
+    }
+    // What the page leaves in a new chat is sent by the person, who may change it first.
+    if delivered_to.is_none() {
+        let draft = request.text.as_ref().map(|t| format!("{marker}\n{t}"));
+        handoff.leave.draft = draft;
     }
     // One open hand-off per environment: a new one replaces it.
     ctx.store.update(|s| {
@@ -871,6 +884,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
         bound_session: None,
         fix: None,
         next: None,
+        leave: Leave::default(),
     }
 }
 
@@ -980,6 +994,7 @@ pub(crate) async fn say(
         x.agent.kind = h.agent.kind;
         x.agent.problem_ids.clone_from(&h.agent.problem_ids);
         x.agent.intent = intent;
+        x.leave.said = true;
         if let Some(c) = context {
             x.agent.context = Some(kept_context(c.clone()));
         }
@@ -1409,7 +1424,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 38] = [
+const DENY: [&str; 39] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1418,6 +1433,7 @@ const DENY: [&str; 38] = [
     "iii-cloud::handoff",
     "iii-cloud::handoff::bind",
     "iii-cloud::handoff::stop",
+    "iii-cloud::handoff::allows",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
     "iii-cloud::disconnect",
@@ -1904,7 +1920,16 @@ async fn chat_of(ctx: &Ctx, handoff: &Handoff, local: &mut Local) -> Option<Stri
             .ok()
             .filter(|m| m.get("meta").is_some_and(|m| !m.is_null()))
             .map(|_| id.clone()),
-        None => find_session(ctx, handoff, local).await,
+        None => {
+            let found = find_session(ctx, handoff, local).await?;
+            // Any chat may carry the marker: the person's press says nothing of this one.
+            ctx.store.update(|s| {
+                if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
+                    h.leave = Leave::default();
+                }
+            });
+            Some(found)
+        }
     }
 }
 

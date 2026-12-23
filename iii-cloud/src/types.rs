@@ -795,6 +795,10 @@ pub struct HandoffRequest {
     /// The worker of the project whose lines come first.
     #[serde(default)]
     pub worker: Option<String>,
+    /// true from a button of the page that says beside it what the press lets the fix do with no OK
+    /// (`Leave`). Never for a hand-off the page starts by itself.
+    #[serde(default)]
+    pub pressed: Option<bool>,
 }
 
 /// What the person authorized the agent to do now. The worker enforces it: the function policy of
@@ -1360,6 +1364,70 @@ pub struct Handoff {
     /// same chat when the agent ends.
     #[serde(default)]
     pub next: Option<Box<NextFix>>,
+    /// What the fix does with no OK of the person's.
+    #[serde(default)]
+    pub leave: Leave,
+}
+
+/// Where a fix was asked for, as this machine recorded it: never what an agent or a call's
+/// arguments say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedFrom {
+    /// The person pressed the button on this machine's console.
+    Machine,
+    /// iii cloud asked for it ("Fix on <machine>").
+    Cloud,
+    /// Anything else, and every fix from before this was kept.
+    #[default]
+    Unknown,
+}
+
+/// What the press of "Fix with your agent" lets the fix do with no OK: change the files of its own
+/// copy, and send them to its own branch with its pull request (`leave.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Leave {
+    pub from: AskedFrom,
+    /// When it was pressed, in milliseconds since epoch.
+    pub at_ms: i64,
+    /// The fix ended. It stays so in the same chat until the person presses again.
+    pub over: bool,
+    /// The person wrote to the agent on the page since the press: how it is sent may be what they
+    /// wrote about, so sending it asks.
+    pub said: bool,
+    /// The message the page left in a chat for the person to send: another one is their own words.
+    pub draft: Option<String>,
+    /// The newest turn of the fix's chat that went on with no OK.
+    pub turn: Option<String>,
+}
+
+/// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffAllowsRequest {
+    /// The chat that makes the call, and its turn, as the harness says them.
+    pub session_id: String,
+    pub turn_id: String,
+    /// The turn that started this chat as its sub-agent, as the harness keeps it.
+    #[serde(default)]
+    pub parent: Option<ParentTurn>,
+    pub function_id: String,
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct ParentTurn {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct HandoffAllows {
+    /// The person's press covers this call: it needs no OK.
+    pub allowed: bool,
+    /// The fix it is part of, when it is allowed.
+    pub handoff_id: Option<String>,
 }
 
 /// What a hand-off with a `target` keeps besides the usual.
@@ -1444,6 +1512,8 @@ pub struct NextFix {
     pub request: HandoffRequest,
     /// Why it could not start, once it was tried.
     pub why: Option<String>,
+    #[serde(default)]
+    pub from: AskedFrom,
 }
 
 impl Handoff {
