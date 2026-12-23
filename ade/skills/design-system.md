@@ -185,7 +185,8 @@ as, then what you do with it: the model trigger (the provider's mark, the model,
 provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
 for the same family tell apart), the agent, memory and permission pickers; then injected
 actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
-360px shadcn-canon popover sized to its rows: a search over the whole catalog, the favorites
+400px shadcn-canon popover of one height on every page (lists scroll inside it, so it never
+resizes or moves while open): a search over the whole catalog, the favorites
 (up to five starred models, `lib/pinned-models`; motion `Reorder` on the grip, so the list
 slides as a row is dragged; the current one checked; each with the effort it was last used
 at; the first is what a new chat starts on), the reasoning-effort slider for the current

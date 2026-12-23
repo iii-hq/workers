@@ -806,9 +806,8 @@ export function ModelPicker({
 
   // The three pages stack in one grid cell: the active one is laid out
   // and the others slide away (`iii-ui-motion-picker-page`). Stacking
-  // rather than absolute positioning lets the models page size the
-  // desktop popover to its rows; the subpages mount only when open, so
-  // they add no height until then.
+  // rather than absolute positioning gives each page the picker's whole
+  // box, whose height never changes; the subpages mount only when open.
   // ⌘⇧E inside the menu: the Fast row names the chord, and the menu renders
   // outside the chat pane where the composer listens for it.
   const toggleFastInMenu = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -932,8 +931,8 @@ export function ModelPicker({
               // The side is chosen once, when the picker opens (above the
               // trigger unless there is too little room there, as for a
               // quick-edit card near the top of the editor), and held while it
-              // is open: the list changes height as you type, and a popup free
-              // to flip jumped between above and below with each keystroke.
+              // is open: a popup free to flip would jump between above and
+              // below when the page around it moves.
               side={menuSide}
               collisionAvoidance={{
                 side: 'none',
@@ -949,13 +948,11 @@ export function ModelPicker({
               className={cn(
                 NEUTRAL_SURFACE,
                 'flex w-[min(400px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg p-0',
-                // Sized to its rows around the favorites (an open All
-                // models fills it and scrolls inside); the provider pages
-                // take the full height so their lists scroll inside. Never
-                // taller than the room beside the trigger.
-                activePage !== 'models'
-                  ? 'h-[min(70vh,560px,var(--available-height))]'
-                  : 'max-h-[min(70vh,560px,var(--available-height))]',
+                // One height for every page: the lists scroll inside it, so
+                // opening All models, searching or a provider's settings
+                // never resizes the box or moves its edge from under the
+                // pointer. Never taller than the room beside the trigger.
+                'h-[min(70vh,560px,var(--available-height))]',
               )}
             >
               {pickerPages}

@@ -63,6 +63,9 @@
 
 ### Fixed
 
+- **The model picker keeps its size.** Opening "All models", "Add provider" or a provider's settings
+  made the box taller and moved its top edge, and a model without effort levels opened a shorter one.
+  It now has one height on every page, and the lists scroll inside it.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
