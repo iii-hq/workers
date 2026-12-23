@@ -28,7 +28,7 @@ import {
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
-import { copy } from '../actions'
+import { copy, VALUES } from '../actions'
 import { SAVE } from '../actions-inside'
 import { type Act, type Env, readActivity } from '../model/api'
 import { missingOf } from '../model/needs'
@@ -50,7 +50,7 @@ import {
 } from '../model/plates'
 import type { Values } from '../model/values'
 import { MINUTE, many, why } from '../model/words'
-import { type Ask, cloud, envPath, sure, toast, useReads, useWait, useWorld, valuesAsk, type World } from '../store'
+import { type Ask, cloud, envPath, FN, sure, toast, useReads, useWait, useWorld, valuesAsk, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { About, GiveIt, Story, sendIt, sourceOf, useDraft, type Worth, WorthHead, worthText } from '../ui/give'
 import { SIDE } from '../ui/loglines'
@@ -69,8 +69,8 @@ const settersAsk = (e: Env): Ask<readonly Act[]> => ({
   every: 5 * MINUTE,
   run: async () => {
     const path = `/teams/${e.teamId}/projects/${e.projectId}/activity`
-    const [set, started] = await Promise.all([cloud(path, { type: 'secret' }), cloud(path, { type: 'group.restart' })])
-    return [...sure(readActivity, set), ...sure(readActivity, started)].sort((a, b) => b.at - a.at)
+    const all = await Promise.all([...VALUES, 'group.restart'].map((type) => cloud(path, { type })))
+    return all.flatMap((raw) => sure(readActivity, raw)).sort((a, b) => b.at - a.at)
   },
 })
 
@@ -199,7 +199,7 @@ function Beside(props: {
   })
   const envs = createMemo(() => new Map(plan().flatMap((s) => s.envs.flatMap((e) => (e ? [[e.id, e] as const] : [])))))
   const list = () => [...envs().values()]
-  const values = useReads<Values>(() => list().map(valuesAsk))
+  const values = useReads<Values>(() => list().map((e) => valuesAsk(e, props.world.can(FN.values))))
   const reads = useReads<ReadonlyMap<string, Reads>>(() => list().map(readsAsk))
   const setters = useReads<readonly Act[]>(() =>
     list()

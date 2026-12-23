@@ -6,7 +6,7 @@ import { type Built, built, changeGroup, kept, machinesOf } from './machines'
 import { answerSettings, type Set as Settled } from './settings'
 import { answerStore, type Stored } from './stores'
 import { valuesOf } from './values'
-import { answer, at, iso, type Json, MINUTE, NOW, writeDown } from './world'
+import { answer, at, iso, type Json, MINUTE, NOW, whoAsks, writeDown } from './world'
 
 export interface Kept {
   type: 'secret' | 'variable'
@@ -86,8 +86,8 @@ export function inside(): Inside {
 const wrote = (env: string, name: string, k: Kept): Json => ({
   id: `set-${env}-${name}-${k.at}`,
   at: iso(k.at),
-  actor: { type: 'user', id: `user-${k.by}`, name: k.by },
-  type: 'secret.set',
+  actor: { type: 'user', id: `user-${k.by.toLowerCase()}`, name: k.by },
+  type: `${k.type}.set`,
   environment_id: env,
   summary: `Set the ${k.type} ${name} in ${env.endsWith('prod') ? 'production' : 'staging'}.`,
 })
@@ -145,7 +145,6 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
         if (e.id === id) {
           if (what === 'machines/stop') {
             Object.assign(e, { status: 'stopped', health: 'stopped' })
-            writeDown(w.cloud, path)
             return { status: 202, body: {} }
           }
           const { production = false, status = 'active', url = `https://${p.name}-${e.name}.acme.example` } = e
@@ -228,21 +227,32 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
   const change = w.more['iii-cloud::api::write']
   w.more['iii-cloud::api::write'] = (p, host) => {
     const [method, path] = [String(p.method), String(p.path)]
+    const did = (said: Json): Json => {
+      if (Number(said.status) < 300) writeDown(w.cloud, path, method, p.idempotency_key)
+      return said
+    }
     const refused = Object.keys(w.cloud.refused).some((end) => path.endsWith(end))
     const config = /\/environments\/([^/]+)\/config(\/.*)$/.exec(path)
     if (config && !refused) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
-      return answerConfig(of.config[config[1]], method, config[2], {}, (p.body ?? {}) as Json)
+      return answerConfig(
+        of.config[config[1]],
+        method,
+        config[2],
+        {},
+        (p.body ?? {}) as Json,
+        whoAsks(p.idempotency_key),
+      )
     }
     const own = refused ? undefined : settled(path, method, (p.body ?? {}) as Json)
     if (own) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
-      return own
+      return did(own)
     }
     const one = STORE.exec(path)
     if (one && !refused) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
-      return answerStore(of.stored, of.stores[one[1]] ?? [], method, one[2], one[3], (p.body ?? {}) as Json)
+      return did(answerStore(of.stored, of.stores[one[1]] ?? [], method, one[2], one[3], (p.body ?? {}) as Json))
     }
     const gone = /\/environments\/([^/]+)\/variables\/([^/]+)$/.exec(path)
     if (gone && method === 'DELETE' && !refused) {
@@ -250,12 +260,12 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
       if ((p.query as Json)?.confirm !== gone[2])
         return { status: 422, body: { code: 'CONFIRM_REQUIRED', message: 'Type the name again.' } }
       delete of.values[gone[1]][gone[2]]
-      return { status: 204, body: null }
+      return did({ status: 204, body: null })
     }
     const group = /\/environments\/([^/]+)\/machines\/groups\/([^/]+)$/.exec(path)
     if (group && method === 'PATCH' && !refused && of.machines[group[1]]) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
-      return changeGroup(of.machines[group[1]], group[2], (p.body ?? {}) as Json, p.if_match)
+      return did(changeGroup(of.machines[group[1]], group[2], (p.body ?? {}) as Json, p.if_match))
     }
     return change ? change(p, host) : answer(w.cloud, method, path, {}, p.idempotency_key, p.body)
   }

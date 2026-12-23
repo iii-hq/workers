@@ -2,7 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { HTTP, isNo, isSilent, lasts, SOCKET, WHO } from '../src/model/became'
+import { HTTP, isHere, isNo, isSilent, lasts, SOCKET, WHO } from '../src/model/became'
 import { Refusal } from '../src/model/words'
 
 /** What it answers with when it doesn't know either, or when something broke on the way. */
@@ -91,8 +91,16 @@ describe('what an error says of a change', () => {
     for (const error of [{ code: 'SOMETHING_NEW' }, new Error('x'), null, 'x'])
       expect([isNo(error), isSilent(error)]).toEqual([false, false])
   })
-  it('is a no where nothing left this device', () => {
-    for (const code of ['not_connected', 'offline', 'denied', 'function_not_found']) expect(isNo({ code })).toBe(true)
+  it('is a no where nothing left this device, by every code the app has of its own', () => {
+    const catalog = readFileSync(new URL('../../../packages/native-ui/catalog.json', import.meta.url), 'utf8')
+    const codes: string[] = JSON.parse(catalog).protocol.errorCodes
+    // What was on its way when it broke, or was let go of, may have got there.
+    const left = ['connection_lost', 'timeout', 'cancelled']
+    expect(codes.filter((code) => !isNo({ code }))).toEqual(left)
+    expect(codes.filter((code) => !isHere({ code }))).toEqual(left)
+    expect([isNo({ code: 'offline' }), isHere({ code: 'offline' })]).toEqual([true, true])
+    // iii cloud's own no is another thing: it says so with its status.
+    expect(isHere(new Refusal('forbidden', 'x', 403))).toBe(false)
   })
   it('knows a value that wasn’t saved from one the worker had no answer about', () => {
     const no = (message: string, status?: number) => isNo({ code: 'NOT_SAVED', message, status })

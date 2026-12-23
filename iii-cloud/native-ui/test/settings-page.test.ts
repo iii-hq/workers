@@ -318,7 +318,7 @@ describe('taking an address away', () => {
     await host.press('away-yes')
     await host.tick(300)
     expect(sent()).toEqual([])
-    expect(said()).toEqual(['Somebody changed try.acme.example meanwhile. Nothing was sent.'])
+    expect(said()).toEqual(['try.acme.example changed meanwhile. Nothing was sent.'])
     expect(read(host, 'away-says').join()).toContain('It isn’t open yet')
     await host.press('away-yes')
     await host.tick(300)

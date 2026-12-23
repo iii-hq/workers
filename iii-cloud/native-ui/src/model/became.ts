@@ -23,9 +23,21 @@ export const VALUE = 4
 export const HANDOFF = 5
 
 /** Said before anything left this device, or by who runs the function: this try did nothing, and says nothing of one before it. */
-const HERE: ReadonlySet<string> = new Set('not_connected offline denied function_not_found invalid_argument'.split(' '))
+const HERE: ReadonlySet<string> = new Set(
+  'not_connected offline denied forbidden invalid invalid_argument unsupported quota busy function_not_found'.split(
+    ' ',
+  ),
+)
 export const isHere = (error: unknown): boolean =>
   HERE.has(String((error as { code?: unknown } | null)?.code)) && !statusOf(error as { status?: unknown } | null)
+/**
+ * Somebody else did it, or did something else, before this one got there: what
+ * is said then, with what is so now. This one wasn't done, and there is nothing
+ * of it to undo.
+ */
+export class Meanwhile {
+  constructor(readonly says: string) {}
+}
 /** What is made out here of an answer that came. */
 const READ = 'NOT_GIVEN NOT_COPIED'
 /** What the worker says no with, before or instead of doing it. `test/became-model.test.ts` reads its source: a new one has to be put here, or there among what leaves it open. */

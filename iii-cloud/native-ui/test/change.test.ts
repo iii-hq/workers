@@ -3,7 +3,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { lasts } from '../src/model/became'
-import { CASES, type Case, lossy, plain, WRITE } from './changes'
+import { CASES, type Case, later, lossy, plain, WRITE } from './changes'
 import { app, called, hold, read, type Worker, worker } from './fake'
 import { hand, mended, withHands } from './hands'
 import { giveInside, inside } from './inside'
@@ -35,7 +35,7 @@ describe.each(Object.entries(CASES))('%s, whose answer got lost', (_, c) => {
     expect([first(c), did.length]).toEqual([`No answer about ${c.about}. ${MAYBE}`, 1])
     // And then it is read again, and said.
     await host.tick(10_000)
-    expect(said().at(-1)).toBe(`It went through. ${c.done}`)
+    expect(said().at(-1)).toBe(later(c, `It went through. ${c.done}`))
     // Nothing more is said of it, however long it stays.
     const all = said().length
     await host.tick(6 * 60_000)
@@ -48,7 +48,7 @@ describe.each(Object.entries(CASES))('%s, whose answer got lost', (_, c) => {
     await host.tick(lasts() - 2000)
     expect(said().at(-1) ?? '').not.toContain('didn’t go through')
     await host.tick(2000)
-    expect(said().at(-1)).toBe(`${c.not}: it didn’t go through`)
+    expect(said().at(-1)).toBe(later(c, `${c.not}: it didn’t go through`))
     await host.unmount(page)
     page = await host.mount(...c.page)
     await host.tick(600)
@@ -73,6 +73,42 @@ describe('a reading that can’t be made out', () => {
     expect(w.cloud.writes.length).toBeLessThanOrEqual(1)
     expect(said().join(' ')).not.toContain('didn’t go through')
     expect(said().join(' ')).not.toContain('It went through')
+  })
+})
+
+describe('what is said after the page was left', () => {
+  /** Every one that says where it is, but by its answer and not by a later reading. */
+  const placed = Object.entries(CASES).filter(([, c]) => later(c, '') !== '')
+  const slowly = async (c: Case, end: 'yes' | 'no', leave: boolean) => {
+    const w = c.make ? c.make() : plain()()
+    const was = w.more[WRITE]
+    let answer = () => {}
+    w.more[WRITE] = (p, h) =>
+      new Promise((yes, no) => {
+        answer = () => (end === 'yes' ? yes(was(p, h)) : no(new HostError('CONFLICT', 'iii cloud says no')))
+      })
+    host = await app(w, {})
+    page = await host.mount(...c.page)
+    await host.tick(600)
+    await c.ask(host)
+    if (leave) {
+      await host.unmount(page)
+      await host.mount('env', { id: Object.values(c.page[1]).includes('cour-prod') ? 'shop-prod' : 'cour-prod' })
+    }
+    await host.tick(2000)
+    answer()
+    await host.tick(500)
+    return said().at(-1) ?? ''
+  }
+  it.each(placed)('names its environment: %s', async (_, c) => {
+    for (const end of ['yes', 'no'] as const) {
+      const text = await slowly(c, end, true)
+      expect([text, text === '']).toEqual([later(c, text), false])
+      host.dispose()
+    }
+  })
+  it('is said as ever to who stayed', async () => {
+    expect(await slowly(CASES['going back'], 'yes', false)).toBe(CASES['going back'].done)
   })
 })
 
@@ -117,7 +153,7 @@ describe('the key of a change', () => {
     if (button) await hold(host, String(button.props?.testTag))
     await host.tick(10_000)
     expect(did).toHaveLength(1)
-    expect(said().at(-1)).toBe('It went through. #56 is coming back. #57 serves until it is live.')
+    expect(said().at(-1)).toBe('courier production: It went through. #56 is coming back. #57 serves until it is live.')
   })
   it('ends once a reading showed what became of it: the next restart is a restart', async () => {
     const { did } = await open(back, 'timeout', true)
@@ -139,7 +175,9 @@ describe('the key of a change', () => {
     }
     await hold(host, 'restart')
     await host.tick(6 * 60_000)
-    expect(said().at(-1)).toBe('Still no answer about restarting live. Look at it before you try again.')
+    expect(said().at(-1)).toBe(
+      'courier production: Still no answer about restarting live. Look at it before you try again.',
+    )
     await hold(host, 'restart')
     await host.tick(300)
     expect(did).toHaveLength(2)
@@ -232,7 +270,7 @@ describe('production given to an agent, and the answer lost', () => {
     await agent(code, true)
     expect(read(host, 'reach-note')).toEqual([`No answer about whether it may act on production. ${MAYBE}`])
     await host.tick(10_000)
-    expect(said().at(-1)).toBe('It went through. It may act on production now')
+    expect(said().at(-1)).toBe('courier production: It went through. It may act on production now')
     // What the sheet said isn't so any more, and it goes.
     expect(host.findAll({ type: 'Sheet', open: true })).toHaveLength(0)
   })

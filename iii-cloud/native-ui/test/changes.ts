@@ -48,6 +48,18 @@ export interface Case {
   /** Said at another place than in passing. */
   tag?: string
 }
+/** Where it is: whoever hears of it later may be looking at another one. */
+const ON: Record<string, string> = {
+  'cour-prod': 'courier production',
+  'supp-prod': 'support production',
+  'shop-prod': 'shop production',
+}
+/** How it is said later: with its environment, once. */
+export const later = (c: Case, text: string): string => {
+  const { id, env, to } = c.page[1]
+  const on = ON[env ?? to ?? id]
+  return !on || text.includes(on) ? text : `${on}: ${text}`
+}
 export const plain = (edit?: (of: Inside, w: Worker) => void) => () => {
   const of = inside()
   const w = giveInside(worker(world()), of)

@@ -91,12 +91,25 @@ export const WHO = { public: 'Anyone', team: 'Only the team' } as const
 /** `30 s`, `5 min`. */
 export const timeText = (t: string): string => t.replace(/s$/, ' s').replace(/m$/, ' min')
 
+/** Whether two say the same: iii cloud may write `60s` as `1m`. */
+export function isSameWorth(word: Word, a: string | null, b: string | null): boolean {
+  const seconds = (t: string) => Number.parseInt(t, 10) * (t.endsWith('m') ? 60 : 1)
+  return a === b || (word === 'timeout' && !!a && !!b && seconds(a) === seconds(b))
+}
+const worthText = (s: Settings, word: Word): string | null => {
+  const w = worthOf(s, word)
+  const said = word === 'trigger' ? TRIGGER[s.trigger] : s.access && word === 'access' ? WHO[s.access] : null
+  return w && (said?.toLowerCase() ?? (word === 'timeout' ? timeText(w) : w))
+}
 /** What it was before it was changed, to be put back. */
 export const wasText = (s: Settings, word: Word): string => {
-  const w = worthOf(s, word)
-  if (w === null) return 'There was none.'
-  const said = word === 'trigger' ? TRIGGER[s.trigger] : s.access && word === 'access' ? WHO[s.access] : null
-  return `It was ${said?.toLowerCase() ?? (word === 'timeout' ? timeText(w) : w)}.`
+  const w = worthText(s, word)
+  return w === null ? 'There was none.' : `It was ${w}.`
+}
+/** What it is, at the end of a sentence. */
+export const isText = (s: Settings, word: Word): string => {
+  const w = worthText(s, word)
+  return w === null ? 'there is none now' : `it is ${w} now`
 }
 
 export function sentencesOf(s: Settings): SentencePart[][] {

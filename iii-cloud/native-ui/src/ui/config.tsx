@@ -112,8 +112,11 @@ export function ConfigView(props: {
   const config = () => kept().value
   const versions = () => history().value ?? []
   const pending = createMemo(() => versions().find((v) => v.status === 'pending') ?? null)
-  // Who applied it doesn't tell when it is there.
-  useSoon(pending, () => again((k) => k === configAsk(env()).key || k === versionsAsk(env()).key))
+  // Who applied it doesn't tell when it is there, and what they are told doesn't change by it.
+  useSoon(
+    () => pending()?.number,
+    () => again((k) => k === versionsAsk(env()).key),
+  )
   const recent = createMemo(() => versions().slice(-SHOWN))
   const next = () => Math.max(config()?.version ?? 0, versions()[versions().length - 1]?.number ?? 0) + 1
   const activity = useRead<readonly Act[]>(() => appliedAsk(env()))

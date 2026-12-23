@@ -62,7 +62,7 @@ import {
   underIt,
   worstOf,
 } from '../model/stores'
-import { and, bytes, called, grouped, MINUTE, Refusal, SECOND, why } from '../model/words'
+import { and, bytes, called, grouped, MINUTE, Refusal, why } from '../model/words'
 import {
   type Ask,
   again,
@@ -439,7 +439,7 @@ export function useExport(keeps: Keeps, s: Accessor<Store | null>) {
     if (!of || !may()) return null
     return {
       key: `export ${of.id}`,
-      every: 30 * SECOND,
+      every: MINUTE,
       run: async () => {
         try {
           return { of: readExport(await cloud(`${storePath(keeps.env(), of)}/exports`), Date.now()) }

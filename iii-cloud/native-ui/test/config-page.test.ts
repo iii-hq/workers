@@ -169,7 +169,7 @@ describe('a change', () => {
     await host.press('field:notify near_km')
     await host.slide('ruler', 0)
     await host.tick(300)
-    expect(said()).toEqual(['The draft stays as it was: workers.notify.near_km must be above 0'])
+    expect(said()).toEqual(['It isn’t in the draft: workers.notify.near_km must be above 0'])
   })
 })
 

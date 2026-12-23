@@ -109,8 +109,8 @@ export interface Hand {
   session: string | null
   state: (typeof STATES)[number]
   question: string | null
-  /** What was answered to the last thing it asked. */
-  answered: { at: number; said: string } | null
+  /** What was answered to the last thing it asked, wherever that was. */
+  answered: { question: string | null; at: number; said: string } | null
   startedAt: number | null
   since: number | null
   reach: Reach
@@ -232,8 +232,12 @@ const readMoment = (m: Json | null): Moment | null => {
 }
 /** What was answered, one for each thing it asked at once: the options by their words, and words of one's own only as that. */
 const readAnswered = (a: Json | null, mine: boolean): Hand['answered'] => {
-  const at = time(a?.at)
-  const said = each(a?.answers, (o) => {
+  const [at, said] = [time(a?.at), toldText(a?.answers, mine)]
+  return at !== null && said ? { question: str(a?.question_id), at, said } : null
+}
+/** The same of an answer that is sent, to tell it from one given at another place. */
+export const toldText = (answers: unknown, mine = true): string =>
+  each(answers, (o) => {
     const picked = list(o.picked).flatMap((p) => line(p, 80) ?? [])
     if (o.skipped === true) return 'nothing to one of them'
     return (
@@ -242,9 +246,7 @@ const readAnswered = (a: Json | null, mine: boolean): Hand['answered'] => {
         4,
       ) || null
     )
-  })
-  return at !== null && said.length ? { at, said: said.join('; ') } : null
-}
+  }).join('; ')
 
 /** What was handed over, where the worker kept no words of it. */
 const NAMELESS: Record<Hand['kind'], string> = {

@@ -28,7 +28,7 @@ import {
   type Problem,
   suggestedPath,
 } from '../actions'
-import type { Came } from '../change'
+import { type Came, named } from '../change'
 import { isReach } from '../model/agents'
 import { num, obj, str } from '../model/api'
 import { FN, toast, useWorld } from '../store'
@@ -108,7 +108,8 @@ export function CodePage(props: { params: JsonObject }) {
     if (gone) {
       const then = x.is === 'done' ? '. No agent was started' : ''
       // What became known later was said already.
-      if (!known || then) toast(`${x.says}${then}`, x.is === 'done' ? 'info' : 'error')
+      if (!known || then)
+        toast(named(repository() ?? undefined, `${x.says}${then}`), x.is === 'done' ? 'info' : 'error')
       return
     }
     if (x.is === 'done') {

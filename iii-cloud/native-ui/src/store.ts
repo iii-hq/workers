@@ -127,6 +127,9 @@ export function usePlace(): Accessor<boolean> {
   return () => !isUnder(me, pages())
 }
 
+/** What is in front now, to know later whether it still is: what was opened or closed since is over it, or under. */
+export const inFront = (): readonly unknown[] => pages().filter((page, _, all) => !isUnder(page, all))
+
 /** On Home nobody waits for an answer: what a widget looks at is asked as rarely as Home needs it. */
 export const Calmly = createContext(false)
 /** What says whether somebody is needed; the rest of a widget may be five minutes old. */
@@ -437,6 +440,11 @@ type Place = Pick<Env, 'teamId' | 'id'>
 const lookAsk: Ask<Look> = workerAsk('look', 30 * SECOND, FN.status, {}, readLook)
 /** The ones that are over too, for what they did is looked at after them: the newest sixty or so, as the worker keeps them. */
 export const handoffsAsk: Ask<readonly Hand[]> = workerAsk('handoffs', 30 * SECOND, FN.handoffs, {}, readHandoffs)
+/** Whether it was the one signed in here, by what iii cloud's record says of who did it; where nobody knows who is, it was. */
+export function isMine(person: string | null, byKey: boolean): boolean {
+  const look = entries.get(lookAsk.key)?.kept.value as Look | null | undefined
+  return look?.key ? byKey : !look?.me || person === look.me
+}
 /** What it was given: written once, when it was handed over. */
 export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({
   key: `given ${id}`,
@@ -518,8 +526,10 @@ export const groupsAsk = (e: Place): Ask<readonly Group[]> =>
 export const commitsAsk = (e: Place): Ask<readonly Commit[]> =>
   cloudAsk(`commits ${e.id}`, 2 * MINUTE, `${envPath(e)}/commits`, readCommits)
 /** Names, and what a variable is worth; of a secret only whether it is there. The worker reads several things for one answer. */
-export const valuesAsk = (e: Place): Ask<Values> =>
-  workerAsk(`values ${e.id}`, 5 * MINUTE, FN.values, { environment_id: e.id }, readValues, 30)
+export const valuesAsk = (e: Place, can = true): Ask<Values> => {
+  const asks = workerAsk(`values ${e.id}`, 5 * MINUTE, FN.values, { environment_id: e.id }, readValues, 30)
+  return can ? asks : { ...asks, run: () => Promise.reject(new Refusal('function_not_found', '', 0)) }
+}
 /** What a commit would need and change there. It is a heavy question: once every five minutes at most, by the commit. */
 export const planAsk = (e: Place, sha: string): Ask<Review | null> => ({
   key: `plan ${e.id} ${sha}`,

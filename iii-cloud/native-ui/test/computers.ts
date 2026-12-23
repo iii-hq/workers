@@ -26,7 +26,15 @@ export function computer(name: string, more: Json = {}): Json {
     disk_gib: 40,
     access: 'owner',
     state,
-    ...(by ? { created_by: { id: `user-${by}`, name: by, email: `${String(by).toLowerCase()}@acme.example` } } : {}),
+    ...(by
+      ? {
+          created_by: {
+            id: `user-${String(by).toLowerCase()}`,
+            name: by,
+            email: `${String(by).toLowerCase()}@acme.example`,
+          },
+        }
+      : {}),
     created_at: iso(at(-20, 9)),
     ...(state === 'running' ? { started_at: iso(at(0, 8, 41)) } : {}),
     can: { open: mine, operate: true, update: mine, delete: true },

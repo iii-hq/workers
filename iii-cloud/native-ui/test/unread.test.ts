@@ -327,19 +327,21 @@ describe('what is read again while something is on its way', () => {
       .map((x) => x.replace(/^.*\/(environments|projects)\/[^/]+/, ''))
   }
   const times = (all: readonly string[], end: string) => all.filter((x) => x === end).length
+  /** A few times at first, and then as rarely as all else (`cost.test.ts`). */
+  const SOON = 3
   it('is the configuration, and not who changed what in the project', async () => {
     const of = inside()
     const versions = of.config['cour-prod'].versions
     versions[versions.length - 1].status = 'pending'
     const asked = await minute(of, 'config')
-    expect(times(asked, '/config/versions')).toBeGreaterThan(10)
+    expect(times(asked, '/config/versions')).toBeGreaterThanOrEqual(SOON)
     expect(times(asked, '/activity')).toBeLessThan(2)
   })
   it('is the machine that moves, and not all of the environment', async () => {
     const of = inside()
     of.machines['cour-prod'].groups[1].more.operation = { generation: 'a', state: 'applying', requested_size: '1x' }
     const asked = await minute(of, 'machines')
-    expect(times(asked, '/machines')).toBeGreaterThan(10)
+    expect(times(asked, '/machines')).toBeGreaterThanOrEqual(SOON)
     expect(times(asked, '/traffic')).toBeLessThan(3)
     expect(times(asked, '/deployments')).toBeLessThan(3)
   })

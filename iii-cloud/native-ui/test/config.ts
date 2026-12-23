@@ -130,7 +130,7 @@ const restarts = (c: Configured, set: Set[]) => [
 ]
 
 /** The part of iii cloud under `/config`; `what` is the path after it. */
-export function answerConfig(c: Configured, method: string, what: string, query: Json, body: Json): Json {
+export function answerConfig(c: Configured, method: string, what: string, query: Json, body: Json, by = 'Ana'): Json {
   const ok = (b: unknown): Json => ({ status: 200, body: b })
   if (method === 'GET' && !what) return ok(view(c))
   if (method === 'GET' && what === '/versions')
@@ -167,7 +167,7 @@ export function answerConfig(c: Configured, method: string, what: string, query:
       ? differ(c, at_(c, inUse(c)), at_(c, Number(restore[1]))).map((d) => [d.worker, d.key, d.after])
       : c.draft
     const number = (c.versions[c.versions.length - 1]?.number ?? 0) + 1
-    c.versions.push({ number, status: 'pending', by: 'Ana', at: NOW, set })
+    c.versions.push({ number, status: 'pending', by, at: NOW, set })
     if (!restore) c.draft = []
     return ok(versionOf(c, c.versions[c.versions.length - 1]))
   }

@@ -2,8 +2,9 @@
 
 import { type Came, change, isDone } from './change'
 import type { Team } from './model/api'
+import { Meanwhile } from './model/became'
 import { type Computer, isSame, readComputers } from './model/computers'
-import { again, cloud, sure } from './store'
+import { again, cloud, isMine, sure } from './store'
 
 export const computersPath = (team: Pick<Team, 'id'>): string => `/teams/${team.id}/computers`
 const read = (team: Team) => () => again((k) => k === `computers ${team.id}` || k === `sizes ${team.id}`)
@@ -28,7 +29,7 @@ export const turnOn = async (team: Team, c: Computer): Promise<boolean> =>
 export const turnOff = async (team: Team, seen: Computer): Promise<boolean> => {
   const now = async () => (await allNow(team)).find((c) => c.id === seen.id)
   return isDone(
-    await change({
+    await change<unknown>({
       key: turnKey(seen),
       about: `turning ${seen.name} off`,
       not: `${seen.name} stays on`,
@@ -45,7 +46,11 @@ export const turnOff = async (team: Team, seen: Computer): Promise<boolean> => {
       },
       send: (write) => write(`off ${seen.id} ${seen.since}`, `${computersPath(team)}/${seen.id}/stop`),
       done: () => `${seen.name} is turning off`,
-      look: async () => !isSame(seen, await now()),
+      look: async () => {
+        const c = await now()
+        if (isSame(seen, c)) return false
+        return c?.power === 'on' ? new Meanwhile(`${seen.name} was turned on again meanwhile`) : true
+      },
       read: read(team),
     }),
   )
@@ -76,6 +81,10 @@ export const create = (team: Team, one: NewOne): Promise<Came<unknown> | null> =
         access: one.shared ? 'team' : 'owner',
       }),
     done: () => `${one.name} is being made`,
-    look: async () => (await allNow(team)).some((c) => c.name === one.name),
+    look: async () => {
+      const made = (await allNow(team)).find((c) => c.name === one.name)
+      const theirs = !!made?.person && !isMine(made.person, false)
+      return theirs ? new Meanwhile(`Somebody else made ${one.name} meanwhile`) : !!made
+    },
     read: read(team),
   })

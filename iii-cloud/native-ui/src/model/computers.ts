@@ -37,6 +37,8 @@ export interface Computer {
   failure: string | null
   /** Who made it; null: that account is gone. */
   by: string | null
+  /** The same, as iii cloud's record names them. */
+  person: string | null
   /** For everybody in the team, or for who made it alone. */
   shared: boolean
   since: number | null
@@ -76,6 +78,7 @@ export function readComputers(raw: unknown): Computers | null {
       step: power === 'coming' && step >= 0 ? step : null,
       failure: power === 'failed' ? reasonOf(c.failure) : null,
       by: str(obj(c.created_by)?.name)?.replace(/@.*$/, '') || null,
+      person: str(obj(c.created_by)?.id),
       shared: c.access === 'team',
       since: power === 'on' ? time(c.started_at) : null,
       opens: can?.open === true,

@@ -61,6 +61,8 @@ export interface Look {
   /** The worker's functions a screen may use, so that none is found by calling it. */
   can: ReadonlySet<string>
   who: string | null
+  /** As iii cloud's record names them. */
+  me: string | null
   teams: readonly Team[]
   agents: readonly Hand[]
   /** Which of them may act on production, and which could in the last day. */
@@ -101,6 +103,7 @@ export function readLook(raw: unknown): Look {
     key: c.method === 'api_key',
     can: new Set(list(o.can).flatMap((f) => str(f) ?? [])),
     who: str(user?.name) ?? str(user?.email),
+    me: str(user?.id),
     teams: each(c.teams, (t) => {
       const id = str(t.id)
       return id ? { id, name: str(t.name) ?? 'A team', role: str(t.role) } : null
