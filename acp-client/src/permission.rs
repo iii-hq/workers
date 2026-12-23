@@ -29,6 +29,8 @@ pub struct Card {
     pub request: Value,
     /// `(label, optionId)`, in the card's order.
     pub labels: Vec<(String, String)>,
+    /// `(optionId, whether it allows)`, for the options whose kind says it.
+    pub allows: Vec<(String, bool)>,
 }
 
 /// The person's answer, as the harness hands it to `<ns>::harness::answer`.
@@ -56,10 +58,20 @@ pub struct AnswerItem {
     pub skipped: Option<bool>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct AnswerResponse {
     /// False when no running turn of this agent waits for that question.
     pub delivered: bool,
+    /// What the person decided, on a permission card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<PermissionDecision>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
 }
 
 /// One `security` question whose options are the request's, or `None` when
@@ -109,7 +121,7 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         (None, None) => format!("{name} asks for permission"),
     };
     // A name cut to fit the label is shown whole under it.
-    let options: Vec<Value> = labels
+    let shown: Vec<Value> = labels
         .iter()
         .zip(&names)
         .map(|((label, _), name)| match dropped(label, name) {
@@ -118,7 +130,7 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         })
         .collect();
     let mut request = json!({
-        "questions": [{"header": "Permission", "question": question, "options": options}],
+        "questions": [{"header": "Permission", "question": question, "options": shown}],
         "about": {"class": "security"},
     });
     let why = params[wire::V2_DESCRIPTION]
@@ -127,7 +139,20 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     if let Some(why) = why.filter(|w| !w.is_empty()) {
         request["about"]["why"] = json!(why);
     }
-    Some(Card { request, labels })
+    let allows = options
+        .iter()
+        .zip(&ids)
+        .filter_map(|(option, id)| match option["kind"].as_str()? {
+            "allow_once" | "allow_always" => Some((id.to_string(), true)),
+            "reject_once" | "reject_always" => Some((id.to_string(), false)),
+            _ => None,
+        })
+        .collect();
+    Some(Card {
+        request,
+        labels,
+        allows,
+    })
 }
 
 /// The title of the tool call the agent asks about, when it has one.
@@ -184,6 +209,20 @@ pub fn outcome_for(card: &Card, reject: Option<&str>, answer: &AnswerRequest) ->
         (None, Some(reject)) => selected(reject),
         (None, None) => cancelled(),
     }
+}
+
+/// What an answer of [`outcome_for`] decided: `None` for an option whose kind
+/// does not say whether it allows. No option at all is a denial.
+pub fn decision_of(card: &Card, outcome: &Value) -> Option<PermissionDecision> {
+    let chosen = outcome.pointer("/outcome/optionId").and_then(Value::as_str);
+    let allowed = match chosen {
+        Some(id) => card.allows.iter().find(|(of, _)| of == id)?.1,
+        None => false,
+    };
+    Some(match allowed {
+        true => PermissionDecision::Allow,
+        false => PermissionDecision::Deny,
+    })
 }
 
 /// The card labels for these names: each on one line, at most 80
@@ -357,6 +396,33 @@ mod tests {
         let ids: Vec<&str> = card.labels.iter().map(|(_, id)| id.as_str()).collect();
         assert_eq!(ids, ["a1", "aa", "r1", "ra"]);
         assert_eq!(labels(&card), ["Allow", "Always", "Reject", "Never"]);
+    }
+
+    /// The machine's history says what the person decided: it is the option's
+    /// kind that tells, never its name.
+    #[test]
+    fn an_answer_says_whether_it_allowed_by_the_kind_of_its_option() {
+        let options = vec![
+            option("a", "Sure", "allow_once"),
+            option("b", "Always", "allow_always"),
+            option("c", "Allow nothing", "reject_once"),
+            option("d", "Explain", "other"),
+        ];
+        let card = card(&params(options), "Fake").unwrap();
+        let said = |item: Value, dismissed: bool| {
+            let answer = answered(item, dismissed);
+            decision_of(&card, &outcome_for(&card, Some("c"), &answer))
+        };
+        let choice = |label: &str| said(json!({ "choice": label }), false);
+        use PermissionDecision::{Allow, Deny};
+        assert_eq!(choice("Sure"), Some(Allow));
+        assert_eq!(choice("Always"), Some(Allow));
+        assert_eq!(choice("Allow nothing"), Some(Deny));
+        assert_eq!(choice("Explain"), None);
+        // Words that choose no option refuse, and so does a dismissed card.
+        assert_eq!(said(json!({ "other": "Sure" }), false), Some(Deny));
+        assert_eq!(said(json!({ "choice": "Sure" }), true), Some(Deny));
+        assert_eq!(decision_of(&card, &cancelled()), Some(Deny));
     }
 
     #[test]

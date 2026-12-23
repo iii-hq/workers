@@ -346,16 +346,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
 // Event function catalog.
 // ---------------------------------------------------------------------------
 
-/// The two event functions registered by `events::register_functions`, in
+/// The event functions registered by `events::register_functions`, in
 /// registration order. Each handler returns the event it is called with, so
 /// the request and response schemas are the event's. Golden-tested in
 /// `tests/schemas.rs`.
 pub fn event_catalog() -> Vec<FunctionSpec> {
     use crate::events::{
-        ON_PENDING_CREATED_DESC, ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_DESC,
-        ON_PENDING_RESOLVED_FN,
+        ON_ANSWERED_DESC, ON_ANSWERED_FN, ON_PENDING_CREATED_DESC, ON_PENDING_CREATED_FN,
+        ON_PENDING_RESOLVED_DESC, ON_PENDING_RESOLVED_FN,
     };
-    use crate::types::{PendingCreatedEvent, PendingResolvedEvent};
+    use crate::types::{AnsweredEvent, PendingCreatedEvent, PendingResolvedEvent};
 
     vec![
         spec::<PendingCreatedEvent, PendingCreatedEvent>(
@@ -366,6 +366,7 @@ pub fn event_catalog() -> Vec<FunctionSpec> {
             ON_PENDING_RESOLVED_FN,
             ON_PENDING_RESOLVED_DESC,
         ),
+        spec::<AnsweredEvent, AnsweredEvent>(ON_ANSWERED_FN, ON_ANSWERED_DESC),
     ]
 }
 

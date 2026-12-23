@@ -392,6 +392,19 @@ impl ProviderRuntime {
         .await
     }
 
+    /// Says that a person approved or denied an attention item, in whatever
+    /// surface they did it: never for a rule that let it through, nor for an
+    /// item that ended with nobody's answer. Same rules as [`Self::emit_upsert`].
+    pub async fn emit_attention_answered(&self, attention_id: &str, approved: bool) -> u64 {
+        let op = if approved {
+            EventOp::AttentionApproved
+        } else {
+            EventOp::AttentionDenied
+        };
+        self.emit(op, None, None, Some(attention_id.to_owned()))
+            .await
+    }
+
     async fn emit(
         &self,
         op: EventOp,

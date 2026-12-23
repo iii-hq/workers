@@ -83,6 +83,11 @@ fn selected(id: &str) -> Value {
     json!({"outcome": {"outcome": "selected", "optionId": id}})
 }
 
+/// The reply to a permission card's answer: it says what the person decided.
+fn decided(decision: &str) -> Value {
+    json!({"delivered": true, "decision": decision})
+}
+
 async fn answer(s: &Started, extra: Value) -> Value {
     let mut payload = json!({
         "session_id": "s1",
@@ -138,7 +143,7 @@ async fn the_answer_selects_the_option_with_that_label() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     carded(&s).await;
 
-    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, json!({})).await, decided("allow"));
     assert_eq!(
         permission_answer(&s).await,
         json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
@@ -159,7 +164,7 @@ async fn an_answer_for_another_question_or_turn_is_not_delivered() {
     let other_turn = answer(&s, json!({"turn_id": "t0"})).await;
     assert_eq!(other_turn, json!({"delivered": false}));
     assert!(!s.log().iter().any(|f| f["id"] == "perm-1"));
-    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, json!({})).await, decided("allow"));
 }
 
 #[tokio::test]
@@ -174,7 +179,7 @@ async fn a_card_waiting_for_the_person_does_not_count_as_quiet() {
     carded(&s).await;
 
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, json!({})).await, decided("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
@@ -293,7 +298,7 @@ async fn with_auto_allow_on_a_request_with_no_allow_option_keeps_the_card() {
 
     assert_eq!(calls_to(&s, OPEN).len(), 1);
     let never = json!({"answers": [{"header": "Permission", "choice": "Never"}]});
-    assert_eq!(answer(&s, never).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, never).await, decided("deny"));
     assert_eq!(permission_answer(&s).await, selected("never"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
@@ -309,7 +314,7 @@ async fn a_settings_reload_that_fails_turns_auto_allow_off() {
 
     assert_eq!(calls_to(&s, OPEN).len(), 1);
     let allow = json!({"answers": [{"header": "Permission", "choice": "Allow"}]});
-    assert_eq!(answer(&s, allow).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, allow).await, decided("allow"));
     assert_eq!(permission_answer(&s).await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
@@ -326,7 +331,7 @@ async fn a_recheck_after_a_failed_reload_keeps_auto_allow_off() {
 
     assert_eq!(calls_to(&s, OPEN).len(), 1);
     let allow = json!({"answers": [{"header": "Permission", "choice": "Allow"}]});
-    assert_eq!(answer(&s, allow).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, allow).await, decided("allow"));
     assert_eq!(permission_answer(&s).await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
@@ -407,7 +412,7 @@ async fn auto_allow_turned_on_during_a_turn_reaches_the_next_request() {
     // The card that is already open stays open.
     save_auto_allow(&s, true).await;
     let reject = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
-    assert_eq!(answer(&s, reject).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, reject).await, decided("deny"));
     assert_eq!(answer_to(&s, "perm-1").await, selected("reject"));
     assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
@@ -431,7 +436,7 @@ async fn auto_allow_turned_off_during_a_turn_brings_the_card_back() {
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0]["question_id"], "q_t1_2");
     let second = json!({"question_id": "q_t1_2"});
-    assert_eq!(answer(&s, second).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, second).await, decided("allow"));
     assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
@@ -841,7 +846,7 @@ async fn a_permission_after_a_question_takes_the_next_id() {
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0]["question_id"], "q_t1_2");
     let second = json!({"question_id": "q_t1_2"});
-    assert_eq!(answer(&s, second).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, second).await, decided("allow"));
     assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
@@ -964,7 +969,7 @@ async fn a_picked_mode_shows_the_card_with_auto_allow_on() {
     pick_mode(&s, "s1").await;
     s.turn("s1", "t1", json!({})).await.unwrap();
     carded(&s).await;
-    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, json!({})).await, decided("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 
     // Back to the settings: `auto_allow` decides again.
@@ -1006,7 +1011,7 @@ async fn a_picked_collaboration_mode_shows_the_card_with_auto_allow_on() {
     s.host.invoke(SET, pick).await.unwrap();
     s.turn("s1", "t1", json!({})).await.unwrap();
     carded(&s).await;
-    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, json!({})).await, decided("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(calls_to(&s, OPEN).len(), 1);
 }
@@ -1028,7 +1033,7 @@ async fn a_pick_during_a_turn_shows_the_next_request() {
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0]["question_id"], "q_t1_2");
     let second = json!({"question_id": "q_t1_2"});
-    assert_eq!(answer(&s, second).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, second).await, decided("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
@@ -1168,7 +1173,7 @@ async fn at_edits_a_command_gets_the_card() {
     })
     .await;
     gets_the_card(&s).await;
-    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(answer(&s, json!({})).await, decided("allow"));
     assert_eq!(permission_answer(&s).await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }

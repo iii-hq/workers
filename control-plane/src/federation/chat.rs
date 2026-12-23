@@ -318,6 +318,7 @@ pub(super) fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Erro
                     "browser.allow"
                 },
                 &json!({ "type": "browser", "id": id, "name": label }),
+                None,
             )?;
             Ok(Some(true))
         })

@@ -35,6 +35,10 @@ struct Seen {
     contexts: Vec<iii_activity::ExecutionContext>,
     commands: Vec<CommandRequest>,
     responds: Vec<RespondRequest>,
+    /// Set, the next answer handed to the worker is one it tells of too: allowed, or denied.
+    tell: Option<bool>,
+    /// Set, the next answer handed to the worker comes after another one.
+    refuse: bool,
 }
 
 struct World {
@@ -98,6 +102,8 @@ async fn world() -> Option<World> {
     let snapshot_items = items.clone();
     let (snapshot, starts, commands, responds) =
         (held.clone(), seen.clone(), seen.clone(), seen.clone());
+    let told_by: Arc<std::sync::OnceLock<ProviderRuntime>> = Arc::default();
+    let teller = told_by.clone();
     let manifest = ProviderManifest::new("shell", "1.0.0")
         .kind(
             KindManifest::new("shell.job", "Shell job")
@@ -130,13 +136,28 @@ async fn world() -> Option<World> {
         async move { Ok::<_, Error>(answer) }
     })
     .respond(move |request: RespondRequest| {
-        // `gone`: settled elsewhere, or held for something else since it was read.
-        let answer = match request.attention_id.rsplit(':').next() {
-            Some("gone") => RespondResponse::refused("not_open", SECRET_TEXT),
-            _ => RespondResponse::completed(),
+        let (tell, refuse) = {
+            let mut seen = responds.lock().unwrap();
+            seen.responds.push(request.clone());
+            (seen.tell.take(), std::mem::take(&mut seen.refuse))
         };
-        responds.lock().unwrap().responds.push(request);
-        async { Ok::<_, Error>(answer) }
+        let teller = teller.clone();
+        async move {
+            if let Some(approved) = tell {
+                let runtime: &ProviderRuntime = teller.get().expect("the provider is registered");
+                runtime
+                    .emit_attention_answered(&request.attention_id, approved)
+                    .await;
+                // The control plane hears of it before the answer comes back.
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            // `gone`: settled elsewhere, or held for something else since it was read.
+            let gone = refuse || request.attention_id.ends_with(":gone");
+            Ok::<_, Error>(match gone {
+                true => RespondResponse::refused("not_open", SECRET_TEXT),
+                false => RespondResponse::completed(),
+            })
+        }
     })
     .start(move |request: StartRequest| {
         let refuse = request.input["command"] == "refuse-me";
@@ -169,6 +190,7 @@ async fn world() -> Option<World> {
         }
     });
     let runtime = ProviderRuntime::register(&provider, manifest, handlers);
+    let _ = told_by.set(runtime.clone());
     // The stand-in for the iii-cloud worker.
     let cloud = connect(&engine.url, "iii-cloud-fake").await;
     let link = Arc::new(Mutex::new(
@@ -1114,6 +1136,171 @@ async fn what_the_person_approves_or_denies_goes_in_the_history() {
         )
         .unwrap();
     assert_eq!(commands().await[1], done("deny", "local"));
+}
+
+/// The same history has what the person answered where the control plane is not asked: the Chat, a terminal, a
+/// channel of the worker's own. Each request counts once, by whatever ways it is heard of, and says who did it.
+#[tokio::test]
+async fn an_answer_given_anywhere_is_in_the_history_once() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond", "history_sync": true }))
+        .await;
+    w.put(job("a", "p1", iii_activity::ObservedState::Running))
+        .await;
+    let item = |name: &str| format!("default:shell:attention:ask:a:{name}");
+    let raise = async |name: &str, kind: &str| {
+        w.raise(AttentionRecord {
+            id: item(name),
+            activity_id: Some("default:shell:shell.job:a".into()),
+            project_id: None,
+            source: "shell".into(),
+            kind: kind.into(),
+            severity: AttentionSeverity::Warning,
+            title: SECRET_TEXT.into(),
+            description: SECRET_TEXT.into(),
+            subject: None,
+            actions: vec![],
+            state: AttentionState::Open,
+            created_at: 1,
+            resolved_at: None,
+            resolved_by: None,
+        })
+        .await;
+        until(10, || async {
+            let get = json!({ "item_id": item(name) });
+            call(&w.person, "control-plane::attention::get", get)
+                .await
+                .ok()
+        })
+        .await
+        .expect("the item arrives");
+    };
+    let commands = async || {
+        let history = call(
+            &w.person,
+            "control-plane::federation::history",
+            json!({ "after_seq": 0 }),
+        )
+        .await
+        .unwrap();
+        assert!(!history.to_string().contains(SECRET_TEXT), "{history}");
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "command")
+            .map(|e| {
+                assert_eq!(e["activity_id"], "default:shell:shell.job:a");
+                e["command"].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    let done = |action: &str, origin: &str| json!({ "action": action, "origin": origin, "status": "completed" });
+    let mut said = Vec::new();
+    let settled = async |said: &[Value]| {
+        until(10, || async {
+            (commands().await.len() >= said.len()).then_some(())
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(commands().await, said);
+    };
+
+    // In the Chat, or in a terminal: only the worker knows, and it says it before or after it clears the item.
+    for (name, approved, cleared_first) in [("chat", true, false), ("terminal", false, true)] {
+        raise(name, "approval").await;
+        if cleared_first {
+            w.runtime.emit_attention_clear(&item(name)).await;
+        }
+        w.runtime
+            .emit_attention_answered(&item(name), approved)
+            .await;
+        w.runtime.emit_attention_clear(&item(name)).await;
+        said.push(done(if approved { "approve" } else { "deny" }, "local"));
+        settled(&said).await;
+    }
+
+    // From iii cloud, and the worker tells of it too, while the answer is on its way or after: once, from iii cloud.
+    for (name, late) in [("cloud", false), ("cloud-late", true)] {
+        raise(name, "approval").await;
+        if !late {
+            w.seen.lock().unwrap().tell = Some(true);
+        }
+        let respond = json!({ "item_id": item(name), "action_id": "approve" });
+        let answer = w.execute("attention.respond", respond, 60).await;
+        assert_eq!(answer["status"], "completed", "{answer}");
+        if late {
+            w.runtime.emit_attention_answered(&item(name), true).await;
+        }
+        said.push(done("approve", "cloud"));
+        settled(&said).await;
+    }
+
+    // An agent's card is a question with options: which of them allow, only its worker knows.
+    raise("card", "question").await;
+    w.seen.lock().unwrap().tell = Some(false);
+    let respond = json!({ "item_id": item("card"), "action_id": "answer", "input": SECRET_TEXT });
+    call(&w.person, "control-plane::attention::respond", respond)
+        .await
+        .unwrap();
+    said.push(done("deny", "local"));
+    settled(&said).await;
+
+    // A terminal agent's wait, answered from here.
+    raise("wait", "action_required").await;
+    let respond = json!({ "item_id": item("wait"), "action_id": "approve" });
+    call(&w.person, "control-plane::attention::respond", respond)
+        .await
+        .unwrap();
+    said.push(done("approve", "local"));
+    settled(&said).await;
+
+    // Refused here because it was answered in the Chat a moment before: what counts is what was said there.
+    raise("lost", "approval").await;
+    {
+        let mut seen = w.seen.lock().unwrap();
+        seen.tell = Some(false);
+        seen.refuse = true;
+    }
+    let respond = json!({ "item_id": item("lost"), "action_id": "approve" });
+    let answer = w.execute("attention.respond", respond, 60).await;
+    assert_eq!(answer["status"], "refused", "{answer}");
+    said.push(done("deny", "local"));
+    settled(&said).await;
+
+    // The job itself, held at the day's cost: the control plane's own request, about the activity that asked.
+    w.policy(|policy| policy["budgets"]["projects"] = json!({ "p1": { "daily_cost_usd": 0.0 } }))
+        .await;
+    let ask = json!({
+        "activity": { "provider": "shell", "kind": "shell.job", "external_id": "a" },
+        "context": { "project_id": "p1", "session_id": "agent-1" },
+    });
+    let held = until(10, || async {
+        let held = call(&w.person, "control-plane::resources::request", ask.clone())
+            .await
+            .unwrap();
+        (held["decision"] == "requires_approval").then_some(held)
+    })
+    .await
+    .expect("past the day's cost, a person decides");
+    let respond = json!({ "item_id": held["attention_id"], "action_id": "deny" });
+    call(&w.person, "control-plane::attention::respond", respond)
+        .await
+        .unwrap();
+    said.push(done("deny", "local"));
+    settled(&said).await;
+
+    // Nobody answered: the turn ended, or the question asked for no leave.
+    for (name, kind) in [("ended", "approval"), ("question", "question")] {
+        raise(name, kind).await;
+    }
+    w.runtime.emit_attention_clear(&item("ended")).await;
+    let respond =
+        json!({ "item_id": item("question"), "action_id": "answer", "input": SECRET_TEXT });
+    call(&w.person, "control-plane::attention::respond", respond)
+        .await
+        .unwrap();
+    settled(&said).await;
 }
 
 #[tokio::test]

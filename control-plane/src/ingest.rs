@@ -47,6 +47,8 @@ pub struct Applied {
     pub touched: Vec<String>,
     /// Events ahead of a gap were applied: if the gap stays, ask for a snapshot.
     pub gap: bool,
+    /// The item a person answered, and whether they approved it.
+    pub answered: Option<(String, bool)>,
 }
 
 pub const CREATED: &str = "control-plane::on-activity-created";
@@ -652,6 +654,12 @@ pub fn apply_event(
                 {
                     attention_clear(conn, id, now, stand, &mut out)?;
                 }
+            }
+            EventOp::AttentionApproved | EventOp::AttentionDenied => {
+                out.answered = event
+                    .attention_id
+                    .clone()
+                    .map(|id| (id, event.op == EventOp::AttentionApproved));
             }
             EventOp::Unknown => {}
         }

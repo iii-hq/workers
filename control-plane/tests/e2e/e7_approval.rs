@@ -34,6 +34,10 @@ async fn an_answered_approval_ends_resolved() {
         "approval::on-pending-resolved",
         RegisterFunction::new_async(|input: Value| async move { Ok::<_, iii_sdk::Error>(input) }),
     );
+    gate.register_function(
+        "approval::on-answered",
+        RegisterFunction::new_async(|input: Value| async move { Ok::<_, iii_sdk::Error>(input) }),
+    );
     let list = held.clone();
     gate.register_function(
         "approval::list-pending",
@@ -67,6 +71,13 @@ async fn an_answered_approval_ends_resolved() {
                 };
                 let resolved = record.is_some();
                 if let Some(mut record) = record {
+                    // As the gate does: what the person said, then the hold's end.
+                    let said = json!({
+                        "session_id": record["session_id"], "function_call_id": call,
+                        "pending_at": record["pending_at"], "decision": input["decision"],
+                        "answered_at": now_ms(),
+                    });
+                    let _ = call_for(&gate, "approval::on-answered", said, 5_000).await;
                     record["resolved_at"] = json!(now_ms());
                     let _ = call_for(&gate, "approval::on-pending-resolved", record, 5_000).await;
                 }
@@ -209,7 +220,7 @@ async fn an_answered_approval_ends_resolved() {
         }),
     );
     until(30, || async {
-        let set = json!({ "sharing": true, "remote_commands": "respond",
+        let set = json!({ "sharing": true, "remote_commands": "respond", "history_sync": true,
                           "projects": { (project.as_str()): true } });
         call(&caller, "control-plane::federation::set", set)
             .await
@@ -259,4 +270,43 @@ async fn an_answered_approval_ends_resolved() {
     assert_eq!(done["status"], "completed", "{done}");
     assert_eq!(answers.lock().unwrap().last(), Some(&since(&now_held)));
     assert_eq!(stays(&held), 0);
+
+    // The history has every answer since the project is shared, once, with where it came from: the one above, and
+    // one given in the Chat, which asks the gate and never the control plane.
+    let told = async || {
+        let from = json!({ "after_seq": 0 });
+        let history = ok(&caller, "control-plane::federation::history", from).await;
+        assert!(!history.to_string().contains("loja-api"), "{history}");
+        let entries = history["entries"].as_array().unwrap().iter();
+        entries
+            .filter(|e| e["type"] == "command")
+            .map(|e| {
+                let word = |key: &str| e["command"][key].as_str().unwrap().to_owned();
+                format!("{} {} {}", word("action"), word("origin"), word("status"))
+            })
+            .collect::<Vec<_>>()
+    };
+    // The events of a hold are not in order: the end of the last one is heard before the next begins.
+    until(20, || async {
+        let index = ok(&caller, "harness::needs-you::list", json!({})).await;
+        index["items"].as_array().unwrap().is_empty().then_some(())
+    })
+    .await
+    .expect("the machine hears that the last hold ended");
+    let in_chat = hold("Delete loja-api/dist").await;
+    let refuse = json!({
+        "session_id": "session-w2", "function_call_id": "call-again", "decision": "deny",
+        "pending_at": since(&in_chat),
+    });
+    assert_eq!(
+        ok(&caller, "approval::resolve", refuse).await["resolved"],
+        true
+    );
+    let all = ["approve cloud completed", "deny local completed"];
+    until(20, || async {
+        (told().await.len() >= all.len()).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(told().await, all);
 }

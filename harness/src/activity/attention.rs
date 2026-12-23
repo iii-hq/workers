@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use super::context::{PROVIDER, session_activity_id};
 use crate::ask_store::{Answer, Entry};
-use crate::needs_you::{Item, ItemKind, Risk};
+use crate::needs_you::{Item, ItemKind, Risk, approval_item_id};
 
 const ASK_PREFIX: &str = "ny_q_";
 const APPROVAL_PREFIX: &str = "ny_a_";
@@ -49,6 +49,20 @@ pub fn attention_id_of(ns: &str, item: &Item) -> Option<String> {
             item.reference.question_id.as_deref()?,
         )),
     }
+}
+
+/// What a person answered at the gate (`approval::on-answered`): the attention
+/// id of the hold they answered, and whether they allowed it.
+pub fn answered_hold(ns: &str, event: &Value) -> Option<(String, bool)> {
+    let text = |key: &str| event.get(key)?.as_str();
+    let item = approval_item_id(text("session_id")?, text("function_call_id")?);
+    let since_ms = event.get("pending_at")?.as_i64()?;
+    let allowed = match text("decision")? {
+        "allow" => true,
+        "deny" => false,
+        _ => return None,
+    };
+    Some((needs_you_attention_id(ns, &item, since_ms), allowed))
 }
 
 /// The session of an item known only by its id, for the clear of an item the
@@ -404,6 +418,27 @@ mod tests {
         assert_eq!(subject.words, approval().words);
         assert!(subject.words_cut);
         assert_eq!(record.title, "Call github::pr::create");
+    }
+
+    /// An answer given in the Chat, a terminal or a channel names the item the
+    /// control plane has for that hold.
+    #[test]
+    fn what_was_answered_at_the_gate_names_the_item_of_that_hold() {
+        let held = approval();
+        let mut event = json!({
+            "session_id": held.session_id, "function_call_id": "call_7",
+            "pending_at": held.since_ms, "decision": "allow", "answered_at": 5,
+        });
+        let id = attention_id_of("default", &held).unwrap();
+        assert_eq!(answered_hold("default", &event), Some((id.clone(), true)));
+        event["decision"] = json!("deny");
+        assert_eq!(answered_hold("default", &event), Some((id, false)));
+        // Nothing is made up for an event it does not know.
+        event["decision"] = json!("aborted");
+        assert_eq!(answered_hold("default", &event), None);
+        event["decision"] = json!("allow");
+        event["pending_at"].take();
+        assert_eq!(answered_hold("default", &event), None);
     }
 
     /// The same call held again (it needs a folder, after it was allowed) is

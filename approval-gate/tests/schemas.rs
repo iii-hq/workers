@@ -65,16 +65,17 @@ fn catalog_lists_all_functions_in_registration_order() {
     );
 }
 
-/// The event catalog must cover exactly the 2 event functions, in
+/// The event catalog must cover exactly the 3 event functions, in
 /// registration order (kept in lockstep with `events::register_functions`).
 #[test]
-fn event_catalog_lists_both_event_functions_in_registration_order() {
+fn event_catalog_lists_the_event_functions_in_registration_order() {
     let ids: Vec<&str> = event_catalog().iter().map(|s| s.function_id).collect();
     assert_eq!(
         ids,
         vec![
             "approval::on-pending-created",
-            "approval::on-pending-resolved"
+            "approval::on-pending-resolved",
+            "approval::on-answered"
         ]
     );
 }

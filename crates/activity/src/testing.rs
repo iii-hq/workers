@@ -126,6 +126,12 @@ impl FakeProvider {
         self.runtime.emit_attention_clear(id).await;
     }
 
+    /// A person answered an item in a surface of this worker's own, which closes it.
+    pub async fn answer(&self, id: &str, approved: bool) {
+        self.runtime.emit_attention_answered(id, approved).await;
+        self.withdraw(id).await;
+    }
+
     async fn change(
         &self,
         external_id: &str,

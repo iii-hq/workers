@@ -285,6 +285,25 @@ pub struct PendingResolvedEvent {
     pub resolved_at: i64,
 }
 
+/// Event of `approval::on-answered` — a person allowed or denied a held call,
+/// from any surface. Not called for a call a rule let through, nor for one
+/// that ended with nobody's answer (`outcome: "aborted"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnsweredEvent {
+    pub session_id: String,
+    pub function_call_id: String,
+    /// The `pending_at` of the hold that was answered: the same call can be
+    /// held again under the same ids, and each hold has its own answer.
+    pub pending_at: i64,
+    /// What the person said, also when a `never` rule then refused the call.
+    pub decision: ResolveDecision,
+    /// Tenancy routing, from the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_metadata: Option<JsonMap>,
+    /// ms epoch
+    pub answered_at: i64,
+}
+
 // ---------------------------------------------------------------------------
 // Harness hook contract (harness.md § Hooks › Contract) — only the fields
 // the gate consumes. The harness owns these types; unknown fields are

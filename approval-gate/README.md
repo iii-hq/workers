@@ -19,10 +19,10 @@ worker:
    RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
    only.
 4. **The pending inbox** — an **ephemeral** index of held calls
-   (`approval::list-pending` / `approval::get-pending`) plus two event
+   (`approval::list-pending` / `approval::get-pending`) plus three event
    functions (`approval::on-pending-created` /
-   `approval::on-pending-resolved`) that notification workers and UIs
-   observe. `PendingApprovalRecord.kind` (`"function"` |
+   `approval::on-pending-resolved` / `approval::on-answered`) that
+   notification workers and UIs observe. `PendingApprovalRecord.kind` (`"function"` |
    `"filesystem_access"`) tells a console which prompt to render.
 
 The worker keeps **no resolved-approval history**: a record exists only while
@@ -377,7 +377,7 @@ unchanged.
 
 ## Event functions
 
-Both are private functions: only this worker calls them, anyone may observe
+All are private functions: only this worker calls them, anyone may observe
 them, and each handler returns the event it is called with. Neither takes
 args; observers select events with filters on the event's fields. The worker
 calls each function only while something observes it. iii delivers each call
@@ -389,6 +389,7 @@ are counted per function and reason) and unordered. Reconcile with one
 |---|---|---|---|
 | `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy. `words` says what the call does, and to what, in one line, for the person who decides; it may carry a command or a path, so a channel leaves it out |
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
+| `approval::on-answered` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a person answered a held call through `approval::resolve`, from any surface (once for each hold, also when the allowed call is held again for something else; never for a call a rule let through or a purge) | `AnsweredEvent { session_id, function_call_id, pending_at, decision: "allow" \| "deny", session_metadata?, answered_at }` — what the person said, with nothing of what was asked |
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the

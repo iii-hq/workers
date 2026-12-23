@@ -3099,7 +3099,7 @@ esac
                     "dismissed": false,
                 }))
                 .await,
-            json!({ "delivered": true })
+            json!({ "delivered": true, "decision": "allow" })
         );
         eventually("the start asks for its folder", || {
             live.asked_tmux() == asked + 1
@@ -3941,7 +3941,7 @@ esac
                     "dismissed": false,
                 }))
                 .await,
-            json!({ "delivered": true })
+            json!({ "delivered": true, "decision": "allow" })
         );
         // Replaced while Claude Code trusts the folder.
         eventually("the folder is trusted", || live.exists("trusting")).await;
@@ -4002,7 +4002,7 @@ esac
                     "dismissed": false,
                 }))
                 .await,
-            json!({ "delivered": true })
+            json!({ "delivered": true, "decision": "allow" })
         );
         // A message's turn runs while Claude Code trusts the folder.
         eventually("the folder is trusted", || live.exists("trusting")).await;
@@ -4076,7 +4076,7 @@ esac
                     "dismissed": false,
                 }))
                 .await,
-            json!({ "delivered": true })
+            json!({ "delivered": true, "decision": "allow" })
         );
         assert_eq!(starting.await.unwrap(), None);
         assert!(live.exists("trusting"), "the answer trusts the folder");
@@ -4129,7 +4129,7 @@ esac
                     "dismissed": false,
                 }))
                 .await,
-            json!({ "delivered": true })
+            json!({ "delivered": true, "decision": "allow" })
         );
         assert_eq!(starting.await.unwrap(), Some("t1".to_string()));
         assert_eq!(live.starts(), 1, "started for the turn that asked");

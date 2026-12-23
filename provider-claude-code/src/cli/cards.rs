@@ -626,6 +626,7 @@ impl Worker {
                 .map(str::to_string),
             ..Default::default()
         };
+        let allowed = self.allowed_by(&id, question, &answer);
         if !self.settle(&id, question, Some(answer)) {
             return json!({ "delivered": false });
         }
@@ -635,7 +636,31 @@ impl Worker {
             let me = self.clone();
             tokio::spawn(async move { me.wake(&id, "Answer sent from the card.").await });
         }
-        json!({ "delivered": true })
+        match allowed {
+            Some(allowed) => {
+                json!({ "delivered": true, "decision": if allowed { "allow" } else { "deny" } })
+            }
+            None => json!({ "delivered": true }),
+        }
+    }
+
+    /// Whether `answer` allows what the waiting card `question` asks leave
+    /// for: a tool call, or the folder. `None` for any other card.
+    fn allowed_by(&self, id: &str, question: &str, answer: &CardAnswer) -> Option<bool> {
+        let request = self
+            .with(id, |s| {
+                let waiting = s.asks.iter().find(|(q, _)| q == question)?;
+                Some(waiting.1.request.clone())
+            })
+            .flatten()?;
+        let answer = card_answer_json(answer);
+        if request["permission"].is_object() {
+            Some(permission::decide(&request, &answer).allows())
+        } else {
+            request["trust"]
+                .is_object()
+                .then(|| crate::cli::ask::trusts(&answer))
+        }
     }
 
     /// A hook event from one of this worker's background sessions.
@@ -1071,7 +1096,7 @@ mod tests {
                 "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
             }))
             .await;
-        assert_eq!(answer, json!({ "delivered": true }));
+        assert_eq!(answer, json!({ "delivered": true, "decision": "allow" }));
         let output = hook.await.unwrap().unwrap();
         assert_eq!(
             output["hookSpecificOutput"]["decision"],
@@ -1155,11 +1180,13 @@ mod tests {
         let w = worker(root.path());
         let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
         let hook = asked(&w, bash_event(&cwd, "r1")).await;
-        w.on_answer(json!({
-            "session_id": "c1", "question_id": "cc_p_r1",
-            "answers": [{ "choice": DENY, "other": "Run only the billing tests" }],
-        }))
-        .await;
+        let told = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_p_r1",
+                "answers": [{ "choice": DENY, "other": "Run only the billing tests" }],
+            }))
+            .await;
+        assert_eq!(told, json!({ "delivered": true, "decision": "deny" }));
         let denied = hook.await.unwrap().unwrap();
         assert_eq!(
             denied["hookSpecificOutput"]["decision"],
@@ -1554,7 +1581,7 @@ mod tests {
                     "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
                 }))
                 .await;
-            assert_eq!(answer, json!({ "delivered": true }));
+            assert_eq!(answer, json!({ "delivered": true, "decision": "allow" }));
             let output = hook.await.unwrap().unwrap();
             assert_eq!(
                 output["hookSpecificOutput"]["decision"]["behavior"],

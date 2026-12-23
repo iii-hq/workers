@@ -30,6 +30,8 @@ pub struct Ctx {
     pub messages: crate::messages::State,
     /// The first line of the answers on the "Just started" list.
     pub started: crate::started::State,
+    /// The items being answered from here, for the history to say who did it.
+    pub answering: crate::attention::Answering,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -63,6 +65,7 @@ impl Ctx {
                 others: crate::federation::others::State::default(),
                 messages: crate::messages::State::default(),
                 started: crate::started::State::default(),
+                answering: crate::attention::Answering::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,
@@ -134,6 +137,9 @@ impl Ctx {
         }
         if applied.gap {
             self.check_gap_later(namespace, provider);
+        }
+        if let Some((item, approved)) = &applied.answered {
+            crate::attention::answered_there(self, item, *approved);
         }
         self.send(applied.emits).await;
         self.followed(&applied.touched).await;

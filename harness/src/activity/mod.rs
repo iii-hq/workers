@@ -270,6 +270,29 @@ impl Hub {
         }
     }
 
+    /// A person answered a call the gate held (`approval::on-answered`),
+    /// wherever they did it: the Chat, a terminal, a channel or from here.
+    pub async fn hold_answered(&self, deps: &Deps, event: &Value) {
+        let ns = crate::clients::engine::own_namespace();
+        if let Some((id, allowed)) = attention::answered_hold(&ns, event) {
+            self.answered(deps, &id, allowed).await;
+        }
+    }
+
+    /// A person answered a worker's card that asked for leave: what they
+    /// decided, as the worker that asked read it.
+    pub async fn card_answered(&self, deps: &Deps, card: &crate::ask_store::Entry, allowed: bool) {
+        let ns = crate::clients::engine::own_namespace();
+        let id = attention::ask_attention_id(&ns, &card.session_id, &card.question_id);
+        self.answered(deps, &id, allowed).await;
+    }
+
+    async fn answered(&self, deps: &Deps, attention_id: &str, allowed: bool) {
+        if let Some(runtime) = self.observed(deps) {
+            runtime.emit_attention_answered(attention_id, allowed).await;
+        }
+    }
+
     /// Keeps the attention id an item is sent with, and gives the one before.
     fn item_sent(&self, item_id: &str, id: &str) -> Option<String> {
         lock(&self.inner.items).insert(item_id.to_owned(), id.to_owned())

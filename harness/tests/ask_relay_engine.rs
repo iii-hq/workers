@@ -21,7 +21,9 @@ use std::time::Duration;
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
 use harness::events::TurnEvents;
-use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, register_worker};
+use iii_sdk::{
+    CallRequest, Capture, IIIClient, InitOptions, RegisterFunction, Source, register_worker,
+};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -138,26 +140,9 @@ async fn relay_from(
     result.map_err(|error| error.to_string())
 }
 
-// Prevents: "Open terminal" running a command from a worker that only took
-// the provider's name: the relay is checked against the connection the
-// engine stamps, not a name a worker picks when it connects.
-#[tokio::test]
-async fn only_the_answer_functions_connection_relays_its_card() {
-    let Some(engine) = isolated_engine_028().await else {
-        eprintln!("skipped: no iii 0.28+ engine binary");
-        return;
-    };
-    let store: Store = Arc::default();
-    store
-        .lock()
-        .unwrap()
-        .insert(("harness_ask".into(), "s/q".into()), answered_card());
-    let _backends = stub_backends(&engine.url, &store).await;
-
-    let iii = Arc::new(register_worker(
-        &engine.url,
-        worker_options("relay-test-harness"),
-    ));
+/// The harness's functions on the engine at `url`.
+async fn harness_on(url: &str) -> Arc<IIIClient> {
+    let iii = Arc::new(register_worker(url, worker_options("relay-test-harness")));
     let cfg = WorkerConfig {
         session_timeout_ms: 5_000,
         dispatch_timeout_ms: 5_000,
@@ -175,6 +160,26 @@ async fn only_the_answer_functions_connection_relays_its_card() {
     iii.wait_until_registered(Duration::from_secs(10))
         .await
         .expect("harness registered");
+    iii
+}
+
+// Prevents: "Open terminal" running a command from a worker that only took
+// the provider's name: the relay is checked against the connection the
+// engine stamps, not a name a worker picks when it connects.
+#[tokio::test]
+async fn only_the_answer_functions_connection_relays_its_card() {
+    let Some(engine) = isolated_engine_028().await else {
+        eprintln!("skipped: no iii 0.28+ engine binary");
+        return;
+    };
+    let store: Store = Arc::default();
+    store
+        .lock()
+        .unwrap()
+        .insert(("harness_ask".into(), "s/q".into()), answered_card());
+    let _backends = stub_backends(&engine.url, &store).await;
+
+    let iii = harness_on(&engine.url).await;
 
     // The provider: it registers the answer function.
     let provider = register_worker(&engine.url, worker_options("permfake-worker"));
@@ -230,5 +235,134 @@ async fn only_the_answer_functions_connection_relays_its_card() {
     provider.shutdown_async().await;
     namesake.shutdown_async().await;
     stranger.shutdown_async().await;
+    iii.shutdown_async().await;
+}
+
+// Prevents: the machine's history leaving out, without saying it, what the
+// person allowed or denied on an agent's own card, in the Chat or in the
+// agent's terminal: no surface but the harness knows of either.
+#[tokio::test]
+async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() {
+    let Some(engine) = isolated_engine_028().await else {
+        eprintln!("skipped: no iii 0.28+ engine binary");
+        return;
+    };
+    let store: Store = Arc::default();
+    for question in ["allow", "deny", "older", "terminal", "closed"] {
+        let mut card = answered_card();
+        for field in ["outcome", "settled_at", "answers", "by"] {
+            card.as_object_mut().unwrap().remove(field);
+        }
+        card["question_id"] = json!(question);
+        card["state"] = json!("open");
+        card["permission"] = json!({ "v": 2, "plain": "SECRET ls" });
+        let entry: harness::ask_store::Entry = serde_json::from_value(card).unwrap();
+        store.lock().unwrap().insert(
+            ("harness_ask".into(), format!("s/{question}")),
+            serde_json::to_value(entry).unwrap(),
+        );
+    }
+    let _backends = stub_backends(&engine.url, &store).await;
+    let iii = harness_on(&engine.url).await;
+
+    let provider = register_worker(&engine.url, worker_options("permfake-worker"));
+    provider.register_function(
+        "permfake::harness::answer",
+        RegisterFunction::new(|asked: Value| {
+            // The worker reads the answer: the options and their names are its own.
+            let said = match asked["question_id"].as_str() {
+                Some("older") => json!({ "delivered": true }),
+                Some(decision) => json!({ "delivered": true, "decision": decision }),
+                None => json!({ "delivered": false }),
+            };
+            Ok::<_, iii_sdk::Error>(said)
+        }),
+    );
+    // The control plane: what the harness's activity provider tells.
+    let told: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = told.clone();
+    provider.register_function(
+        "permfake::told",
+        RegisterFunction::new(move |event: Value| {
+            log.lock().unwrap().push(event["output"].clone());
+            Ok::<_, iii_sdk::Error>(json!({}))
+        }),
+    );
+    let events = "harness::activities::on-changed";
+    let observer = provider.observe(
+        Source::function(events).capture([Capture::Output]),
+        "permfake::told",
+    );
+    observer.ready().await.expect("the events are observed");
+    for _ in 0..100 {
+        if iii.is_observed(events) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let ask = async |function_id: &str, payload: Value| {
+        let request = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(10_000),
+        };
+        provider.call(request).await.unwrap()
+    };
+    for question in ["allow", "deny", "older"] {
+        let answer = json!({
+            "session_id": "s", "question_id": question, "dismissed": false, "by": { "channel": "chat" },
+            "answers": [{ "header": "Permission", "choice": "Allow once" }],
+        });
+        assert_eq!(
+            ask("harness::ask::answer", answer).await["state"],
+            "answered"
+        );
+    }
+    // In the agent's terminal: the worker could tell the denial, and only that the other one closed.
+    for (question, detail) in [("terminal", "denied"), ("closed", "closed_in_terminal")] {
+        let withdraw = json!({
+            "session_id": "s", "question_id": question,
+            "reason": "answered_in_terminal", "detail": detail,
+        });
+        ask("harness::ask::withdraw", withdraw).await;
+    }
+    let answers = || {
+        let told = told.lock().unwrap();
+        let mut answers: Vec<(String, String)> = told
+            .iter()
+            .filter(|event| {
+                ["attention_approved", "attention_denied"]
+                    .iter()
+                    .any(|op| event["op"] == *op)
+            })
+            .map(|event| {
+                assert!(!event.to_string().contains("SECRET"), "{event}");
+                let text = |key: &str| event[key].as_str().unwrap().to_owned();
+                (text("attention_id"), text("op"))
+            })
+            .collect();
+        answers.sort();
+        answers
+    };
+    for _ in 0..100 {
+        if answers().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let item = |question: &str| format!("default:harness:attention:ask:s:{question}");
+    assert_eq!(
+        answers(),
+        [
+            (item("allow"), "attention_approved".to_owned()),
+            (item("deny"), "attention_denied".to_owned()),
+            (item("terminal"), "attention_denied".to_owned()),
+        ]
+    );
+
+    provider.shutdown_async().await;
     iii.shutdown_async().await;
 }

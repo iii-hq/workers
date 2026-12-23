@@ -19,9 +19,10 @@ use crate::types::message::AgentMessage;
 
 pub const CREATED_FN: &str = "approval::on-pending-created";
 pub const RESOLVED_FN: &str = "approval::on-pending-resolved";
+pub const ANSWERED_FN: &str = "approval::on-answered";
 pub const LIST_PENDING_FN: &str = "approval::list-pending";
 pub const RESOLVE_FN: &str = "approval::resolve";
-/// The observer target of both approval events.
+/// The observer target of the approval events.
 pub const ON_APPROVAL_ID: &str = "harness::needs-you::on-approval";
 /// `approval::list-pending`'s largest page.
 const PAGE: u64 = 500;
@@ -32,7 +33,8 @@ const MAX_PAGES: usize = 20;
 pub const RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Apply one approval event the gate called: `created` sets the held
-/// call's item, `resolved` clears it.
+/// call's item, `resolved` clears it, and `answered` says what the person
+/// decided (for the activity's history; the index keeps none).
 pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
     match function_id {
         CREATED_FN => {
@@ -61,6 +63,7 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
                     .approval_resolved(&id, resolved_at.unwrap_or(now_ms), now_ms);
             super::announce(deps, change).await;
         }
+        ANSWERED_FN => deps.activity.hold_answered(deps, event).await,
         _ => {}
     }
 }
@@ -230,7 +233,7 @@ fn is_activation() -> bool {
     iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some())
 }
 
-/// Register [`ON_APPROVAL_ID`], observe both approval events with it, and
+/// Register [`ON_APPROVAL_ID`], observe the approval events with it, and
 /// start the reconcile loop. The observers stay pending until the gate
 /// registers its events.
 pub fn register(deps: &Arc<Deps>) {
@@ -251,12 +254,13 @@ pub fn register(deps: &Arc<Deps>) {
         })
         .description(
             "Internal: keep the Needs-you index's approval items as approval-gate holds and \
-             resolves calls (the observer target of approval::on-pending-created and \
-             approval::on-pending-resolved).",
+             resolves calls, and tell what a person answered (the observer target of \
+             approval::on-pending-created, approval::on-pending-resolved and \
+             approval::on-answered).",
         )
         .metadata(json!({ "internal": true })),
     );
-    for source in [CREATED_FN, RESOLVED_FN] {
+    for source in [CREATED_FN, RESOLVED_FN, ANSWERED_FN] {
         let iii = deps.iii.clone();
         let _observer = crate::observers::keep(move || {
             iii.observe(

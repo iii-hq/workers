@@ -56,9 +56,9 @@ use crate::ladder::{self, CallView, Denial};
 use crate::pending;
 use crate::shell_config;
 use crate::types::{
-    AccessDuration, AccessRequest, DenialEnvelope, PendingApprovalRecord, PendingKind,
-    PendingResolvedEvent, ResolveDecision, ResolveRequest, ResolveResponse, ResolvedOutcome,
-    now_ms, validate_id,
+    AccessDuration, AccessRequest, AnsweredEvent, DenialEnvelope, PendingApprovalRecord,
+    PendingKind, PendingResolvedEvent, ResolveDecision, ResolveRequest, ResolveResponse,
+    ResolvedOutcome, now_ms, validate_id,
 };
 
 pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse, ApprovalError> {
@@ -225,6 +225,22 @@ async fn resolve_record(
             resolved: false,
             turn_resumed,
         });
+    }
+
+    // Said here, not with the record's delete: an allowed call that is held
+    // again for something else keeps the key, and this hold was answered. A
+    // call the harness found already settled was not settled by this answer.
+    if reply.get("resolved") != Some(&Value::Bool(false)) {
+        deps.sink
+            .answered(&AnsweredEvent {
+                session_id: record.session_id.clone(),
+                function_call_id: record.function_call_id.clone(),
+                pending_at: record.pending_at,
+                decision: req.decision,
+                session_metadata: record.session_metadata.clone(),
+                answered_at: now_ms(),
+            })
+            .await;
     }
 
     // The approved call may already run, and hit another hold, most notably
@@ -1319,6 +1335,78 @@ mod tests {
                 );
             },
         )
+        .await;
+    }
+
+    /// What the person said goes out once for each hold, also when the allowed
+    /// call is held again for something else, with nothing of what was asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_hold_a_person_answers_is_told_once_with_what_they_said() {
+        let folder = serde_json::to_value(filesystem_replacement()).unwrap();
+        with_stack(
+            BootOpts::needs_approval().replacing_pending_on_resolve(folder.clone()),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                assert!(wait_for(3_000, || log_snapshot(&stack.answered).len() == 1).await);
+                let mut said = log_snapshot(&stack.answered).remove(0);
+                assert!(said["answered_at"].take().is_i64());
+                assert_eq!(
+                    said,
+                    json!({
+                        "session_id": "s_1", "function_call_id": "c_1", "pending_at": 100,
+                        "decision": "allow", "session_metadata": { "owner": "u_1" },
+                        "answered_at": null,
+                    })
+                );
+                // An answer to the hold that is gone decides nothing, and says nothing.
+                let late = ResolveRequest {
+                    pending_at: Some(100),
+                    ..req(ResolveDecision::Deny, None)
+                };
+                assert!(!handle(&stack.deps, late).await.unwrap().resolved);
+                handle(&stack.deps, req(ResolveDecision::Deny, None))
+                    .await
+                    .unwrap();
+                assert!(wait_for(3_000, || log_snapshot(&stack.answered).len() == 2).await);
+                let said = &log_snapshot(&stack.answered)[1];
+                assert_eq!(
+                    (&said["pending_at"], &said["decision"]),
+                    (&json!(200), &json!("deny"))
+                );
+            },
+        )
+        .await;
+    }
+
+    /// Nobody answered: a rule let the call through, or it ended with its turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_no_person_answered_is_not_told_as_an_answer() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let hold = |call: &str| crate::testkit::hook_input("s_1", call, "shell::run");
+            let gate = async |call: &str| {
+                crate::testkit::call(&stack.iii, "approval::gate", hold(call))
+                    .await
+                    .unwrap()["decision"]
+                    .clone()
+            };
+            assert_eq!(gate("c_1").await, json!("hold"));
+            let always = json!({ "session_id": "s_1", "function_id": "shell::run" });
+            crate::testkit::call(&stack.iii, "approval::approve-always", always)
+                .await
+                .unwrap();
+            assert_ne!(gate("c_2").await, json!("hold"));
+            assert_eq!(
+                crate::functions::purge::purge_matching(&stack.deps, |r| r.session_id == "s_1")
+                    .await,
+                1
+            );
+            assert!(wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert_eq!(log_snapshot(&stack.answered), Vec::<Value>::new());
+        })
         .await;
     }
 

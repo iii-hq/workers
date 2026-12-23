@@ -531,6 +531,11 @@ pub enum EventOp {
     Upsert,
     AttentionSet,
     AttentionClear,
+    /// A person approved what the item asked, wherever they did it. It closes
+    /// nothing (the item's clear does) and says nothing of what was asked.
+    AttentionApproved,
+    /// A person denied it.
+    AttentionDenied,
     /// An operation of a newer contract: counted in `seq`, otherwise ignored.
     #[serde(other)]
     Unknown,
@@ -552,7 +557,7 @@ pub struct ProviderEvent {
     /// The item for `attention_set`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<AttentionRecord>,
-    /// The item id for `attention_set` and `attention_clear`.
+    /// The item id, for every `attention_*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_id: Option<String>,
 }

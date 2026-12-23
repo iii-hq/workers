@@ -32,8 +32,8 @@ returns `{ resolved: false }` (duplicate decisions race benignly).
 
 ## Event functions
 
-`approval::on-pending-created` and `approval::on-pending-resolved` are
-private functions: only this worker calls them, and anyone may observe them.
+`approval::on-pending-created`, `approval::on-pending-resolved` and
+`approval::on-answered` are private functions: only this worker calls them, and anyone may observe them.
 Each handler returns the event it is called with, so an observer's `input`
 and `output` are both the event. Neither takes args; select events with
 filters. The worker calls each function only while something observes it.
@@ -67,6 +67,16 @@ A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
 `outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
 only), `session_metadata`, `resolved_at`.
+
+### `approval::on-answered`
+
+A person answered a held call through `approval::resolve`, whatever surface
+they used. Called once for each hold (its `pending_at` tells which), also
+when the allowed call is held again for something else and stays in the
+inbox. Not called for a call that a rule let through, a purge, or an answer
+that decided nothing. Event: `session_id`, `function_call_id`, `pending_at`,
+`decision: "allow" | "deny"` (what the person said), `session_metadata`,
+`answered_at`.
 
 ### Observing them
 

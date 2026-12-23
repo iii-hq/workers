@@ -1,0 +1,116 @@
+{
+  "description": "Called when a person allowed or denied a held call, from any surface: once per hold answered, also when the call is then held again for something else. Never for a call a rule let through or one that ended unanswered. Says the decision, not what was asked. No args; filter on input.session_id or input.session_metadata.<key>.",
+  "function_id": "approval::on-answered",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ResolveDecision": {
+        "enum": [
+          "allow",
+          "deny"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "Event of `approval::on-answered` — a person allowed or denied a held call, from any surface. Not called for a call a rule let through, nor for one that ended with nobody's answer (`outcome: \"aborted\"`).",
+    "properties": {
+      "answered_at": {
+        "description": "ms epoch",
+        "format": "int64",
+        "type": "integer"
+      },
+      "decision": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ResolveDecision"
+          }
+        ],
+        "description": "What the person said, also when a `never` rule then refused the call."
+      },
+      "function_call_id": {
+        "type": "string"
+      },
+      "pending_at": {
+        "description": "The `pending_at` of the hold that was answered: the same call can be held again under the same ids, and each hold has its own answer.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "session_metadata": {
+        "additionalProperties": true,
+        "description": "Tenancy routing, from the record.",
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "answered_at",
+      "decision",
+      "function_call_id",
+      "pending_at",
+      "session_id"
+    ],
+    "title": "AnsweredEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ResolveDecision": {
+        "enum": [
+          "allow",
+          "deny"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "Event of `approval::on-answered` — a person allowed or denied a held call, from any surface. Not called for a call a rule let through, nor for one that ended with nobody's answer (`outcome: \"aborted\"`).",
+    "properties": {
+      "answered_at": {
+        "description": "ms epoch",
+        "format": "int64",
+        "type": "integer"
+      },
+      "decision": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ResolveDecision"
+          }
+        ],
+        "description": "What the person said, also when a `never` rule then refused the call."
+      },
+      "function_call_id": {
+        "type": "string"
+      },
+      "pending_at": {
+        "description": "The `pending_at` of the hold that was answered: the same call can be held again under the same ids, and each hold has its own answer.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "session_metadata": {
+        "additionalProperties": true,
+        "description": "Tenancy routing, from the record.",
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "answered_at",
+      "decision",
+      "function_call_id",
+      "pending_at",
+      "session_id"
+    ],
+    "title": "AnsweredEvent",
+    "type": "object"
+  }
+}

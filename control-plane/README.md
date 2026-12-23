@@ -228,7 +228,11 @@ places:
   harness's approvals, questions, permissions and trust items. They close when the provider clears them, or
   when a complete snapshot of it no longer lists them (a clear nobody heard), and then open again if it does.
   `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
-  whoever answered; the provider validates it and executes it.
+  whoever answered; the provider validates it and executes it. An answer given somewhere else (the Chat, a
+  terminal, a channel of the provider's own) is told by the provider, `attention_approved` or
+  `attention_denied`. Either way the activity's history gets one `approve` or `deny` for the item, with who did
+  it and nothing of what was asked. What no worker can tell is not there: an answer typed straight into a tmux
+  pane, a permission allowed in Claude Code's own terminal, and one given while the control plane was stopped.
 * **The control plane** derives its own, and closes them itself:
 
 | Kind | Raised when | Closes when | Actions |

@@ -198,6 +198,21 @@ impl Entry {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
+    /// What the person decided in the agent's terminal on a card that asks
+    /// for leave, when the worker that withdrew it could tell.
+    fn allowed_in_terminal(&self) -> Option<bool> {
+        self.card.permission.as_ref()?;
+        let withdraw = self.withdraw.as_ref()?;
+        if withdraw.reason != Some(WithdrawReason::AnsweredInTerminal) {
+            return None;
+        }
+        match withdraw.detail.as_deref()? {
+            "allowed" => Some(true),
+            "denied" => Some(false),
+            _ => None,
+        }
+    }
+
     fn already_answered(&self) -> HarnessError {
         if self.state == AskState::Answering && self.outcome.is_none() {
             return invalid("ask_busy: expiry notice in delivery, retry");
@@ -698,7 +713,13 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
-        Some(namespace) => answer_worker(deps, &entry, namespace).await,
+        Some(namespace) => {
+            let answer = answer_worker(deps, &entry, namespace).await;
+            if let Some(allowed) = answer.allowed {
+                deps.activity.card_answered(deps, &entry, allowed).await;
+            }
+            answer.delivered
+        }
         None => send_answer(deps, &entry, block).await?,
     };
     let mut before = entry;
@@ -773,10 +794,35 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
 /// How long `<namespace>::harness::answer` may take.
 pub const WORKER_ANSWER_TIMEOUT_MS: u64 = 10_000;
 
+/// What a worker says of an answer it was handed.
+#[derive(Default)]
+struct WorkerAnswer {
+    delivered: bool,
+    /// `decision`, on a card that asked for leave (`allow` or `deny`): only
+    /// the worker that wrote the options knows which of them allow. `None`
+    /// on any other card, and from an older worker.
+    allowed: Option<bool>,
+}
+
+impl WorkerAnswer {
+    fn read(answer: &Value) -> Self {
+        let delivered = answer.get("delivered") == Some(&Value::Bool(true));
+        let allowed = match answer.get("decision").and_then(Value::as_str) {
+            Some("allow") => Some(true),
+            Some("deny") => Some(false),
+            _ => None,
+        };
+        Self {
+            delivered,
+            allowed: allowed.filter(|_| delivered),
+        }
+    }
+}
+
 /// Hand a worker's card answer to `<namespace>::harness::answer`. Any answer
 /// but `delivered: true` is final: the agent request it answers ends with
 /// the agent's prompt, so it is never retried and never becomes a send.
-async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
+async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> WorkerAnswer {
     let function_id = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
     let call = deps.iii.call(iii_sdk::protocol::CallRequest {
         function_id: function_id.clone(),
@@ -796,14 +842,14 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
     });
     let timeout = std::time::Duration::from_millis(WORKER_ANSWER_TIMEOUT_MS);
     match tokio::time::timeout(timeout, call).await {
-        Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
+        Ok(Ok(answer)) => WorkerAnswer::read(&answer),
         Ok(Err(error)) => {
             tracing::warn!(%function_id, %error, "a worker's question answer failed");
-            false
+            WorkerAnswer::default()
         }
         Err(_) => {
             tracing::warn!(%function_id, "a worker's question answer timed out");
-            false
+            WorkerAnswer::default()
         }
     }
 }
@@ -838,6 +884,9 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
+    if let Some(allowed) = next.allowed_in_terminal() {
+        deps.activity.card_answered(deps, &next, allowed).await;
+    }
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     Ok(next)
 }

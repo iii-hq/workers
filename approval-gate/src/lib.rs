@@ -9,8 +9,8 @@
 //!    settings RPCs (human/console-only).
 //! 3. The pending inbox — an ephemeral index of held calls
 //!    (`approval::list-pending` / `approval::get-pending`) plus the
-//!    `approval::on-pending-created` / `approval::on-pending-resolved` event
-//!    functions notification workers observe.
+//!    `approval::on-pending-created` / `approval::on-pending-resolved` /
+//!    `approval::on-answered` event functions notification workers observe.
 //!
 //! The worker codes against the greenfield harness contracts
 //! (`harness::hook::on-pre-call`, `harness::function::resolve`,

@@ -2457,6 +2457,10 @@ These internal functions serve the owning worker:
   question card for the running turn. Its answer goes to
   `<namespace>::harness::answer`, never into a new turn, with `by` (the
   channel and, from the apps, `by.user`, the answering device's label).
+  That function answers `{ delivered, decision? }`: on a card that asks for
+  leave, `decision` is `allow` or `deny`, what the choice means to the worker
+  that wrote the options. The harness tells it to the control plane, whose
+  history says that a person approved or denied, and not what.
   `request` may carry one v2 object next to the question: `permission`,
   `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
   16 KiB. The harness keeps it as given in the entry, `harness::ask::list`

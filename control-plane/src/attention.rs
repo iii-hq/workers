@@ -3,14 +3,15 @@
 //! to every item: a control-plane item is handled here, any other goes to the
 //! provider that raised it (§6.3).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use iii_activity::{
     Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
     Authority, CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::commands::{self, Plan};
@@ -832,36 +833,145 @@ pub async fn respond_as(
             "A channel answers approvals, questions and a terminal agent's wait only.",
         ));
     }
-    let out = carry_out(ctx, &request, &source, &kind, activity_id.clone(), &by).await;
-    let action = request.action_id.as_str();
-    let took = |done: &Value| match source.as_str() {
+    let item = request.item_id.as_str();
+    let mut here = AnsweringHere::begin(ctx, item);
+    let out = carry_out(ctx, &request, &source, &kind, activity_id, &by).await;
+    let took = out.as_ref().is_ok_and(|done| match source.as_str() {
         "control-plane" => done["reason"] != "preview_stale",
         _ => done["status"] == "completed",
-    };
-    if let (Some(id), Ok(done)) = (activity_id, &out)
-        && kind == "approval"
-        && matches!(action, "approve" | "deny")
-        && took(done)
-    {
-        // What was approved or denied is in the activity's history, and goes with it (D-105).
-        let kept = ctx.store.with_tx(|conn| {
-            let target = json!({ "activity_id": id });
-            let command = commands::record_done(conn, &by, action, &target)?;
-            rows::history(
-                conn,
-                &id,
-                now_ms(),
-                "command",
-                None,
-                Some(action),
-                Some(&command),
-            )
-        });
-        if let Err(error) = kept {
-            tracing::error!(%error, "an answer to an approval is not in the history");
+    });
+    if took {
+        // Any other answer is an approval only when its worker says so ("Allow once" on an agent's card).
+        if let word @ ("approve" | "deny") = request.action_id.as_str() {
+            keep_answer(ctx, item, Some(&by), word == "approve");
+        }
+        here.by = Some(by);
+    }
+    drop(here);
+    out
+}
+
+/// Items an answer from here is on its way to, how many of them, and what their worker said meanwhile.
+#[derive(Default)]
+pub struct Answering(Mutex<HashMap<String, (usize, Option<bool>)>>);
+
+impl Answering {
+    fn items(&self) -> MutexGuard<'_, HashMap<String, (usize, Option<bool>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// An answer being given from here. Its worker tells of it before the call comes back: what it tells waits
+/// for the end, when who answered is known.
+struct AnsweringHere<'a> {
+    ctx: &'a Ctx,
+    item: &'a str,
+    /// Who answered, once the answer took.
+    by: Option<Authority>,
+}
+
+impl<'a> AnsweringHere<'a> {
+    fn begin(ctx: &'a Ctx, item: &'a str) -> Self {
+        ctx.answering.items().entry(item.to_owned()).or_default().0 += 1;
+        Self {
+            ctx,
+            item,
+            by: None,
         }
     }
-    out
+}
+
+impl Drop for AnsweringHere<'_> {
+    fn drop(&mut self) {
+        let told = {
+            let mut items = self.ctx.answering.items();
+            let Some(entry) = items.get_mut(self.item) else {
+                return;
+            };
+            entry.0 -= 1;
+            if entry.0 > 0 && self.by.is_none() {
+                return; // the other answer to the same item may be the one it tells of
+            }
+            let told = entry.1.take();
+            if entry.0 == 0 {
+                items.remove(self.item);
+            }
+            told
+        };
+        if let Some(approved) = told {
+            keep_answer(self.ctx, self.item, self.by.as_ref(), approved);
+        }
+    }
+}
+
+/// A worker says that a person approved or denied one of its items, wherever they did it: in the Chat, in a
+/// terminal, in a channel of its own, or from here.
+pub fn answered_there(ctx: &Ctx, item: &str, approved: bool) {
+    if let Some(entry) = ctx.answering.items().get_mut(item) {
+        entry.1 = Some(approved);
+        return;
+    }
+    keep_answer(ctx, item, None, approved);
+}
+
+/// What a person approved or denied goes in the activity's history, once for each item whatever the number of
+/// ways it is heard of: the word, who and how it ended, nothing of what was asked (D-105). With no `by`, it is
+/// who closed the item from here, else the person at this machine.
+fn keep_answer(ctx: &Ctx, item: &str, by: Option<&Authority>, approved: bool) {
+    let action = if approved { "approve" } else { "deny" };
+    let key = format!("attention:{item}");
+    let kept = ctx.store.with_tx(|conn| {
+        let known: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM commands WHERE idempotency_key = ?1)",
+            [&key],
+            |r| r.get(0),
+        )?;
+        let found: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT activity_id, resolved_by FROM attention WHERE id = ?1",
+                [item],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (false, Some((activity, closed_by))) = (known, found) else {
+            return Ok(());
+        };
+        // A request past the cost limit is about what asked to start, not here yet when it asked.
+        let activity = match (activity, item.strip_prefix(ADMISSION_PREFIX)) {
+            (None, Some(lease)) => conn
+                .query_row(
+                    "SELECT activity_id FROM leases WHERE id = ?1",
+                    [lease],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            (activity, _) => activity,
+        };
+        let Some(activity) = activity else {
+            return Ok(());
+        };
+        let closed_by = closed_by
+            .and_then(|by| serde_json::from_str::<Authority>(&by).ok())
+            .filter(|by| by.actor.kind != "system");
+        let by = by
+            .cloned()
+            .or(closed_by)
+            .unwrap_or_else(Authority::local_user);
+        let target = json!({ "activity_id": activity });
+        let command = commands::record_done(conn, &by, action, &target, Some(&key))?;
+        rows::history(
+            conn,
+            &activity,
+            now_ms(),
+            "command",
+            None,
+            Some(action),
+            Some(&command),
+        )
+    });
+    if let Err(error) = kept {
+        tracing::error!(%error, "an answer to an approval is not in the history");
+    }
 }
 
 /// Does what the answer says, where the item came from.
@@ -1025,7 +1135,6 @@ fn provider_namespace(
     source: &str,
     activity_id: Option<&str>,
 ) -> rusqlite::Result<String> {
-    use rusqlite::OptionalExtension;
     if let Some(info) = activity_id
         .map(|id| commands::info(conn, id))
         .transpose()?

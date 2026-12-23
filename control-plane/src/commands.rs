@@ -717,19 +717,20 @@ pub fn command_json(conn: &Connection, id: &str) -> rusqlite::Result<Option<Valu
 }
 
 /// Keeps in the audit what was done without a plan, since it changes no activity;
-/// the id it has there.
+/// the id it has there. `key` names what can be done once only.
 pub fn record_done(
     conn: &Connection,
     authority: &Authority,
     action: &str,
     target: &Value,
+    key: Option<&str>,
 ) -> rusqlite::Result<String> {
     let id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
     conn.execute(
-        "INSERT INTO commands (id, origin, requester, action, target, status, results, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,'completed','[]',?6,?6)",
+        "INSERT INTO commands (id, idempotency_key, origin, requester, action, target, status, results, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,'completed','[]',?7,?7)",
         params![
-            id, origin_str(authority.origin), json!(authority).to_string(), action, target.to_string(), now_ms()
+            id, key, origin_str(authority.origin), json!(authority).to_string(), action, target.to_string(), now_ms()
         ],
     )?;
     Ok(id)

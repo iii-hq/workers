@@ -15,9 +15,9 @@
 //!      is a required boot dependency: a failed register/fetch aborts
 //!      startup — the gate must run on a known, authoritative policy
 //!      surface, never a guessed one.
-//!   4. Register the two event functions (`approval::on-pending-created`,
-//!      `approval::on-pending-resolved`) — first, because the function
-//!      handlers call them through the emitter.
+//!   4. Register the three event functions (`approval::on-pending-created`,
+//!      `approval::on-pending-resolved`, `approval::on-answered`) — first,
+//!      because the function handlers call them through the emitter.
 //!   5. Register the 13 `approval::*` functions (each reads the live config
 //!      snapshot per call).
 //!   6. Observe the harness hook functions (gate + filesystem-access-watch),
