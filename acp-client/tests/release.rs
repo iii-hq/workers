@@ -428,7 +428,7 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
         .invoke("acp-other::harness::answer", answer)
         .await
         .unwrap();
-    assert_eq!(delivered, json!({"delivered": true}));
+    assert_eq!(delivered, json!({"delivered": true, "decision": "allow"}));
     eventually("the agent got the answer", || async {
         s.log()
             .iter()
