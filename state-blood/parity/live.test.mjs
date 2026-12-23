@@ -123,7 +123,7 @@ async function withFakeEngine(body, { answers, ...options } = {}) {
   const fake = await startFakeEngine({ answers })
   const worker = startBlood({ url: fake.url, dataDir: join(tempDir(), 'data'), saveMs: 60000, ...options })
   try {
-    await body(fake, await fake.link(0))
+    await body(fake, await fake.link(0), worker)
   } catch (error) {
     error.message += '\n--- worker log\n' + worker.logs
     // It may wait for a disk that the test holds.
@@ -1807,4 +1807,77 @@ test('shows up in iii ps', async () => {
     assert.equal(await c.call('state::get', { scope: 's', key: 'k' }, 'ps'), 1)
     assert.doesNotMatch(worker.logs, /marker|\.iii/)
   })
+})
+
+/** Stops the worker with SIGTERM. It must save all and leave in less than 3 s. */
+async function stopsInTime(worker) {
+  const timer = setTimeout(() => worker.proc.kill('SIGKILL'), 3000)
+  const end = await worker.stop('SIGTERM')
+  clearTimeout(timer)
+  assert.deepEqual(end, { code: 0, signal: null })
+}
+
+/** Resolves when the process has done nothing for 300 ms: it waits for a socket, a disk or a call. */
+async function idle({ proc }) {
+  // User and system time, after the name, which can have spaces.
+  const cpu = () => readFileSync('/proc/' + proc.pid + '/stat', 'utf8').split(') ')[1].split(' ').slice(11, 13).join()
+  for (let before; before !== (before = cpu()); ) await sleep(300)
+}
+
+test('stops in time while the engine reads nothing', () => {
+  const dataDir = join(tempDir(), 'data')
+  return withFakeEngine(async (_, link, worker) => {
+    invoke(link, 'i0', 'state::set', { scope: 's', key: 'small', value: 1 })
+    await replyTo(link, 'i0')
+    // The reply has the value, so it stops halfway.
+    link.ws.pause()
+    invoke(link, 'i1', 'state::set', { scope: 's', key: 'large', value: 'x'.repeat(40 * 1024 * 1024) })
+    await sleep(500)
+    await idle(worker)
+    assert.deepEqual(readdirSync(dataDir), [])
+    await stopsInTime(worker)
+    const saved = readFileSync(join(dataDir, 's.bin'), 'latin1')
+    assert.ok(saved.includes('"small":1') && saved.length > 40 * 1024 * 1024)
+  }, { dataDir })
+})
+
+test('ends the save that runs when it stops while the engine reads nothing', () => {
+  const dataDir = join(tempDir(), 'data')
+  const held = join(dataDir, 'held.bin.tmp')
+  return withFakeEngine(async (_, link, worker) => {
+    // The writer waits here until somebody reads what it writes.
+    assert.equal(spawnSync('mkfifo', [held]).status, 0)
+    invoke(link, 'i0', 'state::set', { scope: 'held', key: 'k', value: 1 })
+    await replyTo(link, 'i0')
+    await sleep(500)
+    link.ws.pause()
+    invoke(link, 'i1', 'state::set', { scope: 's', key: 'large', value: 'x'.repeat(40 * 1024 * 1024) })
+    await sleep(1000)
+    const stopped = stopsInTime(worker)
+    await sleep(1500)
+    assert.equal(worker.proc.exitCode, null)
+    assert.match(spawnSync('cat', [held], { encoding: 'latin1', timeout: 1000 }).stdout, /"k":1/)
+    await stopped
+    assert.deepEqual(readdirSync(dataDir).sort(), ['held.bin', 's.bin'])
+    assert.ok(statSync(join(dataDir, 's.bin')).size > 40 * 1024 * 1024)
+  }, { dataDir, saveMs: 200 })
+})
+
+test('stops in time while the engine does not answer the upgrade', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const relay = await startRelay(engine.url)
+  try {
+    await withWorker({ url: relay.url, dataDir, saveMs: 60000 }, async (worker) => {
+      await call('set', { scope: 's', key: 'k', value: 42 })
+      relay.silence()
+      await waitFor(() => /lost the connection/.test(worker.logs), 5000)
+      // An attempt starts after 2 s at most, and takes 10 s.
+      await sleep(2500)
+      assert.doesNotMatch(worker.logs, /cannot connect/)
+      await stopsInTime(worker)
+      assert.match(readFileSync(join(dataDir, 's.bin'), 'latin1'), /"k":42/)
+    })
+  } finally {
+    relay.close()
+  }
 })

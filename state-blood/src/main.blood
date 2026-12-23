@@ -16,6 +16,8 @@ priv struct Args {
 priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
+/// How long the loop may go on after a signal to stop, before its waits for the socket end.
+priv const GRACE_MS: u64 = 1_000
 
 /// entry is the name of the configuration entry, and settings what it says now. kv is from the start and
 /// stays. save_at is the clock reading of the next save. tickets is the number of the last reply that was
@@ -84,8 +86,9 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
             return 1
         },
     }
-    // Not earlier: during the start a signal ends the process at once, as with the Rust worker, and there
-    // is nothing to save. Not later: a thread that started before this would let a signal do the same.
+    // Holds the signals back; hear_signal reads them. Not earlier: during the start a signal ends the process
+    // at once, as with the Rust worker, and there is nothing to save. Not later: a thread that started before
+    // this would let a signal do the same.
     let signals = try { std.sys.Signals.open([.Term, .Int])? } catch {
         e => {
             session.Session.close(move link)
@@ -114,7 +117,7 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
         let writing = fork { saver.run(jobs, dones, dir) }
         let watching = fork { if folder is .Some(path) { ui.watch(path, stop, found) } }
         let writer = Writer { jobs, dones }
-        let end = serve(mut w, move link, signals, writer, found)
+        let end = serve_until_signal(mut w, move link, writer, found)
         marker.remove(mark)
         // The connection is closed, so no call can change the store after this save. The signals stay
         // ours until it ends: a second Ctrl+C must not cut it.
@@ -135,10 +138,51 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     if failed > 0 || end is .Refused { 1 } else { 0 }
 }
 
+/// Serves until a signal to stop comes, also while a socket holds this task: another one hears the signal.
+priv fn serve_until_signal(
+    mut w: Worker,
+    move link: session.Session,
+    writer: Writer,
+    found: std.sync.Channel<Vec<(str, str)>>,
+) -> End
+    needs { std.sys.Host, http.HostLookup, std.tasks.Tasks }
+{
+    let asked = std.sync.WaitFlag.new()
+    let over = std.sync.WaitFlag.new()
+    let end = scope {
+        let waits = std.tasks.scope_token()
+        let hearing = fork { hear_signal(asked, over, waits) }
+        let end = serve(mut w, move link, asked, writer, found)
+        over.notify_all()
+        hearing.join_ok()
+        end
+    }
+    std.sync.WaitFlag.close(move asked)
+    std.sync.WaitFlag.close(move over)
+    end
+}
+
+/// Sets asked when a signal to stop comes. If serving is not over soon after, a socket holds it, and this
+/// ends its waits. The writer is not in that scope, so a save goes on.
+priv fn hear_signal(asked: std.sync.WaitFlag, over: std.sync.WaitFlag, waits: std.tasks.CancelToken)
+    needs { std.sys.Signals, std.tasks.Tasks }
+{
+    // One of its own: two tasks cannot share a watcher.
+    let signals = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => return }
+    while !over.is_set() {
+        if stopped(signals, TURN_MS) {
+            asked.notify_all()
+            if !over.wait_timeout(GRACE_MS * 1_000_000) { waits.cancel() }
+            break
+        }
+    }
+    try { std.sys.Signals.close(move signals)? } catch { _ => {} }
+}
+
 priv fn serve(
     mut w: Worker,
     move link: session.Session,
-    signals: std.sys.SignalWatcher,
+    asked: std.sync.WaitFlag,
     writer: Writer,
     found: std.sync.Channel<Vec<(str, str)>>,
 ) -> End
@@ -146,16 +190,17 @@ priv fn serve(
 {
     defer session.Session.close(move link)
     loop {
-        if talk(mut w, mut link, signals, writer, found) is .Some(end) { return end }
-        if !connect(mut w, mut link, signals, writer) { return End.Stopped }
+        if talk(mut w, mut link, asked, writer, found) is .Some(end) { return end }
+        if !connect(mut w, mut link, asked, writer) { return End.Stopped }
     }
 }
 
-/// Tries until it connects. false when a signal arrives first.
-priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWatcher, writer: Writer) -> bool
+/// Tries until it connects. false when it is asked to stop first.
+priv fn connect(mut w: Worker, mut link: session.Session, asked: std.sync.WaitFlag, writer: Writer) -> bool
     needs { std.sys.Host, http.HostLookup }
 {
-    loop {
+    // Before each attempt: the signal may have ended the connection.
+    while !asked.is_set() {
         // An attempt can hold this task for 10 s, and the writer would wait for its next scope.
         if !w.saver.busy() && std.sys.Clock.now() >= link.retry_at() {
             try {
@@ -168,15 +213,16 @@ priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.Signa
             }
         }
         save(mut w, mut link, writer)
-        if stopped(signals, turn_ms(w)) { return false }
+        let _ = asked.wait_timeout(turn_ms(w) * 1_000_000)
     }
+    false
 }
 
 /// Answers calls until the connection ends. .None means connect again.
 priv fn talk(
     mut w: Worker,
     mut link: session.Session,
-    signals: std.sys.SignalWatcher,
+    asked: std.sync.WaitFlag,
     writer: Writer,
     found: std.sync.Channel<Vec<(str, str)>>,
 ) -> Option<End>
@@ -187,7 +233,7 @@ priv fn talk(
         give_up(mut w, mut link)
         reload_again(mut w, mut link)
         refresh_page(mut w, mut link, found)
-        if stopped(signals, 0) { return .Some(End.Stopped) }
+        if asked.is_set() { return .Some(End.Stopped) }
         match link.next(turn_ms(w)) {
             .Call(invoke) if invoke.function_id == claims.CLAIM => begin_claim(mut w, mut link, move invoke),
             .Call(invoke) if invoke.function_id == specs.ON_CONFIG_CHANGE => begin_reload(mut w, mut link, move invoke),
@@ -358,7 +404,7 @@ priv fn send_next(mut w: Worker, writer: Writer) -> Vec<saver.Batch> {
 priv fn turn_ms(w: Worker) -> u64 { if w.saver.busy() { SAVING_TURN_MS } else { TURN_MS } }
 
 /// Waits up to wait_ms for a signal to stop.
-priv fn stopped(signals: std.sys.SignalWatcher, wait_ms: u64) -> bool needs { std.sys.Host } {
+priv fn stopped(signals: std.sys.SignalWatcher, wait_ms: u64) -> bool needs { std.sys.Signals } {
     try { std.sys.Signals.wait(signals, .Some(wait_ms * 1_000_000))? is .Some(_) } catch { _ => false }
 }
 
