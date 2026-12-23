@@ -14,6 +14,10 @@
 
 ### Changed
 
+- **A dictation with a step of a pipe in it says why its text stays as it was
+  said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
+  when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
+  nothing.
 - **The text of a dictation that a step of `fp::pipe` or `fp::batch` opened or
   ends is not sent to a chat model outside the engine.** It stays as it was said,
   and `cleanup_error` says why. A model on the engine's own machine tidies it as

@@ -1713,7 +1713,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     // told while it was there: by the name it came with, or by one that came a
     // little later. For that one there is a quarter of a second, which a busy
     // machine may need, so it tries again.
-    let shell = ["iii-cli:call"];
+    let shell = ["iii-cli:call", "iii-cli:slow"];
     let scripts = [1, 2, 3, 4, 5].map(|n| format!("{NAMELESS}-{n}"));
     let there = shell.iter().copied().chain(scripts.iter().map(|id| &**id));
     let there =
@@ -1734,18 +1734,35 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     };
     let wrote = leaves(shell[0]).await;
     assert_eq!(wrote["text"], TIDY, "{}", wrote["cleanup_error"]);
+    // With a name it is waited for, however long the engine takes.
+    *world.bus.takes.lock().unwrap() = Duration::from_millis(20);
+    let wrote = leaves(shell[1]).await;
+    *world.bus.takes.lock().unwrap() = Duration::ZERO;
+    assert_eq!(wrote["text"], TIDY, "{}", wrote["cleanup_error"]);
     let mut tidied = false;
     for script in &scripts {
         tidied = tidied || leaves(script).await["text"] == TIDY;
     }
     assert!(tidied, "a script whose name came after its call");
-    assert_eq!(sent(), 4);
+    assert_eq!(sent(), 5);
 
     // A step has a yes to the pipe alone, whatever it says.
     let yes = json!({ "cleanup": true, "agreed": ["demoai"] });
+    let stays = |wrote: Value| {
+        assert_eq!(wrote["text"], SAID);
+        // No yes to ask for: it would change nothing.
+        let problem = wrote["cleanup_problem"].as_object().unwrap();
+        assert_eq!(problem.keys().collect::<Vec<_>>(), ["code", "message"]);
+        assert_eq!(problem["code"], "stays_on_engine");
+        assert_eq!(wrote["cleanup_error"], problem["message"]);
+    };
     for (who, stop) in [
         (step, json!({})),
         (step, yes.clone()),
+        (step, json!({ "agreed": [] })),
+        (opened, json!({ "agreed": ["anthropic"] })),
+        (ended, json!({ "agreed": [] })),
+        (gone_opened, json!({ "agreed": [] })),
         (opened, yes.clone()),
         (ended, yes.clone()),
         (gone_opened, yes.clone()),
@@ -1753,10 +1770,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         (gone_opened, json!({})),
         (gone_ended, json!({})),
     ] {
-        let wrote = dictates(&world, who, json!({}), stop).await;
-        assert_eq!(wrote["text"], SAID);
-        let error = wrote["cleanup_error"].as_str().unwrap();
-        assert!(error.contains("a step opened"), "{error}");
+        stays(dictates(&world, who, json!({}), stop).await);
     }
     // Also when the phone ends it as it hears that it began, ahead of the
     // answer to an fp that hasn't said its name yet.
@@ -1772,10 +1786,8 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     let opened = opened_by(&world, Some(&late_fp), json!({}));
     let (_, wrote) = tokio::join!(opened, hasty);
     *world.heard.1.lock().unwrap() = None;
-    assert_eq!(wrote["text"], SAID);
-    let error = wrote["cleanup_error"].as_str().unwrap();
-    assert!(error.contains("a step opened"), "{error}");
-    assert_eq!(sent(), 4);
+    stays(wrote);
+    assert_eq!(sent(), 5);
     // A model on the engine's own machine: nothing leaves.
     provider("local");
     for (who, stop) in [(step, json!({})), (phone, json!({ "agreed": [] }))] {
@@ -1791,7 +1803,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     let began = std::time::Instant::now();
     let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
     assert_eq!(wrote["text"], TIDY);
-    assert_eq!(sent(), 8);
+    assert_eq!(sent(), 9);
     let nobody_tidies = json!({ "providers": [] });
     world.bus.answer("router::provider::list", nobody_tidies);
     let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
