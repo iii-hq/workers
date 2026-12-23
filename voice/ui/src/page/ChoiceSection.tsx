@@ -112,8 +112,8 @@ function facts(option: Choice): string {
   const said = [
     option.ready && option.disk_bytes ? `${megabytes(option.disk_bytes)} on disk` : '',
     option.memory_bytes ? `about ${megabytes(option.memory_bytes)} of memory while in use` : '',
-  ].filter(Boolean)
-  return said.length > 0 ? ` ${said.join(', ')}.` : ''
+  ].filter(Boolean).join(', ')
+  return said ? ` ${said[0].toUpperCase()}${said.slice(1)}.` : ''
 }
 
 function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter }: {

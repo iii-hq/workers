@@ -580,7 +580,7 @@ pub fn chosen_reading(cfg: &WorkerConfig, facts: &Facts) -> Option<Pick> {
         TtsBackend::Piper => Some(Pick::Engine(PIPER.to_string())),
         // The default. It reads where there is a voice, and a machine without
         // one has nobody until somebody chooses.
-        TtsBackend::Host => (facts.host || cfg.tts.chosen || cfg.setup_completed)
+        TtsBackend::Host => (facts.host || cfg.tts.chosen || cfg.set_up_as_one())
             .then(|| Pick::Engine(HOST.to_string())),
     }
 }
@@ -1369,6 +1369,12 @@ pub fn apply(
         }
     }
     set(&["chosen"], json!(true));
+    if cfg.set_up_as_one() {
+        // The older setup spoke for the other side too.
+        let other = if section == "stt" { "tts" } else { "stt" };
+        put(stored, other, &["chosen"], json!(true));
+    }
+    let mut set = |path: &[&str], value: Value| put(stored, section, path, value);
     if side == Side::Listening && *pick != Pick::Off {
         let service = choice.kind == Kind::Service;
         let live = wish.live_words.unwrap_or(!service);
@@ -2171,6 +2177,33 @@ mod tests {
                 "backend": "router", "chosen": true,
                 "router": { "format": "wav", "model": "elevenlabs::eleven_multilingual_v2", "voice": "", "voice_name": "" } } })
         );
+    }
+
+    #[test]
+    fn choosing_one_side_does_not_choose_the_other() {
+        let facts = engine_with_eleven(true);
+        let pick = Pick::parse("service:elevenlabs").unwrap();
+        let after = |setup_completed: bool, side: Side| {
+            let cfg = WorkerConfig {
+                setup_completed,
+                ..WorkerConfig::default()
+            };
+            let mut stored = json!({ "setup_completed": setup_completed });
+            let choice = option(&cfg, &facts, side, &pick).unwrap();
+            apply(&mut stored, &cfg, side, &pick, &choice, &Wish::default());
+            WorkerConfig::from_json(&stored).unwrap()
+        };
+        let cfg = after(false, Side::Reading);
+        assert_eq!(chosen_listening(&cfg, &facts), None);
+        let cfg = after(false, Side::Listening);
+        assert_eq!(chosen_reading(&cfg, &facts), None);
+        // The setup of an older version chose both, and they stay chosen.
+        let v2 = Pick::Engine(V2.to_string());
+        let cfg = after(true, Side::Reading);
+        assert_eq!(chosen_listening(&cfg, &facts), Some(v2));
+        let cfg = after(true, Side::Listening);
+        let host = Pick::Engine(HOST.to_string());
+        assert_eq!(chosen_reading(&cfg, &facts), Some(host));
     }
 
     #[test]

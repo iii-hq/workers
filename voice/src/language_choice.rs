@@ -176,7 +176,7 @@ pub(crate) fn plan_among(
 pub(crate) fn listening_is_set(cfg: &WorkerConfig) -> bool {
     cfg.stt.backend != SttBackend::Local
         || cfg.stt.chosen
-        || cfg.setup_completed
+        || cfg.set_up_as_one()
         || cfg.stt.model != models::DEFAULT_MODEL
         || cfg.stt.final_model != models::DEFAULT_FINAL_MODEL
 }

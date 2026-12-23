@@ -659,6 +659,12 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
+    /// The setup of an older version, which settled both sides at once. Once
+    /// either was chosen on its own, each speaks for itself.
+    pub fn set_up_as_one(&self) -> bool {
+        self.setup_completed && !self.stt.chosen && !self.tts.chosen
+    }
+
     /// Parse a seed config from YAML, expanding `${NAME}` against the process
     /// env FIRST (the seed file is the only path that needs expansion — values
     /// fetched from `configuration::get` are already env-expanded by the
