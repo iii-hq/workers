@@ -330,7 +330,7 @@ const traffic = (day: Quarter[]): Json => ({
     requests: q.requests,
     errors: q.errors,
     timed: q.requests,
-    under_100ms: Math.round(q.requests * 0.6),
+    under_100ms: Math.round(q.requests * (q.errors ? 0.31 : 0.6)),
     under_300ms: Math.round(q.requests * (q.errors ? 0.55 : 0.93)),
     under_1200ms: Math.round(q.requests * 0.98),
     under_5s: q.requests,

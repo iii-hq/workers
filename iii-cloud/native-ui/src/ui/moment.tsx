@@ -439,7 +439,16 @@ export function Figures(props: {
     </Show>
   )
   const quick = () => (
-    <Show when={m().quick}>{(q) => <Figure testTag="f-quick" value={q()} label="within 0.3 s" />}</Show>
+    <Show when={m().quick}>
+      {(q) => (
+        <Figure
+          testTag="f-quick"
+          value={q()}
+          label="within 0.3 s"
+          onPress={() => void iii.nav.push('speed', { id: props.place.env().id, at: props.place.at() ?? 0 })}
+        />
+      )}
+    </Show>
   )
   const serving = () => (
     <Show when={m().serving}>
