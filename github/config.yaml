@@ -30,6 +30,13 @@ webhooks:
     max_items: 30
     max_comment_chars: 2000
 
+# Pictures and videos of pull requests, kept once read (github::pr::artifact-media).
+media:
+  # A folder of its own, readable by the worker's user alone.
+  path: ./data/github-media
+  # The most it holds, in MB (200 at most); the files read longest ago leave first.
+  max_mb: 200
+
 # Seed installed as `initial_value` with the configuration worker on first
 # registration; the live value is authoritative thereafter. The engine URL is
 # bootstrap and lives on the --url flag, not here.

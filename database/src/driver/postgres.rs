@@ -1,10 +1,12 @@
 //! Postgres driver: query/execute/transaction/prepare.
 
+use crate::config::DriverKind;
 use crate::driver::{
     ColumnMeta, ExecuteResult, Isolation, QueryResult, Row, TxStatement, TxStepResult,
 };
 use crate::error::DbError;
 use crate::pool::PostgresPool;
+use crate::pool::postgres::PgClient;
 use crate::value::{JsonParam, RowValue};
 use postgres_types::{ToSql, Type};
 use serde_json::Value as JsonValue;
@@ -17,17 +19,69 @@ pub async fn query(
     params: &[JsonParam],
     opts: crate::driver::ReadOptions,
 ) -> Result<QueryResult, DbError> {
+    super::read_sql::check(DriverKind::Postgres, sql)?;
     let timeout_ms = opts.timeout_ms;
-    let mut client = pool.acquire().await?;
+    let mut client = ReadClient {
+        client: Some(pool.acquire().await?),
+        pool: pool.clone(),
+    };
     let started = std::time::Instant::now();
-    // `database::query` is the READ surface a narrowed agent policy grants;
-    // a read-only transaction makes the server enforce it (writes fail with
-    // 25006 read_only_sql_transaction) — this also catches data-modifying
-    // CTEs (`WITH ... INSERT`) and writing functions (`nextval`) that keyword
-    // classification misses. The extended protocol also refuses a second
-    // statement (`; DELETE …`). Dropped on timeout (implicit rollback);
-    // committed after rows are collected.
-    let work = async {
+    let work = client.read(sql, params, opts.max_rows);
+    let result = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
+        .await
+        .map_err(|_| DbError::QueryTimeout {
+            db: "(pg)".into(),
+            timeout_ms,
+        })?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    client.give_back().await;
+    let (columns, rows, truncated) = result?;
+
+    let mut out_rows: Vec<Row> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(row.columns().len());
+        for (i, col) in row.columns().iter().enumerate() {
+            cells.push(pg_cell_to_row_value(&row, i, col.type_())?);
+        }
+        out_rows.push(Row(cells));
+    }
+    Ok(QueryResult {
+        columns,
+        rows: out_rows,
+        truncated,
+        elapsed_ms,
+    })
+}
+
+/// How long a finished read may take to end its transaction and release its
+/// locks before its connection is closed instead.
+const GIVE_BACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A pooled connection for one read. Only [`ReadClient::give_back`] returns it
+/// to the pool. Dropped in any other way (a timeout, a cancelled call) its
+/// statement is cancelled and it is closed.
+struct ReadClient {
+    client: Option<PgClient>,
+    pool: PostgresPool,
+}
+
+impl ReadClient {
+    /// `database::query` is the READ surface a narrowed agent policy grants;
+    /// a read-only transaction makes the server enforce it (writes fail with
+    /// 25006 read_only_sql_transaction) — this also catches data-modifying
+    /// CTEs (`WITH ... INSERT`) and writing functions (`nextval`) that the
+    /// keyword check misses. The extended protocol also refuses a second
+    /// statement (`; DELETE …`). The keyword check refuses what a read-only
+    /// transaction does not cover. Always rolled back.
+    async fn read(
+        &mut self,
+        sql: &str,
+        params: &[JsonParam],
+        max_rows: Option<u64>,
+    ) -> Result<(Vec<ColumnMeta>, Vec<tokio_postgres::Row>, bool), DbError> {
+        let client = self.client.as_mut().expect("held until it is given back");
+        // Dropped at the end, which sends the rollback. `give_back` waits for
+        // it.
         let tx = client
             .build_transaction()
             .read_only(true)
@@ -38,7 +92,7 @@ pub async fn query(
         let bound = bind_params(tx.client(), &stmt, params).await?;
         let bound_refs: Vec<&(dyn ToSql + Sync)> =
             bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        let (rows, truncated) = match opts.max_rows {
+        let (rows, truncated) = match max_rows {
             None => (
                 tx.query(&stmt, bound_refs.as_slice())
                     .await
@@ -60,31 +114,27 @@ pub async fn query(
                 (rows, truncated)
             }
         };
-        tx.commit().await.map_err(map_err)?;
-        Ok::<_, DbError>((column_meta(stmt.columns()), rows, truncated))
-    };
-    let (columns, rows, truncated) = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
-        .await
-        .map_err(|_| DbError::QueryTimeout {
-            db: "(pg)".into(),
-            timeout_ms,
-        })??;
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-
-    let mut out_rows: Vec<Row> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut cells = Vec::with_capacity(row.columns().len());
-        for (i, col) in row.columns().iter().enumerate() {
-            cells.push(pg_cell_to_row_value(&row, i, col.type_())?);
-        }
-        out_rows.push(Row(cells));
+        Ok((column_meta(stmt.columns()), rows, truncated))
     }
-    Ok(QueryResult {
-        columns,
-        rows: out_rows,
-        truncated,
-        elapsed_ms,
-    })
+
+    /// Return the connection without the session's advisory locks: they
+    /// outlive the rollback, and an idle connection would keep them.
+    async fn give_back(mut self) {
+        let client = self.client.as_ref().expect("held until it is given back");
+        let release = client.batch_execute("SELECT pg_catalog.pg_advisory_unlock_all()");
+        let released = tokio::time::timeout(GIVE_BACK_TIMEOUT, release).await;
+        if matches!(released, Ok(Ok(()))) {
+            drop(self.client.take());
+        }
+    }
+}
+
+impl Drop for ReadClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            self.pool.discard(client);
+        }
+    }
 }
 
 async fn bind_params(
@@ -1125,7 +1175,6 @@ mod tests {
         let opts = crate::driver::ReadOptions {
             timeout_ms: 30_000,
             max_rows: Some(1),
-            ..Default::default()
         };
         let rejected = |err: DbError| {
             assert!(

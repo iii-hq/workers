@@ -176,6 +176,16 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .metadata(internal_meta()),
     );
     iii.register_function(
+        surface::TRANSCRIBE_LIVE_ID,
+        RegisterFunction::new_async(crate::speech::make_transcribe_live(
+            iii.clone(),
+            registry.clone(),
+            catalog.clone(),
+        ))
+        .description(surface::TRANSCRIBE_LIVE_DESC)
+        .metadata(internal_meta()),
+    );
+    iii.register_function(
         surface::SPEAK_ID,
         RegisterFunction::new_async(crate::speech::make_speak(
             iii.clone(),
@@ -239,6 +249,16 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
             catalog.clone(),
         ))
         .description(surface::PROVIDER_LIST_DESC),
+    );
+    iii.register_function(
+        surface::PROVIDER_CHECK_ID,
+        RegisterFunction::new_async(crate::check::make_provider_check(
+            iii.clone(),
+            config.clone(),
+            registry.clone(),
+            secrets.clone(),
+        ))
+        .description(surface::PROVIDER_CHECK_DESC),
     );
     iii.register_function(
         surface::ROUTE_ID,

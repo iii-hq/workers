@@ -36,6 +36,10 @@ pub fn transition_id() -> String {
     format!("trn_{}", ordered())
 }
 
+pub fn note_id() -> String {
+    format!("note_{}", ordered())
+}
+
 pub fn diagnosis_id() -> String {
     format!("dgn_{}", ordered())
 }

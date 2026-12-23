@@ -5,6 +5,7 @@ mod audio_duration;
 pub mod catalog;
 pub mod channels;
 pub mod chat;
+pub mod check;
 pub mod config;
 pub mod count_tokens;
 pub mod embed;

@@ -1,0 +1,142 @@
+{
+  "description": "Internal: each time Claude Code waited on the person outside its hooks, newest first: what it showed, the Claude Code version, whether the Chat could answer it (answer_in: chat, a card with the dialog's options | terminal) and how it ended. answer_in: terminal lists the cases that sent the person to Claude Code's terminal, for the worker to learn. total counts the ones that fit; file holds them all, one JSON object a line (a later line of the same id replaces it).",
+  "function_id": "claude-code::terminal::needs",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::terminal::needs`'s request.",
+    "properties": {
+      "answer_in": {
+        "default": null,
+        "description": "Only these: chat | terminal.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "default": null,
+        "description": "At most this many (default 50).",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Only this conversation's (its iii session).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "NeedsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Need": {
+        "description": "One time Claude Code waited on the person outside its hooks.",
+        "properties": {
+          "answer_in": {
+            "description": "Where the person could answer: chat (a card with the dialog's options) | terminal (only there).",
+            "type": "string"
+          },
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "choice": {
+            "description": "The option chosen in the Chat.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claude_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The card's question id, or one of the record's own.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "permission_prompt | dialog (one with no card of its own), answer_not_taken (a permission answered in the Chat that Claude Code did not take), message_not_typed (a dialog kept the Chat's message out).",
+            "type": "string"
+          },
+          "options": {
+            "default": [],
+            "description": "The dialog's options, when the card offered them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "description": "chosen_in_chat | answered_in_terminal (the person said so on the card) | closed_in_terminal (the dialog went with no choice from the Chat: as a rule, answered there) | stopped | asked_again (a message came beside the card, which opened again below it) | turned_down (the card answered with none of the options: the terminal's card follows) | failed (the card did not open, or the terminal did not take the option chosen in the Chat); none while it waits, or when the worker did not see its end.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The conversation's iii session.",
+            "type": "string"
+          },
+          "text": {
+            "description": "What Claude Code showed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer_in",
+          "at_ms",
+          "id",
+          "kind",
+          "session_id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`claude-code::terminal::needs`'s answer.",
+    "properties": {
+      "file": {
+        "type": "string"
+      },
+      "needs": {
+        "items": {
+          "$ref": "#/definitions/Need"
+        },
+        "type": "array"
+      },
+      "total": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "file",
+      "needs",
+      "total"
+    ],
+    "title": "NeedsAnswer",
+    "type": "object"
+  }
+}

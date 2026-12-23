@@ -1395,15 +1395,20 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
-`true`), `smoke` (default `true`), `watch` (default `false`), `log` (default
-`console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
+`true`), `smoke` (default `true`), `failBytes` (the size the build fails
+above; default `limits.bundleFailBytes`), `watch` (default `false`), `log`
+(default `console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
 and `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
 `@babel/preset-typescript`. `ns` is compiled in, so `iii.call` knows the
 namespace before the host's `init`. Then:
 
 - **size**: a warning above 128 KiB, an error above 256 KiB
-  (`limits.bundleWarnBytes`, `limits.bundleFailBytes`);
+  (`limits.bundleWarnBytes`, `limits.bundleFailBytes`). An app that is
+  really bigger passes its own `failBytes`, at most the 1 MiB the iii app
+  takes (`limits.maxBundleBytes`), and each build says how far over the
+  usual limit it is. A bigger bundle takes longer to evaluate on a phone
+  each time the app opens: first look for what is there twice;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
@@ -1418,7 +1423,7 @@ It resolves with `{ outfile, bytes, sha256, warnings, ready, widgets,
 widgetsFile }`. With
 `watch: true` it resolves with `{ stop() }` instead, rebuilds on every
 change and logs each result; a failed rebuild leaves the last good bundle in
-place. The same module exports `checkBundle(source, { ns, smoke })` (the
+place. The same module exports `checkBundle(source, { ns, smoke, failBytes })` (the
 size and smoke checks on a bundle you already have) and `nativeUiPlugin()`
 (the esbuild plugin, for a build of your own).
 

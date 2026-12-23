@@ -2,7 +2,7 @@
 
 [package]
 name = "provider-elevenlabs"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -28,6 +28,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 base64 = "0.22"
+# The iii-sdk's major. Realtime speech to text is a WebSocket.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }

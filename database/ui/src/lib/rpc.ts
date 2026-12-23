@@ -174,8 +174,8 @@ export interface FilterSpec {
   disabled?: boolean
   /**
    * A raw SQL boolean expression. Present (even empty) marks a raw chip: the
-   * worker ANDs it in parentheses and ignores `column`/`op`, inside a
-   * read-only transaction so it can never write.
+   * worker ANDs it in parentheses and ignores `column`/`op`, with the
+   * read-only guarantees of `database::query`.
    */
   raw?: string
 }

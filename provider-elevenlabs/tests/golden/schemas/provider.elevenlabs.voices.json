@@ -1,0 +1,122 @@
+{
+  "description": "The voices of the ElevenLabs account behind router::voices::list, its own and cloned ones among them, each with a sample that spends no credits when it has one.",
+  "function_id": "provider::elevenlabs::voices",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "language": {
+        "default": null,
+        "description": "Accepted for the shared contract: the router filters by it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "default": null,
+        "description": "Accepted for the shared contract: a voice here speaks with every model.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "search": {
+        "default": null,
+        "description": "Only voices whose name, description, labels or category match.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "VoicesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ListedVoice": {
+        "description": "One voice of the account.",
+        "properties": {
+          "category": {
+            "description": "`premade`, `cloned`, `generated`, `professional`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "The voice's description, or its labels when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gender": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The voice id; pass it to `speak` as `voice`.",
+            "type": "string"
+          },
+          "languages": {
+            "description": "The languages ElevenLabs verified the voice in, and the one it is labelled with. Its models read the others with it too.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "own": {
+            "description": "The account made this voice (cloned, designed or trained it).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "preview_url": {
+            "description": "A recorded sample; playing it spends no credits.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "languages",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "more": {
+        "description": "The account has more voices than these.",
+        "type": "boolean"
+      },
+      "searched": {
+        "description": "`search` was applied by ElevenLabs, over every voice of the account.",
+        "type": "boolean"
+      },
+      "voices": {
+        "items": {
+          "$ref": "#/definitions/ListedVoice"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "more",
+      "searched",
+      "voices"
+    ],
+    "title": "VoicesResponse",
+    "type": "object"
+  }
+}

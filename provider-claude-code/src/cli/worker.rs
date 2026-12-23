@@ -193,6 +193,7 @@ impl Worker {
             s.background.restore(now_ms());
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
+            s.behind = saved.behind;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -388,6 +389,7 @@ impl Worker {
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
+                behind: crate::cli::behind::saved(s),
             });
         }
         SavedState { sessions }
@@ -1089,6 +1091,20 @@ fn register_permissions(worker: &Arc<Worker>) {
 
 fn register_background(worker: &Arc<Worker>) {
     let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINAL_NEEDS_ID,
+        typed(
+            RegisterFunction::new(move |payload: Value| {
+                let request: surface::NeedsRequest = serde_json::from_value(payload)
+                    .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
+                Ok::<Value, Error>(w.needs_list(&request))
+            }),
+            surface::TERMINAL_NEEDS_ID,
+        )
+        .metadata(internal()),
+    );
+
     iii.register_function(
         surface::BACKGROUND_ON_CHANGED_ID,
         typed(
@@ -1230,7 +1246,9 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
-    /// (an answer with `__error` fails the call with it).
+    /// (an answer with `__error` fails the call with it; one with
+    /// `__wait_ms` comes that much later, and is then recorded as a call to
+    /// `<function>#answered`).
     pub fn reply(
         w: &Worker,
         function: &str,

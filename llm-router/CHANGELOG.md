@@ -4,6 +4,12 @@
 
 ### Added
 
+- **`router::transcribe_live` writes speech while it is said.** It resolves the
+  provider as `router::transcribe` does and passes the caller's two streams on
+  to `provider::<id>::transcribe_live`: the sound to read, and the text so far
+  to write as `{text}` messages. The reply, once the sound ends, is
+  `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
+  the function answers `router/no_speech_provider`.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus
@@ -30,6 +36,18 @@
   so existing providers and callers are unchanged. Rust code that builds a
   `ProviderDeclaration` field by field adds `supports_voice_listing: None`
   (every provider in this repository does).
+- **What a voice picker needs from `router::voices::list`.** Voices may carry
+  `preview_url` (an `https` sample that spends no credits), `own` and
+  `category`; the request takes `search`, applied by the provider when it can
+  (`searched: true`) and by the router otherwise; `more` names providers with
+  more voices than they listed. All optional: a provider that answers as
+  before is listed as before, and gets `search` only when a caller sent one.
+- **`router::provider::check`: what a provider's key may do**, one line per
+  permission (`yes`, `no` with how to fix it, or `unknown`), the credits left
+  when the key may show them, and the page where keys are edited. Answered by
+  the new optional `provider::<id>::check`; a provider without it is
+  `supported: false`. It spends nothing unless `spend: true` asks to settle an
+  `unknown` with the smallest real request.
 
 ## 1.7.0
 
