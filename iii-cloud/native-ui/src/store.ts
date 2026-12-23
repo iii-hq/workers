@@ -65,6 +65,7 @@ import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
 import { type Head, headline, type Known, type Need } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
+import { turn } from './model/turn'
 import { type Crossing, crossing, type Review, readReview } from './model/up'
 import { readValues, type Values } from './model/values'
 import { aheadOf, type Ready } from './model/versions'
@@ -239,6 +240,9 @@ function fly(): void {
     e.tried = Date.now()
     e.ask
       .run()
+      // What comes together is drawn one after the other, each in a step of its own; a page that opens, with more to
+      // ask, draws it at once: each drawing by itself would make the whole of it longer.
+      .finally(() => (queue.length ? undefined : turn()))
       .then(
         (value) => {
           e.failed = 0

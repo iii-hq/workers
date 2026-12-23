@@ -218,7 +218,8 @@ describe('a reading that can’t be made out', () => {
     const { w } = await open(c, 'timeout', true, (w) => {
       const api = w.more['iii-cloud::api']
       // What is still on its way when the change is sent is answered as ever.
-      w.more['iii-cloud::api'] = (p, h) => (called(h, WRITE).length ? { status: 200, body: { changed: 'its shape' } } : api(p, h))
+      w.more['iii-cloud::api'] = (p, h) =>
+        called(h, WRITE).length ? { status: 200, body: { changed: 'its shape' } } : api(p, h)
     })
     await host.tick(6 * 60_000)
     expect(called(host, WRITE)).toHaveLength(1)
