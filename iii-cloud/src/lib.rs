@@ -21,6 +21,7 @@ pub mod error;
 pub mod fold;
 pub mod follow;
 pub mod functions;
+pub mod generate;
 pub mod handoff;
 pub mod local;
 pub mod minichat;

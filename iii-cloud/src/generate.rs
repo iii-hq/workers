@@ -1,0 +1,218 @@
+//! `iii-cloud::secret::generate` (worker.md §6): a secret nobody types. Random bytes go straight to
+//! iii cloud; the answer is the name. The value is never logged, kept, emitted or returned, and the
+//! run here doesn't get it either.
+
+use std::sync::Arc;
+
+use rand::RngCore;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::cloud::Req;
+use crate::ctx::{Ctx, now};
+use crate::error::{CloudError, Res};
+use crate::local::Manifest;
+use crate::place::{self, Place, owner};
+use crate::types::{CloudOutcome, LocalOutcome, Method, SecretState};
+
+const BYTES: u32 = 32;
+
+/// One at a time: of two calls at once for a name, the second finds what the first wrote.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// `iii-cloud::secret::generate` input. The person's own.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecretGenerate {
+    pub environment_id: String,
+    pub name: String,
+    /// Random bytes, 16 to 128; the value is their hexadecimal digits. 32 when left out.
+    #[serde(default)]
+    #[schemars(range(min = 16, max = 128))]
+    pub bytes: Option<u32>,
+    /// Write over the value the name has now. Without it a name that is set is refused.
+    #[serde(default)]
+    pub replace: Option<bool>,
+}
+
+/// The secret is set in iii cloud. Its value is in iii cloud only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct SecretGenerated {
+    pub name: String,
+}
+
+/// What iii cloud has for a name.
+#[derive(Clone, PartialEq)]
+struct Kept {
+    builtin: bool,
+    /// Somebody gave it a value: a name with only its compose file's default was given none.
+    given: bool,
+    updated_at: Option<String>,
+}
+
+async fn kept(ctx: &Ctx, place: &Place, name: &str) -> Res<Option<Kept>> {
+    let body = ctx
+        .call(&Req::get(place.route("/variables")))
+        .await
+        .map_err(owner)?;
+    let rows = body.get("variables").and_then(Value::as_array);
+    let rows = rows.ok_or_else(|| {
+        CloudError::new(
+            "CLOUD_UNREADABLE",
+            "iii cloud's variables can't be read now, so nothing was changed. Try again.",
+        )
+    })?;
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let row = rows
+        .iter()
+        .find(|v| text(v, "name").as_deref() == Some(name));
+    Ok(row.map(|v| {
+        let updated_at = text(v, "updated_at");
+        Kept {
+            builtin: text(v, "type").as_deref() == Some("builtin"),
+            given: text(v, "status").as_deref() == Some("set") && updated_at.is_some(),
+            updated_at,
+        }
+    }))
+}
+
+/// Set `name` to random bytes in the environment.
+pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGenerated> {
+    let name = request.name.as_str();
+    if let Some(why) = crate::secret::name_refusal(name) {
+        return Err(CloudError::new("NAME_NOT_ALLOWED", why));
+    }
+    let bytes = request.bytes.unwrap_or(BYTES);
+    if !(16..=128).contains(&bytes) {
+        return Err(CloudError::invalid("bytes goes from 16 to 128"));
+    }
+    if crate::local::database_shaped(name) {
+        return Err(CloudError::new(
+            "DATABASE_FROM_CLOUD",
+            format!("{name} is a database's address: a random value would not reach one."),
+        ));
+    }
+    let place = place::find(ctx, &request.environment_id).await?;
+    let environment = place::environment(ctx, &place).await?;
+    let by_cloud = || {
+        CloudError::new(
+            "BOUND_BY_CLOUD",
+            format!("iii cloud sets {name} itself at each deploy."),
+        )
+    };
+    let manifest = environment.get("manifest").and_then(Value::as_str);
+    let bound = place::folder_of(ctx, &place.environment)
+        .and_then(|folder| Manifest::load(&folder, manifest))
+        .is_some_and(|m| m.binds(name));
+    if bound {
+        return Err(by_cloud());
+    }
+    let _one = ONE.lock().await;
+    let before = kept(ctx, &place, name).await?;
+    if before.as_ref().is_some_and(|k| k.builtin) {
+        return Err(by_cloud());
+    }
+    if before.as_ref().is_some_and(|k| k.given) && request.replace != Some(true) {
+        return Err(CloudError::new(
+            "ALREADY_SET",
+            format!("{name} already has a value."),
+        ));
+    }
+    let value = {
+        let mut random = vec![0u8; bytes as usize];
+        rand::thread_rng().fill_bytes(&mut random);
+        hex::encode(random)
+    };
+    // Known to redaction before the write starts: a call that is cancelled may still have written it.
+    ctx.known_secrets.lock().unwrap().push(value.clone());
+    let mut put = Req::post(
+        place.route(&format!("/variables/{name}")),
+        json!({ "type": "secret", "value": value }),
+    );
+    put.verb = Some(reqwest::Method::PUT);
+    if let Err(e) = ctx.call(&put).await {
+        if !crate::secret::write_may_have_landed(&e) {
+            return Err(refused(ctx, e).await);
+        }
+        crate::secret::mark_values_saved(ctx, &place.environment);
+        // No answer: what iii cloud has now tells whether it took the value.
+        match kept(ctx, &place, name).await {
+            Ok(now) if now.as_ref().is_some_and(|k| k.given) && now != before => {}
+            Ok(_) => {
+                return Err(CloudError::new(
+                    "NOT_SAVED",
+                    format!("iii cloud didn't answer, and {name} was not saved. Try again."),
+                ));
+            }
+            Err(_) => {
+                return Err(CloudError::new(
+                    "MAY_BE_SET",
+                    format!(
+                        "iii cloud didn't answer, so {name} may have a new value or not. Look at it before you try again."
+                    ),
+                ));
+            }
+        }
+    }
+    crate::secret::mark_values_saved(ctx, &place.environment);
+    settle(ctx, &place, name).await;
+    Ok(SecretGenerated {
+        name: name.to_string(),
+    })
+}
+
+/// iii cloud said no: nothing was written.
+async fn refused(ctx: &Ctx, e: CloudError) -> CloudError {
+    let e = owner(e);
+    if e.code == "ASK_AN_OWNER" {
+        return e;
+    }
+    let by_key = ctx.conn().await.method == Some(Method::ApiKey);
+    if e.code == "NEEDS_BROWSER_SIGN_IN" || e.status == Some(403) && by_key {
+        return CloudError::new(
+            "NEEDS_BROWSER_SIGN_IN",
+            "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value on iii cloud's website.",
+        );
+    }
+    let code = match e.status {
+        Some(403) => "ROLE_REQUIRED",
+        Some(_) => "NOT_SAVED",
+        None => return e,
+    };
+    let mut told = CloudError::new(code, crate::values::refusal_text(ctx, &e));
+    told.status = e.status;
+    told
+}
+
+/// The name has its value: whoever waited for it is answered, and it is no longer one an agent filled.
+async fn settle(ctx: &Arc<Ctx>, place: &Place, name: &str) {
+    let answered = ctx.store.update(|s| {
+        if let Some(marks) = s.auto_filled.get_mut(&place.environment) {
+            marks.remove(name);
+        }
+        let open = s.secrets.iter_mut().filter(|r| {
+            r.environment_id == place.environment
+                && r.name == name
+                && matches!(r.state, SecretState::Waiting | SecretState::Failed)
+        });
+        open.map(|r| {
+            r.state = SecretState::Set;
+            r.cloud = Some(CloudOutcome::Set);
+            r.local = Some(LocalOutcome::Skipped);
+            r.local_skipped = None;
+            r.error = None;
+            r.resolved_at = Some(now());
+            r.clone()
+        })
+        .collect::<Vec<_>>()
+    });
+    for r in &answered {
+        crate::secret::emit(ctx, r);
+    }
+    if let Ok(sel) = crate::check::selected(ctx)
+        && sel.env.id == place.environment
+    {
+        crate::status::refresh_variables(ctx, &sel).await;
+    }
+}
