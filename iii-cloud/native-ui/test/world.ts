@@ -507,6 +507,43 @@ export function world(more: Partial<World> = {}): World {
     ...more,
   }
 }
+/** The same, and twenty-seven projects more, with three environments each. */
+export function crowd(): World {
+  const w = world()
+  const [courier] = w.projects
+  for (let i = 0; i < 27; i++) {
+    const id = `p${String(i).padStart(2, '0')}`
+    w.projects.push({
+      ...structuredClone(courier),
+      id,
+      name: id,
+      made: at(-50 + i),
+      envs: ['production', 'staging', 'dev'].map((name) => ({
+        id: `${id}-${name}`,
+        name,
+        production: name === 'production',
+        branch: name,
+      })),
+    })
+    for (const name of ['production', 'staging', 'dev']) {
+      const env = `${id}-${name}`
+      w.days[env] = structuredClone(w.days['shop-stg'])
+      w.deployments[env] = [
+        deployment({
+          n: 4,
+          env,
+          asked: at(-3),
+          took: 60,
+          by: 'Leo',
+          sha: 'abc1234',
+          message: 'Start',
+          current: true,
+        }),
+      ]
+    }
+  }
+  return w
+}
 const act = (id: string, t: number, who: string, env: string, type: string, summary: string): Json => ({
   id,
   at: iso(t),
@@ -613,7 +650,10 @@ function body(w: World, path: string, query: Json): unknown {
       }
     case 'deployments': {
       const from = Number(query.cursor ?? 0)
-      const list = [...all].sort((a, b) => Number(b.number) - Number(a.number))
+      const since = Date.parse(String(query.since ?? ''))
+      const list = all
+        .filter((d) => !(Date.parse(String(d.created_at)) < since))
+        .sort((a, b) => Number(b.number) - Number(a.number))
       return {
         deployments: list.slice(from, from + 20),
         next_cursor: list.length > from + 20 ? String(from + 20) : null,

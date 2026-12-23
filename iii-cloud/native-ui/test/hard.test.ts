@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, paths, read, tagged, type Worker, worker } from './fake'
-import { at, deployment, type Json, MINUTE, status, world } from './world'
+import { crowd, type Json, MINUTE, status, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -110,42 +110,7 @@ describe('little of it', () => {
 })
 
 describe('a lot of it', () => {
-  const thirty = () => {
-    const w = worker(world())
-    const [courier] = w.cloud.projects
-    for (let i = 0; i < 27; i++) {
-      const id = `p${String(i).padStart(2, '0')}`
-      w.cloud.projects.push({
-        ...structuredClone(courier),
-        id,
-        name: id,
-        made: at(-50 + i),
-        envs: ['production', 'staging', 'dev'].map((name) => ({
-          id: `${id}-${name}`,
-          name,
-          production: name === 'production',
-          branch: name,
-        })),
-      })
-      for (const name of ['production', 'staging', 'dev']) {
-        const env = `${id}-${name}`
-        w.cloud.days[env] = structuredClone(w.cloud.days['shop-stg'])
-        w.cloud.deployments[env] = [
-          deployment({
-            n: 4,
-            env,
-            asked: at(-3),
-            took: 60,
-            by: 'Leo',
-            sha: 'abc1234',
-            message: 'Start',
-            current: true,
-          }),
-        ]
-      }
-    }
-    return w
-  }
+  const thirty = () => worker(crowd())
   it('draws thirty projects, and reads the day in detail of twenty-four environments at most', async () => {
     for (const options of WIDTHS) {
       await open(thirty(), options)

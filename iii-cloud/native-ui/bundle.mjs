@@ -6,4 +6,5 @@ export const SHIPS = {
   failBytes: 655_360,
   // The other tests look for these: they build a bundle of their own, with every tag (test/global-setup.ts).
   dropTestTags: true,
+  shortChildren: true,
 }

@@ -6,7 +6,7 @@
 
 import { iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Env, obj, readDeployments, str } from './model/api'
-import { askSince, joined, newestOf, readKept, type Sent, sentOf, WEEK } from './model/week'
+import { askSince, joined, keptOf, newestOf, readKept, type Sent, sentOf, WEEK } from './model/week'
 import { MINUTE } from './model/words'
 import { type Ask, cloud, envPath } from './store'
 
@@ -39,7 +39,7 @@ export const sentAsk = (e: Env, now: () => Env): Ask<readonly Sent[]> => ({
     all[e.id] = next
     // The others' old ones go too, and an environment with none.
     for (const [id, sent] of Object.entries(all)) if (!sent.some((s) => s.at >= from)) delete all[id]
-    void iii.storage.set(KEPT, all as unknown as JsonObject).catch(() => undefined)
+    void iii.storage.set(KEPT, keptOf(all)).catch(() => undefined)
     return next
   },
 })

@@ -3,6 +3,7 @@
  * when iii cloud has to be asked again, and what the week says.
  */
 
+import type { JsonObject } from '@iii-dev/native-ui'
 import { type Deployment, type DeployStatus, type Env, list, num, obj, str } from './api'
 import { GOING } from './versions'
 import { DAY } from './words'
@@ -30,12 +31,16 @@ export function readKept(raw: unknown): Record<string, Sent[]> {
   const out: Record<string, Sent[]> = {}
   for (const [env, all] of Object.entries(obj(raw) ?? {}))
     out[env] = list(all).flatMap((v) => {
-      const s = obj(v)
-      const [n, at, status] = [num(s?.n), num(s?.at), str(s?.status)]
-      return n === null || at === null || !status ? [] : [{ n, at, took: num(s?.took), status: status as DeployStatus }]
+      const [n, at, took, status] = list(v)
+      return num(n) === null || num(at) === null || !str(status)
+        ? []
+        : [{ n: n as number, at: at as number, took: num(took), status: status as DeployStatus }]
     })
   return out
 }
+/** As it is kept: small, for a value there holds 64 KiB, and a busy team sends up a thousand in a week. */
+export const keptOf = (all: Record<string, readonly Sent[]>): JsonObject =>
+  Object.fromEntries(Object.entries(all).map(([env, sent]) => [env, sent.map((s) => [s.n, s.at, s.took, s.status])]))
 
 /** What is known of it, newest first: the newer word wins, and what is older than `from` is let go. */
 export function joined(kept: readonly Sent[], fresh: readonly Sent[], from: number): Sent[] {

@@ -192,8 +192,8 @@ const Line = (props: { children: string; tone?: Tone; lines?: number; testTag?: 
 )
 /** Keeps what follows it at the foot. */
 const Fill = () => <Spacer weight={1} />
-const Big = (props: { children: string; testTag?: string }) => (
-  <Text role="display" size={40} maxLines={1} testTag={props.testTag}>
+const Big = (props: { children: string; size?: number; testTag?: string }) => (
+  <Text role="display" size={props.size ?? 40} maxLines={1} testTag={props.testTag}>
     {props.children}
   </Text>
 )
@@ -546,17 +546,19 @@ function MemoryView() {
   const usage = useRead<Usage>(() => ask(usageAsk))
   const vitals = useRead<Vitals>(() => ask(vitalsAsk))
   const full = createMemo(() => {
-    const [groups, u] = [machines().value?.groups ?? [], usage().value]
-    if (!u) return null
-    const used = (m: (typeof groups)[number]) => usedOf(u, vitals().value, m, now() - HOURS * HOUR, now())
+    const [groups, { value: u, at, error }] = [machines().value?.groups ?? [], usage()]
+    if (!u || at === null) return null
+    // As it was when it was read: what can't be read any more isn't empty, it is old.
+    const used = (m: (typeof groups)[number]) => usedOf(u, vitals().value, m, at - HOURS * HOUR, at)
     const looping = (vitals().value?.workers ?? []).filter((w) => w.looping).map((w) => w.worker)
     const m = firstOf(groups, used, looping)
     const of = m && used(m)
     const share = of && fullness(of, null)
-    return m && of && share !== null ? { m, of, share, left: fullIn(of, now()) } : null
+    return m && of && share !== null ? { m, of, share, left: error ? null : fullIn(of, now()) } : null
   })
   const from = () => (machines().value ? usage() : machines())
-  const level = () => Math.max(1, Math.round((full()?.share ?? 0) * h.box().h))
+  const level = () => Math.max(1, Math.round((full()?.share ?? 0) * (h.box().h - 2)))
+  const color = () => hue()(h.env()?.projectId ?? '') as InkColor
   return (
     <Frame
       tag="memory"
@@ -572,8 +574,9 @@ function MemoryView() {
           // The vessel: as full as its machine, from the ground up.
           <Box width={-1} weight={1}>
             <Column width={-1} height={-1} justify="end">
+              <Boxes color={color()} width={h.box().w} height={2} of={[{ x: 0, y: 0, w: h.box().w, h: 2 }]} />
               <Boxes
-                color={hue()(h.env()?.projectId ?? '') as InkColor}
+                color={color()}
                 tint
                 width={h.box().w}
                 height={level()}
@@ -631,24 +634,36 @@ function QueueView() {
       open="data"
       params={{ id: h.env()?.id ?? '' }}
     >
-      <Big testTag="waiting">{grouped(n())}</Big>
-      <Line lines={2} testTag="queue-text">{`${n() === 1 ? 'waits' : 'wait'} in ${queue()?.alias}`}</Line>
-      <Show when={grown()} fallback={<Fill />}>
-        {(all) => (
-          <Chart
-            kind="bar"
-            width={-1}
-            weight={1}
-            series={all() as number[]}
-            tones={all().map(() => 'secondary')}
-            zeros
-            a11yLabel="How many waited, over two hours"
-          />
-        )}
-      </Show>
-      <Line tone={n() && !taken() ? 'danger' : 'muted'} lines={2} testTag="taken">
+      <Row gap={10} align="end">
+        <Big size={grown() ? 32 : 40} testTag="waiting">
+          {grouped(n())}
+        </Big>
+        <Show when={grown()}>
+          {(all) => (
+            <Column weight={1}>
+              <Chart
+                kind="bar"
+                width={-1}
+                height={34}
+                series={all() as number[]}
+                tones={all().map(() => 'secondary')}
+                zeros
+                a11yLabel="How many waited, over two hours"
+              />
+            </Column>
+          )}
+        </Show>
+      </Row>
+      <Line lines={grown() ? 1 : 2} testTag="queue-text">{`${n() === 1 ? 'waits' : 'wait'} in ${queue()?.alias}`}</Line>
+      <Fill />
+      <Line tone={n() && !taken() ? 'danger' : 'muted'} testTag="taken">
         {taken() ? `${grouped(taken() as number)} worked on` : n() ? 'Nobody takes them' : 'Nothing is behind'}
       </Line>
+      <Show when={grown()}>
+        <Line tone="faint" testTag="seen-here">
+          seen from this device
+        </Line>
+      </Show>
     </Frame>
   )
 }

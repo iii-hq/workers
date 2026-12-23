@@ -217,16 +217,16 @@ export const sent = (host: TestHost, fn: string): Json[] =>
     .map((r) => (r.args.payload ?? {}) as Json)
 /** The paths read of iii cloud. */
 export const paths = (host: TestHost): string[] => called(host, 'iii-cloud::api').map((p) => String(p.path))
-/** The tags on screen that begin so, in order, without that beginning. */
-export function tagged(host: TestHost, prefix: string): string[] {
+/** The tags on screen, or in one part of it, that begin so, in order, without that beginning. */
+export function tagged(host: TestHost, prefix: string, target?: string): string[] {
   const out: string[] = []
-  const walk = (node: ReturnType<TestHost['tree']>) => {
+  const walk = (node: ReturnType<TestHost['find']> | null) => {
     if (!node || node.props?.visible === false) return
     const tag = node.props?.testTag
     if (typeof tag === 'string' && tag.startsWith(prefix)) out.push(tag.slice(prefix.length))
     for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
   }
-  walk(host.tree())
+  walk(target ? host.find(target) : host.tree())
   return out
 }
 

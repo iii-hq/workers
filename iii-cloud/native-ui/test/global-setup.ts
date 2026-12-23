@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildNativeUi } from '@iii-dev/native-ui/build'
 import type { TestProject } from 'vitest/node'
+import { SHIPS } from '../bundle.mjs'
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -19,8 +20,9 @@ export default async function setup(project: TestProject) {
     const result = await buildNativeUi({
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
-      ns: 'iii-cloud',
-      // What ships has its own limit (build.mjs), and is smaller: this one keeps what only the tests look for.
+      // What ships, with what only the tests look for: every tag, and room for them.
+      ...SHIPS,
+      dropTestTags: false,
       failBytes: 720_896,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })

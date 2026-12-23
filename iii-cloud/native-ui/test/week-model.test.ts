@@ -1,0 +1,140 @@
+/** The week: what is kept of each deployment, when iii cloud is asked again, what it says and where the bars stand. */
+import { describe, expect, it } from 'vitest'
+import { type Deployment, type Env, readDeployment } from '../src/model/api'
+import { askSince, joined, keptOf, laid, newestOf, readKept, type Sent, sentOf, WEEK, weekOf } from '../src/model/week'
+import { at, deployment, HOUR, MINUTE, NOW, type Ship } from './world'
+
+const FROM = NOW - WEEK
+const ship = (n: number, more: Partial<Ship> = {}): Deployment =>
+  readDeployment(
+    deployment({ n, env: 'e', asked: NOW - n * HOUR, took: 60, by: 'Ana', sha: `s${n}`, message: `M${n}`, ...more }),
+  ) as Deployment
+const sent = (n: number, ago: number, more: Partial<Sent> = {}): Sent => ({
+  n,
+  at: NOW - ago,
+  took: 3 * MINUTE,
+  status: 'ready',
+  ...more,
+})
+const env = (id: string, more: Partial<Env> = {}) =>
+  ({ id, name: 'production', projectId: id, latest: null, current: null, ...more }) as Env
+
+describe('what is kept', () => {
+  it('is a number, a time, how long it took and how it ended', () => {
+    expect(sentOf(ship(3))).toEqual({ n: 3, at: NOW - 3 * HOUR, took: 60_000, status: 'ready' })
+    expect(sentOf(ship(3, { took: undefined, status: 'in_progress' })).took).toBeNull()
+  })
+
+  it('comes back from the device as it went there, and small: a thousand in a week fit in one value', () => {
+    const all = { a: [sent(2, HOUR), sent(1, 2 * HOUR, { took: null, status: 'needs_action' })] }
+    expect(readKept(JSON.parse(JSON.stringify(keptOf(all))))).toEqual(all)
+    const many = Array.from({ length: 1000 }, (_, i) => sent(i + 1, i * MINUTE))
+    expect(JSON.stringify(keptOf({ a: many })).length).toBeLessThan(65_536)
+  })
+
+  it('is nothing where the device holds anything else', () => {
+    for (const raw of [null, 'x', [1], { a: 'x' }, { a: [[1], ['1', 2, 3, 'ready'], [1, 2, 3], null] }])
+      expect(Object.values(readKept(raw)).flat()).toEqual([])
+  })
+
+  it('takes the newer word on each, newest first, and lets go of what is older than the week', () => {
+    const before = [sent(2, HOUR, { took: null, status: 'in_progress' }), sent(1, WEEK + 1)]
+    expect(joined(before, [sent(3, 0), sent(2, HOUR)], FROM).map((s) => [s.n, s.status])).toEqual([
+      [3, 'ready'],
+      [2, 'ready'],
+    ])
+  })
+})
+
+describe('when iii cloud is asked', () => {
+  const kept = [sent(5, HOUR), sent(4, 3 * HOUR)]
+  it('isn’t, where nothing newer went up and all of it is over', () => {
+    expect(askSince(kept, ship(5, { asked: NOW - HOUR }), FROM)).toBeNull()
+    expect(askSince([], null, FROM)).toBeNull()
+    expect(askSince([], ship(1, { asked: FROM - 1 }), FROM)).toBeNull()
+  })
+
+  it('is, for all of the week, where nothing is known', () => {
+    expect(askSince([], ship(5, { asked: NOW - HOUR }), FROM)).toBe(FROM)
+  })
+
+  it('is, from the newest known, where something went up after it', () => {
+    expect(askSince(kept, ship(6, { asked: NOW }), FROM)).toBe(NOW - HOUR)
+  })
+
+  it('is, from the oldest that isn’t over', () => {
+    const open = [sent(5, HOUR), sent(4, 3 * HOUR, { took: null, status: 'needs_action' })]
+    expect(askSince(open, ship(5, { asked: NOW - HOUR }), FROM)).toBe(NOW - 3 * HOUR)
+  })
+
+  it('knows the newest of an environment by what serves too', () => {
+    expect(newestOf(env('a', { latest: null, current: ship(5) }))?.number).toBe(5)
+    expect(newestOf(env('a', { latest: ship(6), current: ship(5) }))?.number).toBe(6)
+    expect(newestOf(env('a'))).toBeNull()
+  })
+})
+
+describe('what the week says', () => {
+  const a = env('a')
+  const b = env('b')
+  const failed = (n: number, ago: number) => sent(n, ago, { status: 'failed' })
+
+  it('counts what went live and what failed, each by its own environment', () => {
+    const told = weekOf([
+      { env: a, sent: [sent(3, HOUR), failed(2, 2 * HOUR), sent(1, 5 * HOUR)] },
+      { env: b, sent: [sent(8, 3 * HOUR)] },
+    ])
+    expect(told.title).toBe('3 went live')
+    expect(told.detail).toBe('1 failed, fixed within a day.')
+    expect(told.bars.map((x) => [x.env.id, x.sent.n, x.went])).toEqual([
+      ['a', 1, 'live'],
+      ['b', 8, 'live'],
+      ['a', 2, 'failed'],
+      ['a', 3, 'live'],
+    ])
+  })
+
+  it('says fixed only for what was: another environment’s version fixes nothing', () => {
+    const say = (...of: Parameters<typeof weekOf>[0][number][]) => weekOf(of).detail
+    expect(say({ env: a, sent: [failed(1, HOUR)] }, { env: b, sent: [sent(9, 0)] })).toBe('1 failed, not fixed yet.')
+    expect(say({ env: a, sent: [failed(2, HOUR), failed(1, 2 * HOUR)] })).toBe('2 failed, none fixed yet.')
+    expect(say({ env: a, sent: [failed(4, HOUR), sent(3, 2 * HOUR), failed(2, 3 * HOUR)] })).toBe(
+      '2 failed, 1 not fixed yet.',
+    )
+    expect(say({ env: a, sent: [sent(3, HOUR), failed(2, 2 * HOUR), failed(1, 3 * HOUR)] })).toBe(
+      '2 failed, each fixed within a day.',
+    )
+    expect(say({ env: a, sent: [sent(3, HOUR), failed(2, 40 * HOUR)] })).toBe('1 failed, fixed since.')
+    expect(say({ env: a, sent: [sent(3, HOUR)] })).toBe('None failed.')
+  })
+
+  it('says what waits and what is on its way, and draws none that was canceled or replaced', () => {
+    const told = weekOf([
+      {
+        env: a,
+        sent: [
+          sent(6, 0, { took: null, status: 'in_progress' }),
+          sent(5, HOUR, { took: null, status: 'needs_action' }),
+          sent(4, HOUR, { status: 'canceled' }),
+          sent(3, HOUR, { status: 'replaced' }),
+        ],
+      },
+    ])
+    expect([told.title, told.detail]).toEqual(['Nothing went live', '1 waits, 1 is on its way.'])
+    expect(told.bars.map((x) => x.went)).toEqual(['waits', 'going'])
+  })
+})
+
+describe('where the bars stand', () => {
+  const span = { from: at(-7, 15), to: at(0, 15) }
+  it('each at its time', () => {
+    expect(laid([span.from, at(-3, 15), span.to], span, 107, 7)).toEqual([0, 57, 100])
+  })
+
+  it('beside one another where several went up together, never over the edge', () => {
+    const xs = laid([at(0, 14), at(0, 14, 30), at(0, 15)], span, 107, 10)
+    expect(xs).toEqual([77, 87, 97])
+    const early = laid([span.from, span.from, span.from], span, 107, 10)
+    expect(early).toEqual([0, 10, 20])
+  })
+})
