@@ -295,6 +295,14 @@ describe('what isn’t found while a team can’t be read', () => {
       }
     await open(all(), 'root', {})
   })
+  it('isn’t in how many projects there are', async () => {
+    await open(all(), 'root', {})
+    expect(host.prop('root', 'subtitle')).toBe('Acme · 4 projects, 8 environments')
+    host.dispose()
+    // How many Labs has nobody knows: the count is Acme's.
+    await open(withLabs(all()), 'root', {})
+    expect(host.prop('root', 'subtitle')).toBe('Acme · 4 projects, 8 environments')
+  })
   it('is no week in which nothing went live', async () => {
     const said = await widget(withLabs(all()), 'week', { size: 'L', w: 352, h: 300 })
     expect(said[0]).toMatch(/^(At least \d+ went live|Nothing that was read went live)$/)

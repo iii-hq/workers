@@ -23,6 +23,7 @@ import {
   readDeployments,
   readHandoffs,
   readLook,
+  readNames,
   rows,
   str,
 } from './model/api'
@@ -31,14 +32,14 @@ import { giveProduction } from './model/reach'
 import { asksYes, isSame, type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, cloneWhy, MINUTE, Refusal, why } from './model/words'
-import { again, againEnv, ask, cloud, envPath, FN, sure, toast } from './store'
+import { again, againEnv, ask, cloud, envPath, FN, readNow, sure, toast } from './store'
 
 export { isBusy }
 
 // ── What a reading shows of a change ────────────────────────────────────────
 
 type Place = Pick<Env, 'id' | 'teamId' | 'projectId'>
-const newestOf = async (env: Env) => sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
+const newestOf = async (env: Env) => readNow(readDeployments, `${envPath(env)}/deployments`)
 /** One version by itself; null: iii cloud has it no more. */
 const versionNow = async (env: Env, id: string): Promise<Deployment | null> => {
   try {
@@ -60,7 +61,7 @@ const comes = async (env: Env, after: number, sha: string | null): Promise<Deplo
 export function traceOf(env: Place, type: string, named = '') {
   const path = `/teams/${env.teamId}/projects/${env.projectId}/activity`
   const read = async () =>
-    sure(readActivity, await cloud(path, { environment: env.id, type }))
+    (await readNow(readActivity, path, { environment: env.id, type }))
       .filter((a) => a.type === type && a.environmentId === env.id && ` ${a.summary}`.includes(` ${named}`))
       .map((a) => a.id)
   let before: ReadonlySet<string> | null = null
@@ -142,11 +143,9 @@ export const given = (d: Deployment): ReadonlySet<string> => had().get(d.id) ?? 
 
 export const giveKey = (d: Deployment, name: string): string => `give ${d.id} ${name}`
 
-/** What iii cloud has under that name now. */
-export const valueNow = async (env: Env, name: string): Promise<Json | undefined> =>
-  sure((raw) => rows(obj(raw)?.variables, (v) => v), await cloud(`${envPath(env)}/variables`)).find(
-    (v) => v.name === name,
-  )
+/** Whether iii cloud has a value under that name now. */
+const isSet = async (env: Env, name: string): Promise<boolean> =>
+  (await readNow(readNames, `${envPath(env)}/variables`)).some((v) => v.name === name && v.status === 'set')
 /** Gives a secret its value, as the person typed it. Nothing said about it, not even a refusal, repeats the value. */
 export const giveValue = async (env: Env, d: Deployment, name: string, value: string): Promise<boolean> => {
   const came = await change({
@@ -163,7 +162,7 @@ export const giveValue = async (env: Env, d: Deployment, name: string, value: st
       said?.local === 'no_folder'
         ? `${called(env)} has ${name} now. Only iii cloud: the project has no folder here`
         : `${called(env)} has ${name} now`,
-    look: async (): Promise<Json | false> => (await valueNow(env, name))?.status === 'set' && {},
+    look: async (): Promise<Json | false> => (await isSet(env, name)) && {},
     read: () => againEnv(env.id),
   })
   if (came?.is === 'done') nowHas(d, name)
@@ -374,9 +373,10 @@ export const makeProject = (p: NewProject): Promise<Came<Begun> | null> => {
     refused: (code) =>
       (code === 'PROJECT_NAME_TAKEN' || code === 'CONFLICT') && `${p.repository} has a project in this team already`,
     look: async () => {
-      const now = await cloud(`/teams/${p.teamId}/projects/summary`, { period: '24h' })
-      const all = sure((raw) => rows(obj(raw)?.projects, (x) => x), now)
-      const mine = all.find((x) => obj(x.repository)?.full_name === p.repository)
+      const all = await readNow((raw) => rows(obj(raw)?.projects, (x) => x), `/teams/${p.teamId}/projects/summary`, {
+        period: '24h',
+      })
+      const mine = all.find((x) => obj(x?.repository)?.full_name === p.repository)
       return (
         madeOf(
           mine,
@@ -442,8 +442,7 @@ const sendReach = async (payload: Json) => ask(FN.reach, { ...payload, ...(await
 const NOT_THERE =
   'No agent started by itself, and only one that does can act on production. Open a chat with this written in it: it prepares the fix, and production stays yours.'
 /** Every hand-off there is, by a new reading. */
-const handsNow = async () =>
-  sure((raw) => (Array.isArray(obj(raw)?.handoffs) ? readHandoffs(raw) : null), await ask(FN.handoffs, {}))
+const handsNow = async () => sure(readHandoffs, await ask(FN.handoffs, {}))
 /** Lets it act on production: what the worker says of that, or why it doesn't. */
 const letIn = async (first: Json | null): Promise<Json | null> => {
   const { answer, refused } = await giveProduction(first, sendReach)

@@ -5,9 +5,19 @@
  */
 
 import { createSignal, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { openUrl, refusalOf, traceOf, valueNow } from './actions'
+import { openUrl, refusalOf, traceOf } from './actions'
 import { type Came, type Change, change, ended, isDone, type Write } from './change'
-import { type Deployment, type Env, list, obj, readDeployment, readDeployments, str, time } from './model/api'
+import {
+  type Deployment,
+  type Env,
+  list,
+  obj,
+  readDeployment,
+  readDeployments,
+  readNames,
+  str,
+  time,
+} from './model/api'
 import { type Config, draftMark, fieldsOf, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
 import {
@@ -23,7 +33,7 @@ import {
 } from './model/settings'
 import { type Login, linkOf, readCopies, readExport, readStores, type Store } from './model/stores'
 import { and, called, Refusal } from './model/words'
-import { again, againEnv, ask, cloud, envPath, sure, toast, type World } from './store'
+import { again, againEnv, ask, cloud, envPath, readNow, sure, toast, type World } from './store'
 
 export const SAVE = 'iii-cloud::values::save'
 export const GENERATE = 'iii-cloud::secret::generate'
@@ -41,7 +51,8 @@ export const setKey = (env: Pick<Env, 'id'>, name: string): string => `set ${env
 
 /** Whether it is no longer as it was on the screen: set at the same moment, or still by nobody. */
 async function moved(env: Env, name: string, seen: Seen): Promise<boolean> {
-  const v = await valueNow(env, name)
+  const all = await readNow(readNames, `${envPath(env)}/variables`)
+  const v = all.find((x) => x.name === name)
   const set = v?.status === 'set'
   return set !== seen.set || (set && time(v?.updated_at) !== seen.at)
 }
@@ -372,7 +383,7 @@ export const download = (env: Env, s: Store, id: string): Promise<boolean> =>
     done: () => 'It opens',
   })
 export const copyNow = (env: Env, s: Store, name: string): Promise<boolean> => {
-  const newest = async () => readCopies(await cloud(`${storePath(env, s)}/backups`))?.all[0]?.id ?? null
+  const newest = async () => (await readNow(readCopies, `${storePath(env, s)}/backups`)).all[0]?.id ?? null
   let before: string | null | undefined
   return about(s, {
     about: `a copy of ${name}`,
@@ -428,7 +439,7 @@ export const saveSetting = async (
 }
 /** The code that serves once more, with what was set since: the version it makes, as `sendAgain` says it. */
 export const deployAgain = async (env: Env, serves: Deployment): Promise<{ id: string | null } | null> => {
-  const newest = async () => sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
+  const newest = () => readNow(readDeployments, `${envPath(env)}/deployments`)
   const came = await changes(env, {
     key: settingsKey(env),
     about: `sending #${serves.number}’s commit again`,
