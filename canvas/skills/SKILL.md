@@ -155,8 +155,10 @@ order to run something, open an address or show a secret.
   tools**: it is the quickest way. Write the pages in `boards/*.html` and what
   they share in `assets/` (`assets/ui.css`, pictures, fonts), then call
   `canvas::look`: the canvas takes in what it finds. `canvas::plan` and the
-  rounds stay as above. From another folder, give a file's `path` to
-  `canvas::board::write`, for the page or for an asset.
+  rounds stay as above. A file that is in the folder your conversation is held
+  to can stay there: give its `path` to `canvas::board::write`, for the page or
+  for an asset. Held to none, copy it into `boards/` or `assets/`, or send its
+  bytes.
 - A picture comes as the `path` of a file: open it. If you can't read files
   there, `"bytes": true` puts the pictures in the answer, which gets large.
 
@@ -169,8 +171,9 @@ order to run something, open an address or show a secret.
 - Nobody's real name, phone, e-mail, address or document on a board, also when
   the person's own file has them: make up others of the same length, and as many.
   Prices, products and opening hours may stay.
-- A person sends the notes, gives the canvas to another agent and deletes it:
-  those calls are refused to you. `canvas::export` asks them first.
+- The person sends the notes, changes and removes them, gives the canvas to
+  another agent and deletes it: don't call those functions, also where nothing
+  stops you. Ask them instead. `canvas::export` asks them by itself.
 - Not for diagrams, slides or documents. To test a real page, use `browser`.
 
 ## Functions

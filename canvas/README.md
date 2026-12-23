@@ -79,12 +79,15 @@ A round is what was asked, what was answered and what changed.
 - For something asked in the conversation, `canvas::rounds::start` begins a
   round with the person's words. A change nobody announced opens one by itself,
   and it ends when the conversation goes idle.
-- `canvas::rounds::finish` is refused once while a note has no answer. It names
-  in `not_looked_at` the screens that changed after the last `canvas::look`.
+- `canvas::rounds::finish` is refused once while a note has no answer. Called
+  again it ends the round, and the person sees those notes as "Not answered". It
+  names in `not_looked_at` the screens that changed after the last
+  `canvas::look`.
 - **A call whose answer was lost can be made again.** `canvas::notes::add`,
   `canvas::notes::send` and `canvas::hand` take a `request_id` of up to 64
   letters: the same one within a day gets the first answer again and does
-  nothing else, also after the worker restarted. `finish` on a round that is
+  nothing else, also after the worker restarted. For something else it is
+  refused, and each canvas remembers the last 2,000. `finish` on a round that is
   done answers with it again (`already`), and `send` with nothing left to send,
   within a minute, with the batch that went (`nothing_new`).
 - `canvas::rounds::bring-back` makes the screens as they were after an earlier
@@ -103,7 +106,8 @@ and says it once more. If the conversation was deleted, the canvas says so, and
 the person gives it to another one with `canvas::hand`: an open conversation, or
 a new one on a harness, an account and a model. The new agent is told what the
 canvas is for, what was agreed, every round so far and the notes that wait. The
-old one can't draw there any more.
+old one can't draw there any more; every other conversation may, and a round
+keeps what was there before.
 
 Which conversation is calling comes from the engine. An agent that isn't one of
 the harness's own (Claude Code, for example) says it in `session_id`: what
@@ -127,7 +131,8 @@ checkout-in-one-page-7f3a/
 The files are the truth. Edit `boards/cart.html` with any tool, or put a new
 page in `boards/`, and the canvas sees it at the next call. Pictures, styles,
 scripts, JSON and fonts go in `assets/`, by hand or with `assets` in
-`canvas::board::write`, which also takes a file by its `path`.
+`canvas::board::write`, which also takes a file of the engine's machine by its
+`path`: [from where](#permissions-and-safety) depends on who asks.
 
 A round keeps how every screen was when it began and when it ended. What the
 agent drew in between can be gone back to until a day after the round, and then
@@ -167,8 +172,9 @@ words aren't in its middle, a lower half with nothing in it.
 `canvas::check` says the same of up to 40 screens, without the pictures.
 
 When a round ends, the pictures nobody asked for yet are made, one at a time and
-only while nobody waits for another. The canvas then opens with all of them,
-also when the browser isn't there.
+only while nobody waits for another: a person waits at most for the one that is
+being made. The canvas then opens with all of them, also when the browser isn't
+there.
 
 ## Functions
 
@@ -211,7 +217,10 @@ iii.observe(
 ## Configuration
 
 The settings are the `canvas` entry of the engine's configuration, and in the
-iii app. All but the folder of the canvases take effect at once.
+iii app. All but the folder of the canvases take effect at once. A supervisor
+gives the entry another id in `III_CONFIG_NAME` (`config_name` in
+`worker-compose.yaml`). When that entry is another worker's, nothing is written
+in it, and this worker says so and doesn't start.
 
 | Setting | Default | |
 |---|---|---|
@@ -240,13 +249,20 @@ iii app. All but the folder of the canvases take effect at once.
   `always_ask: ["canvas::export", "canvas::notes::add"]` in them.
 - A conversation held to a folder draws from the pages and pictures in it, and
   exports into it. One that another conversation started is held to the folders
-  of both.
+  of both. **One that is held to no folder reads none of the disk by `path`**:
+  only what is in the canvas's own folder. It sends the bytes of anything else,
+  and its `canvas::export` waits for the person's yes.
+- In a pipe or a batch of the `fp` worker only what reads a canvas passes: a
+  step doesn't say who calls, and would be taken for the person.
 - `canvas::export` follows no link, at any level: a link in `to` is refused,
   with the place it leads to. Only the settings' own folder may be behind one.
 - What an agent is given of titles, notes and answers says who wrote each. A
   name is one short line in quotes, the rest is quoted line by line, and the
   message that starts a turn has neither: it says which canvas and how many
   notes.
+- Each canvas has its limits (300 screens, 500 notes in a round, 8 MB a file),
+  and all of them together have none: how much of the disk they take is yours to
+  watch.
 - The worker's traces carry no payload: a canvas may hold a product before it
   is public.
 
@@ -267,7 +283,23 @@ log at each start: this one doesn't read them, and you can remove them.
 
 ```bash
 cargo test
-cargo run -- --url ws://127.0.0.1:49134
+```
+
+Run it against an engine of its own, never the one you work with: this worker
+takes the name `canvas` there, and draws in that engine's folder. In an empty
+folder, with this in `config.yaml`:
+
+```yaml
+workers:
+  - name: iii-worker-manager
+    config: { host: 127.0.0.1, port: 49200 }
+  - name: configuration
+```
+
+```bash
+iii --config config.yaml
+cargo run --manifest-path <this repository>/canvas/Cargo.toml -- --url ws://127.0.0.1:49200
+III_URL=ws://127.0.0.1:49200 iii call canvas::list
 ```
 
 `tests/measure.rs` runs what `canvas::check` measures in a real Chromium, and is
