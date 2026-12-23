@@ -77,8 +77,11 @@ pub struct ClipInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RenderHtmlInput {
-    /// The whole document. Nothing is fetched for it: pictures, fonts and
-    /// styles are inside it, as `data:` addresses. At most 16 MiB.
+    /// The whole document. Nothing is fetched for it: its pictures and fonts
+    /// are inside it as `data:` addresses, its styles in `<style>` or `style`
+    /// attributes and its scripts in `<script>`. At most 16 MiB; one that
+    /// takes over 2 GiB to lay out, such as a single word that long, ends in
+    /// `too_much_memory`.
     pub html: String,
     /// Width of the window the page is laid out in, in CSS pixels.
     #[schemars(range(min = 200, max = 3840))]
@@ -92,7 +95,8 @@ pub struct RenderHtmlInput {
     pub scale: Option<f64>,
     /// Draw the document's whole height, not only the window's. A document
     /// too tall for one picture (40 megapixels) is cut at the bottom; `page`
-    /// says how tall it is.
+    /// says how tall it is. With `clip`, that piece is drawn and this does
+    /// nothing.
     #[serde(default)]
     pub full_page: Option<bool>,
     /// `png` (default, lossless), `jpeg` or `webp`.
@@ -108,7 +112,7 @@ pub struct RenderHtmlInput {
     #[serde(default)]
     pub measure: Option<String>,
     /// Draw only this piece of the page, which may be below the window. What
-    /// goes past the page is cut.
+    /// goes past the page is cut. It wins over `full_page`.
     #[serde(default)]
     pub clip: Option<ClipInput>,
     /// Draw the page as in a dark theme (`prefers-color-scheme: dark`).
@@ -130,9 +134,10 @@ pub struct PageSize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum PageErrorKind {
-    /// An error of the page's script that nothing caught.
+    /// An error of the page's script, or of its workers', that nothing caught.
     Script,
-    /// An address the page asked for, or tried to go to, and didn't get.
+    /// An address the page or its workers asked for, or tried to go to, and
+    /// didn't get.
     Refused,
 }
 
@@ -140,8 +145,9 @@ pub enum PageErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PageError {
     pub kind: PageErrorKind,
-    /// The error's first line, or the address as the page wrote it. At most
-    /// 300 characters.
+    /// The error's first line, or the address as the page wrote it: only its
+    /// scheme (`file`, `data`) where Chromium tells no more. At most 300
+    /// characters.
     pub text: String,
     /// Where a script's error is in the document, when it is known. The
     /// first line is 1.

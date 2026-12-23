@@ -484,7 +484,8 @@ its scripts run, and nothing in it gets out.
 - `width` and `height` are the window, 200 to 3840 CSS px each; `scale` is
   0.25 to 3. The picture is the window. With `full_page` it is the whole
   height, with `clip` (`{ x, y, w, h }`, CSS px from the page's corner) a
-  piece, cut at the page's edges. `page` always says how big the whole page is.
+  piece, cut at the page's edges; with both, the piece. `page` always says how
+  big the whole page is.
 - A picture has at most 40 megapixels; a window or a clip over that is refused
   before anything is drawn. A whole page is cut there, or at the longest side
   the format takes (16,383 px in WebP, 65,500 in PNG and JPEG): compare
@@ -499,27 +500,41 @@ its scripts run, and nothing in it gets out.
   its own: it sees the document, and the page can neither see it nor change
   what it calls. Its value, or what its promise resolves to, comes back as
   JSON in `measured`, up to 1 MiB.
-- `errors` has what the page's own scripts threw and the addresses it asked
-  for and didn't get, 50 at most.
+- `errors` has what the page's own scripts and workers threw and the addresses
+  they asked for and didn't get, 50 at most. It has the address where Chromium
+  tells it, and only its scheme (`file`, `data`, `filesystem`) where it doesn't.
+  Chromium stops a form that would be sent, and some `file:` addresses, with no
+  word of it: they are not in the list.
 - The document goes up to 16 MiB and the picture up to 60 MiB of base64, since
-  a message carries 64 MiB.
+  a message carries 64 MiB. Most documents that long are drawn, but not all:
+  one unbroken word of 16 MiB takes over the 2 GiB a page has.
 
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
 has no route. The document comes with the Content-Security-Policy of the iii
 app's sealed page (`media.sealed` in
 [`packages/native-ui/catalog.json`](../packages/native-ui/catalog.json)), so
-only `data:` and `blob:` addresses load. Downloads, permissions, pop-ups,
-dialogs, `file:` and links to other programs (`mailto:`) are refused. This is
-Chromium's own doing, not an operating-system sandbox. Put what the page shows
-inside it.
+only `data:` and `blob:` addresses load: pictures and media as either, fonts as
+`data:`, scripts and workers as `blob:`. Styles go in `<style>` or in `style`
+attributes. Downloads, permissions, pop-ups, dialogs, `file:` and links to other
+programs (`mailto:`) are refused. This is Chromium's own doing, not an
+operating-system sandbox. Put what the page shows inside it.
 
 **One page can't hold the others.** Two are drawn at a time, each in its own
 Chromium; the others wait their turn. A page has `timeout_ms` from its turn on
 (30 s at most, and by default). One that never ends, or takes over 2 GiB (looked
 at on Linux only), is ended with its processes, and the next one is drawn in a
-new Chromium. A Chromium with nothing to draw closes after 30 s. The tabs are
-not involved.
+new Chromium. The same Chromium draws page after page while each leaves nothing
+in it: when a page's process goes on, or the memory it took doesn't come back
+(on Linux), the next one gets a new Chromium. One with nothing to draw closes
+after 30 s. The tabs are not involved.
+
+When the worker stops, the pages being drawn end and the calls that wait get an
+error. When it is killed, its Chromium ends by itself and leaves a folder,
+`browser-render-*` in the system's temporary folder, which the next browser
+worker to start there removes. Known on Windows: only a Chromium's main process
+is ended and the others are left to end after it, and a killed worker leaves its
+Chromium running.
 
 A call can wait up to 90 s for its turn, some seconds for Chromium to start and
 30 s for its page, so give it a `timeout_ms` on the bus of 150 s. An error starts
@@ -535,10 +550,11 @@ with a code:
 | `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |
 | `busy:` | no turn in 90 s |
+| `stopping:` | the worker is stopping |
 | `chromium_missing:` | no Chromium on the machine; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
+| `failed:` | Chromium didn't start, or refused something it was asked |
 
-Any other text is Chromium that didn't start or didn't answer. It draws with
-Chromium whatever engine the tabs run on.
+It draws with Chromium whatever engine the tabs run on.
 
 The function is registered with `observable: false`, so no observer sees a
 document or a picture and the engine's log doesn't show them. The SDK's traces
@@ -949,9 +965,11 @@ The compatibility fields are part of the stable configuration surface.
 Non-Tier-1 or artifact-free builds retain safe mode and reject compat
 explicitly instead of approximating it.
 
-The declared production envelope is 4 GiB memory and 2 CPUs. Tier-1 release
-validation budgets for five concurrent browser processes; that is a release
-test envelope, not permission to exceed configured session caps.
+The declared production envelope is 8 GiB memory and 2 CPUs. Four of them are
+for the tabs and the scrapling functions: Tier-1 release validation budgets for
+five concurrent browser processes; that is a release test envelope, not
+permission to exceed configured session caps. The other four are for the two
+pages `browser::render-html` draws at a time, each ended at 2 GiB.
 
 ## Event functions
 

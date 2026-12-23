@@ -1,6 +1,6 @@
 {
   "function_id": "browser::render-html",
-  "description": "Draw an HTML document given as text and return the picture as base64. The page is alone in a browser of its own: its scripts run, and nothing in it reaches the network, a file or another page, so what it shows must be inside it as data: addresses. measure runs a script beside the page's and returns what it found; errors tells what the page's script threw and the addresses it didn't get. An error starts with a code: bad_request, too_big, timeout, too_much_memory, crashed, left, measure_failed, busy or chromium_missing. The function is not observable; SDK traces may include the document and the picture unless III_DISABLE_TRACE_PAYLOADS=1 is set.",
+  "description": "Draw an HTML document given as text and return the picture as base64. The page is alone in a browser of its own: its scripts run, and nothing in it reaches the network, a file or another page, so what it shows must be inside it: pictures and fonts as data: addresses, styles in <style>. measure runs a script beside the page's and returns what it found; errors tells what the page's script threw and the addresses it didn't get, or only their scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, timeout, too_much_memory, crashed, left, measure_failed, busy, stopping, chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless III_DISABLE_TRACE_PAYLOADS=1 is set.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RenderHtmlInput",
@@ -12,7 +12,7 @@
     ],
     "properties": {
       "clip": {
-        "description": "Draw only this piece of the page, which may be below the window. What goes past the page is cut.",
+        "description": "Draw only this piece of the page, which may be below the window. What goes past the page is cut. It wins over `full_page`.",
         "anyOf": [
           {
             "$ref": "#/definitions/ClipInput"
@@ -42,7 +42,7 @@
         ]
       },
       "full_page": {
-        "description": "Draw the document's whole height, not only the window's. A document too tall for one picture (40 megapixels) is cut at the bottom; `page` says how tall it is.",
+        "description": "Draw the document's whole height, not only the window's. A document too tall for one picture (40 megapixels) is cut at the bottom; `page` says how tall it is. With `clip`, that piece is drawn and this does nothing.",
         "default": null,
         "type": [
           "boolean",
@@ -57,7 +57,7 @@
         "minimum": 200.0
       },
       "html": {
-        "description": "The whole document. Nothing is fetched for it: pictures, fonts and styles are inside it, as `data:` addresses. At most 16 MiB.",
+        "description": "The whole document. Nothing is fetched for it: its pictures and fonts are inside it as `data:` addresses, its styles in `<style>` or `style` attributes and its scripts in `<script>`. At most 16 MiB; one that takes over 2 GiB to lay out, such as a single word that long, ends in `too_much_memory`.",
         "type": "string"
       },
       "measure": {
@@ -214,7 +214,7 @@
             "minimum": 0.0
           },
           "text": {
-            "description": "The error's first line, or the address as the page wrote it. At most 300 characters.",
+            "description": "The error's first line, or the address as the page wrote it: only its scheme (`file`, `data`) where Chromium tells no more. At most 300 characters.",
             "type": "string"
           }
         }
@@ -222,14 +222,14 @@
       "PageErrorKind": {
         "oneOf": [
           {
-            "description": "An error of the page's script that nothing caught.",
+            "description": "An error of the page's script, or of its workers', that nothing caught.",
             "type": "string",
             "enum": [
               "script"
             ]
           },
           {
-            "description": "An address the page asked for, or tried to go to, and didn't get.",
+            "description": "An address the page or its workers asked for, or tried to go to, and didn't get.",
             "type": "string",
             "enum": [
               "refused"

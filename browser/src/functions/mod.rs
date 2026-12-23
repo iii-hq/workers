@@ -288,10 +288,12 @@ pub const RENDER_PDF_PAGE_DESC: &str = "Draw one page of a PDF given as base64 b
 pub const RENDER_HTML_ID: &str = "browser::render-html";
 pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and return the picture as base64. The page is alone in \
      a browser of its own: its scripts run, and nothing in it reaches the network, a file or \
-     another page, so what it shows must be inside it as data: addresses. measure runs a script \
-     beside the page's and returns what it found; errors tells what the page's script threw and \
-     the addresses it didn't get. An error starts with a code: bad_request, too_big, timeout, \
-     too_much_memory, crashed, left, measure_failed, busy or chromium_missing. The function is not \
+     another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
+     styles in <style>. measure runs a script beside the page's and returns what it found; \
+     errors tells what the page's script threw and the addresses it didn't get, or only their \
+     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
+     timeout, too_much_memory, crashed, left, measure_failed, busy, stopping, chromium_missing \
+     or failed. The function is not \
      observable; SDK traces may include the document and the picture unless \
      III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";

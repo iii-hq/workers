@@ -139,7 +139,8 @@ on navigation; re-snapshot before acting after any page change.
   load failure returns an error.
 - `browser::render-html` — a picture of an HTML document you hold as text, at
   the width, height and scale you ask for, without a session. Its scripts run
-  but nothing loads from the network: put pictures and fonts in it as `data:`.
+  but nothing loads from the network: put pictures and fonts in it as `data:`,
+  and styles in `<style>`.
   `measure` runs your script beside the page and returns what it found, and
   `errors` lists what the page's scripts threw and the addresses it was
   refused. Read it before you trust the picture.
