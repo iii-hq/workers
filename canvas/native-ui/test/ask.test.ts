@@ -3,6 +3,7 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { askOf } from '../src/model/ask'
 import { app, calm, DESKTOP, FOLD, PHONE } from './fake'
+import { heights, type Node } from './letters'
 import { checkout, loans, only, repair, type World, world } from './world'
 
 const never = () => false
@@ -132,6 +133,17 @@ describe('a question that is long', () => {
     host.dispose()
     await open('root', {}, world({ canvases: [news()] }), PHONE)
     expect(seen('news-title')).toEqual([ASK, WHOLE])
+    // Beside its pictures, in as many lines as large letters need for a short one.
+    const lines = host.prop('news-title', 'maxLines') as number
+    for (const times of [1, 1.6, 2]) {
+      const title = {
+        ...host.find('news-title'),
+        props: { ...host.find('news-title').props, maxLines: 99 },
+      } as unknown as Node
+      const all = heights({ type: 'Column', slots: { a: [title] } }, 138, 9999, times).get('news-title') as number
+      const size = Number(host.prop('news-title', 'size'))
+      expect(Math.round(all / (size * times * (24 / 18)))).toBeLessThanOrEqual(lines)
+    }
     host.dispose()
     await open('root', {}, world({ canvases: [news(), repair('done'), checkout('done')] }), DESKTOP)
     expect(seen('new-loans', 'title')).toEqual([ASK, `${WHOLE} Loans desk`])

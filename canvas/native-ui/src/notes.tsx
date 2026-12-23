@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { openChat, tellAgain } from './actions'
 import type { Desk } from './desk'
-import { askIn, grows, phoneRoom, say, sideRoom } from './fit'
+import { askIn, grows, linesTall, phoneRoom, say, sideRoom, type Tall } from './fit'
 import type { Agent, BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
@@ -66,7 +66,7 @@ export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => 
 )
 
 /** A pin and what is between it and the words. */
-const PIN = 24 + 12
+export const PIN = 24 + 12
 
 /** What waits for the person's answer: the first question, and how many there are more. */
 export const Question = (props: {
@@ -108,6 +108,34 @@ export const Question = (props: {
   </Show>
 )
 
+/** Notes drawn before one asks for more of them, and in one turn of the script. */
+const SHOWN = 60
+const AT_ONCE = 15
+/** The person's own words, before they end in "…". */
+const NOTE_LINES = 12
+
+/** How tall a note is on a phone. `under`: it has a line under its words; `off`: and the cross that takes it off. */
+export const noteTall = (note: Note, { under = false, off = false } = {}): Tall => {
+  const room = phoneRoom() - PIN - (off ? 28 + 12 : 0)
+  const texts = [
+    linesTall(room, note.words, NOTE_LINES),
+    ...[note.answer, note.question].flatMap((words) => (words ? [linesTall(room, words)] : [])),
+  ]
+  const button = note.state === 'asked' ? 32 + 4 : 0
+  return (times) =>
+    texts.reduce((h, text) => h + text(times), (texts.length - 1) * 4) + (under ? 16 * times + 4 : 0) + button + 24
+}
+export const notesTall =
+  (notes: readonly Note[], look?: { under?: boolean; off?: boolean }): Tall =>
+  (times) =>
+    notes.slice(0, SHOWN).reduce((h, note) => h + noteTall(note, look)(times) + 1, 0)
+
+/** The same for the line that says what waits for an answer. */
+export const questionTall =
+  (words: string, lines: number): Tall =>
+  (times) =>
+    linesTall(phoneRoom() - PIN, words, lines)(times) + 2 * 16 * times + 32 + 2 * 6 + 18
+
 export function NoteLine(props: {
   note: Note
   /** Under the words: where it points, or how far it is. */
@@ -132,7 +160,7 @@ export function NoteLine(props: {
         <Text
           tone={props.note.answer || props.note.question ? 'muted' : 'default'}
           onPress={props.onPress}
-          maxLines={12}
+          maxLines={NOTE_LINES}
         >
           {props.note.words}
         </Text>
@@ -164,10 +192,6 @@ export function NoteLine(props: {
     </Row>
   )
 }
-
-/** Notes drawn before one asks for more of them, and in one turn of the script. */
-const SHOWN = 60
-const AT_ONCE = 15
 
 /** Notes one under the other, with a line between two. */
 export function NoteLines(props: { notes: readonly Note[]; children: (note: Accessor<Note>) => JSX.Element }) {
@@ -253,6 +277,24 @@ export function Waits(props: {
 const cancelWidth = () => (grows() ? 132 : 96)
 const keysWidth = () => (grows() ? 36 : 74)
 
+/** What is asked of the person where they write: the agent's question, or what should change. */
+export function Asked(props: { desk: Desk }) {
+  const { desk } = props
+  const where = () => desk.board(desk.writing()?.spot.board ?? null)?.name ?? 'The whole canvas'
+  return (
+    <Column gap={2}>
+      <Text testTag="asked" role="strong">
+        {desk.writing()?.asked ?? 'What should change here?'}
+      </Text>
+      <Text role="small" tone="muted">
+        {where()}
+      </Text>
+    </Column>
+  )
+}
+/** The field with its two lines, what is over the buttons, and these. */
+export const fieldTall: Tall = (times) => 2 * 20 * times + 24 + 2 * 10 + 44
+
 /** What should change here, in the person's words; a few beginnings for who would rather tap. */
 export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   const { desk } = props
@@ -262,10 +304,6 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   const begin = (words: string) => {
     const now = desk.words().trim()
     desk.setWords(now ? `${now} ${words}` : words)
-  }
-  const where = () => {
-    const on = desk.board(spot()?.board ?? null)
-    return on ? on.name : 'The whole canvas'
   }
   const isStacked = () => isTight() && !props.compact
   const saveWords = (): string[] => {
@@ -291,13 +329,9 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   )
   return (
     <Column gap={10} testTag="writing">
-      <Show when={!props.compact || asked()}>
-        <Column gap={2}>
-          <Text role="strong">{asked() ?? 'What should change here?'}</Text>
-          <Text role="small" tone="muted">
-            {where()}
-          </Text>
-        </Column>
+      {/* On a phone it stands over this, where it can scroll. */}
+      <Show when={!props.compact}>
+        <Asked desk={desk} />
       </Show>
       <TextField
         testTag="words"
@@ -335,6 +369,17 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
     </Column>
   )
 }
+
+/** How tall what stands over the notes on their way is. */
+export const wayTall =
+  ({ round, notes }: OpenRound, room: number, stuck: boolean): Tall =>
+  (times) =>
+    (round.steps.length ? 36 + 6 : 0) +
+    // A panel with a title and two lines or three, and two buttons that may be one under the other.
+    (stuck ? 28 + (2 * 20 + 3 * 18) * times + 2 * 32 + 8 + 10 + 2 * 6 : 0) +
+    (round.about && !notes.length ? linesTall(room, round.about)(times) : 0) +
+    // How many more are next.
+    16 * times
 
 /** Notes on their way: read or not, what is being drawn, and what to do when nobody answers. */
 export function UnderWay(props: { desk: Desk; open: OpenRound; room: number }) {

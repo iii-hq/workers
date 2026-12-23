@@ -27,14 +27,14 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
-import { phoneRoom, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
+import { linesTall, phoneRoom, placeOf, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
 import type { Changed, Note } from '../model/api'
 import { fileFor, thumb } from '../model/library'
 import type { Size } from '../model/look'
 import { count, roundTitle } from '../model/words'
-import { Asks } from '../notes'
+import { Asks, notesTall } from '../notes'
 import { toast } from '../store'
-import { isWide, Notices, ROW, Shot, Upto, Waiting } from '../ui'
+import { isWide, Notices, ROW, Shot, Under, Upto, Waiting } from '../ui'
 import { APART, nameIn, notesOf, replyOn, Said, saidOf, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
@@ -59,6 +59,12 @@ export function RoundPage(props: { params: JsonObject }) {
   const notes = () => saidOf(view.value(), one()?.board)
   const placed = () => notesOf(view.value(), one()?.board)
   const nameOf = (b: Changed) => nameIn(drawing(), b)
+  /** On a phone, over the buttons: what was said of this screen. */
+  const place = createMemo(() =>
+    placeOf(notesTall(notes()), (times) => 12 + 10 + 10 + 16 + 1 + 24 + 20 * times + 10 + 2 * 16 * times + 44, {
+      cap: notes().length > 1 ? 150 : undefined,
+    }),
+  )
   const book = () => iii.env.posture === 'book' && !!iii.env.hinge
   const isNow = () => drawing()?.rounds[0]?.round === n
   /** What each of the two has, about: the words and the buttons take the rest. */
@@ -115,6 +121,17 @@ export function RoundPage(props: { params: JsonObject }) {
     const { at, size } = iii.env.hinge ?? { at: 0, size: 0 }
     return (iii.env.width || 779) - at - size - 44
   }
+  /** The same on the page of a book that says what is now. */
+  const nowPlace = createMemo(() => {
+    const note = told(notes())
+    const said = [note ? note.answer : view.value()?.round.summary, note?.question].filter(Boolean) as string[]
+    return placeOf(
+      (times) =>
+        said.reduce((h, words) => h + linesTall(bookRoom(), words)(times) + 6, 0) + (note?.state === 'asked' ? 32 : 0),
+      (times) => 8 + 22 * times + 8 + 20 + 8 + 14 + 44 + 16,
+      { alone: true },
+    )
+  })
   const canTurn = (b: Changed) => b.before !== null && view.value()?.dropped !== true && b.what !== 'moved'
   const canNow = () => !drawing()?.drawing
   const noteOn = (b: Changed) => open(id, { board: b.board, note: true })
@@ -211,20 +228,24 @@ export function RoundPage(props: { params: JsonObject }) {
                       <Column weight={1} padding={16}>
                         {compare(b(), { tall: true })}
                       </Column>
-                      <Divider />
-                      <Column gap={10} padding={16}>
-                        <Row gap={10}>
-                          <Column weight={1}>
-                            <Which boards={boards()} nameOf={nameOf} picked={b().board} onPick={setPicked} />
-                          </Column>
-                          <near.Turn />
-                        </Row>
-                        <Text role="small" tone="muted" visible={only(b()) !== null}>
-                          {only(b()) ?? ''}
-                        </Text>
-                        <Upto height={notes().length > 1 ? 150 : undefined}>
-                          <Said notes={notes()} onReply={reply} />
-                        </Upto>
+                      <Under
+                        top={() => (
+                          <>
+                            <Row gap={10}>
+                              <Column weight={1}>
+                                <Which boards={boards()} nameOf={nameOf} picked={b().board} onPick={setPicked} />
+                              </Column>
+                              <near.Turn />
+                            </Row>
+                            <Text role="small" tone="muted" visible={only(b()) !== null}>
+                              {only(b()) ?? ''}
+                            </Text>
+                          </>
+                        )}
+                        words={notes().length ? () => <Said notes={notes()} onReply={reply} /> : undefined}
+                        place={place()}
+                        of={b().board}
+                      >
                         <Row gap={10}>
                           <Button
                             testTag="turn"
@@ -248,7 +269,7 @@ export function RoundPage(props: { params: JsonObject }) {
                             {besideTurn(b(), phoneRoom(), true, NOTE)}
                           </Button>
                         </Row>
-                      </Column>
+                      </Under>
                     </>
                   }
                 >
@@ -337,12 +358,14 @@ export function RoundPage(props: { params: JsonObject }) {
               <Which boards={boards()} nameOf={nameOf} picked={b().board} onPick={setPicked} />
             </Column>
             <Column weight={1} gap={14} padding={[0, 20, 0, (iii.env.hinge?.size ?? 0) + 24]}>
-              <Column gap={6}>
-                <Text maxLines={4}>{told(notes())?.answer ?? view.value()?.round.summary ?? ''}</Text>
-                <Show when={told(notes())}>
-                  {(note: Accessor<Note>) => <Asks note={note()} onReply={() => reply(note())} />}
-                </Show>
-              </Column>
+              <Upto height={nowPlace().height} of={told(notes())?.id}>
+                <Column gap={6}>
+                  <Text testTag="now-said">{told(notes())?.answer ?? view.value()?.round.summary ?? ''}</Text>
+                  <Show when={told(notes())}>
+                    {(note: Accessor<Note>) => <Asks note={note()} onReply={() => reply(note())} />}
+                  </Show>
+                </Column>
+              </Upto>
               <Row gap={10}>
                 <Button
                   testTag="turn"

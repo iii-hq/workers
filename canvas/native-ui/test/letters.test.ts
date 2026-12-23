@@ -5,7 +5,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, calm, DESKTOP, FOLD, Held, PHONE } from './fake'
-import { cut, endless, type Node } from './letters'
+import { cut, endless, heights, type Node } from './letters'
 import { acme, checkout, only, type Stage, type World, world } from './world'
 
 let host: TestHost
@@ -33,7 +33,11 @@ const ALL: [string, object & { width: number; windowClass: 'compact' | 'wide' }]
 const noneIsCut = (where: string, env: object & { width: number }, inst?: number, height?: number) => {
   const times = ['macos', 'web'].includes((env as { platform?: string }).platform ?? '') ? 1 : 2
   const tree = host.tree(inst) as Node
-  expect([where, ...cut(tree, env.width, height, times), ...endless(tree)]).toEqual([where])
+  // What stands under the screens on a phone is whole downwards too: less than the window is the app's.
+  const { windowClass, height: high } = env as { windowClass?: string; height?: number }
+  const under = windowClass === 'compact' && high ? [...heights(tree, env.width, high - 54, times)] : []
+  const low = under.filter(([tag]) => tag.startsWith('cut ')).map(([tag, h]) => `${tag}: ${h} is left`)
+  expect([where, ...cut(tree, env.width, height, times), ...endless(tree), ...low]).toEqual([where])
 }
 const drafts = (w: World, n: number) => {
   const c = w.canvases.find((one) => one.id === 'checkout') as World['canvases'][0]

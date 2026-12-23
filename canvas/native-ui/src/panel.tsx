@@ -11,6 +11,7 @@ import {
   iii,
   type JSX,
   Match,
+  on,
   Row,
   Scroll,
   Show,
@@ -20,13 +21,29 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { bringBackWithUndo } from './actions'
 import type { Desk } from './desk'
-import { phoneRoom, roomyIcon, say, sideRoom, takes } from './fit'
+import { askIn, linesIn, linesTall, phoneRoom, placeOf, roomyIcon, say, sideRoom, type Tall, takes } from './fit'
 import type { Note, OpenRound, Round } from './model/api'
+import { buttonWidth, wordsWidth } from './model/letters'
 import { momentText } from './model/time'
 import { aboutOf, count, roundTitle, roundWithTitle, sendWords } from './model/words'
-import { Drafts, NoteLine, NoteLines, Question, UnderWay, Waits, WriteNote } from './notes'
+import {
+  Asked,
+  Drafts,
+  fieldTall,
+  NoteLine,
+  NoteLines,
+  notesTall,
+  noteTall,
+  PIN,
+  Question,
+  questionTall,
+  UnderWay,
+  Waits,
+  WriteNote,
+  wayTall,
+} from './notes'
 import { clock, now, toast } from './store'
-import { Upto } from './ui'
+import { Under } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayCount = (open: OpenRound): string => {
@@ -46,6 +63,7 @@ const doneLine = (round: Round): string =>
   round.doneAt ? `${round.title}, ${momentText(clock(), round.doneAt, now()).replace('Today, ', 'done ')}` : round.title
 
 const HOLD = 'Hold to see it before'
+const GOOD = 'Looks good'
 
 /**
  * Pressed, the surface shows the screens as they were; let go, as they are. Nothing was there before the first drawing:
@@ -287,7 +305,7 @@ const GoodButton = (props: { desk: Desk; stretch?: boolean }) => (
     visible={props.desk.stage() === 'done'}
     onPress={props.desk.looksGood}
   >
-    Looks good
+    {GOOD}
   </Button>
 )
 
@@ -441,89 +459,149 @@ const Pair = (props: { first: JSX.Element; children: JSX.Element }) => (
   </Row>
 )
 
+/** What each of these takes under the screens, at the most: their words, what never grows, and the margins. */
+const MARGINS = 12 + 10 + 10 + 16 + 1
+/** A title of two lines at the most, with a word beside it that goes under it when both are too wide. */
+const headTall =
+  (title: string, beside: string): Tall =>
+  (times) => {
+    const isUnder = (wordsWidth(title, 18) + wordsWidth(beside, 12)) * times + APART + 10 > phoneRoom()
+    return linesIn(phoneRoom() - APART, title, 18, times, 1) * 24 * times + (isUnder ? 10 + 16 * times : 0)
+  }
+/** Two buttons: one under the other when they are too wide together. */
+const pairTall =
+  (first: string, second: string): Tall =>
+  (times) =>
+    buttonWidth(first, times) + APART + 10 + buttonWidth(second, times, { icon: true }) > phoneRoom() ? 98 : 44
+const unsentTall = (desk: Desk): Tall => {
+  const [n, waits] = [desk.drafts().length, desk.aside().length]
+  return (times) => (n ? 10 + 1 + 10 + 40 * times + 16 : 0) + (waits ? 10 + 16 + (20 + 2 * 16) * times + 2 : 0)
+}
+
 export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
   const { desk } = props
   return (
-    <Column testTag="panel">
-      <Divider />
-      <Column padding={[12, 16, 16, 16]} gap={10}>
-        <Choose>
-          <Match when={desk.playing()}>
-            <Row gap={10}>
-              <Text role="strong" weight={1} maxLines={1}>
-                {desk.board(desk.playing())?.name ?? ''}
+    <Choose>
+      <Match when={desk.playing()}>
+        <Under>
+          <Row gap={10}>
+            <Text role="strong" weight={1} maxLines={1}>
+              {desk.board(desk.playing())?.name ?? ''}
+            </Text>
+            <Button testTag="stop-playing" icon="square" onPress={desk.stopPlaying}>
+              Stop
+            </Button>
+          </Row>
+        </Under>
+      </Match>
+      <Match when={desk.writing()}>
+        <PhoneWrite desk={desk} />
+      </Match>
+      <Match when={desk.aiming()}>
+        <PhoneAim desk={desk} />
+      </Match>
+      <Match when={desk.stage() === 'past'}>
+        <Under>
+          <Row gap={10}>
+            <Column weight={1}>
+              <Text role="heading">{`As it was after round ${desk.past() ?? 0}`}</Text>
+              <Text role="small" tone={desk.pastError() ? 'danger' : 'muted'} maxLines={2}>
+                {desk.pastError() || (desk.roundOf(desk.past())?.title ?? '')}
               </Text>
-              <Button testTag="stop-playing" icon="square" onPress={desk.stopPlaying}>
-                Stop
-              </Button>
-            </Row>
-          </Match>
-          <Match when={desk.writing()}>
-            <WriteNote desk={desk} compact />
-          </Match>
-          <Match when={desk.aiming()}>
-            <PhoneAim desk={desk} />
-          </Match>
-          <Match when={desk.stage() === 'past'}>
-            <Row gap={10}>
-              <Column weight={1}>
-                <Text role="heading">{`As it was after round ${desk.past() ?? 0}`}</Text>
-                <Text role="small" tone={desk.pastError() ? 'danger' : 'muted'} maxLines={2}>
-                  {desk.pastError() || (desk.roundOf(desk.past())?.title ?? '')}
-                </Text>
-              </Column>
-              <Button testTag="now" kind="primary" onPress={() => desk.seePast(null)}>
-                Back to now
-              </Button>
-            </Row>
-          </Match>
-          <Match when={desk.stage() === 'sent' && desk.underWay()}>
-            {(open: Accessor<OpenRound>) => (
-              <>
-                <Row gap={10} align="end">
-                  <Text testTag="panel-title" role="heading" weight={1} maxLines={2}>
-                    {wayTitle(desk, open())}
-                  </Text>
-                  <Text role="small" tone="muted">
-                    {wayCount(open())}
-                  </Text>
-                </Row>
-                <Upto height={open().notes.length > MOST_LINES ? LINES : undefined}>
-                  <UnderWay desk={desk} open={open()} room={phoneRoom()} />
-                </Upto>
-                <Show
-                  when={desk.drafts().length}
-                  fallback={
-                    <Button testTag="add-note" icon="plus" alignSelf="stretch" onPress={desk.startNote}>
-                      Add a note
-                    </Button>
-                  }
-                >
-                  <Pair
-                    first={
-                      <Button testTag="add-note" icon="plus" onPress={desk.startNote}>
-                        Add a note
-                      </Button>
-                    }
-                  >
-                    <SendButton desk={desk} room={phoneRoom()} />
-                  </Pair>
-                </Show>
-              </>
-            )}
-          </Match>
-          <Match when={desk.stage() === 'done'}>
-            <PhoneDone desk={desk} />
-          </Match>
-          <Match when={desk.stage() === 'draft'}>
-            <PhoneLook desk={desk} onCopy={props.onCopy} />
-          </Match>
-        </Choose>
-        <Show when={!desk.playing() && desk.stage() !== 'past'}>
-          <Waits of={desk} boards={desk.boards()} brief />
-        </Show>
-      </Column>
-    </Column>
+            </Column>
+            <Button testTag="now" kind="primary" onPress={() => desk.seePast(null)}>
+              Back to now
+            </Button>
+          </Row>
+        </Under>
+      </Match>
+      <Match when={desk.stage() === 'sent' && desk.underWay()}>
+        {(open: Accessor<OpenRound>) => <PhoneSent desk={desk} open={open()} />}
+      </Match>
+      <Match when={desk.stage() === 'done'}>
+        <PhoneDone desk={desk} />
+      </Match>
+      <Match when={desk.stage() === 'draft'}>
+        <PhoneLook desk={desk} onCopy={props.onCopy} />
+      </Match>
+    </Choose>
+  )
+}
+
+/** Words begun and left, under whatever there is. */
+const Left = (props: { desk: Desk }) => <Waits of={props.desk} boards={props.desk.boards()} brief />
+
+/** A note being written: over its field, what the agent asked, all of it. */
+function PhoneWrite(props: { desk: Desk }) {
+  const { desk } = props
+  const asked = createMemo(() => desk.writing()?.asked ?? null)
+  // Once for each question: the keyboard that opens makes the window another one.
+  const place = createMemo(
+    on(asked, (question) =>
+      question
+        ? placeOf(
+            (times) => linesTall(phoneRoom(), question)(times) + 2 + 16 * times,
+            (times) => MARGINS + fieldTall(times) + unsentTall(desk)(times),
+            { typing: true },
+          )
+        : undefined,
+    ),
+  )
+  return (
+    <Under words={asked() ? () => <Asked desk={desk} /> : undefined} place={place()} of={asked() ?? undefined}>
+      <WriteNote desk={desk} compact />
+      <Left desk={desk} />
+    </Under>
+  )
+}
+
+/** Notes on their way, over the button for others. */
+function PhoneSent(props: { desk: Desk; open: OpenRound }) {
+  const { desk } = props
+  const many = () => props.open.notes.length > MOST_LINES
+  const stuck = () => !!props.open.round.stuck || !desk.drawing()?.head.agent
+  const place = createMemo(() =>
+    placeOf(
+      (times) => wayTall(props.open, phoneRoom(), stuck())(times) + notesTall(props.open.notes, { under: true })(times),
+      (times) => MARGINS + 2 * 22 * times + pairTall('Add a note', 'Send 12 notes')(times) + unsentTall(desk)(times),
+      { cap: many() ? LINES : undefined },
+    ),
+  )
+  return (
+    <Under
+      top={() => (
+        <Row gap={10} align="end">
+          <Text testTag="panel-title" role="heading" weight={1} maxLines={2}>
+            {wayTitle(desk, props.open)}
+          </Text>
+          <Text role="small" tone="muted">
+            {wayCount(props.open)}
+          </Text>
+        </Row>
+      )}
+      words={() => <UnderWay desk={desk} open={props.open} room={phoneRoom()} />}
+      place={place()}
+    >
+      <Show
+        when={desk.drafts().length}
+        fallback={
+          <Button testTag="add-note" icon="plus" alignSelf="stretch" onPress={desk.startNote}>
+            Add a note
+          </Button>
+        }
+      >
+        <Pair
+          first={
+            <Button testTag="add-note" icon="plus" onPress={desk.startNote}>
+              Add a note
+            </Button>
+          }
+        >
+          <SendButton desk={desk} room={phoneRoom()} />
+        </Pair>
+      </Show>
+      <Left desk={desk} />
+    </Under>
   )
 }
 
@@ -536,44 +614,65 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
     if (of?.page) desk.play(of.id)
     else toast('It is a picture: there is nothing to play', 'info')
   }
+  const ACTS: Tall = (times) => 44 + 16 * times + 4 + 10 + 1
+  const question = () => desk.questions()[0]?.question
+  const place = createMemo(() =>
+    placeOf(
+      questionTall(askIn(question() ?? '', phoneRoom() - PIN, 2), 2),
+      (times) => MARGINS + 22 * times + ACTS(times) + unsentTall(desk)(times),
+    ),
+  )
   return (
-    <>
-      <Row gap={10} align="end">
-        <Text testTag="panel-title" role="heading" weight={1} maxLines={1}>
-          {picked()?.name ?? 'All screens'}
-        </Text>
-        <Text role="small" tone={picked()?.trouble ? 'danger' : 'muted'} maxLines={2}>
-          {picked()?.trouble
-            ? 'It can’t be shown. Write a note on it, and the agent sees to it'
-            : picked()
-              ? `${picked()?.w} × ${picked()?.h}`
-              : ''}
-        </Text>
-      </Row>
-      <Row justify="spaceBetween" padding={[2, 24]}>
-        <Act testTag="play" icon="circle-play" text="Play" onPress={play} />
-        <Act testTag="note" icon="message-square-plus" text="Note" onPress={desk.startNote} />
-        <Act
-          testTag="copy-it"
-          icon="copy"
-          text="Copy"
-          onPress={() => (picked() ? props.onCopy() : toast('Tap the screen you want first', 'info'))}
-        />
-        <Act testTag="rounds" icon="history" text="Rounds" onPress={desk.openRounds} />
-      </Row>
-      <Show when={desk.questions().length}>
-        <Divider />
-        <Question
-          notes={desk.questions()}
-          round={desk.asking()}
-          room={phoneRoom()}
-          lines={2}
-          onOpen={() => desk.openRound(desk.asking() as number, desk.questions()[0]?.board ?? undefined)}
-          onReply={desk.reply}
-        />
-      </Show>
+    <Under
+      top={() => (
+        <>
+          <Row gap={10} align="end">
+            <Text testTag="panel-title" role="heading" weight={1} maxLines={1}>
+              {picked()?.name ?? 'All screens'}
+            </Text>
+            <Text role="small" tone={picked()?.trouble ? 'danger' : 'muted'} maxLines={2}>
+              {picked()?.trouble
+                ? 'It can’t be shown. Write a note on it, and the agent sees to it'
+                : picked()
+                  ? `${picked()?.w} × ${picked()?.h}`
+                  : ''}
+            </Text>
+          </Row>
+          <Row justify="spaceBetween" padding={[2, 24]}>
+            <Act testTag="play" icon="circle-play" text="Play" onPress={play} />
+            <Act testTag="note" icon="message-square-plus" text="Note" onPress={desk.startNote} />
+            <Act
+              testTag="copy-it"
+              icon="copy"
+              text="Copy"
+              onPress={() => (picked() ? props.onCopy() : toast('Tap the screen you want first', 'info'))}
+            />
+            <Act testTag="rounds" icon="history" text="Rounds" onPress={desk.openRounds} />
+          </Row>
+          <Show when={question()}>
+            <Divider />
+          </Show>
+        </>
+      )}
+      words={
+        question()
+          ? () => (
+              <Question
+                notes={desk.questions()}
+                round={desk.asking()}
+                room={phoneRoom()}
+                lines={2}
+                onOpen={() => desk.openRound(desk.asking() as number, desk.questions()[0]?.board ?? undefined)}
+                onReply={desk.reply}
+              />
+            )
+          : undefined
+      }
+      place={place()}
+    >
       <Unsent desk={desk} />
-    </>
+      <Left desk={desk} />
+    </Under>
   )
 }
 
@@ -629,27 +728,34 @@ function Act(props: { testTag: string; icon: string; text: string; onPress: () =
 function PhoneAim(props: { desk: Desk }) {
   const { desk } = props
   const n = () => desk.drafts().length
+  const place = createMemo(() =>
+    placeOf(
+      notesTall(desk.drafts(), { under: true, off: true }),
+      (times) => MARGINS + 2 * 22 * times + pairTall('Stop noting', 'Send 12 notes')(times),
+      { cap: n() > MOST_LINES ? LINES : undefined },
+    ),
+  )
   return (
-    <Column gap={10} testTag="aiming">
-      <Row gap={10}>
-        <Text role="heading" weight={1}>
-          Tap the spot that should change
-        </Text>
-        <Text
-          role="small"
-          tone="muted"
-          padding={[8, 0]}
-          onPress={() => desk.write({ board: null, x: null, y: null })}
-          testTag="whole"
-        >
-          All of it
-        </Text>
-      </Row>
-      <Show when={n()}>
-        <Upto height={n() > MOST_LINES ? LINES : undefined}>
-          <Drafts of={desk} />
-        </Upto>
-      </Show>
+    <Under
+      top={() => (
+        <Row gap={10} testTag="aiming">
+          <Text role="heading" weight={1}>
+            Tap the spot that should change
+          </Text>
+          <Text
+            role="small"
+            tone="muted"
+            padding={[8, 0]}
+            onPress={() => desk.write({ board: null, x: null, y: null })}
+            testTag="whole"
+          >
+            All of it
+          </Text>
+        </Row>
+      )}
+      words={n() ? () => <Drafts of={desk} /> : undefined}
+      place={place()}
+    >
       <Show
         when={n()}
         fallback={
@@ -668,46 +774,83 @@ function PhoneAim(props: { desk: Desk }) {
           <SendButton desk={desk} room={phoneRoom()} />
         </Pair>
       </Show>
-    </Column>
+      <Left desk={desk} />
+    </Under>
   )
 }
 
-/** What came of the notes, one at a time, with its screen above. */
+/** What came of the notes, one at a time, with its screen above; without notes, what the round was and did. */
 function PhoneDone(props: { desk: Desk }) {
   const { desk } = props
   const round = () => desk.round.value()?.round ?? desk.roundOf(desk.answered())
   const many = () => desk.notes().length
   const isLast = () => desk.at() >= many() - 1
+  const next = () => `Next, ${desk.at() + 2} of ${many()}`
+  const titleOf = (r: Round | null | undefined) => (r ? roundTitle(r) : '')
+  const which = (r: Round | null | undefined) =>
+    [r?.title, many() > 1 ? `${desk.at() + 1} of ${many()}` : ''].filter(Boolean).join(' · ')
+  const told = () => [aboutOf(round()), round()?.summary, desk.round.error()].filter(Boolean) as string[]
+  const place = createMemo(() => {
+    const note = desk.current()
+    return placeOf(
+      note ? noteTall(note) : (times) => told().reduce((h, words) => h + linesTall(phoneRoom(), words)(times) + 2, 0),
+      (times) =>
+        MARGINS +
+        headTall(titleOf(round()), which(round()))(times) +
+        pairTall(HOLD, isLast() ? GOOD : next())(times) +
+        unsentTall(desk)(times),
+    )
+  })
   return (
-    <Show when={round()} fallback={<Spinner alignSelf="center" />}>
+    <Show
+      when={round()}
+      fallback={
+        <Under>
+          <Spinner alignSelf="center" />
+        </Under>
+      }
+    >
       {(r: Accessor<Round>) => (
-        <>
-          <Row gap={10} align="end" justify="spaceBetween" wrap>
-            <Text testTag="panel-title" role="title" maxLines={2} padding={[0, APART, 0, 0]}>
-              {roundTitle(r())}
-            </Text>
-            <Text role="small" tone="muted" onPress={desk.openRounds} testTag="which-round">
-              {many() > 1 ? `${r().title} · ${desk.at() + 1} of ${many()}` : r().title}
-            </Text>
-          </Row>
-          <Show
-            when={desk.current()}
-            fallback={
-              <Column gap={2}>
-                <Text tone="muted" maxLines={3} visible={!!aboutOf(r())}>
-                  {aboutOf(r()) ?? ''}
-                </Text>
-                <Text maxLines={4} visible={!!r().summary}>
-                  {r().summary ?? ''}
-                </Text>
-                <Text tone="danger" visible={!!desk.round.error()}>
-                  {desk.round.error()}
-                </Text>
-              </Column>
-            }
-          >
-            {(note: Accessor<Note>) => <NoteLine note={note()} under="none" onReply={() => desk.reply(note())} />}
-          </Show>
+        <Under
+          top={() => (
+            <Row gap={10} align="end" justify="spaceBetween" wrap>
+              <Text testTag="panel-title" role="title" maxLines={2} padding={[0, APART, 0, 0]}>
+                {roundTitle(r())}
+              </Text>
+              <Text role="small" tone="muted" onPress={desk.openRounds} testTag="which-round">
+                {which(r())}
+              </Text>
+            </Row>
+          )}
+          words={
+            desk.current() || told().length
+              ? () => (
+                  <Show
+                    when={desk.current()}
+                    fallback={
+                      <Column gap={2}>
+                        <Text tone="muted" visible={!!aboutOf(r())}>
+                          {aboutOf(r()) ?? ''}
+                        </Text>
+                        <Text testTag="summary" visible={!!r().summary}>
+                          {r().summary ?? ''}
+                        </Text>
+                        <Text tone="danger" visible={!!desk.round.error()}>
+                          {desk.round.error()}
+                        </Text>
+                      </Column>
+                    }
+                  >
+                    {(note: Accessor<Note>) => (
+                      <NoteLine note={note()} under="none" onReply={() => desk.reply(note())} />
+                    )}
+                  </Show>
+                )
+              : undefined
+          }
+          place={place()}
+          of={desk.current()?.id}
+        >
           <Pair first={<HoldButton desk={desk} round={r()} beside />}>
             <Show
               when={isLast()}
@@ -718,7 +861,7 @@ function PhoneDone(props: { desk: Desk }) {
                   a11yLabel={`Next, note ${desk.at() + 2} of ${many()}`}
                   onPress={() => desk.showNote(desk.at() + 1)}
                 >
-                  {`Next, ${desk.at() + 2} of ${many()}`}
+                  {next()}
                 </Button>
               }
             >
@@ -729,7 +872,8 @@ function PhoneDone(props: { desk: Desk }) {
             <Divider />
             <UnsentLine desk={desk} />
           </Show>
-        </>
+          <Left desk={desk} />
+        </Under>
       )}
     </Show>
   )

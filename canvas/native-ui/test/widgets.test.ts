@@ -2,7 +2,8 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, calm, changed, words } from './fake'
-import { acme, begins, checkout, ends, NOW, only, type Stage, type World, world } from './world'
+import { cut, heights, type Node } from './letters'
+import { acme, begins, checkout, ends, loans, NOW, only, repair, type Stage, type World, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -80,6 +81,75 @@ describe('every widget', () => {
 })
 
 describe('what is going on', () => {
+  const asks = (n: number) => {
+    const canvas = loans(1)
+    const [note] = canvas.rounds[1].notes
+    canvas.rounds[1].notes = Array.from({ length: n }, (_, i) => ({ ...note, id: `q${i}`, n: i + 1 }))
+    return world({ canvases: [canvas] })
+  }
+  it('has the question alone, and how many there are in its header', async () => {
+    for (const [size, n, badge] of [
+      ['S', 1, null],
+      ['S', 3, '1 of 3'],
+      ['M', 1, null],
+      ['M', 3, '1 of 3 questions'],
+    ] as const) {
+      await home('current', size, asks(n))
+      expect([size, frame('current').badge ?? null]).toEqual([size, badge])
+      expect(has('current-line')).toBe(false)
+      expect(host.prop('current-title', 'maxLines')).toBe(4)
+      calm(host)
+      host.dispose()
+    }
+    // Which one it is can’t be said while it can’t be read.
+    await home('current', 'M', Object.assign(asks(3), { broken: { 'canvas::rounds::get': NEVER } }))
+    expect([text('current-title'), frame('current').badge ?? null]).toEqual(['3 questions for you', null])
+  })
+  it('has the news alone too where the header has room for what changed', async () => {
+    await home('current', 'M', at('done'))
+    expect([text('current-title'), frame('current').badge]).toEqual(['Your 3 notes are done', '2 screens changed'])
+    expect(has('current-line')).toBe(false)
+  })
+  it('never shows a line in half, however large the letters are', async () => {
+    const stuck = at('waiting')
+    Object.assign(stuck.canvases[0].rounds[3], { stuck: true })
+    const ALL: [string, World, object][] = [
+      ['asks', asks(1), {}],
+      ['asks more', asks(3), {}],
+      ['new', at('done'), {}],
+      ['never opened', world({ canvases: [repair('done', 0)] }), {}],
+      ['drawing', at('sent'), {}],
+      ['waiting', at('waiting'), {}],
+      ['stuck', stuck, {}],
+      ['notes', at('draft'), { show: 'notes' }],
+      ['calm', at('calm'), {}],
+    ]
+    for (const [what, w, params] of ALL)
+      for (const size of ['S', 'M'] as const) {
+        const inst = await home('current', size, w, params)
+        const tree = host.tree(inst) as unknown as Node
+        for (const times of [1, 1.3, 1.6, 2]) {
+          const name = `${what} ${size} ${times}`
+          const low = cut(tree, CELLS[size].w, CELLS[size].h, times).filter((one) => one.includes(' is left '))
+          expect([name, ...low]).toEqual([name])
+          // The second line is whole or isn’t there; the title has one whole line at least.
+          const all = heights(tree, CELLS[size].w, CELLS[size].h, times)
+          const [title, line] = [all.get('current-title') as number, all.get('current-line')]
+          const high = (host.prop('current-title', 'size') ? 26.6 : 22) * times
+          expect([name, title >= Math.floor(high)]).toEqual([name, true])
+          if (has('current-line')) expect([name, line]).toEqual([name, Math.round(16 * times)])
+          // The blocks have their own room under it.
+          if (has('current-blocks')) {
+            const blocks = host.prop('current-blocks', 'height') as number
+            expect(blocks).toBeGreaterThanOrEqual(28)
+            expect([name, title + 4 + blocks <= CELLS[size].h]).toEqual([name, true])
+          }
+        }
+        calm(host)
+        host.dispose()
+      }
+    await home('current', 'S')
+  })
   it('tells of the notes that are done, with what changed', async () => {
     await home('current', 'S', at('done'))
     expect(frame('current')).toMatchObject({

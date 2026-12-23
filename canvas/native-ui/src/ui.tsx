@@ -9,6 +9,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Divider,
   EmptyState,
   For,
   Image,
@@ -24,6 +25,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { ask } from './actions'
+import type { Place } from './fit'
 import type { NoPictures } from './model/api'
 import type { Picture } from './model/library'
 import { installPictures, LONG, OnScreen, pictures, useCanvases, usePictures, usePlace, waitingFor } from './store'
@@ -65,12 +67,66 @@ export function usePull(again: () => Promise<unknown>) {
 }
 
 /**
- * As tall as what is in it, or `height` when there is more: then it scrolls. Not a Scroll without a height, which on an
- * iPhone takes all the room there is.
+ * What stands under the screens on a phone: what it is about, the words, and their buttons, which always have their
+ * room. A Scroll has a height or a share of what is left: with neither, on an iPhone, it takes all the room there is.
+ * Its three parts are the page's own, so that the words can share the page with the screens, and what one writes in
+ * isn't made again when they do.
  */
-export const Upto = (props: { height: number | undefined; children: JSX.Element }) => (
+export function Under(props: {
+  top?: () => JSX.Element
+  words?: () => JSX.Element
+  /** How the words stand: `placeOf`. */
+  place?: Place
+  /** Of whom the words are: other ones are read from their beginning. */
+  of?: string
+  children?: JSX.Element
+}) {
+  const above = () => (props.top ? 10 : 12)
+  return (
+    <>
+      <Divider />
+      <Show when={props.top}>
+        <Column testTag="under-top" gap={10} padding={[12, 16, 0, 16]}>
+          {props.top?.()}
+        </Column>
+      </Show>
+      <Show when={props.words}>
+        <Show
+          when={props.place?.height || props.place?.weight}
+          fallback={
+            <Column testTag="under-words" padding={[above(), 16, 0, 16]}>
+              {props.words?.()}
+            </Column>
+          }
+        >
+          <Column height={above()} />
+          <Show when={props.of ?? 'all'} keyed>
+            {(_of) => (
+              <Scroll
+                testTag="under-words"
+                height={props.place?.height}
+                weight={props.place?.weight ?? 0}
+                padding={[0, 16]}
+              >
+                {props.words?.()}
+              </Scroll>
+            )}
+          </Show>
+        </Show>
+      </Show>
+      <Column testTag="panel" gap={10} padding={[props.top || props.words ? 10 : 12, 16, 16, 16]}>
+        {props.children}
+      </Column>
+    </>
+  )
+}
+
+/** As tall as what is in it, or `height`: then it scrolls, and what is of another begins at its top. */
+export const Upto = (props: { height: number | undefined; of?: string; children: JSX.Element }) => (
   <Show when={props.height} fallback={<Column>{props.children}</Column>}>
-    <Scroll height={props.height}>{props.children}</Scroll>
+    <Show when={props.of ?? 'all'} keyed>
+      {(_of) => <Scroll height={props.height}>{props.children}</Scroll>}
+    </Show>
   </Show>
 )
 

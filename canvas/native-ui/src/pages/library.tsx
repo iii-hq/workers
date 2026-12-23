@@ -324,7 +324,8 @@ function NewsHero(props: { canvas: Canvas }) {
                 testTag="news-title"
                 role="title"
                 size={unbroken(room(), title(), [22, 18, 16])}
-                maxLines={5}
+                // Of a question no short one is cut, however large the letters are.
+                maxLines={said.question() ? 8 : 5}
                 a11yLabel={said.question() ?? undefined}
               >
                 {title()}

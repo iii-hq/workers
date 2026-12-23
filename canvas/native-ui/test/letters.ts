@@ -97,6 +97,7 @@ function needs(node: Node): number {
   }
   if (node.type === 'Text') return textWidth(wordsOf(node), node) + sides(node)
   if (node.type in OWN) return Number(props.size ?? OWN[node.type]) + sides(node)
+  if (node.type === 'Badge') return wide(wordsOf(node), 11) + 16 + sides(node)
   if (node.type === 'Segmented') {
     const options = props.options as string[]
     return options.length * (most(options.map((one) => wide(one, 14))) + 28) + 6
@@ -106,20 +107,58 @@ function needs(node: Node): number {
   throw new Error(`letters.ts can’t say how wide a ${node.type} is beside a button`)
 }
 
+/** The lines words take, each as full as whole words let it be. */
+function linesOf(node: Node, room: number): number {
+  let lines = 0
+  for (const part of wordsOf(node).split('\n')) {
+    let x = Number.POSITIVE_INFINITY
+    for (const word of part.split(' ')) {
+      const w = textWidth(word, node)
+      const next = x + textWidth(' ', node) + w
+      if (next <= room) x = next
+      else {
+        lines += Math.max(1, Math.ceil(w / Math.max(1, room)))
+        x = w % Math.max(1, room)
+      }
+    }
+  }
+  return lines
+}
+
+/** The app's own bar over a page. */
+const BAR = 56
+
 /** How tall it is in the `room` it has, when nothing holds it back. */
 function tall(node: Node, room: number): number {
   const props = node.props ?? {}
   if (Number(props.height) > 0) return Number(props.height)
   if (node.type === 'Button') return props.small ? 32 : 44
   if (node.type === 'Text') {
-    const lines = Math.max(1, Math.ceil(wide(wordsOf(node), sizeOf(node)) / Math.max(1, room)))
+    const lines = linesOf(node, room - sides(node))
     return Math.min(lines, Number(props.maxLines ?? lines)) * lineOf(node) * letters + ends(node)
   }
   if (node.type in OWN) return Number(props.size ?? OWN[node.type])
+  if (node.type === 'TextField') return Math.max(44, Number(props.lines ?? 1) * 20 * letters + 24)
   const all = kids(node)
   const rooms = roomsIn(node, room)
   const each = all.map((n) => tall(n, rooms.get(n) ?? room))
-  if (node.type === 'Row' && !props.wrap) return most(each) + ends(node)
+  if ((node.type === 'Row' && !props.wrap) || props.axis === 'horizontal') return most(each) + ends(node)
+  if (node.type === 'Row') {
+    // What has no room beside the one before it goes under it.
+    const gap = Number(props.gap ?? 0)
+    let [h, line, x] = [0, 0, 0]
+    all.forEach((n, i) => {
+      const w = needs(n)
+      if (x && x + gap + w > room - sides(node)) {
+        h += line + gap
+        line = 0
+        x = 0
+      }
+      x += (x ? gap : 0) + w
+      line = Math.max(line, each[i])
+    })
+    return h + line + ends(node)
+  }
   return each.reduce((h, one) => h + one, gaps(node, all.length)) + ends(node)
 }
 
@@ -142,9 +181,10 @@ function roomsIn(node: Node, room: number): Map<Node, number> {
 /** The same downwards: a Column that has a height gives it to its children in order, and the rest to those with a weight. */
 function heightsIn(node: Node, rooms: Map<Node, number>, height: number): Map<Node, number> {
   const all = kids(node)
-  if (node.type !== 'Column' && node.type !== 'Widget') return new Map(all.map((n) => [n, height]))
+  if (!['Column', 'Widget', 'Page'].includes(node.type)) return new Map(all.map((n) => [n, height]))
   const shares = all.reduce((sum, n) => sum + weight(n), 0)
-  let left = height - ends(node) - gaps(node, all.length)
+  const bar = node.type === 'Page' && node.props?.topBar !== false ? BAR : 0
+  let left = height - bar - ends(node) - gaps(node, all.length)
   const heights = new Map<Node, number>()
   for (const one of all.filter((n) => !weight(n))) {
     heights.set(one, Math.max(0, left))
@@ -205,4 +245,32 @@ function cutIn(node: Node, room: number, height: number): string[] {
   const rooms = roomsIn(node, own)
   const heights = heightsIn(node, rooms, high)
   return all.flatMap((n) => cutIn(n, (rooms.get(n) ?? 0) - (title.includes(n) ? 160 : 0), heights.get(n) ?? NONE))
+}
+
+/**
+ * How tall each named thing under a page's title is when the page is `height` tall, with letters `times` as large. What
+ * scrolls is not looked into: what is in it has all the height it wants.
+ */
+export function heights(page: Node, room: number, height: number, times: number): Map<string, number> {
+  letters = times
+  const found = new Map<string, number>()
+  const walk = (node: Node, room: number, height: number): void => {
+    const rooms = roomsIn(node, room)
+    const bar = node.type === 'Page' ? new Set([...(node.slots?.actions ?? []), ...(node.slots?.overlay ?? [])]) : null
+    const under = bar ? { ...node, slots: { body: kids(node).filter((n) => !bar.has(n) && n.type !== 'Sheet') } } : node
+    const given = heightsIn(under, rooms, height)
+    for (const one of kids(under)) {
+      const has = given.get(one) ?? height
+      const stands = weight(one) || one.props?.height === -1 || one.type === 'Canvas'
+      const h = stands ? has : Math.min(has, tall(one, rooms.get(one) ?? room))
+      const tag = one.props?.testTag
+      if (tag) found.set(String(tag), Math.round(h))
+      // What was left for a button, when that is less than it is tall.
+      if (one.type === 'Button' && has < tall(one, room)) found.set(`cut ${tag}`, Math.round(has))
+      if (one.type !== 'Scroll')
+        walk(one, Number(one.props?.width) > 0 ? Number(one.props?.width) : (rooms.get(one) ?? room), h)
+    }
+  }
+  walk(page, room, height)
+  return found
 }

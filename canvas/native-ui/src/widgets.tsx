@@ -30,7 +30,7 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, open, play, send } from './actions'
 import { useDrawing } from './drawing'
-import { askIn, say, takes } from './fit'
+import { askIn, largest, linesIn, say, takes } from './fit'
 import type { BoardView, Canvas, Drawing, News, Round } from './model/api'
 import { filling, forHome, homeLine, momentOf, type Said, SILENT, speaks, type Wanted, whole } from './model/home'
 import { fileFor, type Picture, thumb } from './model/library'
@@ -135,11 +135,19 @@ function CurrentView() {
     if (mine) return { canvas: mine, moment: mine.drafts ? 'waiting' : momentOf(mine) }
     return speaks(listing()?.canvases ?? [], wanted())
   })
+  /** What the agent asks, once it was read. */
+  const [question, setQuestion] = createSignal<string | null>(null)
   const small = () => w.size() === 'S'
   const badge = () => {
     const now = said()
     const round = now?.canvas.open
-    if (small() || !now) return null
+    if (!now) return null
+    // The header has a height of its own: there no count is ever seen in half, and the body is the news alone.
+    const news = now.canvas.news
+    if (now.moment === 'asks' && news && news.questions > 1 && question() !== null)
+      return small() ? `1 of ${news.questions}` : `1 of ${news.questions} questions`
+    if (small()) return null
+    if (now.moment === 'new' && news) return whatIsNew(now.canvas, news) || null
     if (now.moment === 'drawing' && round?.steps.length)
       return `${round.steps.filter((s) => s.state === 'done').length} drawn`
     if (now.moment === 'notes') return `round ${(now.canvas.last?.round ?? 0) + (round ? 2 : 1)}`
@@ -158,12 +166,20 @@ function CurrentView() {
           when={said()}
           fallback={listing()?.canvases.length ? <Nothing text={SILENT[wanted()]} /> : <NoneYet small={small()} />}
         >
-          {(now: Accessor<Said>) => <Saying said={now()} small={small()} box={w.box()} sent={sent} onSent={setSent} />}
+          {(now: Accessor<Said>) => (
+            <Saying said={now()} small={small()} box={w.box()} sent={sent} onSent={setSent} onQuestion={setQuestion} />
+          )}
         </Show>
       </Ready>
     </Widget>
   )
 }
+
+/** The most lines of a title: with the usual letters they fill the body. */
+const LINES = 4
+/** `2 screens changed`, without the canvas's name. */
+const whatIsNew = (c: Canvas, news: News): string =>
+  newsLine(c, news).slice(c.title.length).replace(/^\. ?/, '').replace(/\.$/, '')
 
 function Saying(props: {
   said: Said
@@ -171,15 +187,17 @@ function Saying(props: {
   box: { w: number; h: number }
   sent: Accessor<string | null>
   onSent: (id: string) => void
+  onQuestion: (words: string | null) => void
 }) {
   const [busy, setBusy] = createSignal(false)
   const c = () => props.said.canvas
   const moment = () => props.said.moment
   const news = () => c().news as News
   const said = useNews(c)
+  createEffect(() => props.onQuestion(said.question()))
   const justSent = () => props.sent() === c().id && moment() === 'waiting' && !c().open?.stuck
   const title = (): string => {
-    if (moment() === 'asks' && said.question()) return askIn(said.title(), room(), props.small ? 3 : 2, 20)
+    if (moment() === 'asks' && said.question()) return askIn(said.title(), room(), LINES, 20)
     if (moment() === 'asks' || moment() === 'new') return said.title()
     if (moment() === 'notes') return `${count(c().drafts, 'note')}, not sent`
     if (justSent()) return 'Sent'
@@ -187,9 +205,8 @@ function Saying(props: {
     return round ? openLine(round).replace(/ screens$/, '') : 'Nothing waits for you'
   }
   const line = (): string => {
-    if (moment() === 'asks')
-      return news().questions > 1 && said.question() ? `1 of ${news().questions} questions` : 'Open it to answer'
-    if (moment() === 'new') return newsLine(c(), news()).slice(c().title.length).replace(/^\. ?/, '').replace(/\.$/, '')
+    if (moment() === 'asks') return ''
+    if (moment() === 'new') return props.small ? whatIsNew(c(), news()) : ''
     if (moment() === 'notes') {
       if (!c().agent) return props.small ? 'No agent yet' : 'No agent hears them yet'
       if (props.small) return 'Open it to send'
@@ -219,6 +236,14 @@ function Saying(props: {
     if (went) props.onSent(c().id)
   }
   const buttons = () => !props.small && moment() === 'notes'
+  /**
+   * A title of one line has the other one right under it, and both are whole with letters twice as large. A longer one
+   * has what that leaves, which has its height first: a phone leaves out the lines that aren't whole.
+   */
+  const isOne = () =>
+    buttons() || (!props.small && (!!line() || moment() === 'drawing') && linesIn(room(), title(), 20, 1) === 1)
+  /** The blocks, with room over them for a line of the largest letters. */
+  const blocks = () => Math.max(28, Math.min(64, Math.floor(props.box.h - 4 - (20 * 24 * largest()) / 18)))
   const Title = () => (
     <Text
       testTag="current-title"
@@ -227,20 +252,14 @@ function Saying(props: {
       tone={
         c().open?.stuck && moment() !== 'new' && moment() !== 'asks' && moment() !== 'notes' ? 'warning' : 'default'
       }
-      maxLines={props.small ? 3 : buttons() ? 1 : 2}
+      maxLines={isOne() ? 1 : LINES}
       a11yLabel={(moment() === 'asks' && said.question()) || undefined}
     >
       {title()}
     </Text>
   )
   const Line = () => (
-    <Text
-      testTag="current-line"
-      role="small"
-      tone="muted"
-      maxLines={props.small || buttons() ? 1 : 2}
-      visible={!!line()}
-    >
+    <Text testTag="current-line" role="small" tone="muted" maxLines={1} visible={!!line()}>
       {line()}
     </Text>
   )
@@ -251,8 +270,7 @@ function Saying(props: {
           when={buttons()}
           fallback={
             <>
-              {/* The small one has its line at the end: that has its height first, and the title the rest. */}
-              <Show when={props.small} fallback={<Title />}>
+              <Show when={!isOne() && (props.small || moment() !== 'drawing')} fallback={<Title />}>
                 <Column weight={1}>
                   <Title />
                 </Column>
@@ -274,7 +292,7 @@ function Saying(props: {
                 testTag="current-blocks"
                 label={blocksLabel(round())}
                 size="tile"
-                height={Math.max(28, Math.min(64, Math.floor(props.box.h) - 36))}
+                height={blocks()}
                 items={openBlocks(round(), c().boards)}
               />
             </Column>
