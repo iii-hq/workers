@@ -6,6 +6,7 @@ import {
   draftOf,
   isChanged,
   keepKey,
+  keyOf,
   liveSourceOf,
   megabytes,
   problemMessage,
@@ -72,7 +73,30 @@ describe('the choice of who listens and who reads', () => {
     expect(setRequest('reading', service, { live: false, voice: '' }, undefined, 0))
       .toEqual({ for: 'reading', option: 'service:demo', voice: '' })
     expect(setRequest('reading', { ...service, types_model: true }, { live: false, address: 'https://a.example/v1', model: 'm' }, undefined, 0))
-      .toEqual({ for: 'reading', option: 'service:demo', model: 'm', address: 'https://a.example/v1', key_ref: '' })
+      .toEqual({ for: 'reading', option: 'service:demo', model: 'm', address: 'https://a.example/v1' })
+  })
+
+  it('says nothing of a key the person did not touch, and shows the kept one at its own address alone', () => {
+    const server: Choice = { ...service, id: 'address', types_model: true, address: 'https://a.example/v1' }
+    const chosen: SideChoices = { ...side, chosen: 'address', options: [server] }
+    const hidden = { ...server, key_kept: true as const }
+    const known = { ...hidden, key_ref: 'secret://MINE' }
+    const at = (option: Choice, edits = {}) => ({ ...draftOf(chosen, option), ...edits })
+    const away = { address: 'https://b.example/v1' }
+
+    expect(setRequest('listening', hidden, at(hidden), undefined, 0)).not.toHaveProperty('key_ref')
+    expect(setRequest('listening', hidden, at(hidden, away), undefined, 0)).not.toHaveProperty('key_ref')
+    expect(setRequest('listening', hidden, at(hidden, { keyRef: '' }), undefined, 0).key_ref).toBe('')
+    expect(isChanged(chosen, hidden, at(hidden))).toBe(false)
+    expect(isChanged(chosen, hidden, at(hidden, { keyRef: '' }))).toBe(true)
+    expect(isChanged(chosen, server, at(server, { keyRef: '' }))).toBe(false)
+    expect(isChanged(chosen, known, at(known, { keyRef: 'secret://OTHER' }))).toBe(true)
+
+    expect(keyOf(hidden, at(hidden))).toEqual({ ref: undefined, kept: true, left: false })
+    expect(keyOf(known, at(known, { address: 'https://a.example/v1/ ' }))).toEqual({ ref: 'secret://MINE', kept: false, left: false })
+    expect(keyOf(known, at(known, away))).toEqual({ kept: false, left: true })
+    expect(keyOf(known, at(known, { ...away, keyRef: 'secret://B' }))).toEqual({ ref: 'secret://B', kept: false, left: false })
+    expect(keyOf(server, at(server, away))).toEqual({ kept: false, left: false })
   })
 
   it('moves the download of its own side only', () => {

@@ -20,6 +20,7 @@ import {
   draftOf,
   isChanged,
   keepKey,
+  keyOf,
   liveSourceOf,
   megabytes,
   type Need,
@@ -31,8 +32,10 @@ import {
   type Side,
   type SideChoices,
   takes,
+  typed,
   voicesSample,
 } from '../lib/choices'
+import { patchConfig, setPath } from '../lib/config'
 import { useBrowserPlayback } from '../lib/playback'
 import { VoicePicker } from '../lib/VoicePicker'
 import { OptionSelect } from '../ui/option-select'
@@ -137,7 +140,11 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
     return () => { alive.current = false }
   }, [])
 
-  const change = (next: Partial<Draft>) => setEdits((current) => ({ ...current, ...next }))
+  const change = (next: Partial<Draft>) => {
+    // What a server answered says nothing of another, or of another key.
+    if ('address' in next || 'keyRef' in next) setReport(null)
+    setEdits((current) => ({ ...current, ...next }))
+  }
   const run = async (what: string, work: () => Promise<unknown>) => {
     setBusy(what)
     setError(null)
@@ -162,7 +169,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   const check = (spend?: true) => run('check', async () => {
     const answer = await choicesCheck(host.iii, {
       for: side, option: option.id, ...(spend ? { spend } : {}),
-      ...(option.types_model ? { address: draft.address?.trim() ?? '', key_ref: draft.keyRef ?? '' } : {}),
+      ...(option.types_model ? typed(draft) : {}),
     })
     if (!alive.current) return
     setReport(answer)
@@ -174,6 +181,15 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
     <>
       <Facts>
         {option.goes_to ? <Fact label="Where it goes" hint={option.goes_to.says} /> : null}
+        {data.cleanup && option.kind !== 'off' ? (
+          <Fact label="Clean-up" hint={data.cleanup.says}>
+            <Switch aria-label="Clean-up" checked={data.cleanup.on} disabled={busy !== null}
+              onChange={(event) => {
+                const on = event.target.checked
+                void run('cleanup', () => patchConfig(host.iii, (now) => setPath(now, ['stt', 'cleanup', 'enabled'], on)))
+              }} />
+          </Fact>
+        ) : null}
         {option.by ? <Fact label="Made by" hint={option.by.verified ? 'A verified author of the worker registry.' : 'Not verified by the worker registry.'}>
           <span className="voice-row-value">{option.by.author}</span>
         </Fact> : null}
@@ -186,7 +202,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
               }))} />
           </Fact>
         ) : null}
-        {option.types_model ? <AddressFields host={host} side={side} draft={draft} report={report}
+        {option.types_model ? <AddressFields host={host} side={side} option={option} draft={draft} report={report}
           disabled={busy !== null} onChange={change} /> : null}
         {side === 'reading' && option.voices === 'list' && blocking.length === 0 ? (
           <Fact label="Voice" hint="Your own voices come first.">
@@ -202,8 +218,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
                 onChange={(voice) => change({ voice })} />
               {option.types_model && draft.voice?.trim() && typedReady ? (
                 <ShadcnButton variant="secondary" size="sm" disabled={busy !== null} onClick={() => void play(() => voicesSample(host.iii, {
-                  option: option.id, voice: draft.voice!.trim(), model: draft.model,
-                  address: draft.address?.trim(), key_ref: draft.keyRef,
+                  option: option.id, voice: draft.voice!.trim(), model: draft.model, ...typed(draft),
                 }))}><Volume2 /> Hear it</ShadcnButton>
               ) : null}
             </span>
@@ -355,9 +370,10 @@ function KeyStep({ host, Field, keyName, provider, says, disabled, onKey }: {
   )
 }
 
-function AddressFields({ host, side, draft, report, disabled, onChange }: {
+function AddressFields({ host, side, option, draft, report, disabled, onChange }: {
   host: Host
   side: Side
+  option: Choice
   draft: Draft
   report: CheckReport | null
   disabled: boolean
@@ -365,15 +381,26 @@ function AddressFields({ host, side, draft, report, disabled, onChange }: {
 }) {
   const Field = host.components.SecretKeyField as ComponentType<SecretKeyFieldProps> | undefined
   const id = useId()
+  const key = keyOf(option, draft)
   return (
     <>
       <Fact label={<label htmlFor={`${id}-address`}>Address</label>} hint="A server that speaks as OpenAI's does, like https://example.com/v1.">
         <Input id={`${id}-address`} value={draft.address ?? ''} disabled={disabled} preserveCase onChange={(address) => onChange({ address })} />
       </Fact>
       {Field ? (
-        <Fact stack label="Key" hint="Only if the server asks for one.">
-          <Field name={TITLES[side].key} value={draft.keyRef || undefined} consumers={['voice']} environment disabled={disabled}
-            onChange={(keyRef) => onChange({ keyRef: keyRef ?? '' })} />
+        <Fact stack label="Key" hint={key.kept
+          ? 'A key is kept for this address. Choose one here to use it instead.'
+          : key.left ? 'The key you had is for the other address, and stays out of this one. Choose it again if this server takes it too.'
+            : 'Only if the server asks for one.'}>
+          <div className="voice-key-field">
+            <Field name={TITLES[side].key} value={key.ref} consumers={['voice']} environment disabled={disabled}
+              onChange={(keyRef) => onChange({ keyRef: keyRef ?? '' })} />
+            {key.kept ? (
+              <ShadcnButton variant="ghost" size="sm" disabled={disabled} onClick={() => onChange({ keyRef: '' })}>
+                Use no key
+              </ShadcnButton>
+            ) : null}
+          </div>
         </Fact>
       ) : null}
       <Fact label={<label htmlFor={`${id}-model`}>Model</label>} hint={report?.models

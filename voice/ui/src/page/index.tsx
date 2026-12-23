@@ -3,8 +3,9 @@
  * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud) over one
  * `voice::doctor` snapshot that every section reads. The header refreshes
  * the snapshot; notices and errors land as status panels above the section.
- * A palette command's `panelContext` (`{ action: 'dictate' | 'transcribe' }`)
- * opens the matching section and starts it.
+ * A `panelContext` (`{ action: 'dictate' | 'transcribe' }` of a palette
+ * command, `setup` of a microphone that cannot listen yet) opens the matching
+ * section and starts it.
  */
 
 import {
@@ -123,6 +124,8 @@ export function VoicePage({
     if (action === 'dictate') {
       setSection('dictate')
       setAutoDictate((n) => n + 1)
+    } else if (action === 'setup') {
+      setSection('setup')
     } else if (action === 'transcribe') {
       setSection('transcribe')
       setFocusTranscribe((n) => n + 1)

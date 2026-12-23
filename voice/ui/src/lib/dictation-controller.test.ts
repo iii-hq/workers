@@ -4,7 +4,7 @@ import { type CaptureHandle, startCapture } from './capture'
 import { DictationController } from './dictation'
 import type { TranscriptEvent } from './types'
 
-vi.mock('./capture', () => ({ startCapture: vi.fn() }))
+vi.mock('./capture', () => ({ startCapture: vi.fn(), MIC_DENIED: 'microphone access was denied', MIC_INSECURE: 'insecure' }))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -276,6 +276,47 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     expect(rig.controller.getState().status).toBe('error')
     await rig.controller.start()
     expect(rig.controller.getState().status).toBe('listening')
+    await rig.controller.cancel()
+  })
+})
+
+describe('what a dictation leaves behind', () => {
+  it('keeps the words as they were heard only when the clean-up changed them, and until the next dictation', async () => {
+    const rig = setup()
+    const answer = { session_id: 's1', text: 'Ask Mira. ', segments: [], duration_secs: 1 }
+    rig.stop.mockResolvedValueOnce({ ...answer, raw_text: 'uh ask mira' } as typeof answer)
+    await rig.controller.start()
+    await rig.controller.stop()
+    expect(rig.controller.lastSaid()).toEqual({ text: 'Ask Mira.', raw: 'uh ask mira' })
+    await rig.controller.start()
+    expect(rig.controller.lastSaid()).toBeNull()
+    await rig.controller.stop()
+    expect(rig.controller.lastSaid()).toBeNull()
+
+    rig.stop.mockResolvedValueOnce({ ...answer, raw_text: 'uh ask mira' } as typeof answer)
+    await rig.controller.start()
+    await rig.controller.cancel()
+    expect(rig.controller.lastSaid()).toBeNull()
+  })
+
+  it('leads to the setup when Voice itself refuses to listen, in a sentence without its code', async () => {
+    const rig = setup()
+    rig.start.mockRejectedValueOnce({ code: 'model_missing', message: 'It takes a download of 1.4 GB.' })
+    await rig.controller.start()
+    expect(rig.controller.getState()).toMatchObject({ status: 'error', error: 'It takes a download of 1.4 GB.', help: 'setup' })
+    rig.controller.dismissHelp()
+    expect(rig.controller.getState().help).toBeUndefined()
+
+    rig.start.mockRejectedValueOnce({ code: 'invocation_timeout', message: 'No answer.' })
+    await rig.controller.start()
+    expect(rig.controller.getState()).toMatchObject({ status: 'error', help: undefined })
+
+    vi.mocked(startCapture).mockRejectedValueOnce(new Error('microphone access was denied'))
+    await rig.controller.start()
+    expect(rig.controller.getState().help).toBe('denied')
+    await rig.controller.start()
+    expect(rig.controller.getState().status).toBe('listening')
+    expect(rig.controller.getState().help).toBeUndefined()
     await rig.controller.cancel()
   })
 })

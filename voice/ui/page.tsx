@@ -6,15 +6,19 @@
  * registers the voice page, its palette commands, the mic (in the composer
  * toolbar when the console has that slot, otherwise as a chat-header chip),
  * the live-transcript row above the composer (only where the mic is a
- * chip), and the read-aloud turn summary.
+ * chip), the way back to a dictation as it was said, what to do when the mic
+ * cannot listen, and the read-aloud turn summary.
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { AsSaidBar, createVoiceAsSaid } from './src/as-said'
 import { createVoiceSessionChip } from './src/chip'
 import { createVoiceComposerAction } from './src/composer'
 import { createVoiceConfigForm } from './src/configuration'
 import { installDictationKeys } from './src/keys'
+import { AsSaid } from './src/lib/as-said'
 import { createDictationController } from './src/lib/dictation'
+import { MicHelp } from './src/lib/mic-help'
 import type { ComposerCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
@@ -23,7 +27,8 @@ import { createVoiceTurnSummary } from './src/turn-summary'
 export default function setup(host: Host) {
   const controller = createDictationController(host)
   // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
-  const keys = installDictationKeys(host, controller)
+  const asSaid = new AsSaid()
+  const keys = installDictationKeys(host, controller, asSaid)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
 
   host.pages.register({
@@ -60,10 +65,21 @@ export default function setup(host: Host) {
     chat?.registerSessionChip(createVoiceSessionChip(host, controller))
     chat?.registerTurnSummary?.(createVoiceLiveSummary(host, controller))
   }
+  chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
   chat?.registerTurnSummary?.(createVoiceTurnSummary(host))
+  host.overlays?.register({
+    id: 'voice-dictation',
+    render: () => (
+      <>
+        <MicHelp host={host} controller={controller} />
+        <AsSaidBar asSaid={asSaid} />
+      </>
+    ),
+  })
 
   return () => {
     keys.dispose()
+    asSaid.end()
     void controller.cancel()
   }
 }
