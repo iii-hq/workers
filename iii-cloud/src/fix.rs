@@ -134,17 +134,29 @@ pub(crate) async fn start(
     }
     let (evidence, title) = evidence_of(ctx, &sel, &request).await?;
     let mut project = *sel.project.take().ok_or_else(CloudError::no_project)?;
+    // One that is ready waits for the person, however long: this one goes on from its commit.
+    let ready = crate::kept::begins_over(ctx, &env).await;
     let from = (request.kind == HandoffKind::Ready).then_some(UseFrom::Checkout);
     let worktree = crate::project::worktree_for(
         ctx,
         Path::new(&project.path),
         &sel.env,
-        project.deployed_branches().map(str::to_owned).collect(),
-        project.default_branch.clone(),
+        (
+            project.deployed_branches().map(str::to_owned).collect(),
+            project.default_branch.clone(),
+        ),
         from,
         None,
+        ready.as_ref().map(|h| h.branch.as_str()),
     )
     .await?;
+    // On the same branch, the environment has its work already.
+    let ready = ready.filter(|h| h.branch != worktree.branch && h.workspace_path == worktree.path);
+    let over = ready.as_ref().and_then(|h| {
+        let commit = |s: &crate::store::State| Some(crate::kept::check(s, h)?.commit.clone());
+        ctx.store.read(commit)
+    });
+    crate::kept::let_go(ctx, &sel.env).await;
     guard(Path::new(&worktree.path), &project).await;
     project.workspace = Some(ctx.store.read(|s| Workspace {
         mode: WorkspaceMode::Worktree,
@@ -182,6 +194,9 @@ pub(crate) async fn start(
         ready_in_turn: false,
         told_lacks: None,
         said_no: None,
+        over,
+        landed: None,
+        up: None,
     }));
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
@@ -200,9 +215,21 @@ pub(crate) async fn start(
         s.handoffs
             .retain(|h| h.environment_id != handoff.environment_id);
         s.handoffs.push(handoff.clone());
+        s.ready_fixes.extend(ready.clone());
         Some(old)
     });
-    let replaced = replaced.ok_or_else(|| CloudError::invalid("The person took this fix back."))?;
+    // Nothing began: the worktree and the ready fix are as they were.
+    let undo = async || {
+        if let Some(h) = &ready {
+            crate::kept::back(Path::new(&handoff.workspace_path), h, &handoff.branch).await;
+            ctx.store
+                .update(|s| s.ready_fixes.retain(|kept| kept.id != h.id));
+        }
+    };
+    let Some(replaced) = replaced else {
+        undo().await;
+        return Err(CloudError::invalid("The person took this fix back."));
+    };
     let words = [
         request.text.as_deref().unwrap_or_default().trim(),
         match handoff.agent.intent {
@@ -213,7 +240,7 @@ pub(crate) async fn start(
     let message = format!("{marker}\n{}", words.join("\n\n").trim());
     let sent = send_first(ctx, &handoff, previous.as_deref(), message, &model, &title).await;
     let Some((session, turn)) = sent else {
-        // Nothing runs: what was there stays as it was.
+        undo().await;
         ctx.store.update(|s| {
             s.handoffs.retain(|h| h.id != id);
             s.handoffs.extend(replaced);
@@ -495,6 +522,30 @@ async fn join(
     id: &str,
     press: &Leave,
 ) -> Res<Joined> {
+    // One that is ready stays so while another works: asked for again, it is that one.
+    let kept = ctx.store.read(|s| {
+        let here = |h: &&Handoff| h.environment_id == sel.env.id;
+        let mut of = s.ready_fixes.iter().filter(here);
+        let same = |h: &&Handoff| {
+            h.fix.as_ref().is_some_and(|fix| {
+                fix.up.is_none() && is_about(request, h.kind, &about_of(h), fix.worker.as_ref())
+            })
+        };
+        of.find(same).cloned()
+    });
+    if let Some(h) = kept {
+        return Ok(Joined::Answer(HandoffResponse {
+            marker: h.marker,
+            id: h.id,
+            delivered: false,
+            session_id: h.agent.session_id,
+            reused: true,
+            sent: Some(false),
+            asks: false,
+            waits: false,
+            waits_for: None,
+        }));
+    }
     let Some((h, check)) = ctx.store.read(|s| {
         let h = s
             .handoffs
@@ -575,6 +626,9 @@ async fn join(
                 ready_in_turn: false,
                 told_lacks: None,
                 said_no: None,
+                over: None,
+                landed: None,
+                up: None,
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1369,7 +1423,7 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
         Some((h.fix.clone()?, own_checks(s, h).next().cloned()?))
     })?;
     let production = h.env.as_ref().is_none_or(|e| e.production);
-    let unchanged = files_of(Path::new(&h.workspace_path), &check).await == Some(0);
+    let unchanged = nothing_changed(Path::new(&h.workspace_path), &fix, &check).await;
     let opened = fix.pull.is_some_and(|p| p.commit == check.commit);
     let opens = production && fix.said_no.is_none();
     let (code, what) = if unchanged {
@@ -1378,6 +1432,11 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
         ("NO_PULL_REQUEST", "This fix has no pull request yet.")
     } else if check.plan.status == PlanStatus::NotPushed {
         ("NOT_PUSHED", "This fix is not on GitHub yet.")
+    } else if fix.landed.is_some() {
+        (
+            "BASE_MOVED",
+            "The fix before this one went live, and this one was checked on what was there before.",
+        )
     } else if !ran {
         (
             "NOT_RUN_HERE",
@@ -1401,9 +1460,11 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
             )
         }
     };
+    // What went live meanwhile is news, also of a commit it was told about before.
+    let of = fix.landed.clone().unwrap_or(check.commit);
     Some(Lacks {
-        told: fix.told_lacks.as_ref() == Some(&check.commit),
-        commit: check.commit,
+        told: fix.told_lacks.as_ref() == Some(&of),
+        commit: of,
         line: (
             code.to_owned(),
             match opens && !unchanged {
@@ -1418,14 +1479,27 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
 /// Every fix in hand, for `project::status`.
 pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
     let mut out = vec![];
-    let handoffs: Vec<Handoff> = ctx.store.read(|s| s.handoffs.clone());
-    for h in handoffs {
+    let (kept, handoffs) = ctx
+        .store
+        .read(|s| (s.ready_fixes.clone(), s.handoffs.clone()));
+    let kept_ready = kept.len();
+    for (at, h) in kept.into_iter().chain(handoffs).enumerate() {
         let Some(session) = h.agent.session_id.clone() else {
             continue;
         };
         let Some(fix) = &h.fix else { continue };
-        let check = ctx.store.read(|s| check_of(s, &h, fix).cloned());
-        let (mut state, mut why) = state_of(&h, fix, check.as_ref());
+        let kept = at < kept_ready;
+        let check = ctx.store.read(|s| {
+            let check = match kept {
+                true => crate::kept::check(s, &h),
+                false => check_of(s, &h, fix),
+            };
+            check.cloned()
+        });
+        let (mut state, mut why) = match kept {
+            true => (FixState::Ready, None),
+            false => state_of(&h, fix, check.as_ref()),
+        };
         let mut files = 0;
         let settled = h.agent.state == AgentPhase::Done || state == FixState::Ready;
         if let Some(c) = check.as_ref().filter(|_| settled)
@@ -1434,7 +1508,10 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             files = n;
             // What passed is what is deployed already: the cause is not in the code. A denied call
             // left the change in the worktree.
-            if n == 0 && fix.said_no != Some(SaidNo::Call) {
+            if !kept
+                && fix.said_no != Some(SaidNo::Call)
+                && (n == 0 || nothing_changed(Path::new(&h.workspace_path), fix, c).await)
+            {
                 (state, why) = (FixState::Failed, Some("nothing_changed"));
             }
         }
@@ -1465,8 +1542,11 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             check_id: ready.map(|c| c.id),
             worker: fix.worker.clone(),
             waits_for: None,
+            goes_with: None,
+            carries: vec![],
         });
     }
+    crate::kept::go_together(ctx, &mut out).await;
     ctx.store.read(|s| {
         let began = |q: &QueuedFix| out.iter().any(|f| f.handoff_id == q.id);
         let queue: Vec<_> = s.fix_queue.iter().filter(|q| !began(q)).collect();
@@ -1514,13 +1594,19 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         commit: None,
         worker: q.request.worker.clone(),
         waits_for,
+        goes_with: None,
+        carries: vec![],
     }
 }
 
 /// The check a fix goes by: its newest one. While the turn that opened the pull request still goes, a
 /// new check of the same commit does not take its place before it is ready: it is kept first, and
 /// the run that passed is found for it after that.
-fn check_of<'a>(s: &'a crate::store::State, h: &'a Handoff, fix: &Fix) -> Option<&'a Check> {
+pub(crate) fn check_of<'a>(
+    s: &'a crate::store::State,
+    h: &'a Handoff,
+    fix: &Fix,
+) -> Option<&'a Check> {
     let newest = own_checks(s, h).next()?;
     let opened = h.agent.state == AgentPhase::Working
         && fix.ready_in_turn
@@ -1548,7 +1634,9 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         _ if study.is_some_and(|s| s.failed) => (FixState::Failed, Some("no_answer")),
         _ if at_risk(h) => (FixState::Asking, None),
         AgentPhase::Starting => (FixState::Starting, None),
-        AgentPhase::Working if opened && fix.ready_in_turn => (FixState::Ready, None),
+        AgentPhase::Working if opened && fix.ready_in_turn && fix.landed.is_none() => {
+            (FixState::Ready, None)
+        }
         AgentPhase::Working | AgentPhase::Waiting => (FixState::Working, None),
         AgentPhase::WaitingForYou if agent.owed() => (FixState::Asking, None),
         AgentPhase::WaitingForYou if agent.question.as_deref() == Some(NO_RUN_TEXT) => {
@@ -1562,6 +1650,11 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         AgentPhase::Stalled => (FixState::Failed, Some("stalled")),
         // The person asked something instead: the fix goes on when they say so.
         AgentPhase::Done if agent.intent != Intent::Fix => (FixState::Asking, None),
+        // Checked on what was there before the fix it began over went live.
+        AgentPhase::Done if fix.landed.is_some() => match fix.told_lacks == fix.landed {
+            true => (FixState::Failed, Some("not_ready")),
+            false => (FixState::Working, None),
+        },
         AgentPhase::Done if opened => (FixState::Ready, None),
         AgentPhase::Done if fix.said_no == Some(SaidNo::Call) => (FixState::Asking, None),
         AgentPhase::Done => match check.is_some_and(|c| c.ready) {
@@ -1579,6 +1672,22 @@ pub(crate) fn is_ready(ctx: &Ctx, h: &Handoff) -> bool {
         ctx.store
             .read(|s| state_of(h, fix, check_of(s, h, fix)).0 == FixState::Ready)
     })
+}
+
+/// The fix changes nothing of the environment, or nothing after the ready fix it began over.
+pub(crate) async fn nothing_changed(worktree: &Path, fix: &Fix, check: &Check) -> bool {
+    if files_of(worktree, check).await == Some(0) {
+        return true;
+    }
+    let Some(over) = &fix.over else { return false };
+    let not = [over, &check.base].map(|c| format!("^{c}"));
+    let mut own = vec!["rev-list", "--count", "--no-merges", &check.commit, &not[0]];
+    if !check.base.is_empty() {
+        own.push(&not[1]);
+    }
+    let own = git(worktree, &own).await;
+    let same = git(worktree, &["diff", "--quiet", over, &check.commit]).await;
+    own.is_ok_and(|n| n.trim() == "0") || same.is_ok()
 }
 
 /// How many files the fix changes; `None` when the base was not read.

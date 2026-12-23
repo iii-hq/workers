@@ -1425,6 +1425,12 @@ pub(crate) async fn check_and(
         local_iii_probe(&cfg.iii_bin),
         gh_part
     );
+    // What the branch lacks may be only the merge of the ready fix this one began over.
+    if let (Some(id), None, Some(false)) = (&request.handoff_id, &request.commit, ancestor)
+        && crate::kept::take_in(ctx, id, &sel.workspace, &sel.env.branch).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
     let iii_version = iii_probe.as_ref().ok().cloned();
     let env_body = env_body?;
     // The cloud's answer when there is one (a null manifest is none); the
@@ -1939,7 +1945,11 @@ pub(crate) async fn check_and(
         None
     };
     check.deployable = is_deployable(&check);
+    let took_in = crate::kept::took_in(ctx, &sel.workspace, &check).await;
     ctx.store.update(|s| {
+        if let Some(id) = check.handoff_id.as_ref().filter(|_| took_in) {
+            crate::kept::caught_up(s, id);
+        }
         // The latest of the environment only when it is the selected one.
         let latest = s.environment_id() == Some(check.environment_id.as_str());
         s.put_check_for(check.clone(), latest);

@@ -1,0 +1,324 @@
+//! The fixes that are ready and wait for the person while the next one of the queue works.
+//!
+//! The next fix goes on from the commit of the ready one, in the same worktree and on a branch of its
+//! own, so what was checked, its branch and its pull request stay as they were: "Deploy the fix" puts
+//! up that commit and nothing after it. Once the next one is ready, it has the commits of the one
+//! before, and one press takes both. Who goes with whom is read from git each time, so a fix that
+//! fails, stops or works again gives the one before it back its press. A kept fix authorizes nothing:
+//! no call but `iii-cloud::deploy` finds it.
+
+use std::path::{Path, PathBuf};
+
+use crate::check::Selected;
+use crate::ctx::Ctx;
+use crate::error::{CloudError, Res};
+use crate::fix::{check_of, is_ready, nothing_changed};
+use crate::project::{is_ancestor, merging, was_merged};
+use crate::store::State;
+use crate::tool::git;
+use crate::types::*;
+
+/// Where git answers for a hand-off: its worktree, else the person's folder, which has every branch.
+fn folder(h: &Handoff) -> PathBuf {
+    let own = PathBuf::from(&h.workspace_path);
+    match &h.fix {
+        Some(fix) if !own.exists() => PathBuf::from(&fix.project.path),
+        _ => own,
+    }
+}
+
+/// The check that made a kept fix ready.
+pub(crate) fn check<'a>(s: &'a State, h: &Handoff) -> Option<&'a Check> {
+    s.find_check(h.check_id.as_deref()?)
+}
+
+/// The ready fix the next one of this environment begins over, with the check that says it is ready.
+/// None: there is none, or it went up already.
+pub(crate) async fn begins_over(ctx: &Ctx, env: &str) -> Option<Handoff> {
+    let (mut h, check) = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.environment_id == env)?;
+        let check = check_of(s, h, h.fix.as_ref()?)?;
+        let mut deploys = s.deploys.iter();
+        let up = deploys.any(|d| d.check_id.as_deref() == Some(check.id.as_str()));
+        (!up).then(|| (h.clone(), check.clone()))
+    })?;
+    if h.branch.is_empty()
+        || !is_ready(ctx, &h)
+        || nothing_changed(Path::new(&h.workspace_path), h.fix.as_ref()?, &check).await
+    {
+        return None;
+    }
+    h.check_id = Some(check.id);
+    Some(h)
+}
+
+/// The worktree goes back to the branch of the ready fix: the one that would begin over it did not.
+/// `new` was made for that one, and holds nothing of anybody.
+pub(crate) async fn back(ws: &Path, ready: &Handoff, new: &str) {
+    if git(ws, &["checkout", "-q", &ready.branch]).await.is_ok() {
+        let _ = git(ws, &["branch", "-q", "-D", new]).await;
+    }
+}
+
+/// Lets go of the kept fixes of an environment whose work it has already.
+pub(crate) async fn let_go(ctx: &Ctx, env: &EnvironmentInfo) {
+    let all = ctx.store.read(|s| {
+        let of = s.ready_fixes.iter().filter(|h| h.environment_id == env.id);
+        of.map(|h| (h.clone(), check(s, h).cloned()))
+            .collect::<Vec<_>>()
+    });
+    let gh_bin = ctx.config().await.gh_bin.clone();
+    let there = format!("refs/remotes/origin/{}", env.branch);
+    for (h, check) in all {
+        let gone = match &check {
+            Some(c) if h.fix.as_ref().is_some_and(|fix| fix.up.is_none()) => {
+                let dir = folder(&h);
+                is_ancestor(&dir, &c.commit, &there).await.unwrap_or(false)
+                    || was_merged(&gh_bin, &dir, &h.branch, &c.commit).await
+            }
+            _ => true,
+        };
+        if gone {
+            ctx.store
+                .update(|s| s.ready_fixes.retain(|kept| kept.id != h.id));
+        }
+    }
+}
+
+/// What a deploy acts on: a fix by the commit that was checked, whatever its worktree is on now.
+pub(crate) async fn to_deploy(ctx: &Ctx, request: &DeployRequest) -> Res<Selected> {
+    let id = request.handoff_id.as_deref();
+    let kept = ctx.store.read(|s| {
+        let h = s.ready_fixes.iter().find(|h| id.is_some_and(|id| h.is(id)));
+        h.cloned()
+    });
+    let Some(h) = kept else {
+        return crate::check::selected_for(ctx, id).await;
+    };
+    if h.check_id.as_deref() != Some(request.check_id.as_str()) {
+        return Err(CloudError::new(
+            "NOT_READY",
+            "This is not the check that made this fix ready.",
+        ));
+    }
+    let workspace = folder(&h);
+    let project = h.fix.map(|fix| Box::new(fix.project));
+    Ok(Selected {
+        workspace,
+        env: h.env.ok_or_else(CloudError::no_project)?,
+        team_id: h.team_id,
+        project,
+    })
+}
+
+/// The person's deploy of this check is on the environment's branch. The kept fixes whose commits it
+/// has went up with it. When it was one of them, the fix that began over it was checked on what was
+/// there before: it is checked again before the person is told that it is ready.
+pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
+    let found = ctx.store.read(|s| {
+        let merged = s.merges.iter().find(|m| m.check_id == check_id);
+        let mut deploys = s.deploys.iter();
+        let landed = deploys
+            .find(|d| d.check_id.as_deref() == Some(check_id))
+            .map(|d| d.commit.sha.clone())
+            .or(merged.map(|m| m.target.clone()))?;
+        let commit = s.find_check(check_id)?.commit.clone();
+        let of = |h: &&Handoff| h.environment_id == env;
+        let kept: Vec<Handoff> = s.ready_fixes.iter().filter(of).cloned().collect();
+        kept.first()?;
+        let own = |h: &&Handoff| h.check_id.as_deref() == Some(check_id);
+        let of_kept = kept.iter().find(own).map(|h| h.id.clone());
+        let mut top = s.handoffs.iter().filter(of);
+        let of_top = top.find(|h| crate::handoff::own_checks(s, h).any(|c| c.id == check_id));
+        let with = of_kept.clone().or(of_top.map(|h| h.id.clone()));
+        Some((landed, commit, kept, of_kept.is_some(), with))
+    });
+    let Some((landed, commit, kept, of_kept, with)) = found else {
+        return;
+    };
+    let mut up = vec![];
+    for h in kept {
+        let theirs = ctx.store.read(|s| check(s, &h).map(|c| c.commit.clone()));
+        if let Some(theirs) = theirs
+            && is_ancestor(&folder(&h), &theirs, &commit)
+                .await
+                .unwrap_or(false)
+        {
+            up.push(h.id);
+        }
+    }
+    let agent = ctx.store.update(|s| {
+        for h in s.ready_fixes.iter_mut().filter(|h| up.contains(&h.id)) {
+            let with = with.clone().unwrap_or_else(|| h.id.clone());
+            if let Some(fix) = &mut h.fix {
+                fix.up.get_or_insert(with);
+            }
+        }
+        let top = s.handoffs.iter_mut().find(|h| h.environment_id == env)?;
+        if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
+            fix.landed = Some(landed);
+        }
+        Some(top.agent.clone())
+    });
+    if let Some(agent) = agent {
+        crate::handoff::emit(ctx, &agent);
+    }
+}
+
+/// What a fix that began over another one was checked on is not what the environment has now.
+pub(crate) fn is_behind(ctx: &Ctx, id: &str) -> bool {
+    ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == id);
+        h.and_then(|h| h.fix.as_ref())
+            .is_some_and(|fix| fix.landed.is_some())
+    })
+}
+
+/// This check was made on what put the earlier fix up: nothing is behind any more.
+pub(crate) async fn took_in(ctx: &Ctx, ws: &Path, check: &Check) -> bool {
+    let landed = ctx.store.read(|s| {
+        let id = check.handoff_id.as_ref()?;
+        let h = s.handoffs.iter().find(|h| h.id == *id)?;
+        h.fix.as_ref()?.landed.clone()
+    });
+    match landed {
+        Some(landed) => is_ancestor(ws, &landed, &check.commit)
+            .await
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+pub(crate) fn caught_up(s: &mut State, id: &str) {
+    let h = s.handoffs.iter_mut().find(|h| h.id == id);
+    if let Some(fix) = h.and_then(|h| h.fix.as_mut()) {
+        fix.landed = None;
+    }
+}
+
+/// The branch of a fix that began over another one takes in the environment's commit that put that
+/// one up. A squash or a rebase leaves other commits with the same files, which git does not know are
+/// the ones the branch has: with nothing to merge, a merge commit says so, and no file changes. What
+/// is on the environment's branch besides is not touched here: that is the agent's to merge. True: the
+/// branch has a merge commit it did not have.
+pub(crate) async fn take_in(ctx: &Ctx, id: &str, ws: &Path, env_branch: &str) -> bool {
+    let found = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.is(id))?;
+        Some((h.branch.clone(), h.fix.as_ref()?.over.clone()?))
+    });
+    let Some((branch, over)) = found else {
+        return false;
+    };
+    let taken = taken_in(ws, &branch, &over, env_branch).await;
+    taken.unwrap_or_else(|e| {
+        tracing::warn!(code = %e.code, "the fix's branch did not take in what went up");
+        false
+    })
+}
+
+async fn taken_in(ws: &Path, branch: &str, over: &str, env_branch: &str) -> Res<bool> {
+    let head = git(ws, &["rev-parse", "HEAD"]).await?.trim().to_owned();
+    if merging(ws).await || !is_ancestor(ws, over, &head).await? {
+        return Ok(false);
+    }
+    git(ws, &["fetch", "--quiet", "origin", env_branch]).await?;
+    let there = format!("refs/remotes/origin/{env_branch}");
+    let trees = async |of: &str, not: &str| {
+        let not = format!("^{not}");
+        git(ws, &["log", "--first-parent", "--format=%H %T", of, &not]).await
+    };
+    // The newest first. Its own commits are not asked about: once they are up, it is over.
+    let (theirs, before) = (trees(&there, &head).await?, trees(over, &there).await?);
+    let tree_of = |line: &str| line.split_once(' ').map(|(_, tree)| tree.to_owned());
+    let known: Vec<String> = before.lines().filter_map(tree_of).collect();
+    let landed = theirs
+        .lines()
+        .find(|l| tree_of(l).is_some_and(|tree| known.contains(&tree)))
+        .and_then(|l| l.split(' ').next());
+    let Some(landed) = landed else {
+        return Ok(false);
+    };
+    let message = format!("Merge {env_branch} into {branch}");
+    let tree = format!("{head}^{{tree}}");
+    let args = [
+        "commit-tree",
+        &tree,
+        "-p",
+        &head,
+        "-p",
+        landed,
+        "-m",
+        &message,
+    ];
+    let merge = git(ws, &args).await?;
+    // Only while the branch is where it was read: a commit the agent makes meanwhile stays.
+    let name = format!("refs/heads/{branch}");
+    git(ws, &["update-ref", &name, merge.trim(), &head]).await?;
+    Ok(true)
+}
+
+/// The numbers of the pull requests of the kept fixes that go with this commit, for its own.
+pub(crate) async fn carried_pulls(ctx: &Ctx, env: &str, ws: &Path, commit: &str) -> Vec<u64> {
+    let kept = ctx.store.read(|s| {
+        let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
+        of.filter_map(|h| {
+            let fix = h.fix.as_ref().filter(|fix| fix.up.is_none())?;
+            Some((fix.pull.as_ref()?.number, check(s, h)?.commit.clone()))
+        })
+        .collect::<Vec<_>>()
+    });
+    let mut out = vec![];
+    for (number, theirs) in kept {
+        if is_ancestor(ws, &theirs, commit).await.unwrap_or(false) {
+            out.push(number);
+        }
+    }
+    out
+}
+
+/// Of the ready fixes, in the order they became so, the newest one that has the commits of an earlier
+/// one of its environment takes it along: one press puts both up, and only that one has it.
+pub(crate) async fn go_together(ctx: &Ctx, fixes: &mut [FixStatus]) {
+    type Of = (String, PathBuf, Option<String>);
+    let all: Vec<Of> = ctx.store.read(|s| {
+        let all = s.ready_fixes.iter().chain(&s.handoffs);
+        all.map(|h| {
+            let up = h.fix.as_ref().and_then(|fix| fix.up.clone());
+            (h.id.clone(), folder(h), up)
+        })
+        .collect()
+    });
+    let of = |f: &FixStatus| all.iter().find(|(id, ..)| *id == f.handoff_id);
+    // The newest first, so that the one it is found to go with goes with no other.
+    for at in (0..fixes.len()).rev() {
+        let (before, after) = fixes.split_at_mut(at + 1);
+        let one = &mut before[at];
+        let ready = |f: &FixStatus| f.state == FixState::Ready;
+        let (Some((_, _, up)), Some(mine), true) = (of(one), one.commit.clone(), ready(one)) else {
+            continue;
+        };
+        let mut with = up.clone();
+        if up.is_none() {
+            for other in after.iter_mut().rev().filter(|f| ready(f)) {
+                let (Some((_, dir, None)), Some(theirs)) = (of(other), &other.commit) else {
+                    continue;
+                };
+                if one.environment_id == other.environment_id
+                    && is_ancestor(dir, &mine, theirs).await.unwrap_or(false)
+                {
+                    other.carries.insert(0, one.handoff_id.clone());
+                    with = Some(other.handoff_id.clone());
+                    break;
+                }
+            }
+        }
+        // It went up by its own press: it is as it was then.
+        let Some(with) = with.filter(|with| *with != one.handoff_id) else {
+            continue;
+        };
+        (one.state, one.why) = (FixState::Stopped, Some("replaced".into()));
+        one.goes_with = Some(with);
+        (one.pull_url, one.pull_request) = (None, None);
+        (one.commit, one.check_id, one.checked_at) = (None, None, None);
+    }
+}

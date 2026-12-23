@@ -208,6 +208,13 @@
             "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
             "type": "string"
           },
+          "carries": {
+            "description": "With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have their changes too. Absent: none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "cause": {
             "anyOf": [
               {
@@ -257,6 +264,13 @@
             "format": "uint32",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "goes_with": {
+            "description": "With `stopped` and `why: replaced`: the fix that has its commits. That one's deploy puts both up, and this one has none of its own while that one is ready.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "handoff_id": {
             "type": "string"

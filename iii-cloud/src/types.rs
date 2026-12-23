@@ -388,6 +388,14 @@ pub struct FixStatus {
     /// Absent: it is its turn, it goes, or it is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<WaitsFor>,
+    /// With `stopped` and `why: replaced`: the fix that has its commits. That one's deploy puts both up,
+    /// and this one has none of its own while that one is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_with: Option<String>,
+    /// With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have
+    /// their changes too. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carries: Vec<String>,
 }
 
 /// What a fix in the queue waits for.
@@ -1513,6 +1521,15 @@ pub struct Fix {
     /// What the person said no to, until they say otherwise.
     #[serde(default)]
     pub said_no: Option<SaidNo>,
+    /// The commit of the ready fix this one began over: its own changes come after it.
+    #[serde(default)]
+    pub over: Option<String>,
+    /// The environment's commit that put an earlier fix up, until this one is checked on it.
+    #[serde(default)]
+    pub landed: Option<String>,
+    /// Of a kept fix: the hand-off whose deploy put it up, itself or one that had its commits.
+    #[serde(default)]
+    pub up: Option<String>,
 }
 
 /// What of sending a fix the person does not want. Their word comes before the worker's.

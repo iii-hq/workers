@@ -38,6 +38,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let copy = its_copy(ctx, &h).await?;
     let (ws, repository) = (copy.sel.workspace.as_path(), copy.repository.as_str());
     let env = environment(ctx, &copy.sel).await?;
+    crate::kept::take_in(ctx, &h.id, ws, &env.branch).await;
 
     let mut other = vec![];
     if !request.repository.eq_ignore_ascii_case(repository) {
@@ -113,11 +114,19 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let ready = done
         .check
         .as_ref()
-        .filter(|c| c.ready && c.commit == done.commit);
+        .filter(|c| c.ready && c.commit == done.commit)
+        .filter(|_| !crate::kept::is_behind(ctx, &h.id));
     let is_ready = ready.is_some();
     if let (Some(check), true) = (ready, request.pull_request) {
         let branches = (h.branch.as_str(), env.branch.as_str());
-        match pull_request(&gh_bin, ws, repository, branches, &check.report, &secrets).await {
+        let over = h.fix.as_ref().and_then(|fix| fix.over.as_deref());
+        let mut report = check.report.clone();
+        let with = crate::kept::carried_pulls(ctx, &env.id, ws, &done.commit).await;
+        if !with.is_empty() {
+            let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();
+            report = format!("Includes {}.\n\n{report}", with.join(" and "));
+        }
+        match pull_request(&gh_bin, ws, repository, branches, over, &report, &secrets).await {
             Ok((number, url)) => {
                 let pull = FixPull {
                     number,
@@ -130,7 +139,13 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
             Err(e) => done.error = Some(e.to_worker_error()),
         }
     }
-    done.next = next(&done, is_ready, &h.branch, &env);
+    done.next = match crate::kept::is_behind(ctx, &h.id) {
+        true => format!(
+            "The branch is on GitHub. While this went, the fix before this one went live in {}, so this one is checked again on that: call this again with `push` of a new `iii-cloud::handoff::brief`. It brings that in by itself, with nothing for you to merge.",
+            env.name
+        ),
+        false => next(&done, is_ready, &h.branch, &env),
+    };
     Ok(done)
 }
 
@@ -570,6 +585,7 @@ async fn pull_request(
     ws: &Path,
     repo: &str,
     (head, base): (&str, &str),
+    over: Option<&str>,
     report: &str,
     secrets: &Secrets,
 ) -> Res<(u64, String)> {
@@ -594,7 +610,7 @@ async fn pull_request(
         let url = pull["url"].as_str().unwrap_or_default();
         return Ok((pull["number"].as_u64().unwrap_or(0), url.to_owned()));
     }
-    let (title, body) = says(ws, base, report).await?;
+    let (title, body) = says(ws, base, over, report).await?;
     // Of a commit that was sent some other way: its message is on GitHub already.
     let text = Piece::new(Some("its text"), &format!("{title}\n{body}"));
     let leaks = secrets.leaks(ws, &[], &[text]).await?;
@@ -611,17 +627,22 @@ async fn pull_request(
 }
 
 /// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
-/// from the first one on, without the lines that say who wrote them, then the check's report.
-async fn says(ws: &Path, base: &str, report: &str) -> Res<(String, String)> {
-    let range = format!("origin/{base}..HEAD");
-    let args = [
+/// from the first one on, without the lines that say who wrote them, then the check's report. `over`:
+/// the commit it began at, whose messages are of an earlier fix.
+async fn says(ws: &Path, base: &str, over: Option<&str>, report: &str) -> Res<(String, String)> {
+    let not = [
+        Some(format!("^origin/{base}")),
+        over.map(|c| format!("^{c}")),
+    ];
+    let mut args = vec![
         "log",
         "-z",
         "--reverse",
         "--no-merges",
         "--format=%B",
-        &range,
+        "HEAD",
     ];
+    args.extend(not.iter().flatten().map(String::as_str));
     let log = git(ws, &args).await?;
     let all = log.split('\0').map(|message| {
         let mine = |line: &&str| !line.to_ascii_lowercase().starts_with("co-authored-by:");

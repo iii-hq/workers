@@ -180,8 +180,22 @@ keeps its place. They begin by themselves, one after the other, when the agent t
 turn a fix with nothing left to fix leaves without beginning, and `iii-cloud::project::status` says why for 14 days: a newer
 deployment is live, or the environment is gone. One that can't begin yet keeps its place and is tried again: iii cloud
 doesn't answer, or the machine is signed out or has no default model. `iii-cloud::handoff::stop` with the id of one takes
-back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue is kept with the worker's records, so another agent on the environment, or a restart, loses
-and repeats nothing.
+back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue
+is kept with the worker's records, so another agent on the environment, or a restart, loses and repeats nothing.
+
+A fix that is ready does not hold the queue, and the next one does not take its place. The next one goes on from its
+commit, in the same worktree and chat, on a branch of its own (`…-2`), so the ready one keeps its branch, its pull request
+and the commit that was checked, and `iii-cloud::deploy` with its `handoff_id` and `check_id` puts up exactly that. The pull
+request of the next one shows the commits of both and says `Includes #41.`. In `iii-cloud::project::status`:
+
+- while the next one works, fails or is stopped, the ready one stays `ready`;
+- when the next one is ready over it, that one has `carries` (the ids that go up with it), and the earlier one is
+  `stopped`, `why: replaced`, with `goes_with`. Works again, stopped or failed, it gives the earlier one its `ready` back;
+- when the person puts the earlier one up first, the next one goes on over the new head of the environment's branch. A
+  squash leaves other commits there with the same files: the worker writes the merge commit that says so, which changes no
+  file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`.
+
+The ready one allows no call without an OK any more; the one at work allows its own, as any fix does.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who

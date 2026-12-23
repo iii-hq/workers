@@ -80,6 +80,10 @@ pub struct State {
     /// The fixes that wait for the agent of their environment, in the order they were asked for.
     #[serde(default)]
     pub fix_queue: Vec<QueuedFix>,
+    /// The fixes that are ready while the one that began over them works, in the order they became so.
+    /// Their `check_id` is the check that says it.
+    #[serde(default)]
+    pub ready_fixes: Vec<Handoff>,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
@@ -315,6 +319,7 @@ impl State {
             s.merges.iter().any(|m| m.check_id == c.id)
                 || s.handoffs
                     .iter()
+                    .chain(&s.ready_fixes)
                     .any(|h| h.check_id.as_deref() == Some(c.id.as_str()))
                 // The checks of a hand-off that is still going: its agent's passed run is among them.
                 || s.handoffs.iter().any(|h| {

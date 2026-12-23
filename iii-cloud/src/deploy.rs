@@ -743,7 +743,7 @@ impl Drop for Sending {
 /// One deploy of an environment at a time (a second tab's call refuses): two
 /// could read the same manifest and one's switch back would undo the other's.
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
-    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
+    let sel = crate::kept::to_deploy(ctx, &request).await?;
     let _sending = {
         // Keyed with the store's folder: one worker has one, a test process has many.
         let key = format!("{}:{}", ctx.store.dir().display(), sel.env.id);
@@ -757,7 +757,11 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
         busy.push(key.clone());
         Sending(key)
     };
-    send(ctx, request, sel).await
+    let (env, check) = (sel.env.id.clone(), request.check_id.clone());
+    let sent = send(ctx, request, sel).await;
+    // A merge stays when what comes after it fails.
+    crate::kept::went_live(ctx, &env, &check).await;
+    sent
 }
 
 async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<Deploy> {

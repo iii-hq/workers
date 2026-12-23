@@ -317,6 +317,7 @@ struct Origin {
 pub fn own_project<'a>(s: &'a crate::store::State, environment_id: &str) -> Option<&'a Project> {
     s.handoffs
         .iter()
+        .chain(&s.ready_fixes)
         .filter_map(|h| h.fix.as_ref())
         .map(|f| &f.project)
         .find(|p| p.environments.iter().any(|e| e.id == environment_id))
@@ -456,12 +457,14 @@ async fn read_environment(
     ctx.store.update(|s| {
         // The branch and name wherever the store copied them: a hand-off's brief
         // and `selected_for` read these, not the selection.
-        for h in s.handoffs.iter_mut() {
+        let all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        for h in all {
             if h.env.as_ref().is_some_and(|e| e.id == fresh.id) {
                 h.env = Some(fresh.clone());
             }
         }
-        let own = s.handoffs.iter_mut().filter_map(|h| h.fix.as_mut());
+        let all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        let own = all.filter_map(|h| h.fix.as_mut());
         for p in own.map(|f| &mut f.project).chain(s.project.as_mut()) {
             for e in p.environments.iter_mut().filter(|e| e.id == fresh.id) {
                 e.name = fresh.name.clone();
