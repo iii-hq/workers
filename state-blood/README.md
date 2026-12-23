@@ -298,43 +298,46 @@ One call at a time, median of 7 rounds, engine included:
 
 | Call | `state` | `state-blood` | Difference |
 |---|---|---|---|
-| get 100 B | 121 µs | 114 µs | -6% |
-| set 100 B | 127 µs | 119 µs | -6% |
-| get 10 KB | 162 µs | 154 µs | -5% |
-| set 10 KB | 232 µs | 238 µs | +2% |
-| get 1 MB | 3.5 ms | 3.1 ms | -13% |
-| set 1 MB | 10.3 ms | 10.2 ms | -1% |
-| update, 1 operation | 138 µs | 123 µs | -11% |
-| update, 6 operations | 145 µs | 134 µs | -8% |
-| compare-and-set | 121 µs | 119 µs | -2% |
-| set, then delete | 139 µs | 117 µs | -16% |
-| list 100 keys | 407 µs | 334 µs | -18% |
-| list 1000 keys | 2.7 ms | 2.3 ms | -18% |
-| list 10000 keys | 23.5 ms | 19.2 ms | -18% |
-| list_keys, 1000 keys | 365 µs | 301 µs | -17% |
-| list_groups, 500 scopes | 302 µs | 214 µs | -29% |
+| get 100 B | 124 µs | 110 µs | -12% |
+| set 100 B | 146 µs | 134 µs | -8% |
+| get 10 KB | 154 µs | 156 µs | +2% |
+| set 10 KB | 255 µs | 240 µs | -6% |
+| get 1 MB | 3.5 ms | 3.0 ms | -13% |
+| set 1 MB | 10.4 ms | 10.1 ms | -3% |
+| update, 1 operation | 129 µs | 122 µs | -6% |
+| update, 6 operations | 169 µs | 159 µs | -6% |
+| compare-and-set | 126 µs | 117 µs | -7% |
+| set, then delete | 121 µs | 110 µs | -9% |
+| list 100 keys | 381 µs | 316 µs | -17% |
+| list 1000 keys | 2.8 ms | 2.3 ms | -18% |
+| list 10000 keys | 23.9 ms | 18.9 ms | -21% |
+| list_keys, 1000 keys | 367 µs | 310 µs | -16% |
+| list_groups, 500 scopes | 305 µs | 221 µs | -27% |
 
-64 calls at the same time, calls per second:
+64 calls at the same time, calls per second, and processor time of the worker for each call:
 
-| Call | `state` | `state-blood` | Difference |
-|---|---|---|---|
-| get 100 B | 54800 | 45900 | -16% |
-| set 100 B | 46600 | 37200 | -20% |
-| 80% get, 20% set | 51100 | 44900 | -12% |
+| Call | `state` | `state-blood` | Difference | CPU `state` | CPU `state-blood` |
+|---|---|---|---|---|---|
+| get 100 B | 54300 | 55300 | +2% | 17 µs | 14 µs |
+| set 100 B | 47000 | 49000 | +4% | 20 µs | 16 µs |
+| 80% get, 20% set | 50100 | 53000 | +6% | 19 µs | 14 µs |
+
+These values hold while nobody observes `state::on-changed`. With an observer, `state-blood` sends each
+reply alone, and is slower.
 
 The rest:
 
 | | `state` | `state-blood` |
 |---|---|---|
-| Longest wait of a small `get` while 30 MB are saved each second | 4 ms | 7 ms |
-| Memory during that | 73 MB | 149 MB |
+| Longest wait of a small `get` while 30 MB are saved each second | 4 ms | 4 ms |
+| Memory during that | 73 MB | 91 MB |
 | Memory, idle | 10 MB | 5 MB |
 | Memory with 100,000 values (11 MB on disk) | 109 MB | 57 MB |
-| Start, empty folder | 6 ms | 5 ms |
-| Start with 100,000 values | 99 ms | 99 ms |
-| Stop, with 200 changed scopes to save | 0.3 s | 0.8 s |
-| Binary | 14.6 MB | 2.9 MB |
-| Build from zero, page already built | 33 s (330 s of CPU) | 14 s (21 s of CPU) |
+| Start, empty folder | 7 ms | 6 ms |
+| Start with 100,000 values | 96 ms | 98 ms |
+| Stop, with 200 changed scopes to save (the disk decides) | 0.5 to 1.4 s | 0.8 to 1.6 s |
+| Binary | 14.6 MB | 3.0 MB |
+| Build from zero, page already built | 33 s (330 s of CPU) | 7 to 14 s (17 to 56 s of CPU) |
 | Build after a change in one file | 11 s | 3 s |
 
 ## Fire, set aside
