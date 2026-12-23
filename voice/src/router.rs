@@ -133,6 +133,12 @@ pub struct RouterProvider {
     pub default_model: Option<String>,
 }
 
+impl RouterProvider {
+    pub fn is_local(&self) -> bool {
+        self.locality.as_deref() == Some("local")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct WireProviders {
     #[serde(default)]
@@ -278,6 +284,15 @@ fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Prob
     Problem::service(side, service_of(model), fault(&text))
 }
 
+/// `payload`, for `only` when the call has one: the router then serves it from
+/// there or refuses, and never looks for somebody else.
+fn for_one(mut payload: Value, only: &Option<String>) -> Value {
+    if let Some(provider) = only {
+        payload["provider"] = json!(provider);
+    }
+    payload
+}
+
 fn non_empty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
@@ -287,6 +302,7 @@ fn non_empty(value: &str) -> Option<&str> {
 pub struct LiveSpeech {
     iii: Arc<IIIClient>,
     model: String,
+    only: Option<String>,
     language: Option<String>,
 }
 
@@ -301,6 +317,7 @@ impl LiveSpeech {
         Self {
             iii,
             model: cfg.stt.router.model.trim().to_string(),
+            only: cfg.stt.router.only.clone(),
             language: language.or_else(|| non_empty(&cfg.stt.router.language).map(str::to_string)),
         }
     }
@@ -315,6 +332,7 @@ impl live::Writer for LiveSpeech {
         const FUNCTION: &str = "router::transcribe_live";
         const CREATE: &str = "engine::channels::create";
         let (iii, model, language) = (self.iii.clone(), self.model.clone(), self.language.clone());
+        let only = self.only.clone();
         Box::pin(async move {
             let pipe = json!({ "buffer_size": null });
             let pipe = call(&iii, CREATE, pipe, LOOK_TIMEOUT_MS).await?;
@@ -330,6 +348,7 @@ impl live::Writer for LiveSpeech {
                 "partials": pipe["writer"],
                 "language": language,
             });
+            let payload = for_one(payload, &only);
             let writing = invoke(&iii, FUNCTION, payload, LIVE_TIMEOUT_MS);
             tokio::pin!(writing);
             let reply = loop {
@@ -379,12 +398,15 @@ pub async fn transcribe_within(
     let reply = invoke(
         iii,
         "router::transcribe",
-        json!({
-            "model": non_empty(&cfg.stt.router.model),
-            "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
-            "mime": "audio/wav",
-            "language": language,
-        }),
+        for_one(
+            json!({
+                "model": non_empty(&cfg.stt.router.model),
+                "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
+                "mime": "audio/wav",
+                "language": language,
+            }),
+            &cfg.stt.router.only,
+        ),
         timeout_ms,
     )
     .await
@@ -464,7 +486,7 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Valu
     if let Some(speed) = opts.speed {
         payload["speed"] = json!(speed);
     }
-    payload
+    for_one(payload, &cfg.tts.router.only)
 }
 
 /// Speak `text` through `router::speak`. Returns the audio bytes, their
@@ -599,7 +621,13 @@ pub async fn voices(
 ) -> Result<(Vec<RouterVoice>, bool), Problem> {
     const FUNCTION: &str = "router::voices::list";
     let composite = format!("{provider}::{}", model.unwrap_or_default());
-    let failed = |e: &Error| problem_of(Side::Reading, &composite, FUNCTION, e);
+    let failed = |e: &Error| {
+        let problem = problem_of(Side::Reading, &composite, FUNCTION, e);
+        match problem.code == "key_permission" {
+            true => problem.about_the_list(),
+            false => problem,
+        }
+    };
     let mut payload = json!({ "provider": provider, "model": model });
     if let Some(search) = search {
         payload["search"] = json!(search);

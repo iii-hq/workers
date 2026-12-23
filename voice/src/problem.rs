@@ -38,11 +38,14 @@ pub enum WayOut {
     Again,
     /// The choice of who listens or reads.
     Choose,
+    /// Ask the person, then the same call with the service in `agreed`.
+    Agree,
 }
 
 /// A service, as a person knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Service {
+    /// What `agreed` takes: the provider's, or `address:<host>`.
     pub id: String,
     pub name: String,
     /// The page of the service that `account` opens.
@@ -79,6 +82,10 @@ pub struct SpeechProvider {
     pub key: &'static str,
     /// Where the person sees the account and its keys.
     pub account: Option<&'static str>,
+    /// What a key needs switched on there, for all that Voice does with it.
+    /// `provider-elevenlabs` tells of the same (`src/check.rs`), but it is
+    /// asked for a key it already has, and these are read before it is added.
+    pub allow: &'static [&'static str],
 }
 
 pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
@@ -88,6 +95,13 @@ pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
         worker: "provider-elevenlabs",
         key: "ELEVENLABS_API_KEY",
         account: Some("https://elevenlabs.io/app/developers/api-keys"),
+        allow: &[
+            "Text to Speech",
+            "Speech to Text",
+            "Voices",
+            "Models",
+            "User",
+        ],
     },
     SpeechProvider {
         id: "sarvam",
@@ -95,6 +109,7 @@ pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
         worker: "provider-sarvam",
         key: "SARVAM_API_KEY",
         account: None,
+        allow: &[],
     },
 ];
 
@@ -140,6 +155,8 @@ impl From<Problem> for String {
         problem.to_string()
     }
 }
+
+const NOT_AGREED: &str = "not_agreed";
 
 /// Why a service did not do it, whatever its protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +204,49 @@ impl Problem {
         Self {
             side: Some(side),
             ..Self::new(code, message, &[WayOut::Choose])
+        }
+    }
+
+    /// Somebody the person did not say yes to would get the sound or the text.
+    pub fn not_agreed(side: Side, service: Service) -> Self {
+        let name = &service.name;
+        let message = match side {
+            Side::Listening => format!("{name} listens now, and you have not said yes to it yet."),
+            Side::Reading => {
+                format!("{name} reads aloud now, and you have not said yes to it yet.")
+            }
+        };
+        Self {
+            side: Some(side),
+            service: Some(service),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Agree, WayOut::Choose])
+        }
+    }
+
+    /// The same for who tidies a dictation: the words are there, as they were
+    /// said.
+    pub fn not_agreed_to_tidy(service: Service) -> Self {
+        let message = format!(
+            "These are your words as you said them: you have not said yes to {} yet, which would tidy them.",
+            service.name
+        );
+        Self {
+            service: Some(service),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Agree])
+        }
+    }
+
+    /// Settings of before name a model and no provider, and nobody has it.
+    pub fn nobody_can_tell(side: Side) -> Self {
+        let message = match side {
+            Side::Listening => {
+                "Voice cannot tell which service would listen. Choose who writes what you say."
+            }
+            Side::Reading => "Voice cannot tell which service would read. Choose who reads aloud.",
+        };
+        Self {
+            side: Some(side),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Choose])
         }
     }
 
@@ -280,6 +340,16 @@ impl Problem {
             service: Some(service),
             ..Self::new(code, message, &ways_out)
         }
+    }
+
+    /// The key may not list the voices, which says nothing of whether it may
+    /// read: the id of one can still be typed.
+    pub fn about_the_list(self) -> Self {
+        let name = self.service.as_ref().map_or("speech", |it| &it.name);
+        let message = format!(
+            "Your {name} key may not list your voices. Allow it in your account, or type the id of one."
+        );
+        Self { message, ..self }
     }
 
     /// The service stopped to write words as they are said; it goes on

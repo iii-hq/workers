@@ -150,6 +150,13 @@ pub fn free() -> Option<u64> {
 /// by with it loaded and one sentence written (`README.md`, "Memory"). Only
 /// what was measured is here.
 pub fn taken_by(model: &str) -> Option<u64> {
+    // Piper is a program of its own for each text, and its voices of one
+    // quality are the same network with other weights.
+    if model.starts_with("piper-") {
+        let mut of = PIPER.iter();
+        let of = of.find(|(quality, _)| model.ends_with(quality))?;
+        return Some(of.1 * 1_000_000);
+    }
     MEASURED
         .iter()
         .find(|(id, _)| *id == model)
@@ -162,6 +169,14 @@ const MEASURED: [(&str, u64); 5] = [
     ("whisper-base", 390),
     ("whisper-tiny", 250),
     ("zipformer-en-20m", 90),
+];
+
+/// By the end of the voice's id: `-x-low` ends in `-low` too.
+const PIPER: [(&str, u64); 4] = [
+    ("-x-low", 160),
+    ("-low", 170),
+    ("-medium", 200),
+    ("-high", 270),
 ];
 
 /// `1.2 GB`, `640 MB`.
@@ -197,6 +212,19 @@ mod tests {
         );
         assert_eq!(note(1_240_000_000, 1_240_000_000), None);
         assert_eq!(said(999_999_999), "1.0 GB");
+    }
+
+    #[test]
+    fn a_piper_voice_takes_what_its_quality_does() {
+        let takes = |id: &str| taken_by(id).map(|bytes| bytes / 1_000_000);
+        assert_eq!(takes("piper-it-it-riccardo-x-low"), Some(160));
+        assert_eq!(takes("piper-en-gb-alan-low"), Some(170));
+        assert_eq!(takes("piper-pt-br-faber-medium"), Some(200));
+        assert_eq!(takes("piper-uk-ua-mykyta-high"), Some(270));
+        for voice in crate::models::catalog() {
+            let piper = voice.id.starts_with("piper-");
+            assert!(!piper || takes(voice.id).is_some(), "{}", voice.id);
+        }
     }
 
     /// A dictation and a second pass, then nobody. Answers the seconds after
