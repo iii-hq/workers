@@ -9,7 +9,9 @@
 //! refused more often, never the other way round.
 //!
 //! It compares words, so it does not see all of it: a name in place of one
-//! that looks like it, a few words left out of a long text.
+//! that looks like it, a few words left out of a long text. Numbers are what
+//! hurts most, so each one is compared as the number it is, with its fraction
+//! and what it counts.
 
 use std::collections::HashSet;
 
@@ -25,8 +27,10 @@ pub const FEW_WORDS: usize = 4;
 const WORDS_TO_ONE_LEFT_OUT: usize = 8;
 /// What is taken back was said this many words before.
 const TAKEN_BACK_WITHIN: usize = 8;
-/// Numbers in a row that may be written as one.
-const NUMBERS_IN_ONE: usize = 6;
+/// Numbers in a row that may be written as one: a telephone, digit by digit.
+const NUMBERS_IN_ONE: usize = 12;
+/// Ways to read a few numbers in a row as one.
+const MOST_READINGS: usize = 64;
 /// Longer than any dictation; the words are compared two by two.
 const MOST_WORDS: usize = 3_000;
 
@@ -258,15 +262,59 @@ const MONEY: &[&[&str]] = &[
     &["reais", "real"], &["dollars", "dollar", "bucks", "dolares", "dolar"], &["euros", "euro"],
     &["pounds", "pound", "libras", "libra"], &["pesos", "peso"],
 ];
-/// What is measured, and how it is written after a number.
+/// What is counted and when it is, by all its names: a word stands for another
+/// one of its row, and for no other. Money, by [`MONEY`], and [`MONTHS`] too.
 #[rustfmt::skip]
-const UNITS: &[(&str, &[&str])] = &[
-    ("kb", &["kilobytes"]), ("mb", &["mega", "megas", "megabytes"]),
-    ("gb", &["giga", "gigas", "gigabytes", "gigs"]), ("tb", &["tera", "teras", "terabytes"]),
-    ("ms", &["milissegundos", "milliseconds", "milisegundos"]),
-    ("km", &["quilometros", "kilometros", "kilometers", "kilometres"]),
-    ("kg", &["quilos", "quilo", "kilos", "kilo", "kilograms"]),
-    ("cm", &["centimetros", "centimeters"]),
+const SAME: &[&[&str]] = &[
+    &["segundo", "segundos", "second", "seconds", "sec", "secs", "seg", "s"],
+    &["minuto", "minutos", "minute", "minutes", "min", "mins", "m"],
+    &["hora", "horas", "hour", "hours", "hr", "hrs", "h"],
+    &["dia", "dias", "day", "days", "d"], &["semana", "semanas", "week", "weeks"],
+    &["mes", "meses", "month", "months"], &["ano", "anos", "year", "years"],
+    &["ms", "milissegundo", "milissegundos", "milisegundo", "milisegundos", "millisecond", "milliseconds"],
+    &["kb", "kilobyte", "kilobytes", "quilobytes"], &["mb", "mega", "megas", "megs", "megabyte", "megabytes"],
+    &["gb", "giga", "gigas", "gigs", "gigabyte", "gigabytes"], &["tb", "tera", "teras", "terabyte", "terabytes"],
+    &["km", "quilometro", "quilometros", "kilometro", "kilometros", "kilometer", "kilometers", "kilometre", "kilometres"],
+    &["m", "metro", "metros", "meter", "meters", "metre", "metres"],
+    &["cm", "centimetro", "centimetros", "centimeter", "centimeters", "centimetre", "centimetres"],
+    &["mm", "milimetro", "milimetros", "millimeter", "millimeters", "millimetre", "millimetres"],
+    &["kg", "quilo", "quilos", "kilo", "kilos", "kilogram", "kilograms"], &["g", "grama", "gramas", "gram", "grams", "gramo", "gramos"],
+    &["l", "litro", "litros", "liter", "liters", "litre", "litres"], &["percent"],
+    &["segunda", "segundas", "monday", "mondays", "lunes"], &["terca", "tercas", "tuesday", "tuesdays", "martes"],
+    &["quarta", "quartas", "wednesday", "wednesdays", "miercoles"], &["quinta", "quintas", "thursday", "thursdays", "jueves"],
+    &["sexta", "sextas", "friday", "fridays", "viernes"], &["sabado", "sabados", "saturday", "saturdays"],
+    &["domingo", "domingos", "sunday", "sundays"],
+    &["ontem", "yesterday", "ayer"], &["hoje", "today", "hoy"], &["amanha", "tomorrow", "manana"], &["tonight"],
+    &["manha", "manhas", "morning", "mornings", "manana", "am"], &["madrugada", "madrugadas", "am"],
+    &["tarde", "tardes", "afternoon", "afternoons", "pm"], &["noite", "noites", "night", "nights", "noche", "noches", "pm"],
+    &["evening", "evenings", "pm"], &["noon", "midday", "mediodia", "pm"], &["midnight", "medianoche", "am"],
+];
+/// The first is 1: "23/12", for the 23rd of December.
+#[rustfmt::skip]
+const MONTHS: &[&[&str]] = &[
+    &["janeiro", "january", "enero", "jan"], &["fevereiro", "february", "febrero", "fev", "feb"],
+    &["marco", "march", "marzo"], &["abril", "april", "abr", "apr"], &["maio", "may", "mayo"],
+    &["junho", "june", "junio", "jun"], &["julho", "july", "julio", "jul"], &["agosto", "august", "aug"],
+    &["setembro", "september", "septiembre", "sep", "sept"], &["outubro", "october", "octubre", "oct"],
+    &["novembro", "november", "noviembre", "nov"], &["dezembro", "december", "diciembre", "dec"],
+];
+/// These go with a time or a date that says the same without them: "às oito
+/// da manhã" is "8h", and "dia doze de maio" is "12/05". The minutes, only
+/// with their hours.
+#[rustfmt::skip]
+const MAY_GO: &[&str] = &[
+    "dia", "day", "hora", "horas", "hour", "hours", "segundo", "second",
+    "manha", "morning", "manana", "madrugada", "tarde", "afternoon", "noite", "night", "noche", "evening",
+    "noon", "midday", "mediodia", "midnight", "medianoche", "am", "pm",
+];
+/// "In a week" is "in 1 week". "A semana" is the week.
+#[rustfmt::skip]
+const AFTER_AN: &[&str] = &["second", "minute", "hour", "day", "week", "month", "year", "dollar", "pound"];
+const HOURS: &[&str] = &["hora", "horas", "hour", "hours"];
+const MINUTES: &[&str] = &["minuto", "minutos", "minute", "minutes"];
+/// Written after the digits, and says no more than they do: "8h", "1st".
+const AFTER_DIGITS: &[&str] = &[
+    "h", "hs", "o", "a", "\u{ba}", "\u{aa}", "st", "nd", "rd", "th",
 ];
 /// Signs that are said by their names in an address or a path.
 const SIGNS: &[(char, &[&str])] = &[
@@ -276,6 +324,15 @@ const SIGNS: &[(char, &[&str])] = &[
     ('-', &["traco", "hifen", "guion", "dash", "hyphen"]),
     ('_', &["underline", "underscore"]),
 ];
+
+/// Between a number and its fraction, said and written: "um vírgula cinco",
+/// "1,5". [`words`] of both have [`POINT`] there.
+const POINTS: &[&str] = &["virgula", "coma", "comma", "ponto", "punto", "point", "dot"];
+const POINT: &str = ".";
+/// Between the parts of a number: "vinte e um".
+const JOINS: &[&str] = &["e", "y", "and"];
+/// See [`half`].
+const HALF: &[&str] = &["meia", "meio", "half", "media", "medio"];
 
 /// Between it and the hour.
 const AFTER_AN_HOUR: &[&str] = &["da", "de", "la", "in", "the", "at", "horas", "hours"];
@@ -308,21 +365,14 @@ const NUMBERS: &[(u64, &[&str])] = &[
 ];
 #[rustfmt::skip]
 const NOT_SURE: &[(u64, &[&str])] = &[
-    (0, &["oh"]), (1, &["um", "uma", "un", "una", "uno", "one", "a", "primeiro", "primeira", "primero", "primera", "first"]),
+    (0, &["oh"]), (1, &["um", "uma", "un", "una", "uno", "one", "a", "an", "primeiro", "primeira", "primero", "primera", "first"]),
     (2, &["dos", "segundo", "segunda", "second"]), (3, &["terceiro", "terceira", "tercero", "tercera", "third"]),
     (4, &["quarto", "quarta", "cuarto", "cuarta", "fourth"]), (5, &["quinto", "quinta", "fifth"]),
-    (6, &["sexto", "sexta", "sixth", "meia"]), (7, &["setimo", "septimo", "seventh"]),
+    (6, &["sexto", "sexta", "sixth"]), (7, &["setimo", "septimo", "seventh"]),
     (8, &["oitavo", "octavo", "eighth"]), (9, &["nono", "noveno", "ninth"]),
-    (10, &["decimo", "tenth"]), (11, &["once"]), (12, &["doce", "noon", "meio", "mediodia"]),
-    (15, &["quarter", "cuarto", "quarto"]), (24, &["midnight", "medianoche"]),
-    (5, &["meio", "meia", "half", "medio", "media"]),
-    (30, &["meia", "half", "media"]), (45, &["quarter"]),
-    // "23/12", for the 23rd of December.
-    (1, &["janeiro", "enero", "january"]), (2, &["fevereiro", "febrero", "february"]),
-    (3, &["marco", "marzo", "march"]), (4, &["abril", "april"]), (5, &["maio", "mayo", "may"]),
-    (6, &["junho", "junio", "june"]), (7, &["julho", "julio", "july"]), (8, &["agosto", "august"]),
-    (9, &["setembro", "septiembre", "september"]), (10, &["outubro", "octubre", "october"]),
-    (11, &["novembro", "noviembre", "november"]), (12, &["dezembro", "diciembre", "december"]),
+    (10, &["decimo", "tenth"]), (11, &["once"]), (12, &["doce", "noon", "mediodia"]),
+    (15, &["quarter", "cuarto", "quarto"]), (24, &["midnight", "medianoche"]), (0, &["midnight", "medianoche"]),
+    (45, &["quarter"]),
 ];
 const TIMES: &[(u64, &[&str])] = &[
     (100, &["hundred"]),
@@ -341,9 +391,9 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         return None;
     }
     let ratio = cleaned.chars().count() as f64 / raw.chars().count().max(1) as f64;
-    let said = words(&spoken(raw));
+    let said = with_points(words(&spoken(raw)));
     let (text, markers) = without_markers(cleaned);
-    let kept = words(&spoken(&text));
+    let kept = with_points(words(&spoken(&text)));
     if ratio > MAX_LENGTH_RATIO
         || said.len() < FEW_WORDS
         || said.len().max(kept.len()) > MOST_WORDS
@@ -354,14 +404,20 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     let (there, was_said) = in_order(&said, &kept);
     let taken_back = taken_back(&said, &there);
     let stands = |at: usize| !there[at] && !taken_back[at] && !is_again(&said, at);
-    let lost: Vec<&str> = (0..said.len())
+    let lost_at: Vec<usize> = (0..said.len())
         .filter(|at| stands(*at) && !kept.contains(&said[*at]))
-        .map(|at| said[at].as_str())
         .collect();
-    let new: Vec<&str> = (0..kept.len())
+    let lost: Vec<&str> = lost_at.iter().map(|at| said[*at].as_str()).collect();
+    let new_at: Vec<usize> = (0..kept.len())
         .filter(|at| !was_said[*at] && !said.contains(&kept[*at]))
-        .map(|at| kept[at].as_str())
         .collect();
+    let new: Vec<&str> = new_at.iter().map(|at| kept[*at].as_str()).collect();
+    let hinted: HashSet<String> = hints.iter().flat_map(|hint| words(hint)).collect();
+    let (was, is_now) = (numbers(&said), numbers(&kept));
+    let in_a_number = |numbers: &[Number], at: usize| {
+        let mut numbers = numbers.iter();
+        numbers.any(|number| (number.from..=number.at).contains(&at))
+    };
     // "Copy it before you delete it", said the other way round. With something
     // taken back a word may rightly come from there.
     let changed_order = !taken_back.contains(&true)
@@ -371,20 +427,25 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
                 && said.contains(&kept[at])
                 && !is(word, &[SMALL, FILLERS, ORDER])
                 && !is(word, MONEY)
-                && number_words(word).is_empty()
-                && !word.contains(|c: char| c.is_ascii_digit())
+                && word != "percent"
+                && !in_a_number(&is_now, at)
         });
+    // "Tuesday at ten, no wait, Tuesday is a holiday": the day went with it.
+    let went = |word: &str| (0..said.len()).any(|at| taken_back[at] && said[at] == word);
+    let still_lost: Vec<&str> = lost.iter().copied().filter(|word| !went(word)).collect();
     if says_the_contrary(&said, &kept, &lost, &new)
         || changed_order
         || lost.iter().any(|word| is(word, &[ASKS]))
         || !taken_back[0] && asks_no_more(&said[0], &kept[0], cleaned)
-        || !numbers_hold(&said, &kept, markers, &taken_back)
+        || !names_hold(&said, &kept, &still_lost, markers, &hinted)
+        || !numbers_hold(&said, &kept, &was, &is_now, markers, &taken_back)
         || !code_holds(raw, cleaned, &taken_back)
     {
         return None;
     }
 
     // What was said and is not there.
+    let kept_names = names(&kept);
     let has_a_sign = |word: &str| {
         let mut signs = SIGNS.iter().filter(|(_, names)| names.contains(&word));
         signs.any(|(sign, _)| is_within_a_word(*sign, cleaned))
@@ -393,28 +454,29 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         is(word, &[SMALL, FILLERS])
             || markers > 0 && is(word, &[ORDER])
             || new.iter().any(|new| alike(new, word))
-            || !number_words(word).is_empty()
+            || is_named(&kept_names, word)
             || has_a_sign(word)
     };
-    let hinted: HashSet<String> = hints.iter().flat_map(|hint| words(hint)).collect();
     // One that was heard as something else has nothing in common with it.
     let misheard = new.iter().filter(|word| hinted.contains(**word)).count();
-    let left_out = lost.iter().filter(|word| !explained(word)).count();
+    let unexplained = |at: &&usize| !in_a_number(&was, **at) && !explained(&said[**at]);
+    let left_out = lost_at.iter().filter(unexplained).count();
     if left_out > misheard + said.len() / WORDS_TO_ONE_LEFT_OUT {
         return None;
     }
 
     // What is there and was not said.
-    let explained = |word: &str| {
-        is(word, &[SMALL])
+    let explained = |at: usize| {
+        let word = kept[at].as_str();
+        in_a_number(&is_now, at)
+            || is(word, &[SMALL])
             || hinted.contains(word)
-            || !number_words(word).is_empty()
             || word.chars().any(|c| c.is_ascii_digit())
             || is_a_sign(word)
             || is_the_same(word, &lost)
             || (0..said.len()).any(|at| !there[at] && alike(word, &said[at]))
     };
-    let is_said = new.iter().all(|word| explained(word));
+    let is_said = new_at.iter().all(|at| explained(*at));
     is_said.then(|| cleaned.to_string())
 }
 
@@ -435,6 +497,7 @@ fn spoken(text: &str) -> String {
         ("pour cent", "percent"),
         (":00", " "),
         ("h00", "h "),
+        (" minus ", " menos "),
         // "Para" alone is "for", and "deixa" is "let".
         ("para de ", "pare de "),
         ("deixa de ", "pare de "),
@@ -443,7 +506,25 @@ fn spoken(text: &str) -> String {
     ] {
         spoken = spoken.replace(sign, word);
     }
-    without_cents(&spoken)
+    without_marks(&without_cents(&with_minus(&spoken)))
+}
+
+/// "-2" is "menos 2".
+fn with_minus(text: &str) -> String {
+    let mut before = ' ';
+    let mut chars = text.chars().peekable();
+    let mut spoken = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        let is_minus = matches!(c, '-' | '\u{2212}')
+            && (before.is_whitespace() || before == '(')
+            && chars.peek().is_some_and(char::is_ascii_digit);
+        match is_minus {
+            true => spoken.push_str("menos "),
+            false => spoken.push(c),
+        }
+        before = c;
+    }
+    spoken
 }
 
 /// "250,00" is "250".
@@ -459,6 +540,62 @@ fn without_cents(text: &str) -> String {
         cents = parts.peek().is_some() && digits.ends_with(|c: char| c.is_ascii_digit());
     }
     whole
+}
+
+/// The marks between the digits of a number, as they are said: "1,5" is
+/// "1 point 5". Those of "1.250,50" and "1,200,000" between threes say nothing.
+fn without_marks(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let is_digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
+    let mut spoken = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if !is_digit(at) {
+            spoken.push(chars[at]);
+            at += 1;
+            continue;
+        }
+        // The digits, and the marks between them.
+        let (mut parts, mut marks) = (vec![String::new()], Vec::new());
+        while is_digit(at) || matches!(chars.get(at), Some('.' | ',')) && is_digit(at + 1) {
+            match chars[at] {
+                mark @ ('.' | ',') => {
+                    marks.push(mark);
+                    parts.push(String::new());
+                }
+                digit => parts.last_mut().expect("one at least").push(digit),
+            }
+            at += 1;
+        }
+        let threes = marks.iter().zip(&parts[1..]);
+        let threes = threes.take_while(|(mark, part)| **mark == marks[0] && part.len() == 3);
+        let threes = match threes.count() {
+            some if parts[0].len() <= 3 && !parts[0].starts_with('0') => some,
+            _ => 0,
+        };
+        // What follows them is a fraction, or they were no threes: "192.168.0.1".
+        let fraction = marks.len() - threes;
+        let has_threes = fraction == 0 || fraction == 1 && marks[threes] != marks[0];
+        let whole = 1 + if has_threes { threes } else { 0 };
+        spoken.push_str(&parts[..whole].concat());
+        for part in &parts[whole..] {
+            spoken.push_str(" point ");
+            spoken.push_str(part);
+        }
+    }
+    spoken
+}
+
+/// [`POINT`] for the word between a number and its fraction.
+fn with_points(mut words: Vec<String>) -> Vec<String> {
+    let is_number =
+        |word: &str| word.contains(|c: char| c.is_ascii_digit()) || !number_words(word).is_empty();
+    for at in 1..words.len().saturating_sub(1) {
+        if is(&words[at], &[POINTS]) && is_number(&words[at - 1]) && is_number(&words[at + 1]) {
+            words[at] = POINT.to_string();
+        }
+    }
+    words
 }
 
 /// Which of the words that were said the speaker took back.
@@ -541,13 +678,86 @@ fn is_within_a_word(sign: char, text: &str) -> bool {
         .any(|c| c[1] == sign && c[0].is_alphanumeric() && c[2].is_alphanumeric())
 }
 
-/// "GB" for gigas, "R$" for reais.
+/// "GB" for gigas, "R$" for reais, "PM" for the afternoon.
 fn is_the_same(new: &str, lost: &[&str]) -> bool {
-    let units = UNITS.iter().filter(|(short, _)| *short == new);
-    let mut names = units
-        .map(|(_, names)| *names)
-        .chain(MONEY.iter().filter(|names| names.contains(&new)).copied());
-    names.any(|names| lost.iter().any(|lost| names.contains(lost)))
+    rows(new).any(|row| lost.iter().any(|lost| row.contains(lost)))
+}
+
+/// The rows a name of what is counted is in.
+fn rows(name: &str) -> impl Iterator<Item = &'static [&'static str]> + '_ {
+    let all = SAME.iter().chain(MONEY).chain(MONTHS).copied();
+    all.filter(move |row| row.contains(&name))
+}
+
+/// The names of what is counted in a text: the "gb" of "3GB" too.
+fn names(words: &[String]) -> Vec<&str> {
+    let is_digit = |c: char| c.is_ascii_digit();
+    let mut names = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        if let Some(first) = word.find(is_digit) {
+            names.extend(
+                word[first..]
+                    .split(is_digit)
+                    .filter(|part| !part.is_empty()),
+            );
+            continue;
+        }
+        // "I am", and what is left of "it's".
+        let after_a_number = at > 0
+            && (words[at - 1].contains(is_digit) || !number_words(&words[at - 1]).is_empty());
+        if word.len() > 1 && (word != "am" || after_a_number) {
+            names.push(word);
+        }
+    }
+    names
+}
+
+/// Whether one of `names` is `name`, or another one of its row.
+fn is_named(names: &[&str], name: &str) -> bool {
+    rows(name).any(|row| names.iter().any(|name| row.contains(name)))
+}
+
+/// What is counted, the days and the months are the ones that were said, and
+/// no weeks are months now.
+fn names_hold(
+    said: &[String],
+    kept: &[String],
+    lost: &[&str],
+    markers: usize,
+    hinted: &HashSet<String>,
+) -> bool {
+    let (was, is_now) = (names(said), names(kept));
+    // "12/05", for the twelfth of May.
+    let by_number = |name: &str, other: &[String]| {
+        let month = MONTHS.iter().position(|row| row.contains(&name));
+        let is_it = |digits: &String| digits.parse() == Ok(month.unwrap_or_default() + 1);
+        month.is_some() && numbers(other).iter().any(|n| n.digits.iter().any(is_it))
+    };
+    let all_said = is_now.iter().all(|name| {
+        let named = rows(name).next().is_some();
+        let after_digits = !kept.iter().any(|word| word == name);
+        was.contains(name)
+            || is_named(&was, name)
+            || by_number(name, said)
+            || hinted.contains(*name)
+            || match after_digits {
+                true => is(name, &[AFTER_DIGITS]) || said.iter().any(|word| word == name),
+                // "Everyday", in two words.
+                false => !named || said.iter().any(|word| word.ends_with(name)),
+            }
+    });
+    let none_lost = lost.iter().all(|name| {
+        // The "m" of "I'm" is no metre.
+        name.len() == 1
+            || rows(name).next().is_none()
+            || is_named(&is_now, name)
+            || by_number(name, kept)
+            || is(name, &[MAY_GO])
+            || is(name, &[MINUTES]) && was.iter().any(|name| is(name, &[HOURS]))
+            // "Primeiro o café, segundo o leite."
+            || markers > 0 && !number_words(name).is_empty()
+    });
+    all_said && none_lost
 }
 
 fn is(word: &str, lists: &[&[&str]]) -> bool {
@@ -717,14 +927,34 @@ fn alike(a: &str, b: &str) -> bool {
     4 * usize::from(common(&a, &b)[0][0]) >= a.len() + b.len()
 }
 
-/// A number of a text.
+/// A number of a text, or the [`POINT`] in one.
 #[derive(Debug, Clone, PartialEq)]
 struct Number {
-    digits: String,
-    /// The word it ends at.
+    /// What it is, and what else it may be: "quarter" is 15 and 45.
+    digits: Vec<String>,
+    /// The words it begins and ends at.
+    from: usize,
     at: usize,
     /// It is one, and has to be in the other text too.
     sure: bool,
+    /// Right after the one before: the two may be one, "nineteen ninety".
+    goes_on: bool,
+}
+
+impl Number {
+    fn new(digits: String, at: usize, sure: bool) -> Self {
+        Self {
+            digits: vec![digits],
+            from: at,
+            at,
+            sure,
+            goes_on: false,
+        }
+    }
+
+    fn is_point(&self) -> bool {
+        self.digits[0] == POINT
+    }
 }
 
 fn number_words(word: &str) -> Vec<(u64, bool)> {
@@ -734,25 +964,72 @@ fn number_words(word: &str) -> Vec<(u64, bool)> {
             .map(|(value, _)| (*value, sure))
             .collect::<Vec<_>>()
     };
-    [of(NUMBERS, true), of(NOT_SURE, false), of(TIMES, true)].concat()
+    let months = (1..).zip(MONTHS);
+    let month = months.filter(|(_, row)| row.contains(&word));
+    let month = month.map(|(value, _)| (value, false)).collect();
+    [
+        of(NUMBERS, true),
+        of(NOT_SURE, false),
+        month,
+        of(TIMES, true),
+    ]
+    .concat()
+}
+
+/// What "meia" is at `at`: the half of what was said before it, half an hour,
+/// noon, midnight or, in a telephone, a six. `None` for "no meio da tela".
+fn half(words: &[String], at: usize, after_a_number: bool) -> Option<Number> {
+    let word = |at: usize| words.get(at).map_or("", String::as_str);
+    if !is(word(at), &[HALF]) {
+        return None;
+    }
+    let of = |digits: &[&str], to: usize, sure: bool| {
+        Some(Number {
+            digits: digits.iter().map(ToString::to_string).collect(),
+            from: at,
+            at: to,
+            sure,
+            goes_on: false,
+        })
+    };
+    // "Half an hour".
+    let an = usize::from(matches!(word(at + 1), "a" | "an"));
+    let counted = rows(word(at + 1 + an)).next().is_some();
+    let joined = |at: usize| is(word(at), &[JOINS]);
+    let after =
+        after_a_number && at > 1 && (joined(at - 1) || word(at - 1) == "a" && joined(at - 2));
+    match (word(at), word(at + 1)) {
+        ("meio" | "medio", "dia") => of(&["12"], at + 1, true),
+        ("meia" | "media", "noite" | "noche") => of(&["24", "0"], at + 1, true),
+        _ if after => of(&[".5", "30"], at, true),
+        (_, "past") => of(&["30"], at, true),
+        _ if counted => of(&["0.5", "30"], at, true),
+        ("meia", _) => of(&["6"], at, false),
+        _ => None,
+    }
 }
 
 /// The numbers of a text, in digits and in words, as digits.
 fn numbers(words: &[String]) -> Vec<Number> {
     let mut found: Vec<Number> = Vec::new();
-    // One that is still being said, and what may be added to it.
-    let mut open: Option<(u64, u64, usize)> = None;
-    let close = |open: &mut Option<(u64, u64, usize)>, found: &mut Vec<Number>| {
-        if let Some((value, _, at)) = open.take() {
-            let digits = value.to_string();
-            found.push(Number {
-                digits,
-                at,
-                sure: true,
-            });
+    // One that is still being said, what may be added to it, and its words.
+    let mut open: Option<(u64, u64, usize, usize)> = None;
+    let close = |open: &mut Option<(u64, u64, usize, usize)>, found: &mut Vec<Number>| {
+        if let Some((value, _, from, at)) = open.take() {
+            let number = Number::new(value.to_string(), at, true);
+            found.push(Number { from, ..number });
         }
     };
+    let mut next = 0;
     for (at, word) in words.iter().enumerate() {
+        if at < next {
+            continue;
+        }
+        if word == POINT {
+            close(&mut open, &mut found);
+            found.push(Number::new(word.clone(), at, true));
+            continue;
+        }
         if word.chars().any(|c| c.is_ascii_digit()) {
             close(&mut open, &mut found);
             let runs: Vec<&str> = word
@@ -760,24 +1037,26 @@ fn numbers(words: &[String]) -> Vec<Number> {
                 .filter(|run| !run.is_empty())
                 .collect();
             match runs.as_slice() {
-                [only] if *only == word && only.len() < 10 => {
-                    open = only.parse().ok().map(|value| (value, 0, at));
-                    // As it was written, zeros at the start included.
-                    if only.starts_with('0') {
-                        open = None;
-                        found.push(Number {
-                            digits: only.to_string(),
-                            at,
-                            sure: true,
-                        });
-                    }
+                // As it was written, zeros at the start included.
+                [only] if *only == word && only.len() < 10 && !only.starts_with('0') => {
+                    open = only.parse().ok().map(|value| (value, 0, at, at));
                 }
-                runs => found.extend(runs.iter().map(|run| Number {
-                    digits: run.to_string(),
-                    at,
-                    sure: true,
-                })),
+                runs => {
+                    let runs = runs.iter();
+                    found.extend(runs.map(|run| Number::new(run.to_string(), at, true)));
+                }
             }
+            continue;
+        }
+        let is_near = |last: &Number| at - last.at <= 4;
+        if let Some(half) = half(
+            words,
+            at,
+            open.is_some() || found.last().is_some_and(is_near),
+        ) {
+            close(&mut open, &mut found);
+            next = half.at + 1;
+            found.push(half);
             continue;
         }
         if let Some((times, _)) = TIMES
@@ -785,15 +1064,13 @@ fn numbers(words: &[String]) -> Vec<Number> {
             .find(|(_, words)| words.contains(&word.as_str()))
         {
             open = match open.take() {
-                Some((value, _, _)) => {
-                    let (whole, last) = if *times > 100 {
-                        (0, value)
-                    } else {
-                        (value / 1_000 * 1_000, value % 1_000)
-                    };
-                    Some((whole + last.max(1) * times, *times, at))
+                Some((value, _, from, _)) => {
+                    // "One million two hundred thousand" has a million already.
+                    let more = if *times == 100 { 1_000 } else { times * 1_000 };
+                    let (whole, last) = (value / more * more, value % more);
+                    Some((whole + last.max(1) * times, *times, from, at))
                 }
-                None => Some((*times, *times, at)),
+                None => Some((*times, *times, at, at)),
             };
             continue;
         }
@@ -805,84 +1082,144 @@ fn numbers(words: &[String]) -> Vec<Number> {
                 _ => 100,
             };
             open = match open.take() {
-                Some((so_far, free, _)) if *value > 0 && *value < free => {
-                    Some((so_far + value, room, at))
+                Some((so_far, free, from, _)) if *value > 0 && *value < free => {
+                    Some((so_far + value, room, from, at))
                 }
                 other => {
                     open = other;
                     close(&mut open, &mut found);
-                    Some((*value, room, at))
+                    Some((*value, room, at, at))
                 }
             };
             continue;
         }
         // "vinte e um", "twenty one".
-        let one = values.contains(&(1, false));
-        if let Some((so_far, free, _)) = open
+        let is_article = matches!(word.as_str(), "a" | "an");
+        let one = values.contains(&(1, false)) && !is_article;
+        if let Some((so_far, free, from, _)) = open
             && one
             && free > 1
-            && word != "a"
         {
-            open = Some((so_far + 1, 1, at));
+            open = Some((so_far + 1, 1, from, at));
             continue;
         }
-        let joins = matches!(word.as_str(), "e" | "y" | "and");
-        if !joins {
+        if !is(word, &[JOINS]) {
             close(&mut open, &mut found);
         }
-        found.extend(values.iter().map(|(value, _)| Number {
-            digits: value.to_string(),
-            at,
-            sure: false,
-        }));
+        let after = words.get(at + 1).map_or("", String::as_str);
+        if values.is_empty() || is_article && !is(after, &[AFTER_AN]) {
+            continue;
+        }
+        let ends = found.last().map(|number| (number.at + 1, number.sure));
+        found.push(Number {
+            digits: values.iter().map(|(value, _)| value.to_string()).collect(),
+            // "Uma hora" counts, and so does the last of "três dois um".
+            // Alone it may only be an article.
+            sure: one
+                && (after == POINT || rows(after).next().is_some() || ends == Some((at, true))),
+            ..Number::new(String::new(), at, false)
+        });
     }
     close(&mut open, &mut found);
-    found.sort_by_key(|number| number.at);
+    found.sort_by_key(|number| (number.from, number.at));
+    for at in 1..found.len() {
+        // "Half past nine" is 9:30.
+        if words
+            .get(found[at - 1].at + 1)
+            .is_some_and(|word| word == "past")
+        {
+            found.swap(at - 1, at);
+        }
+    }
+    for at in 1..found.len() {
+        let (last, from) = (found[at - 1].at, found[at].from);
+        let joined = from == last + 2 && is(&words[last + 1], &[JOINS]);
+        // "Dois quilos e meio".
+        found[at].goes_on = from <= last + 1 || joined || found[at].digits[0] == ".5";
+    }
     found
 }
 
 /// Every number that was not taken back is in the text, in the same order, and
 /// none that was not said.
-fn numbers_hold(said: &[String], kept: &[String], markers: usize, taken_back: &[bool]) -> bool {
-    let (was, mut is) = (numbers(said), numbers(kept));
+fn numbers_hold(
+    said: &[String],
+    kept: &[String],
+    was: &[Number],
+    is_now: &[Number],
+    markers: usize,
+    taken_back: &[bool],
+) -> bool {
+    let mut is_now = is_now.to_vec();
+    if said
+        .iter()
+        .any(|word| rows(word).any(|row| MONEY.contains(&row)))
+    {
+        without_price_points(&mut is_now, was);
+    }
     // "Três da tarde" is "15h", and never "3h".
-    let is_early = said_later(said, taken_back) && !kept.iter().any(|word| is_later(word)) && {
-        let hour = |number: &Number| number.digits.parse::<u64>().unwrap_or(0);
-        !is.iter().any(|number| (12..=24).contains(&hour(number)))
-    };
-    if is_early || changed_places(&was, &is) {
+    let is_early =
+        said_later(said, was, taken_back) && !kept.iter().any(|word| is_later(word)) && {
+            let hour = |digits: &String| digits.parse::<u64>().unwrap_or(0);
+            let mut hours = is_now.iter().flat_map(|number| &number.digits);
+            !hours.any(|digits| (12..=24).contains(&hour(digits)))
+        };
+    if is_early || changed_places(was, &is_now) {
         return false;
     }
-    is.extend((1..=markers).map(|n| Number {
-        digits: n.to_string(),
-        at: usize::MAX,
-        sure: false,
-    }));
+    is_now.extend((1..=markers).map(|n| Number::new(n.to_string(), usize::MAX, false)));
     let later = said.iter().any(|word| is_later(word));
-    let (was_written, is_written) = (written(&was), written(&is));
-    let held = |numbers: &[Number], at: usize, other: &HashSet<String>| {
-        together(numbers)
-            .filter(|(range, _)| range.contains(&at))
-            .any(|(_, digits)| other.contains(&digits) || later && in_the_afternoon(&digits, other))
+    let (was_written, is_written) = (written(was), written(&is_now));
+    let held = |numbers: &[Number], other: &HashSet<String>| {
+        let mut held = vec![false; numbers.len()];
+        for (range, digits) in together(numbers) {
+            if other.contains(&digits) || later && in_the_afternoon(&digits, other) {
+                held[range].fill(true);
+            }
+        }
+        held
     };
-    let all_there = (0..was.len())
-        .filter(|at| was[*at].sure && !taken_back[was[*at].at])
-        .all(|at| held(&was, at, &is_written));
-    let none_new = (0..is.len())
-        .filter(|at| is[*at].sure)
-        .all(|at| held(&is, at, &was_written));
-    all_there && none_new
+    let was_kept = was.iter().zip(held(was, &is_written));
+    let was_said = is_now.iter().zip(held(&is_now, &was_written));
+    was_kept
+        .filter(|(number, _)| number.sure && !taken_back[number.at])
+        .chain(was_said.filter(|(number, _)| number.sure))
+        .all(|(_, held)| held)
+}
+
+/// "Dezenove e noventa" and "nine dollars and five cents" are written with a
+/// point that nobody said.
+fn without_price_points(is_now: &mut Vec<Number>, was: &[Number]) {
+    let same = |a: &Number, b: &Number| {
+        a.digits[0].trim_start_matches('0') == b.digits[0].trim_start_matches('0')
+    };
+    let mut at = 1;
+    while at + 1 < is_now.len() {
+        let (whole, cents) = (&is_now[at - 1], &is_now[at + 1]);
+        let is_price = is_now[at].is_point()
+            && cents.digits[0].len() == 2
+            && was
+                .windows(2)
+                .any(|said| same(&said[0], whole) && same(&said[1], cents));
+        if is_price {
+            is_now.remove(at);
+        }
+        at += 1;
+    }
 }
 
 /// An hour of the afternoon: "três da tarde", "seven in the evening".
-fn said_later(said: &[String], taken_back: &[bool]) -> bool {
+fn said_later(said: &[String], was: &[Number], taken_back: &[bool]) -> bool {
+    let ends = |at: usize| was.iter().any(|number| number.at == at);
+    let midnight = |at: usize| was.iter().any(|n| n.from < at && n.at == at);
     (0..said.len()).any(|at| {
-        let mut before = said[..at].iter().rev();
+        let mut before = (0..at).rev();
         is_later(&said[at])
+            && !midnight(at)
             && !taken_back[at]
             && before
-                .find(|word| !is(word, &[AFTER_AN_HOUR]))
-                .is_some_and(|word| !number_words(word).is_empty() || word.parse::<u64>().is_ok())
+                .find(|at| !is(&said[*at], &[AFTER_AN_HOUR]))
+                .is_some_and(ends)
     })
 }
 
@@ -903,22 +1240,48 @@ fn changed_places(was: &[Number], is: &[Number]) -> bool {
     !same_place && was == is
 }
 
-/// Each number, and each few in a row as one: "nineteen ninety", "1.000".
+/// Each number, and each few in a row as one: "nineteen ninety", "1.5". One
+/// with a point is that number whole, and no part of it.
 fn together(
     numbers: &[Number],
 ) -> impl Iterator<Item = (std::ops::RangeInclusive<usize>, String)> + '_ {
-    (0..numbers.len()).flat_map(move |from| {
-        let last = (from + NUMBERS_IN_ONE).min(numbers.len());
-        (from..last).map(move |to| {
-            let digits: String = numbers[from..=to]
-                .iter()
-                .map(|n| n.digits.as_str())
-                .collect();
-            let bare = digits.trim_start_matches('0');
-            let digits = if bare.is_empty() { "0" } else { bare }.to_string();
-            (from..=to, digits)
+    let is_point = |at: usize| numbers.get(at).is_some_and(Number::is_point);
+    let begins = move |at: usize| !is_point(at) && (at == 0 || !is_point(at - 1));
+    let ends = move |at: usize| !is_point(at) && !is_point(at + 1);
+    (0..numbers.len())
+        .filter(move |from| begins(*from))
+        .flat_map(move |from| {
+            let mut so_far = vec![String::new()];
+            let mut ranges = Vec::new();
+            for to in from..(from + NUMBERS_IN_ONE).min(numbers.len()) {
+                // Only the number right before a point has it.
+                if to > from
+                    && (!numbers[to].goes_on
+                        || is_point(to) && to != from + 1 && !is_point(from + 1))
+                {
+                    break;
+                }
+                let more = |digits: &String| {
+                    let also = numbers[to].digits.iter();
+                    also.map(|more| format!("{digits}{more}"))
+                        .collect::<Vec<_>>()
+                };
+                so_far = so_far.iter().flat_map(more).take(MOST_READINGS).collect();
+                if ends(to) {
+                    ranges.extend(so_far.iter().map(|digits| (from..=to, bare(digits))));
+                }
+            }
+            ranges
         })
-    })
+}
+
+/// Without the zeros at its start: "09" is 9, and "0.5" stays.
+fn bare(digits: &str) -> String {
+    let bare = digits.trim_start_matches('0');
+    match bare.starts_with(|c: char| c.is_ascii_digit()) {
+        true => bare.to_string(),
+        false => format!("0{bare}"),
+    }
 }
 
 fn written(numbers: &[Number]) -> HashSet<String> {
@@ -960,8 +1323,9 @@ mod tests {
     #[test]
     fn numbers_are_the_same_in_digits_and_in_words() {
         let of = |text: &str| {
-            let sure = numbers(&words(text)).into_iter().filter(|n| n.sure);
-            sure.map(|n| n.digits).collect::<Vec<_>>()
+            let words = with_points(words(&spoken(text)));
+            let sure = numbers(&words).into_iter().filter(|n| n.sure);
+            sure.map(|n| n.digits.join("|")).collect::<Vec<_>>()
         };
         assert_eq!(of("vinte e cinco entregas"), ["25"]);
         assert_eq!(of("quatrocentos e oitenta e dois"), ["482"]);
@@ -971,6 +1335,27 @@ mod tests {
         assert_eq!(of("dez doze quinze"), ["10", "12", "15"]);
         assert_eq!(of("às 10h30 e 09"), ["10", "30", "09"]);
         assert_eq!(of("one of the second ones once"), Vec::<String>::new());
+        assert_eq!(of("um vírgula zero cinco"), ["1", ".", "0", "5"]);
+        for one in ["1,5", "um vírgula cinco", "one point five"] {
+            assert_eq!(of(one), ["1", ".", "5"], "{one}");
+        }
+        assert_eq!(
+            of("R$ 1.250,50 or $1,200,000"),
+            ["1250", ".", "50", "1200000"]
+        );
+        assert_eq!(of("192.168.0.1"), ["192", ".", "168", ".", "0", ".", "1"]);
+        assert_eq!(
+            of("one million two hundred thousand and three"),
+            ["1200003"]
+        );
+        assert_eq!(
+            of("três dois um, uma hora e uma tela"),
+            ["3", "2", "1", "1"]
+        );
+        assert_eq!(of("um giga e meio, no meio da tela"), ["1", ".5|30"]);
+        assert_eq!(of("meia hora ao meio dia"), ["0.5|30", "12"]);
+        assert_eq!(of("half past nine"), ["9", "30"]);
+        assert_eq!(of("in a week, a semana, half a week"), ["0.5|30"]);
     }
 
     #[test]
@@ -1113,6 +1498,205 @@ mod tests {
             (
                 "the limit is two hundred requests per minute",
                 "The limit is 200 requests per second.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+    }
+
+    /// The kind that hurts: a rate ten times higher, another month.
+    #[test]
+    fn a_fraction_an_amount_a_date_and_a_time_are_the_ones_that_were_said() {
+        for (raw, cleaned) in [
+            (
+                "a multa é de um vírgula cinco por cento",
+                "A multa é de 1,5%.",
+            ),
+            (
+                "a taxa subiu de dois vírgula cinco pra três por cento",
+                "A taxa subiu de 2,5% para 3%.",
+            ),
+            (
+                "the build takes seven point five minutes",
+                "The build takes 7.5 minutes.",
+            ),
+            (
+                "it takes two and a half hours to finish",
+                "It takes 2.5 hours to finish.",
+            ),
+            (
+                "usa o python três ponto doze no servidor",
+                "Usa o Python 3.12 no servidor.",
+            ),
+            (
+                "o ip é dez ponto zero ponto zero ponto sete",
+                "O IP é 10.0.0.7.",
+            ),
+            (
+                "a conta deu mil duzentos e cinquenta reais e cinquenta centavos",
+                "A conta deu R$ 1.250,50.",
+            ),
+            (
+                "it costs nine dollars and five cents each",
+                "It costs $9.05 each.",
+            ),
+            (
+                "the budget is one million two hundred thousand dollars",
+                "The budget is $1,200,000.",
+            ),
+            (
+                "o telefone é nove nove oito sete meia cinco",
+                "O telefone é 998765.",
+            ),
+            (
+                "o limite é de meia hora por ligação",
+                "O limite é de meia hora por ligação.",
+            ),
+            (
+                "a reunião vai durar uma hora e meia",
+                "A reunião vai durar 1h30.",
+            ),
+            (
+                "the standup is at half past nine every day",
+                "The standup is at 9:30 every day.",
+            ),
+            (
+                "o backup roda à meia noite todo dia",
+                "O backup roda à 0h todo dia.",
+            ),
+            (
+                "the demo is at three in the afternoon",
+                "The demo is at 3 PM.",
+            ),
+            (
+                "the timeout is thirty seconds by default",
+                "The timeout is 30s by default.",
+            ),
+            (
+                "in a week we will know the answer",
+                "In 1 week we will know the answer.",
+            ),
+            (
+                "a temperatura chegou a menos dois graus",
+                "A temperatura chegou a -2 graus.",
+            ),
+            (
+                "o evento é dia doze de maio no estúdio",
+                "O evento é dia 12/05 no estúdio.",
+            ),
+            (
+                "it may rain in may so bring the tent",
+                "It may rain in May, so bring the tent.",
+            ),
+            (
+                "let's meet on tuesday no wait tuesday is a holiday let's meet on friday",
+                "Let's meet on Friday.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "a multa é de um vírgula cinco por cento",
+                "A multa é de 15%.",
+            ),
+            (
+                "a multa é de um vírgula cinco por cento",
+                "A multa é de 5%.",
+            ),
+            (
+                "a multa é de quinze por cento ao mês",
+                "A multa é de 1,5% ao mês.",
+            ),
+            (
+                "the rate went from two point five to one point seven",
+                "The rate went from 2.7 to 1.5.",
+            ),
+            (
+                "the server is at ten dot zero dot zero dot seven",
+                "The server is at 10.0.7.",
+            ),
+            (
+                "it takes two and a half hours to finish",
+                "It takes 2 hours to finish.",
+            ),
+            (
+                "custa vinte e nove reais e noventa centavos",
+                "Custa R$ 2.990.",
+            ),
+            (
+                "it costs nine dollars and five cents each",
+                "It costs $9.50 each.",
+            ),
+            (
+                "a conta deu mil duzentos e cinquenta reais",
+                "A conta deu R$ 12,50.",
+            ),
+            (
+                "liga pro nove oito sete seis cinco quatro três dois um",
+                "Liga pro 98765432.",
+            ),
+            (
+                "o limite é de meia hora por ligação",
+                "O limite é de uma hora por ligação.",
+            ),
+            (
+                "o limite é de uma hora por ligação",
+                "O limite é de meia hora por ligação.",
+            ),
+            (
+                "o prazo é de uma semana pra equipe toda",
+                "O prazo é de semana para a equipe toda.",
+            ),
+            (
+                "a reunião vai durar uma hora e meia",
+                "A reunião vai durar uma hora.",
+            ),
+            (
+                "marca às oito da manhã com o bruno",
+                "Marca às 8 da noite com o Bruno.",
+            ),
+            ("the demo is at nine in the morning", "The demo is at 9 PM."),
+            (
+                "o backup roda à meia noite todo dia",
+                "O backup roda ao meio-dia todo dia.",
+            ),
+            (
+                "a reunião é daqui a duas semanas na sala azul",
+                "A reunião é daqui a dois meses na sala azul.",
+            ),
+            (
+                "the job runs every fifteen minutes on weekdays",
+                "The job runs every 15s on weekdays.",
+            ),
+            (
+                "o arquivo tem cinco megabytes no total",
+                "O arquivo tem 5 gigabytes no total.",
+            ),
+            ("custa cinquenta libras por mês", "Custa R$ 50 por mês."),
+            (
+                "a temperatura chegou a dois graus ontem",
+                "A temperatura chegou a -2 graus ontem.",
+            ),
+            (
+                "a entrega ficou pra maio com a equipe da norte",
+                "A entrega ficou para março com a equipe da Norte.",
+            ),
+            (
+                "the meeting is in march with the studio",
+                "The meeting is in May with the studio.",
+            ),
+            (
+                "o evento é dia doze de maio no estúdio",
+                "O evento é dia 12 no estúdio.",
+            ),
+            (
+                "manda na quarta feira de manhã sem falta",
+                "Manda na quinta-feira de manhã, sem falta.",
+            ),
+            (
+                "send it tomorrow before the call starts",
+                "Send it today before the call starts.",
             ),
         ] {
             assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
