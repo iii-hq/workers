@@ -66,6 +66,8 @@ fn understand(error: &Error) -> Refusal {
             "pictures need the browser worker: add it to this engine, or update it",
         );
     }
+    // As the SDK hands on what a function refused with.
+    let message = message.strip_prefix("handler error: ").unwrap_or(message);
     let said = message
         .split_once(':')
         .map_or(("", message), |(code, why)| (code.trim(), why.trim()));
@@ -111,7 +113,7 @@ mod tests {
             (codes::OFFLINE, "chromium_missing: install it")
         );
         assert_eq!(of("invocation_failed", "busy: 8 wait").code, codes::BUSY);
-        let slow = of("invocation_failed", "timeout: 30 s went by");
+        let slow = of("invocation_failed", "handler error: timeout: 30 s went by");
         assert_eq!(slow.code, codes::UNSUPPORTED);
         assert!(slow.message.contains("30 s went by"));
         let odd = of("invocation_failed", "measure_failed: x is not a function");

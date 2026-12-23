@@ -64,7 +64,13 @@ impl Browser for Fake {
                 json!({ "selector": format!("#at-{}-{}", point[0], point[1]), "text": "Pay", "html": "<b>Pay</b>" })
             });
             let under: Vec<Value> = under.collect();
-            json!({ "found": *self.0.found.lock().unwrap(), "unsure": [], "more": 0, "under": under })
+            // A page that draws itself later than its picture is taken.
+            let blank = page.html.contains("setTimeout") && page.wait_ms.is_none();
+            let found = match blank {
+                true => vec![json!({ "what": "trouble", "detail": "the page shows nothing" })],
+                false => self.0.found.lock().unwrap().clone(),
+            };
+            json!({ "found": found, "unsure": [], "more": 0, "under": under })
         });
         let scale = page.scale.unwrap_or(1.0);
         let side = |points: f64| (points * scale).round() as u32;

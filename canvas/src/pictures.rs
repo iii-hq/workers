@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -33,7 +34,19 @@ pub struct Render {
     pub measure: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip: Option<Clip>,
+    /// Waits this long after the page is there, before the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u64>,
+    pub timeout_ms: u64,
 }
+
+/// What a page has to draw itself in. Whoever looks waits 20 s, and a page
+/// that never ends should say so in that time.
+const PAGE_MS: u64 = 15_000;
+/// What a page that shows nothing is given to draw itself with a script.
+const LATE_MS: u64 = 2_000;
+/// How long a page that can't be drawn isn't tried again.
+const REST: Duration = Duration::from_secs(120);
 
 /// The windows the browser opens, in points.
 const WINDOW: std::ops::RangeInclusive<u32> = 200..=3_840;
@@ -59,6 +72,8 @@ impl Render {
                 w: f64::from(w),
                 h: f64::from(h),
             }),
+            wait_ms: None,
+            timeout_ms: PAGE_MS,
         }
     }
 }
@@ -110,6 +125,9 @@ pub struct Pictures {
     turns: tokio::sync::Semaphore,
     /// Screens being drawn now: whoever asks for the same one waits for it.
     making: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Versions that couldn't be drawn, and why: asked for again and again, one
+    /// that never ends would keep the browser from the others.
+    failed: Mutex<HashMap<String, (Instant, Refusal)>>,
     /// Why the last one couldn't be made, when it was the browser's fault.
     trouble: Mutex<Option<Refusal>>,
 }
@@ -120,6 +138,7 @@ impl Pictures {
             browser,
             turns: tokio::sync::Semaphore::new(AT_ONCE),
             making: Mutex::default(),
+            failed: Mutex::default(),
             trouble: Mutex::default(),
         }
     }
@@ -164,6 +183,18 @@ impl Pictures {
         points: &[(f64, f64)],
     ) -> Res<Drawn> {
         self.draw(store, screen, width, true, points).await
+    }
+
+    fn failure(&self, version_id: &str) -> Option<Refusal> {
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, refusal) = failed.get(version_id)?;
+        (at.elapsed() < REST).then(|| refusal.clone())
+    }
+
+    fn fail(&self, version_id: &str, refusal: &Refusal) {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.retain(|_, (at, _)| at.elapsed() < REST);
+        failed.insert(version_id.to_string(), (Instant::now(), refusal.clone()));
     }
 
     async fn draw(
@@ -226,6 +257,9 @@ impl Pictures {
             }
             had => had,
         };
+        if let Some(refusal) = self.failure(version_id) {
+            return Err(refusal);
+        }
         let (html, lines) = {
             let version = version.clone();
             on(store, canvas_id, move |canvas| {
@@ -239,6 +273,7 @@ impl Pictures {
             })
             .await?
         };
+        let late = html.contains("<script");
         let page = Render {
             scale: Some(scale),
             measure: Some(measured::script(w, h, points)),
@@ -254,10 +289,29 @@ impl Pictures {
                 self.render(page).await?
             }
             Err(refusal) if refusal.code == UNMEASURED => Rendered::default(),
-            drawn => drawn?,
+            Err(refusal) => {
+                if refusal.code == codes::UNSUPPORTED {
+                    self.fail(version_id, &refusal);
+                }
+                return Err(refusal);
+            }
+            Ok(drawn) => drawn,
         };
-        let said = drawn.measured;
-        let said = said.and_then(|said| measured::understand(said, &drawn.errors, lines));
+        let understood = |drawn: &mut Rendered| {
+            let said = drawn.measured.take()?;
+            measured::understand(said, &drawn.errors, lines)
+        };
+        let mut drawn = drawn;
+        let mut said = understood(&mut drawn);
+        if late && said.as_ref().is_some_and(|(said, _)| said.is_blank()) {
+            // It may draw itself after a moment: whoever plays it sees that.
+            let page = Render {
+                wait_ms: Some(LATE_MS),
+                ..page
+            };
+            drawn = self.render(page).await?;
+            said = understood(&mut drawn);
+        }
         let (measured, under) = said.map_or((known, Vec::new()), |(new, under)| (Some(new), under));
         let bytes = match had {
             Some(bytes) => bytes,
