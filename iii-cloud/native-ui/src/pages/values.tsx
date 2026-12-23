@@ -17,6 +17,7 @@ import {
   type JsonObject,
   ListRow,
   type NodeRef,
+  onCleanup,
   Row,
   Scroll,
   Segmented,
@@ -205,15 +206,31 @@ function Beside(props: {
     })),
   )
   const mine = () => values().get(`values ${env().id}`)
+  const whose = createMemo(() => `${props.scope} ${env().id}`)
+  /** Who reads each name is known a moment later: the wall waits for it, and not for long. */
+  const [waited, setWaited] = createSignal('')
+  createEffect(() => {
+    const who = whose()
+    const soon = setTimeout(() => setWaited(who), 500)
+    onCleanup(() => clearTimeout(soon))
+  })
+  /**
+   * What is only not read yet would look like what couldn't be. And the wall
+   * is made once, not again for every answer that comes in time.
+   */
+  const isRead = (of: readonly Side[]): boolean =>
+    of.every(
+      (x) =>
+        (x.values || values().get(`values ${x.env.id}`)?.error) &&
+        (x.reads || reads().get(`variables ${x.env.id}`)?.error || waited() === whose()),
+    )
   const sections = createMemo<readonly Section[]>(() => {
     const acts = setters()
       .values()
       .flatMap((k) => k.value ?? [])
     return plan().flatMap((s) => {
       const of = sides().filter((x) => s.envs.some((e) => e?.id === x.env.id))
-      // What is only not read yet would look like what couldn't be.
-      const read = of.every((x) => x.values || values().get(`values ${x.env.id}`)?.error)
-      if (!read || !of.some((x) => x.values)) return []
+      if (!isRead(of) || !of.some((x) => x.values)) return []
       return [{ id: s.id, rows: wallOf(of, one() ? env().id : null, acts), slots: s.envs.map((e) => e?.id ?? null) }]
     })
   })
@@ -227,7 +244,6 @@ function Beside(props: {
 
   const [picked, setPicked] = createSignal<Picked | null>(null)
   // What is missing is open at once; a desk always has one open beside the wall.
-  const whose = createMemo(() => `${props.scope} ${env().id}`)
   let shown = ''
   createEffect(() => {
     const [who, all] = [whose(), sections()]
@@ -408,10 +424,10 @@ function Beside(props: {
       when={rows().length}
       fallback={
         <Show
-          when={mine()?.value}
+          when={mine()?.value && isRead(sides())}
           fallback={
             <Show
-              when={mine()?.error}
+              when={!mine()?.value && mine()?.error}
               fallback={
                 <Column padding={32} align="center" testTag="values-reading">
                   <Spinner />

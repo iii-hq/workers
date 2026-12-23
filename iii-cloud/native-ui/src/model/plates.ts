@@ -83,18 +83,34 @@ const restarted = (acts: readonly Act[], env: string, groups: readonly string[],
     ),
   )
 
-function plateOf(side: Side, name: string, v: Value | undefined, acts: readonly Act[], secret: boolean): Plate {
+/** The last time each name was set in each environment, by both: a sentence is taken apart once, and not for every plate. */
+function settersOf(acts: readonly Act[]): ReadonlyMap<string, Act> {
+  const out = new Map<string, Act>()
+  for (const a of acts)
+    if (a.type.startsWith('secret.'))
+      for (const word of a.summary.split(/\W+/)) {
+        const key = `${a.environmentId} ${word}`
+        if (!out.has(key)) out.set(key, a)
+      }
+  return out
+}
+/** What is the same for every plate of an environment. */
+interface Known {
+  /** What the version that waits asks for. */
+  asked: ReadonlySet<string>
+  acts: readonly Act[]
+  setters: ReadonlyMap<string, Act>
+}
+function plateOf(side: Side, name: string, v: Value | undefined, known: Known, secret: boolean): Plate {
   const bare = { secret, text: '', raw: null, at: null, by: null, late: false }
-  const asked = !!side.waits && missingOf(side.waits).includes(name)
+  const asked = known.asked.has(name)
   if (!v) return { ...bare, kind: asked ? 'missing' : side.values ? 'absent' : 'unread' }
   if (v.had === 'unread') return { ...bare, kind: 'unread' }
   if (v.had === 'unset') {
     if (v.fallback !== null && !asked) return { ...bare, kind: 'default', text: secret ? '' : v.fallback || 'empty' }
     return { ...bare, kind: v.required || asked ? 'missing' : 'bare' }
   }
-  const act = acts.find(
-    (a) => a.type.startsWith('secret.') && a.environmentId === side.env.id && a.summary.split(/\W+/).includes(name),
-  )
+  const act = known.setters.get(`${side.env.id} ${name}`)
   const reads = side.reads?.get(name)
   const took = tookAt(side.env.current)
   return {
@@ -110,7 +126,7 @@ function plateOf(side: Side, name: string, v: Value | undefined, acts: readonly 
       v.at !== null &&
       took !== null &&
       v.at > took &&
-      !restarted(acts, side.env.id, reads.groups, v.at),
+      !restarted(known.acts, side.env.id, reads.groups, v.at),
   }
 }
 
@@ -119,7 +135,9 @@ const RANK: Record<Kind, number> = { missing: 0, filled: 1, unread: 3, bare: 3, 
 export function wallOf(sides: readonly Side[], id: string | null, acts: readonly Act[]): Row[] {
   const of = sides.map((s) => new Map((s.values?.values ?? []).map((v) => [v.name, v])))
   const names = new Set(of.flatMap((m) => [...m.keys()]))
-  for (const s of sides) if (s.waits) for (const name of missingOf(s.waits)) names.add(name)
+  const setters = settersOf(acts)
+  const known = sides.map((s): Known => ({ asked: new Set(s.waits ? missingOf(s.waits) : []), acts, setters }))
+  for (const k of known) for (const name of k.asked) names.add(name)
   const rank = (r: Row): number =>
     Math.min(
       ...[...r.plates].map(([env, p]) =>
@@ -129,17 +147,17 @@ export function wallOf(sides: readonly Side[], id: string | null, acts: readonly
   return [...names]
     .map((name): Row => {
       const all = of.flatMap((m) => m.get(name) ?? [])
-      const known = all.some((v) => v.had === 'set')
+      const isKnown = all.some((v) => v.had === 'set')
       // A secret anywhere is one here too, until somebody sets it here as something else.
       const secret = all.some((v) => v.had === 'set' && !v.variable) || !all.some((v) => v.variable)
       return {
         name,
         secret,
-        known,
+        known: isKnown,
         readers: [
           ...new Set([...all.flatMap((v) => v.readers), ...sides.flatMap((s) => s.reads?.get(name)?.readers ?? [])]),
         ],
-        plates: new Map(sides.map((s, i) => [s.env.id, plateOf(s, name, of[i].get(name), acts, secret)])),
+        plates: new Map(sides.map((s, i) => [s.env.id, plateOf(s, name, of[i].get(name), known[i], secret)])),
       }
     })
     .map((r, i) => ({ r, i }))

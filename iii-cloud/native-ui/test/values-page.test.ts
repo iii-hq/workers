@@ -112,11 +112,40 @@ describe('the wall', () => {
       return api(p, h)
     }
     await open(of, 'shop-prod', FOLD, w)
+    // Who reads each is waited for, half a second: nothing is said to be missing, or not asked for, meanwhile.
+    expect([there('values-reading'), there('no-values'), there('wall')]).toEqual([true, false, false])
+    await host.tick(300)
     expect(tagged(host, 'value:').slice(0, 2)).toEqual([NAME, 'HTTP_TIMEOUT_MS'])
     answer()
     await host.tick(300)
     expect(tagged(host, 'value:').slice(0, 3)).toEqual(['HTTP_TIMEOUT_MS', NAME, 'WAREHOUSE_URL'])
     expect(read(host, 'how')).toContain('Ana changed it')
+  })
+  it('draws seventy names a few at a time, and all of them', async () => {
+    for (const env of [{}, DESK]) {
+      const w = insideWorker()
+      const many = (all: Json[]) =>
+        Array.from({ length: 12 }, (_, i) => all.map((x) => (i ? { ...x, name: `${x.name}_${i}` } : x))).flat()
+      const [values, api] = [w.more['iii-cloud::values'], w.more['iii-cloud::api']]
+      w.more['iii-cloud::values'] = (p, h) => {
+        const said = values(p, h) as Json
+        return { ...said, items: many(said.items as Json[]) }
+      }
+      w.more['iii-cloud::api'] = (p, h) => {
+        const said = api(p, h) as { body: Json }
+        const all = said.body?.variables as Json[] | undefined
+        return all ? { ...said, body: { ...said.body, variables: many(all) } } : said
+      }
+      host = await app(w, { env })
+      await host.mount('values', { id: 'shop-prod' })
+      await host.tick(1000)
+      expect(tagged(host, 'value:')).toHaveLength(72)
+      // Each answer to the host has only a few of them: none is a long wait.
+      const drawn = host.messages.map((m) => JSON.stringify(m).match(/value:/g)?.length ?? 0)
+      expect(drawn.reduce((a, n) => a + n, 0)).toBe(72)
+      expect(Math.max(...drawn)).toBeLessThanOrEqual(6)
+      if (env !== DESK) host.dispose()
+    }
   })
   it('stands without who set what, and without when it is read', async () => {
     const w = insideWorker()
