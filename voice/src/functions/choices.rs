@@ -85,6 +85,9 @@ pub struct Desk {
     on_the_way: Mutex<HashMap<Side, OnTheWay>>,
     /// Who brings a model, when it is not the engine.
     carrier: Option<Carrier>,
+    /// The yes to live words that a service charges for, as it was given on
+    /// Voice's own screens.
+    yes: Mutex<Option<String>>,
     /// Names of the voices listed, for the one that is chosen by its id.
     names: Mutex<HashMap<(String, String), String>>,
 }
@@ -256,6 +259,7 @@ fn providers(listed: Vec<router::RouterProvider>, functions: &[(String, String)]
                 listens: serves("transcribe"),
                 reads: serves("speak"),
                 lists_voices: serves("voices"),
+                listens_live: serves("transcribe_live"),
             }
         })
         .filter(|provider| provider.listens || provider.reads)
@@ -349,7 +353,8 @@ pub struct SetRequest {
     #[serde(default)]
     pub live_words: Option<bool>,
     /// The source of the live words, one of the option's live_from; the
-    /// engine's when omitted.
+    /// engine's when omitted. A service's own is charged for: `charges` says
+    /// it, to be read before.
     #[serde(default)]
     pub live_words_from: Option<String>,
     /// Only for the option `address`: a server that speaks as OpenAI's does.
@@ -412,11 +417,46 @@ async fn write(
     let _alone = state.desk.writing.lock().await;
     let mut stored = configuration::stored(&state.iii).await?;
     let cfg = state.cfg.read().await.clone();
+    let before = stored["stt"]["live_words_from"].clone();
     change(&mut stored, &cfg);
+    let yes = &stored["stt"]["live_words_from"];
+    if *yes != before {
+        *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
+    }
     configuration::store(&state.iii, stored).await?;
     let cfg = configuration::fetch_config(&state.iii).await?;
     configuration::apply_config(&state.cfg, cfg).await;
     Ok(state.cfg.read().await.clone())
+}
+
+/// The settings were read: when the worker `begins`, or another screen changed
+/// them. A yes to what a service charges for live words holds while that
+/// service listens and live words are on. Turned off, or with another in its
+/// place, it is over, and only Voice's own choice gives a new one: a settings
+/// form or the router's page may bring the service back, or an old copy of the
+/// settings the yes itself, and nobody was asked there.
+pub async fn look_at_the_yes(state: &AppState, begins: bool) -> Result<(), String> {
+    let is_old = |cfg: &WorkerConfig| {
+        let from = cfg.stt.live_words_from.trim();
+        let yes = locked(&state.desk.yes);
+        cfg.has_an_old_yes() || !from.is_empty() && yes.as_deref() != Some(from)
+    };
+    if begins {
+        let cfg = state.cfg.read().await;
+        let from = cfg.live_service().map(|_| cfg.stt.live_words_from.trim());
+        *locked(&state.desk.yes) = from.map(str::to_string);
+    }
+    if !is_old(&*state.cfg.read().await) {
+        return Ok(());
+    }
+    // A choice that is being made is waited for, and looked at again.
+    write(state, |stored, cfg| {
+        if is_old(cfg) {
+            choices::forget_the_yes(stored);
+        }
+    })
+    .await
+    .map(|_| ())
 }
 
 fn plain_name(name: &str) -> bool {
@@ -442,14 +482,11 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     };
     let cfg = state.cfg.read().await.clone();
     let pick = Pick::parse(option.trim()).ok_or(NOT_AN_OPTION)?;
-    let live_from = req.live_words_from.as_deref().map(str::trim);
-    if live_from.is_some_and(|from| !from.is_empty() && !from.starts_with("engine:")) {
-        return Err("`live_words_from` must be one of the option's live_from".into());
-    }
     let mut wish = Wish {
         model: checked_id("model", req.model)?.filter(|model| !model.is_empty()),
         voice: None,
         live_words: req.live_words,
+        live_by_service: false,
         address: None,
         key_ref: None,
     };
@@ -470,6 +507,13 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     if let Some(problem) = choices::refusal(side, &choice) {
         return Err(problem.into());
     }
+    let live_from = req.live_words_from.as_deref().map(str::trim);
+    if let Some(from) = live_from.filter(|from| !from.is_empty() && !from.starts_with("engine:")) {
+        if !choice.live_from.iter().any(|source| source == from) {
+            return Err("`live_words_from` must be one of the option's live_from".into());
+        }
+        wish.live_by_service = true;
+    }
     if pick == Pick::Address {
         let new = wish.address.as_ref();
         if choice.address.is_none() && new.is_none() {
@@ -489,7 +533,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     let live = (side == Side::Listening && wish.live_words == Some(true))
         .then(|| choices::live_model(&cfg))
         .flatten()
-        .filter(|_| choice.kind != choices::Kind::Off);
+        .filter(|_| choice.kind != choices::Kind::Off && !wish.live_by_service);
     let mut coming: Vec<&'static ModelSpec> = Vec::new();
     let mut total = 0;
     for spec in model.into_iter().chain(live) {

@@ -92,6 +92,8 @@ pub struct Provider {
     pub listens: bool,
     pub reads: bool,
     pub lists_voices: bool,
+    /// It writes words while they are said.
+    pub listens_live: bool,
 }
 
 impl Removal {
@@ -320,7 +322,7 @@ pub struct Choice {
     pub faster: Option<Faster>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<Size>,
-    /// The sources of live words it may have, best first.
+    /// The sources of live words it may have: the engine's, then its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub live_from: Vec<String>,
     /// Empty: the service decides.
@@ -507,7 +509,7 @@ fn goes(side: Side, place: Place, name: &str) -> GoesTo {
 
 /// The id of `provider::model` that the provider knows, whichever way the
 /// router wrote it.
-fn bare<'a>(provider: &str, model: &'a str) -> &'a str {
+pub(crate) fn bare<'a>(provider: &str, model: &'a str) -> &'a str {
     model
         .trim()
         .strip_prefix(provider)
@@ -632,7 +634,7 @@ pub fn listening(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> S
         ..Choice::default()
     });
 
-    let live = live_source(cfg, facts);
+    let mut live = Vec::from_iter(live_source(cfg, facts));
     let language_models = cfg
         .speech
         .languages
@@ -652,15 +654,28 @@ pub fn listening(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> S
         let alone = models::find(option.id.trim_start_matches("engine:"))
             .is_some_and(|spec| spec.kind == ModelKind::StreamingTransducer);
         if option.kind != Kind::Off && !alone {
-            option.live_from = live.iter().map(|source| source.id.clone()).collect();
+            option.live_from = live
+                .iter()
+                .filter(|source| source.kind == Kind::Engine)
+                .map(|source| source.id.clone())
+                .collect();
+        }
+        if let Some(source) = live_service(facts, option) {
+            option.live_from.push(source.id.clone());
+            live.push(source);
         }
     }
-    // Left on and never brought, it shows nothing.
-    let on = cfg.stt.live_words && live.as_ref().is_some_and(|s| s.ready || chosen.is_none());
+    let by_service = cfg.live_service().map(|id| Pick::Service(id.into()).id());
+    let from = live.iter().find(|source| match &by_service {
+        Some(id) => source.id == *id,
+        // Left on and never brought, it shows nothing.
+        None => source.kind == Kind::Engine && (source.ready || chosen.is_none()),
+    });
+    let from = from.filter(|_| cfg.stt.live_words);
     let live_words = LiveWords {
-        on,
-        from: live.as_ref().filter(|_| on).map(|source| source.id.clone()),
-        sources: live.into_iter().collect(),
+        on: from.is_some(),
+        from: from.map(|source| source.id.clone()),
+        sources: live,
     };
     SideChoices {
         live_words: Some(live_words),
@@ -1234,6 +1249,38 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
     }
 }
 
+/// The live words of a service that listens, once its key is there.
+fn live_service(facts: &Facts, option: &Choice) -> Option<LiveSource> {
+    let id = option
+        .id
+        .strip_prefix("service:")
+        .filter(|_| option.ready)?;
+    let provider = facts.providers.iter().find(|p| p.id == id)?;
+    let model = option.model.as_deref()?;
+    if !provider.listens_live || !crate::router::is_live(&facts.listens, id, model) {
+        return None;
+    }
+    let name = &option.name;
+    // One with an account charges behind an address of this computer too.
+    let charges = !provider.local || provider.service().url.is_some();
+    Some(LiveSource {
+        id: option.id.clone(),
+        kind: Kind::Service,
+        name: name.clone(),
+        says: format!("Shows your words as you speak, in the languages {name} writes."),
+        ready: true,
+        languages: option.languages.clone(),
+        download_bytes: None,
+        memory_bytes: None,
+        charges: charges.then(|| {
+            format!(
+                "{name} charges for all the sound sent, silence too. \
+                 Voice sends it only while you speak."
+            )
+        }),
+    })
+}
+
 /// The engine's own source of live words.
 fn live_source(cfg: &WorkerConfig, facts: &Facts) -> Option<LiveSource> {
     let spec = live_model(cfg)?;
@@ -1291,6 +1338,8 @@ pub struct Wish {
     /// Empty: the option's own default.
     pub voice: Option<Named>,
     pub live_words: Option<bool>,
+    /// The service writes them, and not the engine's model.
+    pub live_by_service: bool,
     pub address: Option<String>,
     pub key_ref: Option<String>,
 }
@@ -1329,6 +1378,9 @@ pub fn apply(
         Side::Listening => "stt",
         Side::Reading => "tts",
     };
+    if (side, pick) == (Side::Listening, &Pick::Off) {
+        forget_the_yes(stored);
+    }
     let mut set = |path: &[&str], value: Value| put(stored, section, path, value);
     match (side, pick) {
         (_, Pick::Off) => set(&["backend"], json!("off")),
@@ -1406,6 +1458,8 @@ pub fn apply(
         let service = choice.kind == Kind::Service;
         let live = wish.live_words.unwrap_or(!service);
         set(&["live_words"], json!(live));
+        let from = (live && wish.live_by_service).then(|| pick.id());
+        set(&["live_words_from"], json!(from.unwrap_or_default()));
     }
     // An older app asks this before it lets anybody dictate.
     put_root(stored, "setup_completed", json!(true));
@@ -1620,9 +1674,19 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
     })
 }
 
+/// Nobody writes live for money until the person says yes again.
+pub fn forget_the_yes(stored: &mut Value) {
+    if let Some(stt) = stored.get_mut("stt").and_then(Value::as_object_mut) {
+        stt.remove("live_words_from");
+    }
+}
+
 /// `stored` without the service: the sides that used it are off, never
 /// another service or a model by themselves.
 pub fn forget(stored: &mut Value, pick: &Pick, removal: &Removal) {
+    if stored["stt"]["live_words_from"] == pick.id() {
+        forget_the_yes(stored);
+    }
     let off = removal.sides();
     for (side, section) in [(Side::Listening, "stt"), (Side::Reading, "tts")] {
         if off.contains(&side) {
@@ -2019,6 +2083,81 @@ mod tests {
         );
         assert!(back.stt.live_words);
         assert_eq!(back.stt.whisper_cpp.model, "whisper-base");
+    }
+
+    #[test]
+    fn a_service_shows_live_words_when_it_can_and_was_asked_to() {
+        const ENGINE: &str = "engine:zipformer-en-20m";
+        let id = "service:elevenlabs";
+        let asked = |by_service| Wish {
+            live_words: Some(true),
+            live_by_service: by_service,
+            ..Wish::default()
+        };
+        let mut facts = engine_with_eleven(true);
+        facts.installed = HashSet::from([LIVE]);
+        let cfg = WorkerConfig::default();
+        let sources = |facts: &Facts, cfg: &WorkerConfig| {
+            let side = listening(cfg, facts, None);
+            let others = side.options.iter().filter(|option| option.id != id);
+            assert!(others.flat_map(|o| &o.live_from).all(|from| from == ENGINE));
+            (find(&side, id).live_from.clone(), side.live_words.unwrap())
+        };
+        // Its worker is of before there were any, or its models are.
+        assert_eq!(sources(&facts, &cfg).0, [ENGINE]);
+        facts.providers[0].listens_live = true;
+        assert_eq!(sources(&facts, &cfg).0, [ENGINE]);
+        for model in &mut facts.listens {
+            model.speech.streaming = true;
+        }
+
+        let (from, live) = sources(&facts, &cfg);
+        assert_eq!(from, [ENGINE, id]);
+        let its = &live.sources[1];
+        assert_eq!(
+            (its.id.as_str(), its.kind, its.ready),
+            (id, Kind::Service, true)
+        );
+        assert!(its.charges.as_ref().unwrap().contains("silence too"));
+        assert_eq!(live.sources[0].charges, None);
+        // A model that can says nothing of the worker that is here.
+        facts.providers[0].listens_live = false;
+        assert_eq!(sources(&facts, &cfg).0, [ENGINE]);
+        facts.providers[0].listens_live = true;
+        facts.providers[0].local = true;
+        assert!(sources(&facts, &cfg).1.sources[1].charges.is_some());
+        facts.providers[0].local = false;
+
+        let on = choose(&cfg, &facts, Side::Listening, id, asked(true));
+        assert_eq!(on.live_service(), Some("elevenlabs"));
+        let (_, live) = sources(&facts, &on);
+        assert_eq!((live.on, live.from.as_deref()), (true, Some(id)));
+        // Nothing of the engine is loaded for it.
+        assert!(!plan_among(&on, Some("en"), &|_| true).unwrap().live);
+
+        // Another source, or another service: it hears nothing more live.
+        let by_engine = choose(&on, &facts, Side::Listening, id, asked(false));
+        assert_eq!(by_engine.live_service(), None);
+        let (_, live) = sources(&facts, &by_engine);
+        assert_eq!(live.from.as_deref(), Some(ENGINE));
+        let off = choose(&on, &facts, Side::Listening, id, Wish::default());
+        assert!(off.live_service().is_none() && !off.stt.live_words);
+        let mut other = on.clone();
+        other.stt.router.model = "acme::one".into();
+        assert_eq!(other.live_service(), None);
+        // Turned off by another screen, which knows nothing of who wrote them.
+        let mut quiet = on.clone();
+        quiet.stt.live_words = false;
+        assert_eq!(quiet.live_service(), None);
+        assert!(!sources(&facts, &quiet).1.on);
+        // What is left of the yes in these is told from one that holds.
+        let old = [&on, &by_engine, &off, &other, &quiet].map(WorkerConfig::has_an_old_yes);
+        assert_eq!(old, [false, false, false, true, true]);
+
+        // Its key is gone: it is not offered, and nothing says it is on.
+        facts.providers[0].configured = false;
+        let (from, live) = sources(&facts, &on);
+        assert_eq!((from.len(), live.on, live.from), (1, false, None));
     }
 
     #[test]

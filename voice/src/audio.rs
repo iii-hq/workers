@@ -37,6 +37,16 @@ pub fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+fn sample_to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * 32767.0) as i16
+}
+
+/// Samples as raw 16-bit little-endian PCM.
+pub fn f32_to_pcm16(samples: &[f32]) -> Vec<u8> {
+    let bytes = samples.iter().map(|&s| sample_to_i16(s).to_le_bytes());
+    bytes.flatten().collect()
+}
+
 /// Decoded audio ready for the recognizer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedAudio {
@@ -125,10 +135,9 @@ pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> 
     {
         let mut writer =
             hound::WavWriter::new(&mut cursor, spec).map_err(|e| format!("WAV writer: {e}"))?;
-        for sample in samples {
-            let clamped = sample.clamp(-1.0, 1.0);
+        for &sample in samples {
             writer
-                .write_sample((clamped * 32767.0) as i16)
+                .write_sample(sample_to_i16(sample))
                 .map_err(|e| format!("WAV write: {e}"))?;
         }
         writer

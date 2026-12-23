@@ -236,6 +236,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let leftovers = engine.spawn_sweep(cell.clone());
 
     let options = functions::choices::watch(&iii, &state);
+    let look_at_the_yes = |state: Arc<AppState>, begins| async move {
+        if let Err(error) = functions::choices::look_at_the_yes(&state, begins).await {
+            tracing::warn!(%error, "an old yes to live words is still in the settings");
+        }
+    };
+    look_at_the_yes(state.clone(), true).await;
     let reload_engine = engine.clone();
     let reload_state = state.clone();
     let on_reload: configuration::OnReload = Arc::new(move |deployment_changed| {
@@ -244,6 +250,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         let engine = reload_engine.clone();
         let state = reload_state.clone();
+        if deployment_changed {
+            tokio::spawn(look_at_the_yes(state.clone(), false));
+        }
         tokio::spawn(async move {
             if deployment_changed {
                 let cfg = state.cfg.read().await;
