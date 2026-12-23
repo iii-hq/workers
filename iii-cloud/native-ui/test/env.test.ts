@@ -310,12 +310,15 @@ describe('handing it to an agent', () => {
     await host.press('hand:look')
     await host.tick(200)
     w.more['iii-cloud::clone'] = () => {
-      throw new HostError('CLONE_FAILED', 'That folder isn’t empty.')
+      throw new HostError(
+        'CLONE_FAILED',
+        'There is already a folder at /home/ana/code/courier. Use it, or pick another path.',
+      )
     }
     await host.type('path', '~/code/courier')
     await host.press('bring')
     await host.tick(100)
-    expect(read(host, 'clone-failed')).toEqual(['That folder isn’t empty'])
+    expect(read(host, 'clone-failed')).toEqual(['Something else is in ~/code/courier already. Write another folder'])
     expect(host.prop('path', 'value')).toBe('~/code/courier')
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(1)
   })

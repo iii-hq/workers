@@ -67,6 +67,10 @@ pub struct Cloud {
     pub down: HashSet<&'static str>,
     /// The log search finds no text.
     pub blind: bool,
+    /// The clock that writes the log is this far behind: a line is there this long after the time it says.
+    pub behind: Duration,
+    /// iii cloud's own clock is this far ahead of this computer's.
+    pub ahead: Duration,
     /// Every write: `POST /deployments/<id>/rollback`, and its body.
     pub writes: Vec<(String, Value)>,
     /// The next id a deployment gets.
@@ -155,6 +159,7 @@ impl Cloud {
                 let mut lines: Vec<&Line> = self
                     .lines
                     .iter()
+                    .filter(|l| self.behind.is_zero() || l.at + self.behind <= Utc::now())
                     .filter(|l| from.is_none_or(|f| told(l) >= f))
                     .filter(|l| to.is_none_or(|t| told(l) < t))
                     .filter(|l| query("worker").is_none_or(|w| w == l.worker))
@@ -279,7 +284,7 @@ impl Cloud {
             d["current"] = json!(d["id"] == *id);
             if d["id"] == *id {
                 d["status"] = json!("ready");
-                d["finished_at"] = json!(text_of(Utc::now()));
+                d["finished_at"] = json!(text_of(Utc::now() + self.ahead));
             }
         }
         self.machines["current_deployment_id"] = json!(id);
@@ -290,7 +295,14 @@ struct Answers(Arc<Mutex<Cloud>>);
 
 impl Respond for Answers {
     fn respond(&self, req: &Request) -> ResponseTemplate {
-        self.0.lock().unwrap().answer(req)
+        let mut cloud = self.0.lock().unwrap();
+        let answer = cloud.answer(req);
+        if cloud.ahead.is_zero() {
+            return answer;
+        }
+        let date = Utc::now() + cloud.ahead;
+        let date = date.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        answer.insert_header("date", date.as_str())
     }
 }
 
@@ -457,6 +469,8 @@ pub async fn setup() -> Setup {
         ],
         down: HashSet::new(),
         blind: false,
+        behind: Duration::zero(),
+        ahead: Duration::zero(),
         writes: vec![],
         next: 0,
         refuse: None,
@@ -612,6 +626,7 @@ pub fn request(kind: HandoffKind) -> HandoffRequest {
         environment_id: Some(COURIER.into()),
         moment: None,
         reach: None,
+        device: Default::default(),
     }
 }
 
@@ -700,6 +715,7 @@ pub fn to(id: &str, reach: Reach) -> HandoffReachRequest {
         handoff_id: id.into(),
         reach,
         confirm: None,
+        device: Default::default(),
     }
 }
 

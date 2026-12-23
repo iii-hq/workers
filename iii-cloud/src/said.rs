@@ -5,7 +5,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -146,6 +146,9 @@ pub struct Said {
     /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unhidden: Option<String>,
+    /// When the newest line of the window was written, whatever its level: a reading of problems looks at the others too.
+    #[serde(skip)]
+    pub(crate) newest: Option<DateTime<Utc>>,
 }
 
 /// Whether every line of a kind was read. A sentence of a kind that wasn't is told by what was found of it: `count`
@@ -396,6 +399,8 @@ struct Reader<'a> {
     asking: tokio::sync::Semaphore,
     raw: AtomicUsize,
     pages: AtomicUsize,
+    /// The newest line of all that were read.
+    last: AtomicI64,
 }
 
 /// Which lines of a window are read.
@@ -669,6 +674,7 @@ impl<'a> Reader<'a> {
             asking: tokio::sync::Semaphore::new(SEARCHES),
             raw: AtomicUsize::new(0),
             pages: AtomicUsize::new(0),
+            last: AtomicI64::new(i64::MIN),
         }
     }
 
@@ -734,6 +740,9 @@ impl<'a> Reader<'a> {
             .map_err(|_| failed(CapReason::Failed, None))?;
         self.raw.fetch_add(page.raw, Ordering::Relaxed);
         self.pages.fetch_add(1, Ordering::Relaxed);
+        if let Some(newest) = page.lines.first() {
+            self.last.fetch_max(newest.at, Ordering::Relaxed);
+        }
         if page.cut && page.lines.is_empty() {
             return Err(failed(CapReason::Time, None));
         }
@@ -1605,10 +1614,15 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -
         total,
         unhidden: known.unhidden,
     };
+    let newest = Some(reader.last.into_inner()).filter(|at| window.holds(*at));
     // Folding is work for a thread of its own: the engine's other calls go on meanwhile.
-    tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
+    let told = tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
         .await
-        .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
+        .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))?;
+    Ok(Said {
+        newest: newest.map(DateTime::from_timestamp_nanos),
+        ..told
+    })
 }
 
 /// Room for one more log in this worker's memory: each may hold a hundred megabytes of a stranger's
@@ -2091,6 +2105,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         groups,
         rest,
         unhidden: asked.unhidden,
+        newest: None,
     }
 }
 

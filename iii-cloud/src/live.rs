@@ -37,6 +37,9 @@ pub struct Live {
     /// Who handed it over: the name of the person signed in to iii cloud then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The device it was started on, as a hash of what the screen said of it (`device.rs`). Answered to nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_on: Option<String>,
     /// How far the person said it goes. Without it, what its kind always could.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,

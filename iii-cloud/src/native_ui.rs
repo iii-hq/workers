@@ -47,9 +47,6 @@ mod tests {
     use super::*;
     use crate::functions::catalog;
 
-    /// What the app calls and hides when it isn't there: the functions another
-    /// branch adds to this worker. Each leaves this list when it is served.
-    const NOT_YET: [&str; 1] = ["iii-cloud::handoffs"];
     /// Private functions the app observes: nobody calls them.
     const OBSERVED: [&str; 2] = ["iii-cloud::on-change", "iii-cloud::on-stream"];
 
@@ -81,7 +78,7 @@ mod tests {
         assert!(called.len() > 8, "{called:?}");
         for id in called {
             assert!(
-                served.contains(&id) || NOT_YET.contains(&id) || OBSERVED.contains(&id),
+                served.contains(&id) || OBSERVED.contains(&id),
                 "{id} is not served"
             );
         }

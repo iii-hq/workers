@@ -4,15 +4,50 @@
  * goes is production most of the time, so each of them is held there.
  */
 
-import { Button, Column, createMemo, iii, type JSX, Row, Show, Text, TextField } from '@iii-dev/native-ui'
+import {
+  type Accessor,
+  Button,
+  Column,
+  createMemo,
+  createSignal,
+  iii,
+  onCleanup,
+  Row,
+  Show,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
 import { isBusy } from '../actions'
 import { GENERATE, type Give, give, SAVE, setKey } from '../actions-inside'
 import type { Env } from '../model/api'
-import type { Values } from '../model/values'
+import { anyTextWorks, type Values } from '../model/values'
 import { and } from '../model/words'
 import { FN, useRead, valuesAsk, type World } from '../store'
 import { HoldOr } from './give'
 import { useKept } from './kept'
+
+/** What a person has begun about one: how it is to be given, and what was typed. */
+export interface Begun {
+  typing: Accessor<boolean>
+  setTyping: (on: boolean) => void
+  typed: Accessor<string>
+  setTyped: (text: string) => void
+}
+/** As `useDraft` for a value that is there, one for each that isn't: it goes when it is sent and when the page is left. */
+export function useBegun(): (name: string) => Begun {
+  const all = new Map<string, Begun>()
+  onCleanup(() => {
+    for (const b of all.values()) b.setTyped('')
+  })
+  return (name) => {
+    const had = all.get(name)
+    if (had) return had
+    const [[typing, setTyping], [typed, setTyped]] = [createSignal(false), createSignal('')]
+    const begun: Begun = { typing, setTyping, typed, setTyped }
+    all.set(name, begun)
+    return begun
+  }
+}
 
 export function Lack(props: {
   name: string
@@ -24,11 +59,17 @@ export function Lack(props: {
   envs?: readonly Env[]
   world: World
   onGiven?: () => void
-  /** What stands before its name. */
-  children?: JSX.Element
+  /** The ways to give it stand beside its name. */
+  wide?: boolean
+  /** The page's, where it draws this again in another place as it is turned. */
+  begun?: Begun
 }) {
-  const [typing, setTyping] = useKept(`typing ${props.to.id} ${props.name}`, false)
-  const [typed, setTyped] = useKept(`typed ${props.to.id} ${props.name}`, '')
+  const [typing, setTyping] = props.begun
+    ? [props.begun.typing, props.begun.setTyping]
+    : useKept(`typing ${props.to.id} ${props.name}`, false)
+  const [typed, setTyped] = props.begun
+    ? [props.begun.typed, props.begun.setTyped]
+    : useKept(`typed ${props.to.id} ${props.name}`, '')
   const readable = () => props.world.can(FN.values)
   const there = useRead<Values>(() => (readable() ? valuesAsk(props.to) : null))
   const source = useRead<Values>(() => (readable() && props.from ? valuesAsk(props.from) : null))
@@ -54,37 +95,96 @@ export function Lack(props: {
     if (typed() && !busy()) void send({ how: 'typed', value: typed(), secret: true })
   }
   const readers = () => (props.readers.length ? props.readers : (known()?.readers ?? []))
+  /** A worker's name keeps its letters, so it never begins the sentence. */
   const says = () =>
-    [
-      readers().length ? `${and(readers(), 3)} ${readers().length > 1 ? 'read' : 'reads'} it.` : '',
-      from() ? `${props.to.name} has none, ${from()?.name} has one.` : `${props.to.name} has none.`,
-    ]
-      .filter((x) => x)
-      .map((x) => x.replace(/^./, (c) => c.toUpperCase()))
-      .join(' ')
+    `${readers().length ? `Read by ${and(readers(), 3)}. ` : ''}None in ${props.to.name}${from() ? `, one in ${from()?.name}` : ''}.`
+  const Ways = () => (
+    <Show
+      when={may()}
+      fallback={
+        <Show when={there().value || there().error || !readable()}>
+          <Text role="small" tone="attention" testTag={`cant-give:${props.name}`}>
+            {props.world.can(SAVE) && there().value
+              ? `Only an owner or an admin gives ${props.to.name} a value. Ask an owner of the team.`
+              : 'It can’t be given from here now.'}
+          </Text>
+        </Show>
+      }
+    >
+      <Row gap={8} wrap>
+        <Show
+          when={typing()}
+          fallback={
+            <>
+              <Show when={props.world.can(GENERATE) && anyTextWorks(props.name)}>
+                <HoldOr
+                  testTag={`make:${props.name}`}
+                  env={props.to}
+                  enabled={ready()}
+                  loading={busy()}
+                  onDone={() => void send({ how: 'random' })}
+                  text="Make one"
+                />
+              </Show>
+              <Show when={from()}>
+                {(e) => (
+                  <HoldOr
+                    testTag={`copy:${props.name}`}
+                    env={props.to}
+                    enabled={ready()}
+                    onDone={() => void send({ how: 'copy', from: e() })}
+                    text={`Copy ${e().name}’s`}
+                  />
+                )}
+              </Show>
+              <Button testTag={`type:${props.name}`} kind="outline" enabled={ready()} onPress={() => setTyping(true)}>
+                Type it
+              </Button>
+            </>
+          }
+        >
+          <HoldOr
+            testTag={`set:${props.name}`}
+            env={props.to}
+            primary
+            enabled={typed().length > 0 && ready()}
+            loading={busy()}
+            onDone={type}
+            text="Set it"
+          />
+          <Button
+            testTag={`back:${props.name}`}
+            kind="ghost"
+            onPress={() => {
+              setTyped('')
+              setTyping(false)
+            }}
+          >
+            Another way
+          </Button>
+        </Show>
+      </Row>
+    </Show>
+  )
+  /** Beside its name there is room for the ways, not for a field. */
+  const beside = () => props.wide && may() && !typing()
   return (
     <Column gap={10} testTag={`lack:${props.name}`}>
-      <Column gap={2}>
-        <Text role="code" maxLines={2} overflow="middle">
-          {props.name}
-        </Text>
-        <Text role="small" tone="muted" maxLines={3}>
-          {says()}
-        </Text>
-      </Column>
-      <Show
-        when={may()}
-        fallback={
-          <Show when={there().value || there().error || !readable()}>
-            <Text role="small" tone="attention" testTag={`cant-give:${props.name}`}>
-              {props.world.can(SAVE) && there().value
-                ? `Only an owner or an admin gives ${props.to.name} a value. Ask an owner of the team.`
-                : 'It can’t be given from here now.'}
-            </Text>
-          </Show>
-        }
-      >
-        <Show when={typing()}>
+      <Row gap={16} align="center">
+        <Column gap={2} weight={1}>
+          <Text role="code" maxLines={2} overflow="middle">
+            {props.name}
+          </Text>
+          <Text role="small" tone="muted" maxLines={3}>
+            {says()}
+          </Text>
+        </Column>
+        <Show when={beside()}>
+          <Ways />
+        </Show>
+      </Row>
+      <Show when={!beside()}>
+        <Show when={may() && typing()}>
           <TextField
             testTag={`field:${props.name}`}
             a11yLabel={`The value of ${props.name} on ${props.to.name}`}
@@ -97,59 +197,7 @@ export function Lack(props: {
             onChange={setTyped}
           />
         </Show>
-        <Row gap={8} wrap>
-          <Show
-            when={typing()}
-            fallback={
-              <>
-                <Show when={props.world.can(GENERATE)}>
-                  <HoldOr
-                    testTag={`make:${props.name}`}
-                    env={props.to}
-                    enabled={ready()}
-                    loading={busy()}
-                    onDone={() => void send({ how: 'random' })}
-                    text="Make one"
-                  />
-                </Show>
-                <Show when={from()}>
-                  {(e) => (
-                    <HoldOr
-                      testTag={`copy:${props.name}`}
-                      env={props.to}
-                      enabled={ready()}
-                      onDone={() => void send({ how: 'copy', from: e() })}
-                      text={`Copy ${e().name}’s`}
-                    />
-                  )}
-                </Show>
-                <Button testTag={`type:${props.name}`} kind="outline" enabled={ready()} onPress={() => setTyping(true)}>
-                  Type it
-                </Button>
-              </>
-            }
-          >
-            <HoldOr
-              testTag={`set:${props.name}`}
-              env={props.to}
-              primary
-              enabled={typed().length > 0 && ready()}
-              loading={busy()}
-              onDone={type}
-              text="Set it"
-            />
-            <Button
-              testTag={`back:${props.name}`}
-              kind="ghost"
-              onPress={() => {
-                setTyped('')
-                setTyping(false)
-              }}
-            >
-              Another way
-            </Button>
-          </Show>
-        </Row>
+        <Ways />
       </Show>
     </Column>
   )

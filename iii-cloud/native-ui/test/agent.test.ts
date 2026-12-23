@@ -1,12 +1,28 @@
 /** The agent at work, on its page and in the lists: what it is at, how far it goes, its question, and what it did. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, confirms, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
+import {
+  app,
+  called,
+  confirms,
+  DESK,
+  FOLD,
+  PHONE,
+  hold as press,
+  read,
+  sent,
+  TURNED,
+  tagged,
+  throughEvery,
+  type Worker,
+  worker,
+} from './fake'
 import {
   act,
   asked,
   asking,
   BEGAN,
+  CHANGED,
   feed,
   hand,
   inProduction,
@@ -46,6 +62,11 @@ const question = (more: Json = {}, ask: Json = {}, options?: Options) =>
 const there = (tag: string) => tagged(host, tag).length > 0
 const hold = (tag: string, ms?: number) => press(host, tag, ms)
 const said = () => host.toasts.map((t) => t.text)
+/** The options that look chosen. */
+const chosen = () =>
+  [0, 1, 2, 3, 4, 5].flatMap((k) =>
+    host.prop(`choice:0:${k}`, 'selected') ? [host.prop(`choice:0:${k}`, 'text')] : [],
+  )
 const last = () => host.deck[host.deck.length - 1]
 
 describe('what it is at', () => {
@@ -62,6 +83,62 @@ describe('what it is at', () => {
     // The same graph as the trouble, before and after, and the stretch it is watched.
     expect([there('trial-requests'), read(host, 'watched')]).toEqual([true, ['Watched until']])
     expect(read(host, 'acts')).toContain('1 of 3 deploys to production')
+  })
+  it('says when it came back, whose agent it is, and what was answered last', async () => {
+    const back = verify('came_back', { came_back_at: iso(at(0, 15, 11)) })
+    const answered = { question_id: 'q', at: iso(at(0, 15, 2)), answers: [{ picked: ['2 GiB'] }] }
+    await agent(watching({ own: false, started_by: 'Leo', verify: back, answered }))
+    expect(read(host, 'watched')).toEqual(['It came back at'])
+    expect(host.prop('watched-at', 'at')).toBe(at(0, 15, 11))
+    expect(read(host, 'head')[1]).toBe('Leo’s agent, since')
+    expect(read(host, 'answered')).toEqual(['Leo answered “2 GiB”'])
+    host.dispose()
+    await agent(watching({ own: false, started_by: null }))
+    expect(read(host, 'head')[1]).toBe('Another person’s agent, since')
+  })
+  it('draws its graph and can be handed over again when its brief can’t be read', async () => {
+    const moment = { from: iso(at(0, 14, 21)), to: iso(at(0, 14, 46)), worker: 'tracker' }
+    const w = withHands(worker(mended()), () => [watching({ state: 'stopped', result: 'stopped', moment })])
+    w.more['iii-cloud::handoff::brief'] = () => {
+      throw new HostError('NOT_FOUND', 'gone')
+    }
+    await open('agent', { id: ID }, w)
+    expect([there('trial-requests'), read(host, 'hand')]).toEqual([true, ['Hand it over again']])
+  })
+  it('shows the lines of its own copy before it is a version, and only its files where that copy is elsewhere', async () => {
+    const w = withHands(worker(mended(false)), () => [hand({ changed: CHANGED })])
+    const file = {
+      path: 'src/routes.ts',
+      status: 'changed',
+      added: 14,
+      removed: 3,
+      secret: false,
+      workers: ['tracker'],
+    }
+    w.more['iii-cloud::handoff::changes'] = () => ({
+      ...{ handoff_id: ID, read_from: 'folder', branch: 'iii/courier', base: '51ad9c0', commit: '9d2f0c1', cut: false },
+      files: [file],
+      commits: [],
+      undone: [],
+      compose: null,
+      uncommitted: 2,
+    })
+    w.more['iii-cloud::handoff::file'] = () => ({
+      path: file.path,
+      from: { state: 'text', text: 'a\nb\n', cut: false, hidden: 0 },
+      to: { state: 'text', text: 'a\nc\n', cut: false, hidden: 0 },
+    })
+    await open('agent', { id: ID }, w, { env: DESK })
+    expect(called(host, 'iii-cloud::handoff::changes')).toEqual([{ handoff_id: ID }])
+    expect(called(host, 'iii-cloud::handoff::file')).toEqual([{ handoff_id: ID, path: file.path }])
+    expect(read(host, 'still')).toEqual(['It is still at 2 files'])
+    expect(there(`patch:${file.path}`)).toBe(true)
+    host.dispose()
+    w.more['iii-cloud::handoff::changes'] = () => {
+      throw new HostError('NO_COPY', 'This agent has no copy of the code on this computer.')
+    }
+    await open('agent', { id: ID }, w, { env: DESK })
+    expect([there('no-lines'), read(host, 'its-change').length > 3]).toEqual([true, true])
   })
   it('says held, came back and not known in three ways, and none of them counts down', async () => {
     const over = async (state: string, result: string, note: string | null = null) => {
@@ -157,13 +234,14 @@ describe('its question', () => {
     expect(read(host, 'ask')).toEqual([
       'Memory of tracker, run here for 20 minutes',
       '437 MiB at most, of 1,024 MiB',
+      ...['6 h', '12 h', '1 day', '2 days', '3 days', '7 days'],
       '806 of the 812 routes people opened today are there.',
       'Answer 1 day',
       'Then it deploys',
     ])
-    expect(host.prop('dial', 'selected')).toBe(2)
+    expect(chosen()).toEqual(['1 day'])
     expect(read(host, 'choice-said')).toEqual(['806 of the 812 routes people opened today are there.'])
-    await host.select('dial', 5)
+    await host.press('choice:0:5')
     expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
     // Nothing was said of that one.
     expect(there('choice-said')).toBe(false)
@@ -175,6 +253,38 @@ describe('its question', () => {
     ])
     expect(said()).toEqual(['It has your answer'])
   })
+  it('shows no option as chosen once it is answered in one’s own words', async () => {
+    await question()
+    expect(chosen()).toEqual(['1 day'])
+    await host.type('own:0', 'Keep them for two days')
+    expect(chosen()).toEqual([])
+    expect(read(host, 'send-answer')).toEqual(['Answer in your words'])
+    await host.press('choice:0:1')
+    expect([chosen().length, host.prop('own:0', 'value')]).toEqual([1, ''])
+  })
+  it('keeps what was answered so far, chosen or in one’s own words, whatever the page is turned into', async () => {
+    await question({}, {}, { env: PHONE })
+    await host.press('choice:0:4')
+    await throughEvery(host, () => [chosen(), read(host, 'send-answer')])
+    await host.type('own:0', 'Keep them for two days')
+    await throughEvery(host, () => [chosen(), host.prop('own:0', 'value'), read(host, 'send-answer')])
+    expect(chosen()).toEqual([])
+  })
+  it('stands before everything else on a phone on its side, where nothing is pinned', async () => {
+    await question({}, {}, { env: TURNED })
+    const order = JSON.stringify(host.tree())
+    const at = (tag: string) => order.indexOf(`"${tag}"`)
+    for (const [a, b] of [
+      ['question', 'ask'],
+      ['ask', 'dial'],
+      ['dial', 'send-answer'],
+      ['send-answer', 'measure'],
+      ['measure', 'foot'],
+      ['foot', 'trial'],
+      ['trial', 'acts'],
+    ])
+      expect([a, b, at(a) > 0 && at(a) < at(b)]).toEqual([a, b, true])
+  })
   it('has those lines beside it on a desk, moving with the option there too', async () => {
     await question({}, {}, { env: DESK })
     expect([tagged(host, 'measure').length, read(host, 'ask').includes('437 MiB at most, of 1,024 MiB')]).toEqual([
@@ -182,9 +292,9 @@ describe('its question', () => {
       false,
     ])
     expect(read(host, 'at-most')).toEqual(['437 MiB at most, of 1,024 MiB'])
-    await host.select('dial', 5)
+    await host.press('choice:0:5')
     expect(read(host, 'at-most')).toEqual(['1,024 MiB at most, of 1,024 MiB'])
-    await host.select('dial', 0)
+    await host.press('choice:0:0')
     expect(read(host, 'at-most')).toEqual(['381 MiB at most, of 1,024 MiB'])
   })
   it('has the log of those hours under its graphs on a desk, each thing once, and not twice', async () => {
@@ -332,6 +442,26 @@ describe('how far it goes', () => {
     ])
     expect([said().slice(-1), there('reach-note')]).toEqual([['It may act on production now'], false])
   })
+  it('says with it which device this is, the same one every time, and shows that to nobody', async () => {
+    await agent(hand({ reach: 'prepare' }))
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    const [first, second] = sent(host, 'iii-cloud::handoff::reach').map((p) => String(p.device))
+    expect(first).toMatch(/^[0-9a-f]{64}$/)
+    expect([second, host.storage.get('device')]).toEqual([first, first])
+    expect(JSON.stringify([host.tree(), host.toasts])).not.toContain(first)
+  })
+  it('says nothing of the device where that can’t be kept, and works the same', async () => {
+    await agent(hand({ reach: 'prepare' }))
+    // Full: whatever is put there is refused.
+    host.storage.set('other', 'x'.repeat(2_000_000))
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    expect(sent(host, 'iii-cloud::handoff::reach').some((p) => 'device' in p)).toBe(false)
+    expect(said().slice(-1)).toEqual(['It may act on production now'])
+  })
   it('says where the button is that it wasn’t given, and that it goes as far as before', async () => {
     const w = await agent(hand({ reach: 'prepare' }))
     w.more['iii-cloud::handoff::reach'] = confirms(() => {
@@ -410,6 +540,10 @@ describe('how far it goes', () => {
     expect(read(host, 'loose')).toEqual(says)
     await first([hand({ given })])
     expect(read(host, 'loose-ones')).toEqual(['An agent on courier', ...says, 'Stop it'])
+    host.dispose()
+    // The person’s own phone, which connects anew each time it comes back.
+    await agent(hand({ given: [{ ...given[0], known_device: true }] }))
+    expect(read(host, 'loose')).toEqual(says.slice(0, 2))
     host.dispose()
     // Somebody else’s is said as well, with nothing to press.
     await agent(hand({ given, own: false }))
@@ -526,7 +660,7 @@ describe('how far it goes', () => {
       expect([tag, there(tag)]).toEqual([tag, false])
     expect(read(host, 'head')).toEqual([
       'production',
-      'Another person’s agent asks, since',
+      'Leo’s agent asks, since',
       'How long should a route stay in memory?',
       'The person it works for answers it.',
       'About: tracker keeps running out of memory',

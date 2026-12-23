@@ -8,6 +8,7 @@ import {
   createMemo,
   For,
   iii,
+  type JSX,
   Meter,
   Row,
   Show,
@@ -17,7 +18,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { openLog } from '../doors'
-import type { Act, Bars, Changes, Deployment, Env, Line, Stats } from '../model/api'
+import type { Act, Bars, Changes, Deployment, Env, FileInTwo, Line, Stats } from '../model/api'
 import {
   clock,
   countOf,
@@ -36,6 +37,7 @@ import {
 import { beforeIt } from '../model/versions'
 import { grouped, lasting, many, reasonOf, stageName, stoppedAt, titleOf, why } from '../model/words'
 import {
+  type Ask,
   activityAsk,
   changesAsk,
   deploymentsAsk,
@@ -171,108 +173,115 @@ export const FileRow = (props: {
   </Row>
 )
 
-/** The files and the settings that are not the same in two versions, or why that can't be said. */
-export function ChangeList(props: {
-  env: Env
-  world: World
+/** Two versions side by side, or an agent's own copy beside what it started from; null: this worker can't tell. */
+export interface Pair {
+  changes: Ask<Changes>
+  file: ((path: string) => Ask<FileInTwo>) | null
+}
+export const pairOf = (world: World, e: Env, from: string, to: string): Pair | null =>
+  world.can(FN.changes)
+    ? {
+        changes: changesAsk(e, from, to),
+        file: world.can(FN.file) ? (path) => fileAsk(e, path, from, to) : null,
+      }
+    : null
+
+/** The files and the settings that are not the same in both, or why that can't be said. */
+function ChangeList(props: {
+  of: Kept<Changes>
   title: string
-  from: string
-  to: string
   most: number
   onFile?: (path: string) => void
+  /** In place of why it can't be compared. */
+  otherwise?: () => JSX.Element
 }) {
-  const kept = useRead<Changes>(() =>
-    props.world.can(FN.changes) ? changesAsk(props.env, props.from, props.to) : null,
-  )
-  const files = () => kept().value?.files ?? []
-  const settings = () => kept().value?.settings ?? []
+  const files = () => props.of.value?.files ?? []
+  const settings = () => props.of.value?.settings ?? []
   const left = () => Math.max(0, files().length - props.most) + Math.max(0, settings().length - props.most)
+  const still = () => props.of.value?.still ?? 0
   return (
-    <Show when={props.world.can(FN.changes)}>
-      <Column gap={6} testTag="changes">
-        <Heading
-          title={props.title}
-          aside={kept().value ? `${grouped(files().length)} ${files().length === 1 ? 'file' : 'files'}` : undefined}
-        />
-        <Show
-          when={kept().value}
-          fallback={
-            <Show when={kept().error} fallback={<Spinner padding={4} />}>
-              {(e) => <Small maxLines={3}>{`Couldn’t compare them: ${why(e())}`}</Small>}
-            </Show>
-          }
-        >
-          <For each={files().slice(0, props.most)}>
-            {(f) => (
-              <FileRow
-                path={f.path}
-                added={f.added}
-                removed={f.removed}
-                onPress={props.onFile && !f.secret ? () => props.onFile?.(f.path) : undefined}
-              >
-                {f.status === 'changed' ? '' : f.status === 'added' ? 'new' : f.status === 'removed' ? 'gone' : 'moved'}
-              </FileRow>
-            )}
-          </For>
-          <For each={settings().slice(0, props.most)}>
-            {(s) => (
-              <Row gap={8} align="center" testTag="setting">
-                <Text role="codeSmall" weight={1} maxLines={1} overflow="middle">
-                  {settingName(s)}
-                </Text>
-                <Text role="codeSmall" tone="muted" maxLines={1}>
-                  {s.hidden ? 'changed' : `${s.before ?? 'none'} → ${s.after ?? 'none'}`}
-                </Text>
-              </Row>
-            )}
-          </For>
-          <Small visible={files().length === 0 && settings().length === 0}>The same files and settings</Small>
-          <Small visible={left() > 0 || kept().value?.cut === true}>
-            {left() > 0 ? `And ${grouped(left())} more${kept().value?.cut ? ', at least' : ''}` : 'There may be more'}
-          </Small>
-        </Show>
-      </Column>
-    </Show>
+    <Column gap={6} testTag="changes">
+      <Heading
+        title={props.title}
+        aside={props.of.value ? `${grouped(files().length)} ${files().length === 1 ? 'file' : 'files'}` : undefined}
+      />
+      <Show
+        when={props.of.value}
+        fallback={
+          <Show when={props.of.error} fallback={<Spinner padding={4} />}>
+            {(e) => props.otherwise?.() ?? <Small maxLines={3}>{`Couldn’t compare them: ${why(e())}`}</Small>}
+          </Show>
+        }
+      >
+        <For each={files().slice(0, props.most)}>
+          {(f) => (
+            <FileRow
+              path={f.path}
+              added={f.added}
+              removed={f.removed}
+              onPress={props.onFile && !f.secret ? () => props.onFile?.(f.path) : undefined}
+            >
+              {f.status === 'changed' ? '' : f.status === 'added' ? 'new' : f.status === 'removed' ? 'gone' : 'moved'}
+            </FileRow>
+          )}
+        </For>
+        <For each={settings().slice(0, props.most)}>
+          {(s) => (
+            <Row gap={8} align="center" testTag="setting">
+              <Text role="codeSmall" weight={1} maxLines={1} overflow="middle">
+                {settingName(s)}
+              </Text>
+              <Text role="codeSmall" tone="muted" maxLines={1}>
+                {s.hidden ? 'changed' : `${s.before ?? 'none'} → ${s.after ?? 'none'}`}
+              </Text>
+            </Row>
+          )}
+        </For>
+        <Small visible={!files().length && !settings().length && !still()}>The same files and settings</Small>
+        <Small visible={left() > 0 || props.of.value?.cut === true}>
+          {left() > 0 ? `And ${grouped(left())} more${props.of.value?.cut ? ', at least' : ''}` : 'There may be more'}
+        </Small>
+        <Small testTag="still" visible={still() > 0}>
+          {`It is still at ${many(still(), 'file')}`}
+        </Small>
+      </Show>
+    </Column>
   )
 }
 
 /** The same list, with one of its files open under it: on a desk the first one from the start, elsewhere the one that was tapped. */
 export function OpenChanges(props: {
-  env: Env
-  world: World
+  of: Pair | null
   title: string
-  from: string
-  to: string
   most: number
-  file: string | null
-  onFile: (path: string | null) => void
+  /** The one that is open. */
+  file?: string | null
+  /** Without it, none is opened. */
+  onFile?: (path: string | null) => void
+  otherwise?: () => JSX.Element
 }) {
-  const readable = () => props.world.can(FN.file)
-  const changes = useRead<Changes>(() =>
-    props.world.can(FN.changes) ? changesAsk(props.env, props.from, props.to) : null,
-  )
+  const changes = useRead<Changes>(() => props.of?.changes ?? null)
+  const able = () => !!props.onFile && !!props.of?.file
   const first = () => (room() === 'desk' ? changes().value?.files.find((f) => !f.secret)?.path : null)
   return (
-    <>
+    <Show when={props.of}>
       <ChangeList
-        env={props.env}
-        world={props.world}
+        of={changes()}
         title={props.title}
-        from={props.from}
-        to={props.to}
         most={props.most}
-        onFile={readable() ? (path) => props.onFile(props.file === path ? null : path) : undefined}
+        onFile={able() ? (path) => props.onFile?.(props.file === path ? null : path) : undefined}
+        otherwise={props.otherwise}
       />
-      <Show when={readable() ? (props.file ?? first()) : null} keyed>
-        {(path: string) => <FileChange env={props.env} path={path} from={props.from} to={props.to} />}
+      <Show when={able() ? (props.file ?? first()) : null} keyed>
+        {(path: string) => <FileChange path={path} of={() => props.of?.file?.(path) ?? null} />}
       </Show>
-    </>
+    </Show>
   )
 }
 
-/** One file, as one version changed it. */
-export function FileChange(props: { env: Env; path: string; from: string; to: string }) {
-  const kept = useRead(() => fileAsk(props.env, props.path, props.from, props.to))
+/** One file, as it was and as it is. */
+function FileChange(props: { path: string; of: () => Ask<FileInTwo> | null }) {
+  const kept = useRead<FileInTwo>(() => props.of())
   const said = (): string | null => {
     const f = kept().value
     if (!f) return kept().error ? `Couldn’t read it: ${why(kept().error)}` : null
@@ -508,12 +517,9 @@ export function VersionDetail(props: {
       </Show>
       <Show when={before()}>
         {(b) => (
-          <ChangeList
-            env={h().env()}
-            world={h().world}
+          <OpenChanges
+            of={pairOf(h().world, h().env(), b().id, d().id)}
             title={`CHANGED SINCE #${b().number}`}
-            from={b().id}
-            to={d().id}
             most={props.most ?? 5}
           />
         )}

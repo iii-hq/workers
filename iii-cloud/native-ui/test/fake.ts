@@ -51,15 +51,15 @@ afterEach(() => {
 /** An export's link, and what a resource holds: all of `data` but what it is made of. */
 const PERSONS_DATA =
   /\/resources\/[^/]+\/(exports\/[^/]+\/download|data\/(?!(session|tables|table|topics|topic)$)[^/]+)/
-export const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
 export const FOLD = { windowClass: 'wide', width: 851, height: 900 } as const
 /** A phone on its side: as wide as a fold, and as low as nothing else. */
 export const TURNED = { windowClass: 'wide', width: 844, height: 390 } as const
+export const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
 export const DESK = { windowClass: 'wide', width: 1440, height: 900 } as const
-/** Every size a page can be turned into, and back to a phone's. */
+/** Every size a page can be turned into, and back to the first. */
 const ROOMS = [FOLD, DESK, TURNED, FOLD, PHONE, DESK, PHONE, TURNED, PHONE] as const
-/** Through every size: what is read there is the same as before. */
-export async function turned(host: TestHost, read: () => unknown): Promise<void> {
+/** Through every size: what is read there is said to be the same as before. */
+export async function throughEvery(host: TestHost, read: () => unknown): Promise<void> {
   const before = read()
   for (const room of ROOMS) {
     await host.env(room)
@@ -174,10 +174,12 @@ export function read(host: TestHost, target?: string): string[] {
 }
 
 /** The calls of a function, newest last. */
-export const called = (host: TestHost, fn: string): Json[] =>
+export const called = (host: TestHost, fn: string): Json[] => sent(host, fn).map(({ device: _, ...rest }) => rest)
+/** The same, with what the device says of itself. */
+export const sent = (host: TestHost, fn: string): Json[] =>
   host.requests
     .filter((r) => r.method === 'call' && (r.args.fn ?? r.args.functionId) === fn)
-    .map((r) => r.args.payload as Json)
+    .map((r) => (r.args.payload ?? {}) as Json)
 /** The paths read of iii cloud. */
 export const paths = (host: TestHost): string[] => called(host, 'iii-cloud::api').map((p) => String(p.path))
 /** The tags on screen that begin so, in order, without that beginning. */

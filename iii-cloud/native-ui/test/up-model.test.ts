@@ -139,8 +139,13 @@ describe('the review', () => {
     expect(factsOf(r).filter((f) => f.stops).length).toBe(1)
   })
   it('says what the file changes in words, and only what is different', () => {
-    expect(review('b27e0d4').replaces).toEqual([{ setting: 'its health check', words: ['timeout 5s → 10s'] }])
-    expect(wordsOf(null, { access: 'public' })).toEqual(['access not set → public'])
+    expect(review('b27e0d4').replaces).toEqual([
+      { setting: 'its health check', words: ['health check waits 5 s → 10 s'] },
+    ])
+    expect(wordsOf(null, { access: 'public' }, 'web')).toEqual(['its address is open to not set → public'])
+    expect(wordsOf({ access: 'members' }, { access: 'public' }, 'web')).toEqual([
+      'its address is open to members → public',
+    ])
     expect(wordsOf({ a: { b: 1 }, c: [1, 2] }, { a: { b: 2 }, c: [1, 2] })).toEqual(['a b 1 → 2'])
   })
   it('tells another thing in the way by its reason, and never about what is paid', () => {

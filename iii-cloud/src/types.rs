@@ -300,6 +300,10 @@ pub enum HttpMethod {
 pub struct ApiResponse {
     pub status: u16,
     pub body: Value,
+    /// Of an environment's variables or configuration, read by an agent: how many of the values are hidden, whole or in
+    /// part. Each says `[redacted]` where the secret was, and is not to be saved like that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<u32>,
 }
 
 /// `iii-cloud::check` input.
@@ -541,6 +545,11 @@ pub struct HandoffRequest {
     /// How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks.
     #[serde(default)]
     pub reach: Option<crate::power::Reach>,
+    /// A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes
+    /// `given.known_device` true, when the same device gives production later. The worker keeps a hash of it and answers it to nobody.
+    #[serde(default, skip_serializing)]
+    #[schemars(with = "Option<String>")]
+    pub device: crate::device::Device,
 }
 
 /// `iii-cloud::handoff::reach` input. The person's call.
@@ -553,6 +562,11 @@ pub struct HandoffReachRequest {
     /// With `production`: the `confirm` this screen was just answered with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes
+    /// `given.known_device` true, when the hand-off was started with the same one. The worker keeps a hash of it and answers it to nobody.
+    #[serde(default, skip_serializing)]
+    #[schemars(with = "Option<String>")]
+    pub device: crate::device::Device,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2701,6 +2715,9 @@ pub struct Values {
     /// got the file): the names are the ones iii cloud says the environment reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_from_cloud: bool,
+    /// Read by an agent: how many of the values are hidden, whole or in part, each with `[redacted]` in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<u32>,
 }
 
 /// One value `iii-cloud::values::save` writes. No `Debug`: it can hold a value.

@@ -6,10 +6,12 @@
  */
 
 import {
+  type Accessor,
   Button,
   Card,
   Chart,
   Checkbox,
+  Chip,
   Column,
   createEffect,
   createMemo,
@@ -22,7 +24,7 @@ import {
   Meter,
   onCleanup,
   Row,
-  Segmented,
+  type Setter,
   Sheet,
   Show,
   Spacer,
@@ -50,8 +52,6 @@ import {
   actNote,
   actSays,
   answerText,
-  DEPLOYS,
-  deploysOf,
   type Feed,
   type Free,
   type Hand,
@@ -59,6 +59,7 @@ import {
   type Measure,
   type Numbered,
   onlyReads,
+  placeIn,
   type Question,
   type Reach,
   SHORT,
@@ -66,17 +67,17 @@ import {
   stageOf,
   thenText,
   undoOf,
+  usedUp,
   type Verify,
 } from '../model/agents'
 import type { Deployment, Env } from '../model/api'
 import { oneLine } from '../model/text'
-import { fraction } from '../model/versions'
 import { called, grouped, HOUR, why } from '../model/words'
 import { FN, feedAsk, now, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Each, Heading, HoldButton, room, Small } from './parts'
+import { Each, Heading, HoldButton, low, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -155,9 +156,9 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
               <Row gap={4} align="center" wrap>
                 <Small>{l().on ? `Given ${l().on} at` : 'Given at'}</Small>
                 <Timestamp at={l().at} style={hourOf(l().at)} role="small" tone="muted" />
-                {/* A page that was loaded again is one of these too: it is told, and nobody is blamed. */}
-                <Small visible={l().stranger}>by a screen that connected after this began.</Small>
-                <Text role="small" visible={l().stranger && f().now && f().hand.mine}>
+                {/* A hand-off begun on the computer and given production from the phone is one of these too: nobody is blamed. */}
+                <Small visible={!!l().stranger}>{l().stranger ?? ''}</Small>
+                <Text role="small" visible={!!l().stranger && f().now && f().hand.mine}>
                   Not you? Stop it.
                 </Text>
               </Row>
@@ -253,7 +254,7 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
     setOpen(false)
     setNote(null)
   }
-  const used = () => deploysOf(h())
+  const used = () => h().deploys.made
   const fixed = () => onlyReads(h()) || !props.world.can(FN.reach)
   const ways = (): Way[] => {
     const { production } = props.env
@@ -266,7 +267,9 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
               reach: 'production',
               wide: 3,
               label:
-                h().reach === 'production' ? `Hold to let it deploy ${DEPLOYS} more times` : 'Hold to let it deploy',
+                h().reach === 'production'
+                  ? `Hold to let it deploy ${h().deploys.most} more times`
+                  : 'Hold to let it deploy',
             } as const,
           ]
         : []),
@@ -328,6 +331,34 @@ export function useQuestions(of: () => Hand, world: World): () => readonly Quest
   return () => (asks() ? (feed().value?.ask?.questions ?? null) : null)
 }
 
+/** What a person has begun to answer. */
+interface Answering {
+  /** The ones it began with: a later reading of the same question changes nothing under the finger. */
+  questions: readonly Question[]
+  picked: Accessor<readonly (readonly string[])[]>
+  setPicked: Setter<readonly (readonly string[])[]>
+  own: Accessor<readonly string[]>
+  setOwn: Setter<readonly string[]>
+}
+export type Answers = (id: string, questions: readonly Question[]) => Answering
+/** As `useDraft` for a value: the page's, so that an answer is still there when the page is turned. It goes with the page. */
+export function useAnswers(): Answers {
+  const all = new Map<string, Answering>()
+  return (id, questions) => {
+    const had = all.get(id)
+    if (had) return had
+    const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
+      questions.map((q) =>
+        q.choices.flatMap((c) => (c.recommended ? [c.label] : [])).slice(0, q.several ? undefined : 1),
+      ),
+    )
+    const [own, setOwn] = createSignal<readonly string[]>(questions.map(() => ''))
+    const one: Answering = { questions, picked, setPicked, own, setOwn }
+    all.set(id, one)
+    return one
+  }
+}
+
 /** The card of its question. On its own page the question is over it, and here is only the answer. */
 export function Ask(props: {
   of: Hand
@@ -337,6 +368,8 @@ export function Ask(props: {
   brief?: boolean
   /** Where its lines are drawn beside it: the option they are to show. */
   onPicked?: (label: string | null) => void
+  /** The page's (`useAnswers`): the card is drawn again somewhere else when the page is turned. */
+  answers: Answers
 }) {
   const h = () => props.of
   const feed = useRead<Feed>(() => (props.world.can(FN.feed) ? feedAsk(h().handoff) : null))
@@ -379,11 +412,11 @@ export function Ask(props: {
         {(id: string) => (
           <Questions
             id={id}
-            questions={ask()?.questions ?? []}
             of={h()}
             hue={props.hue}
             brief={props.brief}
             onPicked={props.onPicked}
+            draft={props.answers(id, ask()?.questions ?? [])}
           />
         )}
       </Show>
@@ -396,20 +429,13 @@ export const ANSWER = 'It needs an answer to go on'
 
 function Questions(props: {
   id: string
-  questions: readonly Question[]
   of: Hand
   hue: Hue
   brief?: boolean
   onPicked?: (label: string | null) => void
+  draft: Answering
 }) {
-  // The ones it began with: a later reading of the same question changes nothing under the finger.
-  const questions = props.questions
-  const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
-    questions.map((q) =>
-      q.choices.flatMap((c) => (c.recommended ? [c.label] : [])).slice(0, q.several ? undefined : 1),
-    ),
-  )
-  const [own, setOwn] = createSignal<readonly string[]>(questions.map(() => ''))
+  const { questions, picked, setPicked, own, setOwn } = props.draft
   const put = <T,>(all: readonly T[], i: number, v: T): T[] => all.map((x, k) => (k === i ? v : x))
   const toggle = (i: number, label: string, on: boolean) => {
     const rest = questions[i].several ? picked()[i].filter((l) => l !== label) : []
@@ -430,7 +456,13 @@ function Questions(props: {
       </Button>
     </Show>
   )
-  const usedUp = () => props.of.production && props.of.reach === 'production' && deploysOf(props.of) >= DEPLOYS
+  /** What was measured, with the option picked, unless it is drawn beside the card or on another page. */
+  const Lines = () => (
+    <Show when={!props.brief && !props.onPicked && dialOf(questions[0], props.of.measure) && props.of.measure}>
+      {(m) => <Measured of={m()} hue={props.hue} picked={first()} />}
+    </Show>
+  )
+  const over = () => props.of.production && props.of.reach === 'production' && usedUp(props.of)
   return (
     <>
       <For each={questions}>
@@ -465,23 +497,27 @@ function Questions(props: {
                   </For>
                 }
               >
-                {(m) => (
-                  <>
-                    <Show when={!props.brief && !props.onPicked}>
-                      <Measured of={m()} hue={props.hue} picked={mine()[0]} />
-                    </Show>
-                    <Segmented
-                      testTag="dial"
-                      width={-1}
-                      options={q.choices.map((c) => oneLine(c.label, SHORT))}
-                      selected={q.choices.findIndex((c) => c.label === mine()[0])}
-                      onSelect={(k: number) => toggle(i(), q.choices[k].label, true)}
-                    />
-                    <Text tone="secondary" visible={!!said()} testTag="choice-said">
-                      {said() ?? ''}
-                    </Text>
-                  </>
-                )}
+                <Show when={!low()}>
+                  <Lines />
+                </Show>
+                {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
+                <Row gap={8} wrap testTag="dial">
+                  <For each={q.choices}>
+                    {(c, k) => (
+                      <Chip
+                        testTag={`choice:${i()}:${k()}`}
+                        selected={mine()[0] === c.label}
+                        icon={mine()[0] === c.label ? 'check' : undefined}
+                        onPress={() => toggle(i(), c.label, true)}
+                      >
+                        {oneLine(c.label, SHORT)}
+                      </Chip>
+                    )}
+                  </For>
+                </Row>
+                <Text tone="secondary" visible={!!said()} testTag="choice-said">
+                  {said() ?? ''}
+                </Text>
               </Show>
               <Show when={!props.brief || !q.choices.length}>
                 <TextField
@@ -516,13 +552,17 @@ function Questions(props: {
             <SeeIt />
           </Show>
         </Row>
-        <Small visible={usedUp()} testTag="used-up-then">
+        <Small visible={over()} testTag="used-up-then">
           {`It deploys again once you let it, under “${REACH.production.word}”.`}
         </Small>
         <Show when={room() === 'phone'}>
           <SeeIt />
         </Show>
       </Column>
+      {/* On its side a phone has the answers first, and what they come to under them. */}
+      <Show when={low()}>
+        <Lines />
+      </Show>
     </>
   )
 }
@@ -608,23 +648,27 @@ export function Acts(props: {
   const h = () => props.of
   const can = useCanWrite()
   const undo = createMemo(() => (can() && h().mine ? undoOf(h(), props.all) : null))
-  const counts = () => props.env.production && (h().reach === 'production' || deploysOf(h()) > 0)
+  const counts = () => props.env.production && (h().reach === 'production' || h().deploys.made > 0)
   return (
     <Column gap={10} testTag="acts">
       <Heading
         title="WHAT IT DID THERE"
-        aside={counts() ? `${deploysOf(h())} of ${DEPLOYS} deploys to production` : undefined}
+        aside={counts() ? `${h().deploys.made} of ${h().deploys.most} deploys to production` : undefined}
       />
-      <Text
-        role="small"
-        tone="attention"
-        visible={counts() && isOpen(h()) && deploysOf(h()) >= DEPLOYS}
-        testTag="used-up"
-      >
+      <Text role="small" tone="attention" visible={counts() && isOpen(h()) && usedUp(h())} testTag="used-up">
         It used its deploys, and asks you before another one.
       </Text>
       <Loose of={props.was} />
       <Small visible={!h().acts.length}>{isOpen(h()) ? 'Nothing so far.' : 'Nothing.'}</Small>
+      <Show when={h().answered}>
+        {(a) => (
+          <Row gap={10} align="start" testTag="answered">
+            <Timestamp at={a().at} style="time" role="codeSmall" tone="muted" />
+            <Icon name="corner-down-right" tone="muted" size={14} />
+            <Text weight={1} maxLines={3}>{`${h().mine ? 'You' : (h().by ?? 'Its person')} answered ${a().said}`}</Text>
+          </Row>
+        )}
+      </Show>
       <For each={h().acts}>
         {(a) => (
           <Row gap={10} align="start" testTag={`act:${a.id}`}>
@@ -677,24 +721,21 @@ export function Acts(props: {
 
 /** A stretch of the clock as a bar at its own place: how much of it is gone, and what is left. */
 export function Stretch(props: { span: Span; from: number; to: number; done: number; tone: Tone; label: string }) {
-  const [a, b] = [
-    () => fraction(Math.max(props.from, props.span.from), props.span.from, props.span.to) ?? 0,
-    () => fraction(Math.min(props.to, props.span.to), props.span.from, props.span.to) ?? 1,
-  ]
+  const at = () => placeIn(props.span, props.from, props.to)
   const none = 0.0001
   return (
     <Row width={-1} height={6} testTag="stretch">
       {along([
-        <Spacer weight={Math.max(none, a())} />,
+        <Spacer weight={Math.max(none, at().before)} />,
         <Meter
-          weight={Math.max(0.012, b() - a())}
+          weight={at().wide}
           thickness={6}
           max={1}
           values={[Math.min(1, Math.max(0, props.done))]}
           tones={[props.tone]}
           a11yLabel={props.label}
         />,
-        <Spacer weight={Math.max(none, 1 - b())} />,
+        <Spacer weight={Math.max(none, 1 - at().before - at().wide)} />,
       ])}
     </Row>
   )

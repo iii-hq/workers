@@ -282,7 +282,7 @@ export const goingWords = (d: Deployment): string => {
 // ── The "i" of a worker, bigger ─────────────────────────────────────────────
 
 /** What is solid is letters of the code face at this size: what isn't there yet is a picture as wide and as tall as their ink. */
-export const STEM = { font: 30, w: 18, dot: 14, gap: 5, body: 41, own: 85 } as const
+export const STEM = { font: 36, w: 22, dot: 17, gap: 6, body: 49, own: 102 } as const
 export const bodyOf = (own: boolean): number => (own ? STEM.own : STEM.body)
 export const stemHeight = (own: boolean): number => STEM.dot + STEM.gap + bodyOf(own)
 /** The edge of one that isn't there yet. */
@@ -294,6 +294,16 @@ export const stemEdge = (own: boolean): Rect[] => [
 // ── Signing in ──────────────────────────────────────────────────────────────
 
 /** The letters without what stands between them, in rows of the same length. */
+/** How big they stand: across the page where they are big enough so, else four in a row. 120 is as big as a letter goes, and a low page takes less. */
+export function codeSize(count: number, width: number, most = 120): { across: number; cell: number; size: number } {
+  const at = (across: number) => {
+    const cell = Math.floor((width - (across - 1) * LETTER_GAP) / across)
+    return { across, cell: Math.min(cell, 100), size: Math.min(most, Math.floor(cell / 0.66)) }
+  }
+  const row = at(Math.max(1, count))
+  return row.size >= Math.min(96, most) ? row : at(Math.min(4, Math.max(1, count)))
+}
+export const LETTER_GAP = 14
 export const rowsOf = (code: string, across: number): string[][] => {
   const letters = [...code.replace(/[^\p{L}\p{N}]/gu, '')]
   return Array.from({ length: Math.ceil(letters.length / across) }, (_, i) =>

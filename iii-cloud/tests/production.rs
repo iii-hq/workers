@@ -146,6 +146,91 @@ async fn who_gave_it_is_said_as_far_as_it_is_known() {
     assert_eq!(give(computer, None).await.0, Some(ScreenKind::Computer));
 }
 
+/// The phone's connection is a new one each time its app comes back, and the person is not asked about their own phone
+/// for that. The text it is known by is answered nowhere, and kept only as a hash.
+#[tokio::test]
+async fn the_device_that_started_it_is_known_whatever_its_connection() {
+    const MINE: &str = "b3Vyc19pc19hX3JhbmRvbV90ZXh0X29mXzMyX2J5dGVz";
+    const OTHERS: &str = "YW5vdGhlcl9yYW5kb21fdGV4dF9vZl8zMl9ieXRlc18x";
+    let device =
+        |text: Value| -> iii_cloud::device::Device { serde_json::from_value(text).unwrap() };
+    let mine = || device(json!(MINE));
+    let s = setup().await;
+    let started = HandoffRequest {
+        device: mine(),
+        ..fix()
+    };
+    let id = s.start(started).await.id;
+    let began = s.handoff(&id).asked_at_ms;
+    opened(&s, Some(began + 60_000));
+    let give = async |device: iii_cloud::device::Device| {
+        let request = HandoffReachRequest {
+            device,
+            ..to(&id, Reach::Production)
+        };
+        as_caller(PHONE, says(&s.h.ctx, request)).await.unwrap();
+        let given = shown(&s).await.remove(0).given;
+        assert_eq!(given.new_connection, Some(true));
+        let (_, said, _) = heard(&s).pop().unwrap();
+        assert!(!said.contains("connected after"), "{said}");
+        (given.known_device, said.contains("not on the device"))
+    };
+    assert_eq!(give(mine()).await, (Some(true), false));
+    // Another, or nothing, or no such text: it is given all the same, and said. Twice does not make it known.
+    for other in [
+        json!(OTHERS),
+        json!(OTHERS),
+        json!(null),
+        json!(""),
+        json!(7),
+    ] {
+        let told = give(device(other.clone())).await;
+        assert_eq!(told, (Some(false), true), "{other}");
+    }
+    assert_eq!(give(mine()).await, (Some(true), false));
+
+    // The same start pressed again on another device is the same hand-off, and still the first one's.
+    let again = HandoffRequest {
+        device: device(json!(OTHERS)),
+        ..fix()
+    };
+    assert_eq!(s.start(again).await.id, id);
+    assert_eq!(give(device(json!(OTHERS))).await, (Some(false), true));
+
+    // An agent that knows the text is refused as before.
+    let chat = s.handoff(&id).live.chat.expect("its chat");
+    let agents = HandoffReachRequest {
+        device: mine(),
+        ..to(&id, Reach::Production)
+    };
+    let refused = as_agent(&chat, reach(&s.h.ctx, agents)).await.unwrap_err();
+    assert_eq!(refused.code, "PERSON_ONLY");
+
+    let hash = s.handoff(&id).live.started_on.expect("it is kept");
+    let events = s.h.fake.events.lock().unwrap().clone();
+    let brief = iii_cloud::handoff::brief_for(
+        &s.h.ctx,
+        serde_json::from_value(json!({"handoff_id": id})).unwrap(),
+    )
+    .await
+    .unwrap();
+    let answers = [
+        serde_json::to_string(&shown(&s).await).unwrap(),
+        serde_json::to_string(&status(&s.h.ctx, StatusRequest::default()).await.unwrap()).unwrap(),
+        serde_json::to_string(&rows(&s).await).unwrap(),
+        serde_json::to_string(&brief).unwrap(),
+        format!("{events:?} {refused:?} {:?}", s.handoff(&id).live.given),
+    ];
+    for answer in &answers {
+        assert!(
+            !answer.contains(MINE) && !answer.contains(&hash),
+            "{answer}"
+        );
+    }
+    let kept = s.h.ctx.store.read(|st| serde_json::to_string(st).unwrap());
+    assert!(kept.contains(&hash) && !kept.contains(MINE) && !kept.contains(OTHERS));
+}
+
 /// However it ends, it is shown for a day more, and it is on the record for good.
 #[tokio::test]
 async fn it_stays_on_the_record_when_it_is_over() {
@@ -207,6 +292,7 @@ async fn one_that_lasted_a_moment_is_told_too() {
             by: SCREEN.into(),
             screen: Some(ScreenKind::Web),
             new_connection: Some(true),
+            known_device: None,
         });
         live.reach = Some(Reach::Prepare);
     });

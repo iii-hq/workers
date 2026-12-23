@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { giveBegin } from './begin'
-import { app, DESK, FOLD, PHONE, read, TURNED, tagged, turned, worker } from './fake'
+import { app, DESK, FOLD, PHONE, read, TURNED, tagged, throughEvery, worker } from './fake'
 import { giveInside, inside } from './inside'
 import { type Json, status, world } from './world'
 
@@ -15,13 +15,15 @@ async function open(page: string, params = {}, env: object = TURNED) {
   await host.tick(400)
 }
 
+const turned = (read: () => unknown) => throughEvery(host, read)
+
 describe('what a person began', () => {
   it('is still in a value’s field, whatever the page is turned into, and is gone with the page', async () => {
     const SECRET = 'made-up-0f9d'
     await open('values', { id: 'shop-prod' }, PHONE)
     await host.press('missing-one')
     await host.type('value-field', SECRET)
-    await turned(host, () => [host.prop('value-field', 'value'), host.prop('value-field', 'a11yLabel')])
+    await turned(() => [host.prop('value-field', 'value'), host.prop('value-field', 'a11yLabel')])
     // The wall is the same one all along: it stays where it was read.
     const wall = host.find('values-body').id
     await host.env(DESK)
@@ -43,7 +45,7 @@ describe('what a person began', () => {
     await open('settings', { id: 'shop-prod' }, PHONE)
     await host.emit('sentence:0', 'select', ['branch'])
     await host.type('word', 'release')
-    await turned(host, () => [host.prop('word', 'value'), there('editor:branch')])
+    await turned(() => [host.prop('word', 'value'), there('editor:branch')])
     expect(host.prop('word-page', 'title')).toBe('The branch it follows')
     await host.emit('settings-panes', 'dismiss')
     expect(there('editor:branch')).toBe(false)
@@ -59,7 +61,7 @@ describe('what a person chose', () => {
     expect(hours).toBe('3 h')
     const chosen = () => (host.prop('hours', 'options') as string[])[Number(host.prop('hours', 'selected'))]
     expect(chosen()).toBe('6 h')
-    await turned(host, chosen)
+    await turned(chosen)
     // Six hours are no choice of a phone's: they are one there while they are chosen.
     await host.env(PHONE)
     expect(host.prop('hours', 'options')).toEqual(['3 h', '6 h', '24 h'])
@@ -71,7 +73,7 @@ describe('what a person chose', () => {
     await host.mount('env', { id: 'cour-prod' })
     await host.tick(400)
     await host.press('hand')
-    await turned(host, () => there('hand-sheet'))
+    await turned(() => there('hand-sheet'))
   })
   it('is a value typed in a card of Home, and is nowhere once it is sent', async () => {
     const VALUE = 'made-up-77'
@@ -96,7 +98,7 @@ describe('what a person chose', () => {
     await host.select('sentence', 'env')
     await host.press('name:other')
     await host.type('name', 'preview-7')
-    await turned(host, () => [host.prop('name', 'value'), there('env-name')])
+    await turned(() => [host.prop('name', 'value'), there('env-name')])
   })
   it('is the code of a sign-in that was copied, with the wait for it', async () => {
     const device = {
@@ -111,7 +113,7 @@ describe('what a person chose', () => {
     await host.press('open-browser')
     await host.tick(50)
     expect(read(host, 'code')[0]).toBe('Waiting for you there')
-    await turned(host, () => [read(host, 'code')[0], read(host, 'user-code').join('')])
+    await turned(() => [read(host, 'code')[0], read(host, 'user-code').join('')])
   })
 })
 

@@ -71,6 +71,12 @@ fn persons_data(path: &str) -> Option<&'static str> {
     })
 }
 
+/// An environment's variables, or its configuration, its versions too.
+fn is_settings(path: &str) -> bool {
+    let route = route(path);
+    route.iter().any(|p| p == "variables" || p == "config")
+}
+
 /// Every text of an answer without the signature of the links in it.
 fn without_signatures(value: &mut Value) {
     match value {
@@ -118,7 +124,11 @@ pub async fn api(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
     if let Some(why) = persons_data(&request.path) {
         return Err(CloudError::new("PERSONS_DATA", why));
     }
+    let settings = is_settings(&request.path);
     let mut answer = write(ctx, request).await?;
+    if settings && !crate::settings::are_open(ctx).await {
+        answer.hidden = Some(crate::settings::hide(&mut answer.body));
+    }
     // Whatever route it came from: a signed link is enough by itself.
     without_signatures(&mut answer.body);
     Ok(answer)
@@ -178,7 +188,11 @@ pub async fn write(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
         }
     }
     let (status, body) = answer?;
-    Ok(ApiResponse { status, body })
+    Ok(ApiResponse {
+        status,
+        body,
+        hidden: None,
+    })
 }
 
 /// The environment of `/teams/{team}/environments/{env}/variables/{name}`, the route of one variable.

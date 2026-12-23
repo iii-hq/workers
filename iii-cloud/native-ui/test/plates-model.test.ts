@@ -14,7 +14,7 @@ import {
   wallOf,
   wallTitle,
 } from '../src/model/plates'
-import { readValues } from '../src/model/values'
+import { anyTextWorks, readValues } from '../src/model/values'
 import { item, valuesOf } from './values'
 import { at, iso, type Json } from './world'
 
@@ -259,4 +259,29 @@ describe('what follows when it is taken away', () => {
     expect(says({})).toContain('nobody can bring it back')
     expect(says({}, { secret: false })).toMatch(/This can’t be undone\.$/)
   })
+})
+
+it('makes a value only for what any random text is good for, never in the place of somebody else’s key', () => {
+  for (const name of [
+    ...[
+      'LOYALTY_SIGNING_KEY',
+      'GIFT_CARD_SIGNING_KEY',
+      'SESSION_SECRET',
+      'ENCRYPTION_KEY',
+      'JWT_SECRET',
+      'COOKIE_SECRET',
+    ],
+    ...['PASSWORD_SALT', 'WEB_HMAC', 'session_secret'],
+  ])
+    expect([name, anyTextWorks(name)]).toEqual([name, true])
+  for (const name of [
+    // Somebody else gives it, whatever it is called.
+    ...['RESEND_API_KEY', 'CHAT_WEBHOOK_SECRET', 'STRIPE_SIGNING_SECRET', 'SLACK_SIGNING_SECRET', 'GITHUB_TOKEN'],
+    ...['OAUTH_CLIENT_SECRET', 'SENTRY_DSN', 'SESSION_STORE_URL', 'SIGNING_WEBHOOK_SECRET', 'SESSION_TOKEN'],
+    // One half of a pair, a length of time, a name.
+    ...['JWT_PUBLIC_KEY', 'JWT_PRIVATE_KEY', 'SESSION_TTL', 'COOKIE_DOMAIN', 'ENCRYPTION_ALGORITHM'],
+    // In doubt.
+    ...['PUSH_KEY', 'ADMIN_PASSWORD', 'SECRET', 'CREDENTIAL_KEY'],
+  ])
+    expect([name, anyTextWorks(name)]).toEqual([name, false])
 })

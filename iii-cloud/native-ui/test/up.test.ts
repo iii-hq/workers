@@ -1,7 +1,7 @@
 /** The way up: what waits, where a person stops, what is missing there, and what the one press does. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, paths, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, hold, PHONE, paths, read, tagged, throughEvery, type Worker, worker } from './fake'
 import { type Inside, inside, SECRET } from './inside'
 import { giveUp, MARK, rising, WAIT } from './up'
 import { type Json, status, TEAM } from './world'
@@ -124,11 +124,22 @@ describe('what waits', () => {
 })
 
 describe('what is missing there', () => {
+  it('is still in its field whatever the page is turned into, and so is where it stops', async () => {
+    const of = inside()
+    await open({ of, env: PHONE })
+    await host.press('stop:6b12ef9')
+    await host.press(`type:${NAME}`)
+    await host.type(`field:${NAME}`, 'made-up-0f9d')
+    await throughEvery(host, () => [read(host, 'up-title'), host.prop(`field:${NAME}`, 'value'), there(`set:${NAME}`)])
+    // It is for that environment alone.
+    await host.press(`back:${NAME}`)
+    expect(JSON.stringify(host.tree())).not.toContain('made-up-0f9d')
+  })
   it('comes first: made at random, held, and then the way is open', async () => {
     const of = inside()
     await open({ of })
     expect(read(host, 'need-title')).toEqual(['It lacks one secret'])
-    expect(read(host, `lack:${NAME}`)).toContain('Api and gift-cards read it. Production has none, staging has one.')
+    expect(read(host, `lack:${NAME}`)).toContain('Read by api and gift-cards. None in production, one in staging.')
     expect([host.prop('first', 'enabled'), host.prop('first', 'text')]).toEqual([false, 'Give the secret first'])
     await host.press(`make:${NAME}`)
     expect(called(host, 'iii-cloud::secret::generate')).toEqual([])
@@ -182,7 +193,7 @@ describe('what is missing there', () => {
     await open({ of: WITH(inside()) })
     expect(read(host, 'need-title')).toEqual(['It waits there for a yes'])
     expect(read(host, 'replaces:its health check')).toEqual([
-      'timeout 5s → 10s',
+      'health check waits 5 s → 10 s',
       'The file sets its health check, and somebody set it by hand in production. The file wins.',
     ])
   })

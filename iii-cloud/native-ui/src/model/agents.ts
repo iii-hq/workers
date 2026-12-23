@@ -43,6 +43,8 @@ export interface Verify {
   /** A restart is asked for, and what restarts isn't ready yet. */
   restarting: boolean
   note: string | null
+  /** When it was there again. */
+  backAt: number | null
 }
 /** A measurement as numbers; each choice is a line of its own. */
 export interface Measure {
@@ -62,6 +64,8 @@ export interface Changed {
 }
 
 const STATES = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done', 'stopped'] as const
+/** The most deployments to production before it asks the person, as the worker counts them. */
+export const DEPLOYS = 3
 const KINDS = ['live_fix', 'deploy_fix', 'ready', 'auto', 'ask', 'import', 'pull_request'] as const
 
 /** The screen that let it act on production, and when. */
@@ -69,8 +73,8 @@ export interface Let {
   at: number
   /** `on Android`; null: it isn't said. */
   on: string | null
-  /** It connected after this was handed over, so it may not be the person's. */
-  stranger: boolean
+  /** What there is to doubt about it, where it may not be the person's; null: nothing. */
+  stranger: string | null
 }
 
 export interface Hand {
@@ -83,16 +87,22 @@ export interface Hand {
   production: boolean
   /** Somebody else's: it is seen, and nothing here acts on it. */
   mine: boolean
+  /** Whose it is, by the name iii cloud has. */
+  by: string | null
+  /** When and where what it was handed went wrong. */
+  moment: Moment | null
   session: string | null
   state: (typeof STATES)[number]
   question: string | null
+  /** What was answered to the last thing it asked. */
+  answered: { at: number; said: string } | null
   startedAt: number | null
   since: number | null
   reach: Reach
   /** Why the worker took production back from it. */
   reachNote: string | null
-  /** When the person last said how far it goes: its count begins there. */
-  givenAt: number
+  /** Its deployments to production since the person last said how far it goes, and the most before it asks again. */
+  deploys: { made: number; most: number }
   /** Who last let it act on production. */
   let: Let | null
   acts: readonly Acted[]
@@ -135,6 +145,7 @@ const readVerify = (v: Json | null): Verify | null => {
     deployment: str(v.deployment_id),
     restarting: !!restart && restart.ready !== true,
     note: line(v.note),
+    backAt: time(v.came_back_at),
   }
 }
 const readMeasure = (m: Json | null): Measure | null => {
@@ -165,6 +176,36 @@ const readChanged = (c: Json | null): Changed | null => {
   return count || pr ? { pull: pr, files, count, added: num(c.added) ?? 0, removed: num(c.removed) ?? 0 } : null
 }
 
+/** When and where something went wrong. */
+export interface Moment {
+  from: number
+  to: number
+  deployment: string | null
+  worker: string | null
+  group: string | null
+}
+const readMoment = (m: Json | null): Moment | null => {
+  const [from, to] = [time(m?.from), time(m?.to)]
+  return m && from !== null && to !== null
+    ? { from, to, deployment: str(m.deployment_id), worker: line(m.worker, 80), group: str(m.group) }
+    : null
+}
+/** What was answered, one for each thing it asked at once: the options by their words, and words of one's own only as that. */
+const readAnswered = (a: Json | null, mine: boolean): Hand['answered'] => {
+  const at = time(a?.at)
+  const said = each(a?.answers, (o) => {
+    const picked = list(o.picked).flatMap((p) => line(p, 80) ?? [])
+    if (o.skipped === true) return 'nothing to one of them'
+    return (
+      and(
+        [...picked.map((p) => `“${p}”`), ...(o.own_words === true ? [`in ${mine ? 'your' : 'their'} own words`] : [])],
+        4,
+      ) || null
+    )
+  })
+  return at !== null && said.length ? { at, said: said.join('; ') } : null
+}
+
 /** What was handed over, where the worker kept no words of it. */
 const NAMELESS: Record<Hand['kind'], string> = {
   live_fix: 'Something is wrong while it runs',
@@ -184,6 +225,14 @@ const SCREENS: Record<string, string> = {
   web: 'in a browser',
 }
 
+/** The device says whether it is the one this was started on. Where nobody can tell, a connection made since is all there is to go by. */
+const strangeOf = (g: Json): string | null =>
+  g.known_device === false
+    ? 'on another device than the one that started it.'
+    : typeof g.known_device !== 'boolean' && g.new_connection === true
+      ? 'by a screen that connected after this began.'
+      : null
+
 /** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
 export function readHand(h: Json): Hand | null {
   const handoff = str(h.id) ?? str(h.handoff_id)
@@ -194,7 +243,7 @@ export function readHand(h: Json): Hand | null {
     at: time(g.at) ?? 0,
     reach: among(g.reach, REACHES) ?? 'production',
     on: SCREENS[str(g.screen) ?? ''] ?? null,
-    stranger: g.new_connection === true,
+    stranger: strangeOf(g),
   }))
   return {
     handoff,
@@ -204,14 +253,17 @@ export function readHand(h: Json): Hand | null {
     environmentId: str(h.environment_id),
     production: h.production === true,
     mine: h.own !== false,
+    by: line(h.started_by, 60),
+    moment: readMoment(obj(h.moment)),
     session: str(h.session_id),
     state: among(h.state, STATES) ?? 'working',
     question: line(h.question, 1000),
+    answered: readAnswered(obj(h.answered), h.own !== false),
     startedAt,
     since: time(h.last_activity_at) ?? startedAt,
     reach: among(h.reach, REACHES) ?? 'look',
     reachNote: line(h.reach_note),
-    givenAt: given[given.length - 1]?.at ?? 0,
+    deploys: { made: num(obj(h.deploys)?.made) ?? 0, most: num(obj(h.deploys)?.most) ?? DEPLOYS },
     let: given.filter((g) => g.reach === 'production' && g.at).pop() ?? null,
     acts: each(h.acts, readAct).sort((a, b) => b.at - a.at),
     changed: readChanged(obj(h.changed)),
@@ -224,27 +276,17 @@ export function readHand(h: Json): Hand | null {
 // ── What it was given ───────────────────────────────────────────────────────
 
 /** What the person looked at when they handed it over, as the worker kept it (`handoff::brief`). */
-export interface Given {
-  from: number
-  to: number
-  deployment: string | null
-  worker: string | null
-  group: string | null
+export interface Given extends Moment {
   /** What the log said then, each sentence once. */
   said: readonly { id: string; text: string; worker: string | null; count: number; isNew: boolean }[]
   /** What couldn't be read for it. */
   unread: number
 }
 export function readGiven(raw: unknown): Given | null {
-  const [m, e] = [obj(obj(raw)?.moment), obj(obj(raw)?.evidence)]
-  const [from, to] = [time(m?.from), time(m?.to)]
-  if (!m || from === null || to === null) return null
+  const [m, e] = [readMoment(obj(obj(raw)?.moment)), obj(obj(raw)?.evidence)]
+  if (!m) return null
   return {
-    from,
-    to,
-    deployment: str(m.deployment_id),
-    worker: line(m.worker, 80),
-    group: str(m.group),
+    ...m,
     said: each(obj(e?.written_by_others)?.said, (s) => {
       const text = line(s.sample) ?? line(s.say)
       return text
@@ -314,14 +356,8 @@ export function readFeed(raw: unknown): Feed | null {
 
 // ── How it goes ─────────────────────────────────────────────────────────────
 
-/** Deployments to production before it asks the person, as the worker counts them. */
-export const DEPLOYS = 3
-/** What was not sent never counts; what may have gone out does. */
-export const deploysOf = (h: Hand): number =>
-  h.acts.filter(
-    (a) =>
-      a.at >= h.givenAt && a.production && a.outcome !== 'not_sent' && (a.action === 'deploy' || a.action === 'retry'),
-  ).length
+/** Whether it has used the deployments it may make before it asks again. */
+export const usedUp = (h: Hand): boolean => h.deploys.made >= h.deploys.most
 export const isOpen = (h: Hand): boolean => h.state !== 'done' && h.state !== 'stopped'
 /** Whether it may act on production now: never without saying so. */
 export const isLoose = (h: Hand): boolean => h.production && h.reach === 'production' && isOpen(h)
@@ -559,7 +595,7 @@ export const SHORT = 10
 const LABEL = 24
 /** What comes of the answer, at the button's other end. */
 export const thenText = (h: Hand): string =>
-  h.production && h.reach === 'production' && deploysOf(h) < DEPLOYS ? 'Then it deploys' : 'Then it goes on'
+  h.production && h.reach === 'production' && !usedUp(h) ? 'Then it deploys' : 'Then it goes on'
 
 /** What went out already, in a sentence without its dot; null: nothing. What may have gone out is said as that. */
 export function sentSoFar(h: Hand, numbered: Numbered = () => null): string | null {
@@ -642,8 +678,22 @@ export function stretchOf(given: Given, verify: Verify | null, now: number, day:
   const end = Math.max(given.to, verify ? watchedTo(verify, now) + day.every : 0, isLate(given, now) ? 0 : now)
   return { from: Math.max(day.from, from), to: down(end) + day.every }
 }
+/** The least of a day that is still seen as a bar. */
+const LEAST = 0.012
+/** Where a bar stands in a day, in parts of it: what began after its last bar is at its end, and what was over before its first at the beginning. */
+export function placeIn(
+  span: { from: number; to: number },
+  from: number,
+  to: number,
+): { before: number; wide: number } {
+  const at = (t: number) => Math.min(1, Math.max(0, (t - span.from) / Math.max(1, span.to - span.from)))
+  const before = Math.min(at(from), 1 - LEAST)
+  return { before, wide: Math.max(LEAST, at(to) - before) }
+}
 /** Where its watching ends: what is over ended by now, whatever was planned. */
 export const watchedTo = (v: Verify, now: number): number =>
-  Math.max(v.since, v.state === 'verifying' ? v.until : Math.min(v.until, now))
+  v.state === 'came_back' && v.backAt
+    ? v.backAt
+    : Math.max(v.since, v.state === 'verifying' ? v.until : Math.min(v.until, now))
 /** Whether it was so long ago that "now" would make its trouble too small to see. */
 const isLate = (given: Given, now: number): boolean => now - given.to > 6 * HOUR

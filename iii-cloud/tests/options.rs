@@ -7,6 +7,7 @@ use std::sync::Arc;
 use iii_cloud::options::environments;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
+use support::live::as_person;
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -46,7 +47,7 @@ async fn has(server: &MockServer, team: &str, projects: Value) {
 }
 
 async fn offered(h: &Harness) -> Value {
-    json!(environments(&h.ctx).await.unwrap())
+    json!(as_person(environments(&h.ctx)).await.unwrap())
 }
 
 #[tokio::test]
@@ -160,4 +161,28 @@ async fn with_an_api_key_it_is_the_one_the_key_reaches() {
     conn.api_key.as_mut().unwrap().environment_id = "another".into();
     s.h.ctx.set_connection(conn);
     assert_eq!(offered(&s.h).await, json!({"options": []}));
+}
+
+/// An agent has no form to fill: it reads the environment of its own hand-off, and no other of the person's.
+#[tokio::test]
+async fn an_agent_reads_only_the_environment_of_its_own_hand_off() {
+    use support::live::{COURIER, as_agent, as_caller, fix, setup};
+    let s = setup().await;
+    let id = s.start(fix()).await.id;
+    let chat = s.handoff(&id).live.chat.unwrap();
+    let ctx = &s.h.ctx;
+    let own = as_agent(&chat, environments(ctx)).await.unwrap();
+    assert_eq!(own.options.len(), 1);
+    assert_eq!(own.options[0].value, COURIER);
+    assert_eq!(own.options[0].label, "courier production");
+    let none = json!({"options": []});
+    let another = as_agent("s-other", environments(ctx)).await.unwrap();
+    assert_eq!(json!(another), none);
+    for name in ["queue", "mcp-server", "orders"] {
+        let told = as_caller(name, environments(ctx)).await.unwrap();
+        assert_eq!(json!(told), none, "{name}");
+    }
+    // For another chat iii cloud wasn't even asked for them.
+    let asked = s.server.received_requests().await.unwrap();
+    assert!(!asked.iter().any(|r| r.url.path().ends_with("/summary")));
 }

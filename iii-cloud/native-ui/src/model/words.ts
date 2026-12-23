@@ -199,6 +199,19 @@ export function why(error: unknown): string {
   return here(message).replace(/\.$/, '') || 'iii cloud gave no reason'
 }
 
+/** Why the code didn't come: `there`, where it was to go. What git itself said stays on its computer. */
+export function cloneWhy(error: unknown, repository: string, there: string): string {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown }
+  if (code !== 'CLONE_FAILED') return why(error)
+  const said = String(message)
+  if (/already a folder/i.test(said)) return `Something else is in ${there} already. Write another folder`
+  if (/too long/i.test(said)) return 'It took longer than ten minutes, and was stopped. Nothing is left of it'
+  if (/could not read/i.test(said)) {
+    return `Git on that computer can’t read ${repository}. Sign it in to GitHub there: gh auth setup-git, in a terminal`
+  }
+  return `Git couldn’t copy ${repository}. On that computer, git clone in a terminal says why`
+}
+
 export const isMissing = (error: unknown): boolean => {
   const e = error as { code?: unknown; message?: unknown } | null
   return /function[_ ]not[_ ]found/i.test(`${e?.code} ${e?.message}`)

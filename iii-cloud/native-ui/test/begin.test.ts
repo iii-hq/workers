@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type Begun, begun, ENV, file, giveBegin, HEAD, put, REPOS, repo, sendFirst } from './begin'
-import { app, called, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, PHONE, hold as press, read, tagged, throughEvery, type Worker, worker } from './fake'
 import { MARK } from './up'
 import { type Json, NOW, status, TEAM, world } from './world'
 
@@ -95,6 +95,16 @@ describe('a new project', () => {
     })
     expect(text('first-then')).toBe('You can leave. It goes on without this screen.')
     expect(JSON.stringify(host.toasts)).not.toContain('re_made-up')
+  })
+
+  it('keeps what was typed whatever the page is turned into', async () => {
+    setup()
+    await open('new', {}, { env: PHONE })
+    await host.press('make')
+    await host.tick(500)
+    await host.press('type:RESEND_API_KEY')
+    await host.type('field:RESEND_API_KEY', 're_made-up')
+    await throughEvery(host, () => [said(), host.prop('field:RESEND_API_KEY', 'value'), read(host, 'to-go')])
   })
 
   it('fills as its workers say hello, and says its address once it is online', async () => {

@@ -28,6 +28,7 @@ import {
 } from '@iii-dev/native-ui'
 import { openUrl, type Problem } from '../actions'
 import {
+  type Changed,
   type Feed,
   freeOne,
   type Given,
@@ -52,6 +53,7 @@ import { grouped, HOUR, lasting, many, why } from '../model/words'
 import {
   again,
   allHandoffsAsk,
+  copyOf,
   deploymentsAsk,
   FN,
   feedAsk,
@@ -77,6 +79,7 @@ import {
   Stretch,
   ToChat,
   toneOfVerify,
+  useAnswers,
   useQuestions,
 } from '../ui/agent'
 import { along } from '../ui/along'
@@ -84,8 +87,8 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { HandButton } from '../ui/hand'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { Heading, How, room, Small, TONE } from '../ui/parts'
-import { FileRow, OpenChanges } from '../ui/version'
+import { Heading, How, low, room, Small, TONE } from '../ui/parts'
+import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -174,9 +177,14 @@ function Work(props: Shared) {
   const h = () => props.of()
   const desk = () => room() === 'desk'
   const kept = useRead<{ given: Given | null }>(() => (props.world.can(FN.brief) ? givenAsk(h().handoff) : null))
-  const given = () => kept().value?.given ?? null
+  /** Its brief says more; where it can't be read, the hand-off still says when it was. */
+  const given = createMemo((): Given | null => {
+    const of = h().moment
+    return kept().value?.given ?? (of && { ...of, said: [], unread: 0 })
+  })
   useStream(() => (isOpen(h()) ? props.env() : undefined))
   const asks = () => stageOf(h()) === 'asks'
+  const answers = useAnswers()
   const was = createMemo(() => {
     const one = freeOne(h(), props.world.free())
     return one?.now ? null : one
@@ -193,7 +201,7 @@ function Work(props: Shared) {
   )
   const Asks = () => (
     <Show when={asks() && h().mine}>
-      <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} />
+      <Ask of={h()} world={props.world} hue={props.hue()} onPicked={desk() ? setPicked : undefined} answers={answers} />
     </Show>
   )
   // With a question its lines move with its options: over them, or beside them on a desk.
@@ -236,6 +244,9 @@ function Work(props: Shared) {
             <Column gap={22} padding={[16, 16, 24, 16]}>
               <Head {...props} />
               <Asks />
+              <Show when={low()}>
+                <Foot {...props} given={given()} />
+              </Show>
               <Trial {...props} given={given()} />
               <Did />
               <After />
@@ -271,7 +282,9 @@ function Work(props: Shared) {
           </Show>
         </Row>
       </Show>
-      <Foot {...props} given={given()} />
+      <Show when={!low()}>
+        <Foot {...props} given={given()} />
+      </Show>
     </Column>
   )
 }
@@ -316,7 +329,7 @@ function Head(props: Shared) {
       <How env={props.env()} hue={props.hue()} world={props.world}>
         <StageMark of={h()} />
         <Text role="small" tone="muted" maxLines={1}>
-          {`${h().mine ? 'An agent' : 'Another person’s agent'}${asks() ? ' asks' : h().mine ? ', for you' : ''}, since`}
+          {`${h().mine ? 'An agent' : h().by ? `${h().by}’s agent` : 'Another person’s agent'}${asks() ? ' asks' : h().mine ? ', for you' : ''}, since`}
         </Text>
         <Timestamp at={since()} style={hourOf(since())} role="small" tone="muted" />
       </How>
@@ -424,14 +437,18 @@ function Trial(props: Shared & { given: Given | null }) {
               {(w) => (
                 <Column gap={4} padding={[6, 0, 0, 0]} testTag="watched">
                   <Row gap={4} align="center">
-                    {/* When it was seen again isn't said, so a watch it ended is told by its beginning. */}
                     <Small>
                       {w().state === 'verifying'
                         ? 'Watched until'
-                        : `It was watched ${w().state === 'came_back' ? 'from' : 'until'}`}
+                        : w().state !== 'came_back'
+                          ? 'It was watched until'
+                          : w().backAt
+                            ? 'It came back at'
+                            : 'It was watched from'}
                     </Small>
                     <Timestamp
-                      at={w().state === 'came_back' ? w().since : watchedTo(w(), now())}
+                      testTag="watched-at"
+                      at={w().state === 'came_back' && !w().backAt ? w().since : watchedTo(w(), now())}
                       style="time"
                       role="codeSmall"
                       tone="muted"
@@ -495,47 +512,47 @@ function Strips(props: { env: Env; span: { from: number; to: number }; wide: num
   )
 }
 
-/** What it changed in the code: line by line once it is a version, before that its files. */
+/** What it changed in the code, line by line: of the version it became, before that of its own copy, and where that can't be read only its files. */
 function Its(props: Shared) {
   const h = () => props.of()
   const [file, setFile] = createSignal<string | null>(null)
-  const version = createMemo(() => {
+  const pair = createMemo((): Pair | null => {
     const act = h().acts.find((a) => a.action === 'deploy' && a.deployment)
     const [to, from] = [act?.deployment, act?.undo]
-    return props.world.can(FN.changes) && to && from && props.numbered(to) && props.numbered(from) ? { from, to } : null
+    if (to && from && props.numbered(to) && props.numbered(from)) return pairOf(props.world, props.env(), from, to)
+    return props.world.can(FN.copy) && !h().changed?.pull ? copyOf(h()) : null
   })
+  /** What its list says, by name and how much of each. */
+  const Names = (names: { of: Changed; bare?: boolean }) => (
+    <Column gap={6}>
+      <Show when={!names.bare}>
+        <Heading
+          title="ITS CHANGE"
+          aside={`${many(names.of.count, 'file')}, +${grouped(names.of.added)} −${grouped(names.of.removed)}`}
+        />
+      </Show>
+      <For each={names.of.files.slice(0, 8)}>
+        {(f) => <FileRow path={f.path} added={f.added} removed={f.removed} />}
+      </For>
+      <Small visible={names.of.count > 8}>{`And ${grouped(names.of.count - 8)} more`}</Small>
+      <Small visible={!names.of.pull} testTag="no-lines">
+        Its copy of the code can’t be read from here.
+      </Small>
+    </Column>
+  )
   return (
     <Show when={h().changed}>
       {(c) => (
         <Column gap={10} testTag="its-change">
-          <Show
-            when={version()}
-            fallback={
-              <Column gap={6}>
-                <Heading
-                  title="ITS CHANGE"
-                  aside={`${many(c().count, 'file')}, +${grouped(c().added)} −${grouped(c().removed)}`}
-                />
-                <For each={c().files.slice(0, 8)}>
-                  {(f) => <FileRow path={f.path} added={f.added} removed={f.removed} />}
-                </For>
-                <Small visible={c().count > 8}>{`And ${grouped(c().count - 8)} more`}</Small>
-                <Small visible={!c().pull}>
-                  It is in the agent’s own copy. Its lines show here once it is a version.
-                </Small>
-              </Column>
-            }
-          >
-            {(x) => (
+          <Show when={pair()} fallback={<Names of={c()} />}>
+            {(p) => (
               <OpenChanges
-                env={props.env()}
-                world={props.world}
+                of={p()}
                 title="ITS CHANGE"
-                from={x().from}
-                to={x().to}
                 most={8}
                 file={file()}
                 onFile={setFile}
+                otherwise={() => <Names of={c()} bare />}
               />
             )}
           </Show>
@@ -640,7 +657,7 @@ const mayNow = (h: Hand, world: World) => {
   return one?.now ? one : null
 }
 
-/** Always in reach: how far it goes and Stop while it works, and another go once it is over. */
+/** Always in reach: how far it goes and Stop while it works, and another go once it is over. On a phone on its side it stands after the question, with what scrolls. */
 function Foot(props: Shared & { given: Given | null }) {
   const h = () => props.of()
   const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
@@ -657,11 +674,13 @@ function Foot(props: Shared & { given: Given | null }) {
   })
   return (
     <Show when={reins() || again() || free()}>
-      <Divider />
-      <Column padding={[12, 16, reins() ? 0 : 12, 16]} visible={!!free()}>
+      <Show when={!low()}>
+        <Divider />
+      </Show>
+      <Column padding={low() ? 0 : [12, 16, reins() ? 0 : 12, 16]} visible={!!free()}>
         <Loose of={free()} />
       </Column>
-      <Row align="center" padding={[12, 16]} visible={reins() || again()} testTag="foot">
+      <Row align="center" padding={low() ? 0 : [12, 16]} visible={reins() || again()} testTag="foot">
         <Show
           when={again() && props.given}
           fallback={<Reins of={h()} env={props.env()} world={props.world} numbered={props.numbered} />}

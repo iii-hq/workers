@@ -12,15 +12,12 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  Divider,
   EmptyState,
   For,
   iii,
-  type JSX,
   ListRow,
   Page,
   Row,
-  Scroll,
   Sentence,
   Show,
   Spinner,
@@ -50,8 +47,9 @@ import { inOrder } from '../model/versions'
 import { and, many, why } from '../model/words'
 import { again, FN, reposAsk, useReads, useWorld, type World } from '../store'
 import { mayBegin, teamsOf } from '../ui/begin'
+import { Centered } from '../ui/centered'
 import { FirstFoot, FirstView, useFirst } from '../ui/first'
-import { FrameView } from '../ui/frame'
+import { column, FrameView } from '../ui/frame'
 import { Gate } from '../ui/gate'
 import { Each, room, Small } from '../ui/parts'
 
@@ -232,7 +230,8 @@ function Begin(props: { world: World }) {
       <Show
         when={made()}
         fallback={
-          <Frame
+          <Centered
+            width={column()}
             footed={can()}
             foot={
               <Show when={can() && repo()}>
@@ -268,7 +267,7 @@ function Begin(props: { world: World }) {
                 {(s) => <NotReady standing={s()} />}
               </Show>
             </Show>
-          </Frame>
+          </Centered>
         }
       >
         {(m) => (
@@ -291,25 +290,6 @@ const Say = (props: { parts: ReturnType<typeof sentenceOf>; slot?: Slot | null; 
   />
 )
 
-/** What is read, and the one thing to do always in reach under it. */
-function Frame(props: { children: JSX.Element; foot: JSX.Element; footed: boolean }) {
-  return (
-    <Column weight={1}>
-      <Scroll weight={1}>
-        <Column gap={24} padding={room() === 'phone' ? [16, 16, 24, 16] : [28, 32]}>
-          {props.children}
-        </Column>
-      </Scroll>
-      <Show when={props.footed}>
-        <Divider />
-        <Row padding={room() === 'phone' ? [12, 16] : [14, 32]} testTag="foot">
-          {props.foot}
-        </Row>
-      </Show>
-    </Column>
-  )
-}
-
 /** From here on it is a project: its parts, what it waits for, and the hold. */
 function Made(props: { world: World; id: string; parts: ReturnType<typeof sentenceOf> }) {
   const me = usePage()
@@ -318,7 +298,8 @@ function Made(props: { world: World; id: string; parts: ReturnType<typeof senten
   const online = () => !!env()?.current
   const see = () => void iii.nav.replace(me, 'env', { id: props.id })
   return (
-    <Frame
+    <Centered
+      width={column()}
       footed
       foot={
         <Show when={online()} fallback={<FirstFoot of={first} />}>
@@ -345,7 +326,7 @@ function Made(props: { world: World; id: string; parts: ReturnType<typeof senten
         </Show>
       </Show>
       <FirstView of={first} />
-    </Frame>
+    </Centered>
   )
 }
 

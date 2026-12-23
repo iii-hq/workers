@@ -13,7 +13,7 @@ import { asksYes, type Review } from '../model/up'
 import { isGoing, type Ready } from '../model/versions'
 import { and, failedTitle, many, why } from '../model/words'
 import { commitsAsk, deploymentAsk, FN, planAsk, useRead, useStream, vitalsAsk, type World } from '../store'
-import { FrameView } from './frame'
+import { column, FrameView } from './frame'
 import { HoldOr } from './give'
 import { Lack } from './lack'
 import { Heading, room, Small } from './parts'
@@ -87,7 +87,7 @@ export function useFirst(world: World, env: Accessor<Env>): First {
   }
 }
 
-/** Its parts, then what each waits for: beside them where there is room. */
+/** Its parts, then what each waits for. */
 export function FirstView(props: { of: First }) {
   const f = () => props.of
   const env = () => f().env()
@@ -124,9 +124,9 @@ export function FirstView(props: { of: First }) {
         }
       >
         {(r) => (
-          <Row gap={room() === 'phone' ? 20 : 48} wrap align="start">
+          <Column gap={room() === 'phone' ? 20 : 32} width={column()}>
             <FrameView of={r().frame} up={f().up()} />
-            <Column gap={20} width={room() === 'phone' ? iii.env.width - 32 : 340}>
+            <Column gap={20} visible={fresh()}>
               <Show when={fresh()}>
                 <Show when={r().lacks.length}>
                   <Column gap={16} testTag="lacks">
@@ -139,6 +139,7 @@ export function FirstView(props: { of: First }) {
                           to={env()}
                           envs={others()}
                           world={f().world}
+                          wide={room() !== 'phone'}
                         />
                       )}
                     </For>
@@ -156,7 +157,7 @@ export function FirstView(props: { of: First }) {
                 </Show>
               </Show>
             </Column>
-          </Row>
+          </Column>
         )}
       </Show>
     </Column>

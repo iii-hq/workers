@@ -11,7 +11,12 @@ import { stripes } from './bricks'
 import { Boxes } from './ink'
 import { room, Small } from './parts'
 
-const CELL = 68
+/** Five of them stand side by side on a phone. */
+const cell = () => (room() === 'phone' ? 68 : 92)
+/** What begins is one column, in the middle of a page with room for more. */
+export const COLUMN = 720
+export const column = () =>
+  room() === 'phone' ? iii.env.width - 32 : Math.min(COLUMN, iii.env.width - (room() === 'desk' ? 314 : 64))
 
 function Mark(props: { stem: Stem; up: boolean }) {
   const own = () => props.stem.own
@@ -58,13 +63,13 @@ function Mark(props: { stem: Stem; up: boolean }) {
 
 function HouseView(props: { house: House; up: ReadonlySet<string>; wide: number }) {
   const stems = () => props.house.stems
-  const across = () => Math.max(1, Math.min(stems().length, Math.floor(props.wide / CELL)))
+  const across = () => Math.max(1, Math.min(stems().length, Math.floor(props.wide / cell())))
   return (
-    <Column width={across() * CELL} gap={6}>
+    <Column width={across() * cell()} gap={6}>
       <Row wrap align="end">
         <For each={stems()}>
           {(s) => (
-            <Column width={CELL} align="center" gap={6} testTag={`stem:${s.name}`}>
+            <Column width={cell()} align="center" gap={6} testTag={`stem:${s.name}`}>
               <Mark stem={s} up={props.up.has(s.name)} />
               <Text role="codeSmall" align="center" maxLines={2} tone={props.up.has(s.name) ? 'default' : 'secondary'}>
                 {s.name}
@@ -86,8 +91,7 @@ function HouseView(props: { house: House; up: ReadonlySet<string>; wide: number 
 }
 
 export function FrameView(props: { of: Frame; up: ReadonlySet<string> }) {
-  /** Five or six workers in a row, whatever the page has. */
-  const wide = () => (room() === 'phone' ? iii.env.width - 32 : 420)
+  const wide = column
   return (
     <Column gap={16} width={wide()} testTag="frame">
       <Row gap={16} wrap align="end" testTag="picture" a11yLabel={heard(props.of, props.up)}>

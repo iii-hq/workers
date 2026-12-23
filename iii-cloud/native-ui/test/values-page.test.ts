@@ -252,16 +252,21 @@ describe('giving a secret', () => {
     await hold(host, 'random')
     await host.tick(300)
     expect(called(host, 'iii-cloud::secret::generate')).toEqual([{ environment_id: 'shop-prod', name: NAME }])
-    await pick('WAREHOUSE_KEY', 'shop-stg')
+    await pick(NAME, 'shop-stg')
     expect(host.prop('random', 'text')).toBe('A new random one')
     await hold(host, 'random')
     await host.tick(300)
     expect(called(host, 'iii-cloud::secret::generate')[1]).toEqual({
       environment_id: 'shop-stg',
-      name: 'WAREHOUSE_KEY',
+      name: NAME,
       replace: true,
     })
     expect(elsewhere('random-and-seen-by-nobody')).toBe(false)
+  })
+  it('makes none in the place of a key that somebody else gives', async () => {
+    await open()
+    await pick('WAREHOUSE_KEY', 'shop-stg')
+    expect([there('random'), there('give')]).toEqual([false, true])
   })
   it('copies another environment’s by its id: the value never passes here', async () => {
     await open()

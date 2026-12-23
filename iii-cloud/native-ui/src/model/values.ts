@@ -152,3 +152,27 @@ export function inWords(u: Uneven, envs: readonly Pick<Env, 'id' | 'name'>[]): s
   }
   return [...by].map(([text, names]) => `${and(names)} ${text}`).join(', ')
 }
+
+// ── What can be made at random ──────────────────────────────────────────────
+
+const words = (text: string): ReadonlySet<string> => new Set(text.split(' '))
+/** What a project signs or locks with by itself. */
+const ITS_OWN = words('SIGNING SESSION ENCRYPTION JWT COOKIE HMAC SALT')
+/** What somebody else gives, one half of a pair, or an address. */
+const GIVEN = words('API APIKEY TOKEN WEBHOOK CLIENT DSN URL URI PUBLIC PRIVATE')
+/** They give their keys themselves, whatever they call them. */
+const SERVICES = words(
+  'ADYEN ALGOLIA ANTHROPIC APPLE AUTH0 AWS AZURE BRAINTREE CLERK CLOUDFLARE DATADOG DISCORD DROPBOX FACEBOOK FIREBASE GCP GITHUB GITLAB GOOGLE HUBSPOT INNGEST INTERCOM KNOCK LINEAR LINKEDIN MAILCHIMP MAILGUN MAPBOX META MICROSOFT MIXPANEL MONGODB NEON NETLIFY NOTION OKTA OPENAI PADDLE PAYPAL PLAID POSTHOG POSTMARK PUSHER RESEND SEGMENT SENDGRID SENTRY SHOPIFY SLACK SQUARE STRIPE SUPABASE SVIX TELEGRAM TWILIO TWITCH TWITTER UPSTASH VERCEL WHATSAPP WORKOS ZENDESK ZOOM',
+)
+/** What is a value by itself, and not a length of time or a name. */
+const WORTH = words('KEY SECRET SALT HMAC JWT PASSWORD')
+/**
+ * Whether any long random text works for a name. In somebody else's place it
+ * would be taken and deployed, and fail later with nobody knowing why: in
+ * doubt it doesn't.
+ */
+export function anyTextWorks(name: string): boolean {
+  const all = name.toUpperCase().split(/[^A-Z0-9]+/)
+  const some = (of: ReadonlySet<string>) => all.some((w) => of.has(w))
+  return some(ITS_OWN) && !some(GIVEN) && !some(SERVICES) && WORTH.has(all[all.length - 1])
+}

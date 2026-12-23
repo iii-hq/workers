@@ -29,7 +29,7 @@ import { DayBars } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { Footed, Heading, HoldButton, How, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
-import { type History, OpenChanges, Sent, useHistory } from '../ui/version'
+import { type History, OpenChanges, pairOf, Sent, useHistory } from '../ui/version'
 
 export function BackPage(props: { params: JsonObject }) {
   const env = String(props.params.env ?? '')
@@ -312,11 +312,8 @@ function Differs(props: { history: History; back: Back; file: string | null; onF
         </Column>
       </Show>
       <OpenChanges
-        env={env()}
-        world={world()}
+        of={pairOf(world(), env(), from, to)}
         title="WHAT CHANGES"
-        from={from}
-        to={to}
         most={8}
         file={props.file}
         onFile={props.onFile}

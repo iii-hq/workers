@@ -5,6 +5,7 @@
  */
 
 import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
+import { thisDevice } from './device'
 import { type Hand, type Numbered, type Reach, sentSoFar } from './model/agents'
 import {
   type Commit,
@@ -23,7 +24,7 @@ import { canCancel } from './model/deploys'
 import { giveProduction } from './model/reach'
 import { type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
-import { called, Refusal, why } from './model/words'
+import { called, cloneWhy, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
@@ -456,7 +457,8 @@ export type Handed = Passed | NotPassed | 'no folder'
 
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
 
-const sendReach = (payload: Json) => iii.call(FN.reach, payload as JsonObject, { timeoutMs: 30_000 })
+const sendReach = async (payload: Json) =>
+  iii.call(FN.reach, { ...payload, ...(await thisDevice()) } as JsonObject, { timeoutMs: 30_000 })
 const NOT_THERE =
   'No agent started by itself, and only one that does can act on production. Open a chat with this written in it: it prepares the fix, and production stays yours.'
 const notGiven = (error: unknown): string =>
@@ -480,11 +482,14 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
         await iii.call(
           FN.handoff,
           {
+            ...(await thisDevice()),
             kind: look ? 'ask' : fixes,
             environment_id: env.id,
             ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
             intent: look ? 'investigate' : 'fix',
             ...(look ? {} : { reach }),
+            // Said for a version that failed: the worker leaves that one as a draft otherwise.
+            ...(fixes === 'deploy_fix' && !look ? { draft: false } : {}),
             text,
             moment: {
               from: iso(problem.from),
@@ -637,7 +642,7 @@ export async function clone(
     if ((e as { code?: unknown }).code === 'timeout') {
       return { failed: 'It takes longer than two minutes. It may still be on its way: look in that folder in a while' }
     }
-    return { failed: why(e) }
+    return { failed: cloneWhy(e, repository, path) }
   }
 }
 

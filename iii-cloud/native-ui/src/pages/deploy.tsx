@@ -44,7 +44,7 @@ import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
 import { Deed, Deeds, Footed, Heading, HoldButton, How, room, Small, StateMark, share } from '../ui/parts'
-import { type History, logOf, OpenChanges, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
+import { type History, logOf, OpenChanges, pairOf, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
 export function DeployPage(props: { params: JsonObject }) {
   const [env, id] = [String(props.params.env ?? ''), String(props.params.id ?? '')]
@@ -171,11 +171,8 @@ function Going(props: { history: History; d: Deployment; hue: Hue }) {
       <Show when={env().current}>
         {(serving) => (
           <OpenChanges
-            env={env()}
-            world={props.history.world}
+            of={pairOf(props.history.world, env(), serving().id, props.d.id)}
             title={`WHAT IT CHANGES IN #${serving().number}`}
-            from={serving().id}
-            to={props.d.id}
             most={room() === 'desk' ? 12 : 6}
             file={file()}
             onFile={setFile}

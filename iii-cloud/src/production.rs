@@ -27,8 +27,8 @@ pub struct InProduction {
     pub session_id: Option<String>,
     /// It may act there now. False: it was stopped or done, or it goes less far by now.
     pub now: bool,
-    /// The last time somebody gave it: when, by which connection, from which kind of screen, and whether that
-    /// connection was there when the hand-off began. `iii-cloud::handoffs` has all of them, and keeps them.
+    /// The last time somebody gave it: when, by which connection, from which kind of screen, and whether it was on the
+    /// device that started the hand-off. `iii-cloud::handoffs` has all of them, and keeps them.
     pub given: Given,
 }
 
@@ -99,8 +99,9 @@ pub fn tell(ctx: &Ctx) {
                 p.given
                     .screen
                     .map_or("something that is no screen", |s| s.place()),
-                match p.given.new_connection {
-                    Some(true) => ", which connected after the hand-off began",
+                match (p.given.known_device, p.given.new_connection) {
+                    (Some(false), _) => ", not on the device that started it",
+                    (None, Some(true)) => ", which connected after the hand-off began",
                     _ => "",
                 }
             )
