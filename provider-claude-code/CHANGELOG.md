@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Messages from other Claude Code sessions** (held-messages). A message
+  Claude Code holds ("Held message from another session") is a `cc_msg_` card
+  with `held_message`: the sender, the text, and Deliver, Always deliver in
+  this conversation or in every conversation, Decline. Before, it was a
+  terminal card with the dialog's words. Every message Claude reads from
+  another session is in the conversation, with `origin.peer_message`; before,
+  Claude went on with no word of why. "In this conversation" is a rule of kind
+  `peer_messages` in `claude-code::permissions::list`; "in every conversation"
+  is Claude Code's `crossSessionInbound`, read and written by
+  `claude-code::inbox::get` and `::set` (internal). The sessions the worker
+  starts wait 24 hours for the answer instead of 5 minutes, unless Claude
+  Code's settings choose a deadline. The cards need the harness with
+  `held_message`; an older one shows them with their generic question.
+
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
   for `~/.claude`), written with `session::patch-meta` (`touch: false`) each

@@ -651,6 +651,62 @@ The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
 
+### Messages from other sessions
+
+Claude Code sessions of the same computer can write to each other
+(`SendMessage`). When the two have different permission modes, Claude Code
+holds the message and asks in the receiver's terminal, "Held message from
+another session". The worker asks in the Chat instead, on a `cc_msg_` card
+whose request carries `held_message` (held-messages contract §1): who sent
+it, the text, and Deliver, Always deliver in this conversation, Always deliver
+in every conversation, Decline.
+
+- **The sender** is the session whose `sessions/<pid>.json`, in any Claude
+  Code folder the worker knows, names the process Claude Code verified, its
+  socket and its start time. It gets its iii conversation's title when it is
+  one. Any other sender is `where: unknown` (its process ended, or it is not
+  of this computer), and "in this conversation" is not offered for it.
+- **The text** is whole (`complete`) when the dialog draws all of it, or when
+  exactly one text the sender sent has the dialog's characters, lines and
+  start of each line. Else the card has the dialog's own lines.
+- **The answer** is given in the dialog, each key from a screen that shows
+  that message whole, and is `applied` once the transcript says what became
+  of it: `delivered`, `declined`, or `dropped` when Claude Code dropped a
+  message the person let through (it repeats the one before it, or too many
+  came at once). An answer that could not be given is `failed`, and Try again
+  gives it (`claude-code::permissions::retry-relay`), never pressing Enter
+  twice. A dialog answered in the terminal, or out of time (`expired`),
+  withdraws the card.
+- **Claude goes on** while the card waits, and so does its turn. A Stop
+  meanwhile leaves the message: Escape would decline it. Claude is stopped at
+  its next tool call instead, by the PreToolUse gate. A message the person
+  sends waits until the card is answered, and the card opens again below it.
+- **What Claude read** is in the conversation: one entry per message, held
+  first or not, with `origin.peer_message` (who sent it, and `how`: `person`,
+  `rule`, `setting` or `direct`), once across restarts. A sub-agent's report
+  to the main agent is none.
+- **"In this conversation"** is a rule of the conversation's ledger, of kind
+  `peer_messages`: it delivers what a session found on this computer sends,
+  with no card. `claude-code::permissions::remove` drops it at once.
+- **"In every conversation"** is Claude Code's own setting,
+  `crossSessionInbound: "accept"`, which `claude-code::inbox::get` and `::set`
+  (internal) read and write in the user settings of every Claude Code folder
+  the worker knows. No other byte of a file changes; a link is written at its
+  target; off removes only an `accept`. Open sessions take the setting within
+  about a second, and turning it on releases what they hold. It is left out of
+  a card where a stricter setting (the project's, `--settings` in
+  `harness.claude_args`) would override it, and `locked` where managed
+  settings decide.
+- **The deadline.** Claude Code drops a held message nobody answers in 5
+  minutes. The sessions the worker starts wait 24 hours
+  (`CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS`, or the value in the worker's own
+  environment), unless Claude Code's settings choose a deadline
+  (`dialogExpiry`, or that variable in `env`). The card says when a message
+  expires, except for the 24 hours.
+
+A dialog that cannot be read whole gets the terminal card of any other
+dialog.
+
 ### What only the terminal could answer
 
 Nobody should have to open Claude Code's terminal. Each time it waits on the

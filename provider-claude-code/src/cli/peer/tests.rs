@@ -10,9 +10,10 @@ const LONG_BODY: &str = include_str!("../../../tests/fixtures/held/long.body");
 const LONG: &str = include_str!("../../../tests/fixtures/held/claude-2.1.357-long.txt");
 const ID: &str = "52cd752c-28a9-4046-a023-4a883b0a6720";
 
-/// The captured line of `kind`: held, released, user or attachment.
+/// The captured line of `kind`: held, released, user, attachment, or a
+/// sub-agent's report.
 fn line(kind: &str) -> Value {
-    let at = ["held", "released", "user", "attachment"];
+    let at = ["held", "released", "user", "attachment", "report"];
     let at = at.iter().position(|k| *k == kind).unwrap();
     serde_json::from_str(LINES.lines().nth(at).unwrap()).unwrap()
 }
@@ -166,8 +167,8 @@ fn a_peers_message_is_told_from_the_other_lines() {
         assert!(held::told(&line(kind)).is_some());
     }
     // A sub-agent's report, and the person's own words.
-    let mut report = line("user");
-    report["origin"]["senderTaskId"] = json!("a1");
+    let report = line("report");
+    assert_eq!(report["origin"]["kind"], "peer");
     assert_eq!(origin(&report), None);
     let mut own = line("user");
     own["isMeta"] = json!(false);
