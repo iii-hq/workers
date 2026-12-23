@@ -11,7 +11,8 @@ export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 export const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const count = (v: unknown): number => Math.max(0, num(v) ?? 0)
-const among = <T extends string>(v: unknown, of: readonly T[]): T | null => (of.includes(v as T) ? (v as T) : null)
+export const among = <T extends string>(v: unknown, of: readonly T[]): T | null =>
+  of.includes(v as T) ? (v as T) : null
 const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
   list(v).flatMap((entry) => {
     const o = obj(entry)
@@ -44,6 +45,8 @@ export interface Agent {
 export interface Team {
   id: string
   name: string
+  /** This person's part in it: owner, admin, developer or viewer; null: nobody says. */
+  role?: string | null
 }
 
 /** A project's folder on this computer. */
@@ -108,7 +111,7 @@ export function readLook(raw: unknown): Look {
     who: str(user?.name) ?? str(user?.email),
     teams: each(c.teams, (t) => {
       const id = str(t.id)
-      return id ? { id, name: str(t.name) ?? 'A team' } : null
+      return id ? { id, name: str(t.name) ?? 'A team', role: str(t.role) } : null
     }),
     agents: each(o.agents, (a) => {
       const handoff = str(a.handoff_id)
