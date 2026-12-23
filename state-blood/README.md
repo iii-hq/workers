@@ -7,7 +7,8 @@
 Experiment: the iii `state` worker written in [Blood](https://blood-lang.org/) 0.0.19, to see how the
 language does on a real worker. **Not for production.**
 
-It is a copy of `state` without the Redis adapter and without telemetry. It has the same:
+It is a copy of `state` 0.23.0 without the Redis adapter and without telemetry. What `state` got after that
+version is not here. It has the same:
 
 - functions: `state::set`, `state::get`, `state::delete`, `state::update`, `state::list`,
   `state::list_keys`, `state::list_groups`, `state::compare-and-set`, `state::barrier` and
@@ -252,6 +253,37 @@ worker binaries. We ran them with Node 24.
   written as a list, which `state` accepts.
 - Log lines and `--help` have their own text. `RUST_LOG` does nothing.
 
+## What is proved
+
+`src/saver_verify_tests.blood` and `src/claims_verify_tests.blood` use the model checker `pkg/verify`. It
+visits every state that a small model can reach, and each step of the worker calls the real code. The proofs are
+part of `blood test`, and take about 7 s.
+
+| This always holds | In a model with | States |
+|---|---|---|
+| With `file_based`: a `durable: true` call that waits for a save succeeds only when the disk has all that was in memory at the call, or something newer | 3 scopes with one key each (one has the claims), 3 writes or deletes in total, 2 durable calls. Each write to the disk can fail, and the process can end at any moment | 149,786 |
+| No change is forgotten: the disk has it, or it waits for a save, or the writer has it | the same | the same |
+| The writer never has two jobs, and the claims are the first in each save | the same | the same |
+| Each save that somebody asks for ends, if the writer answers and the main loop goes on | 3 scopes, 2 writes or deletes, 2 durable calls, no crash | 11,874 |
+| A private scope keeps its owner, also after a restart, if a save wrote the claim before it. It never has two, and is not public again. Only the functions of its owner reach it | 2 prefixes, 3 scopes, any number of claims (each set of scopes) and restarts | 39 |
+| A claim gets all its scopes or none | the same | the same |
+| After a crash, a private value is not public, if no save ran during the claim and no write to the disk failed | 1 prefix, 1 private and 1 public scope | 2,518 |
+
+For each rule, a test also breaks it on purpose and checks that the proof fails.
+
+Not proved:
+
+- Two known gaps, as in `state` 0.23.0. A private scope can be public after a crash if its claim was granted while
+  a save ran, or after any stop if the file of the claims could not be written. The scope is then on the disk
+  before its claim. Two tests show how. When a durable call has succeeded, the claim is on the disk too.
+- A crash before a save wrote the claim loses the claim, as in `state`. The scope is then public until its worker
+  claims it again, and another worker can claim it first.
+- Larger models than these.
+- Threads, the network, the file system, the compiler and `pkg/verify`. The disk of the model has the old file or the new
+  one, never a part. A power cut is not in the model: the worker does not wait until the disk has the data.
+- The main loop. The model calls the same functions of the saver, and repeats the rule for the replies. That a
+  call with `durable: true` waits for a save is not in the model: other tests check it.
+
 ## Notes on Blood
 
 What helped:
@@ -262,7 +294,8 @@ What helped:
   or for one that always fails, with no mocks in the code.
 - `requires` and `ensures` turn a silent bug into a stop that names the file and the line, also in a
   release build. They are here only for what our own code must guarantee: a broken one ends the
-  process and loses the unsaved changes.
+  process and loses the unsaved changes. They are checks at run time; for proofs, see
+  [What is proved](#what-is-proved).
 - `pkg/http` has the WebSocket protocol apart from the socket, so the worker could add sending in
   parts. `pkg/tls` can make test certificates.
 - `blood build` has `--tsan` and `--asan`, which work for the whole worker.
@@ -290,55 +323,93 @@ What cost time:
 
 ## Measurements
 
-Both workers run on the same machine against one private engine: `state` with telemetry off
-(`OTEL_ENABLED=false`), both with the real console page, both release builds. Other programs used the
-machine too, so a difference of less than about 10% says nothing.
+Three release builds ran on the same machine against one private engine, with the real console page and with
+telemetry off (`OTEL_ENABLED=false`): `state` 0.23.0, which this worker copies, `state` 0.24.3, the version on
+`main` on 2026-12-23, and `state-blood`. Other programs used the machine too, so a difference of less than about
+10% says nothing. Each value is the median of 7 rounds, engine included.
 
-One call at a time, median of 7 rounds, engine included:
+### Nobody observes `state::on-changed`
 
-| Call | `state` | `state-blood` | Difference |
-|---|---|---|---|
-| get 100 B | 124 µs | 110 µs | -12% |
-| set 100 B | 146 µs | 134 µs | -8% |
-| get 10 KB | 154 µs | 156 µs | +2% |
-| set 10 KB | 255 µs | 240 µs | -6% |
-| get 1 MB | 3.5 ms | 3.0 ms | -13% |
-| set 1 MB | 10.4 ms | 10.1 ms | -3% |
-| update, 1 operation | 129 µs | 122 µs | -6% |
-| update, 6 operations | 169 µs | 159 µs | -6% |
-| compare-and-set | 126 µs | 117 µs | -7% |
-| set, then delete | 121 µs | 110 µs | -9% |
-| list 100 keys | 381 µs | 316 µs | -17% |
-| list 1000 keys | 2.8 ms | 2.3 ms | -18% |
-| list 10000 keys | 23.9 ms | 18.9 ms | -21% |
-| list_keys, 1000 keys | 367 µs | 310 µs | -16% |
-| list_groups, 500 scopes | 305 µs | 221 µs | -27% |
+One call at a time, time for a reply:
 
-64 calls at the same time, calls per second, and processor time of the worker for each call:
+| Call | `state` 0.23.0 | `state` 0.24.3 | `state-blood` | Blood against 0.24.3 |
+|---|---|---|---|---|
+| get 100 B | 110 µs | 107 µs | 108 µs | +1% |
+| set 100 B | 123 µs | 117 µs | 111 µs | -5% |
+| get 10 KB | 139 µs | 130 µs | 123 µs | -5% |
+| set 10 KB | 196 µs | 201 µs | 182 µs | -10% |
+| get 1 MB | 3.6 ms | 3.9 ms | 3.1 ms | -20% |
+| set 1 MB | 10.1 ms | 10.7 ms | 10.5 ms | -3% |
+| update, 1 operation | 121 µs | 117 µs | 114 µs | -2% |
+| update, 6 operations | 140 µs | 123 µs | 120 µs | -3% |
+| compare-and-set | 117 µs | 111 µs | 104 µs | -6% |
+| set, then delete | 117 µs | 98 µs | 103 µs | +5% |
+| list 100 keys | 355 µs | 354 µs | 293 µs | -17% |
+| list 1000 keys | 2.6 ms | 2.6 ms | 2.1 ms | -17% |
+| list 10000 keys | 22.8 ms | 22.6 ms | 18.5 ms | -18% |
+| list_keys, 1000 keys | 345 µs | 335 µs | 292 µs | -13% |
+| list_groups, 500 scopes | 275 µs | 270 µs | 187 µs | -31% |
 
-| Call | `state` | `state-blood` | Difference | CPU `state` | CPU `state-blood` |
-|---|---|---|---|---|---|
-| get 100 B | 54300 | 55300 | +2% | 17 µs | 14 µs |
-| set 100 B | 47000 | 49000 | +4% | 20 µs | 16 µs |
-| 80% get, 20% set | 50100 | 53000 | +6% | 19 µs | 14 µs |
+64 calls at the same time, calls per second:
 
-These values hold while nobody observes `state::on-changed`. With an observer, `state-blood` sends each
-reply alone, and is slower.
+| Call | 0.23.0 | 0.24.3 | `state-blood` | Blood against 0.24.3 |
+|---|---|---|---|---|
+| get 100 B | 57700 | 57200 | 58600 | +2% |
+| set 100 B | 48900 | 49000 | 50700 | +3% |
+| 80% get, 20% set | 52000 | 54500 | 55200 | +1% |
 
-The rest:
+| Call | Reply time 0.24.3 | Reply time Blood | CPU for a call 0.24.3 | CPU for a call Blood |
+|---|---|---|---|---|
+| get 100 B | 1.1 ms | 1.1 ms | 17 µs | 13 µs |
+| set 100 B | 1.3 ms | 1.3 ms | 19 µs | 16 µs |
+| 80% get, 20% set | 1.2 ms | 1.2 ms | 17 µs | 14 µs |
 
-| | `state` | `state-blood` |
+### One observer of `state::on-changed`
+
+One worker watches the changes. Here `state-blood` is slower for each write, because it sends each reply alone.
+
+One call at a time, time for a reply:
+
+| Call | `state` 0.23.0 | `state` 0.24.3 | `state-blood` | Blood against 0.24.3 |
+|---|---|---|---|---|
+| get 100 B | 113 µs | 109 µs | 101 µs | -7% |
+| set 100 B | 135 µs | 130 µs | 184 µs | +42% |
+| update, 1 operation | 131 µs | 119 µs | 177 µs | +49% |
+
+64 calls at the same time, calls per second:
+
+| Call | 0.23.0 | 0.24.3 | `state-blood` | Blood against 0.24.3 |
+|---|---|---|---|---|
+| get 100 B | 54000 | 55400 | 51700 | -7% |
+| set 100 B | 14600 | 14900 | 13600 | -8% |
+| 80% get, 20% set | 34700 | 34700 | 32900 | -5% |
+
+| Call | Reply time 0.24.3 | Reply time Blood | CPU for a call 0.24.3 | CPU for a call Blood |
+|---|---|---|---|---|
+| get 100 B | 1.1 ms | 1.2 ms | 17 µs | 18 µs |
+| set 100 B | 1.8 ms | 4.7 ms | 26 µs | 60 µs |
+| 80% get, 20% set | 1.4 ms | 1.9 ms | 20 µs | 26 µs |
+
+### The rest
+
+Medians and ranges of 4 to 10 rounds.
+
+| | `state` 0.24.3 | `state-blood` |
 |---|---|---|
-| Longest wait of a small `get` while 30 MB are saved each second | 4 ms | 4 ms |
-| Memory during that | 73 MB | 91 MB |
-| Memory, idle | 10 MB | 5 MB |
-| Memory with 100,000 values (11 MB on disk) | 109 MB | 57 MB |
-| Start, empty folder | 7 ms | 6 ms |
-| Start with 100,000 values | 96 ms | 98 ms |
-| Stop, with 200 changed scopes to save (the disk decides) | 0.5 to 1.4 s | 0.8 to 1.6 s |
-| Binary | 14.6 MB | 3.0 MB |
-| Build from zero, page already built | 33 s (330 s of CPU) | 7 to 14 s (17 to 56 s of CPU) |
-| Build after a change in one file | 11 s | 3 s |
+| Longest wait of a small `get` while 30 MB are saved each second | 3 ms | 3 ms |
+| Memory during that | 74 MB | 91 MB |
+| Memory, idle | 11 MB | 5 MB |
+| Memory with 100,000 values (11 MB on disk) | 111 MB | 57 MB |
+| Start, empty folder | 6 ms | 5 ms |
+| Start with 100,000 values | 92 ms | 96 ms |
+| Stop, with 200 changed scopes to save (the disk decides) | 1.1 to 2.6 s | 1.7 to 3.2 s |
+| Binary | 10.4 MB | 3.0 MB |
+| Build from zero, page already built | 51 s (268 s of CPU) | 7 to 14 s (17 to 56 s of CPU) |
+| Build after a change in one file | 30 s | 3 s |
+
+`state` 0.24.3 does more than this worker: more functions, Redis, telemetry, a native page, and it waits until the
+disk has the data. Its release build also uses link-time optimization, which takes time. So the size and the build
+time do not compare only the languages.
 
 ## Fire, set aside
 
