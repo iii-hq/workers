@@ -85,8 +85,8 @@ export function join(a: readonly LogLine[], b: readonly LogLine[]): LogLine[] {
 export type LogRow =
   | { kind: 'minute'; key: string; at: number }
   | { kind: 'line'; key: string; line: LogLine; times: number; text: string; until: number; named: boolean }
-  | { kind: 'murmur'; key: string; lines: number; who: string[]; each: number[] }
-  | { kind: 'note'; key: string; text: string; tone: 'faint' | 'warning' }
+  | { kind: 'murmur'; key: string; at: number; lines: number; who: string[]; each: number[] }
+  | { kind: 'note'; key: string; at: number; text: string; tone: 'faint' | 'warning' }
 
 /** What isn't there: lines that got lost on the way, or that were too many to read. */
 export interface Hole {
@@ -121,7 +121,18 @@ function common(first: string, others: readonly string[]): string {
 export function rowsOf(
   lines: readonly LogLine[],
   /** `folded`: false where a person looks for something: then each line is there. `open`: the rows opened by hand. */
-  { folded, open, holes = [] }: { folded: boolean; open: ReadonlySet<string>; holes?: readonly Hole[] },
+  {
+    folded,
+    open,
+    holes = [],
+    whole = true,
+  }: {
+    folded: boolean
+    open: ReadonlySet<string>
+    holes?: readonly Hole[]
+    /** Every line of these voices is here: only then is a silence one. */
+    whole?: boolean
+  },
 ): LogRow[] {
   const out: LogRow[] = []
   const shapes = new Map<string, number>()
@@ -152,7 +163,14 @@ export function rowsOf(
     else {
       const each = new Map<string, number>()
       for (const l of murmur) each.set(l.who, (each.get(l.who) ?? 0) + 1)
-      out.push({ kind: 'murmur', key, lines: murmur.length, who: [...each.keys()], each: [...each.values()] })
+      out.push({
+        kind: 'murmur',
+        key,
+        at: murmur[0].at,
+        lines: murmur.length,
+        who: [...each.keys()],
+        each: [...each.values()],
+      })
       voice = ''
     }
     murmur = []
@@ -160,7 +178,13 @@ export function rowsOf(
   for (const l of lines) {
     while (hole < holes.length && holes[hole].at <= l.at) {
       hush()
-      out.push({ kind: 'note', key: `hole ${holes[hole].at} ${hole}`, text: holes[hole++].text, tone: 'warning' })
+      out.push({
+        kind: 'note',
+        key: `hole ${holes[hole].at} ${hole}`,
+        at: holes[hole].at,
+        text: holes[hole++].text,
+        tone: 'warning',
+      })
     }
     const m = Math.floor(l.at / MINUTE)
     if (m !== minute) {
@@ -169,7 +193,7 @@ export function rowsOf(
       minute = m
       voice = ''
     }
-    if (folded) {
+    if (folded && whole) {
       const before = last.get(l.who)
       last.set(l.who, l.at)
       if (before !== undefined && l.at - before > SILENCE && (talk.get(l.who) ?? 0) / (span / MINUTE) >= TALKS) {
@@ -177,6 +201,7 @@ export function rowsOf(
         out.push({
           kind: 'note',
           key: `quiet ${l.key}`,
+          at: l.at - 1,
           text: `${l.who} said nothing for ${lasting(l.at - before)}`,
           tone: 'faint',
         })
@@ -207,10 +232,68 @@ export function rowsOf(
   }
   hush()
   for (; hole < holes.length; hole++)
-    out.push({ kind: 'note', key: `hole ${holes[hole].at} ${hole}`, text: holes[hole].text, tone: 'warning' })
+    out.push({
+      kind: 'note',
+      key: `hole ${holes[hole].at} ${hole}`,
+      at: holes[hole].at,
+      text: holes[hole].text,
+      tone: 'warning',
+    })
   for (const { row, texts } of runs.values()) if (texts.length) row.text = common(row.text, texts)
   return out
 }
+
+/** A moment of several voices, each in its own column. */
+export interface Slot {
+  kind: 'slot'
+  key: string
+  at: number
+  cells: (LogRow | null)[]
+}
+const rowAt = (r: LogRow): number => (r.kind === 'line' ? r.line.at : r.at)
+/** What is said within so long of each other stands side by side. */
+const BESIDE = SECOND
+const isWrong = (r: LogRow | null): boolean =>
+  r?.kind === 'line' && (r.line.level === 'error' || r.line.level === 'warn')
+/**
+ * The same rows, a column for each voice and one clock for all: what one says
+ * and what another answers are read across. What went wrong begins a moment of
+ * its own, so that its cause and what came of it stand together. It is in
+ * order, not to scale: a silence is said in its own column.
+ */
+export function slotsOf(
+  lines: readonly LogLine[],
+  voices: readonly string[],
+  opts: Parameters<typeof rowsOf>[1],
+): (Slot | (LogRow & { kind: 'minute' }))[] {
+  const all = voices
+    .flatMap((who, column) =>
+      rowsOf(
+        lines.filter((l) => l.who === who),
+        { ...opts, holes: column ? [] : opts.holes },
+      ).flatMap((row) => (row.kind === 'minute' ? [] : [{ row, column, at: rowAt(row) }])),
+    )
+    .sort((a, b) => a.at - b.at)
+  const out: ReturnType<typeof slotsOf> = []
+  let slot: Slot | null = null
+  let minute = -1
+  for (const { row, column, at } of all) {
+    const m = Math.floor(at / MINUTE)
+    if (m !== minute) {
+      out.push({ kind: 'minute', key: `m ${m}`, at: m * MINUTE })
+      minute = m
+      slot = null
+    }
+    const breaks = isWrong(row) && !slot?.cells.some(isWrong)
+    if (!slot || breaks || slot.cells[column] || at - slot.at > BESIDE) {
+      slot = { kind: 'slot', key: `slot ${row.key}`, at, cells: voices.map(() => null) }
+      out.push(slot)
+    }
+    slot.cells[column] = row
+  }
+  return out
+}
+
 /** `29 usual lines from api and notify`. */
 export const murmurText = (r: LogRow & { kind: 'murmur' }): string =>
   `${grouped(r.lines)} usual lines from ${r.who.length > 2 ? `${r.who.length} voices` : r.who.join(' and ')}`

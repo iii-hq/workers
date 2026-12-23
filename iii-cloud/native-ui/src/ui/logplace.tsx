@@ -84,7 +84,9 @@ export function useLogPlace(
   const quiet = useQuiet(() => env().id)
   const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
   const deployments = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
-  const wanted = createMemo(() => view() === 'said' || picked() !== null || line() !== null || quiet.ids().size > 0)
+  const wanted = createMemo(
+    () => view() === 'said' || view() === 'both' || picked() !== null || line() !== null || quiet.ids().size > 0,
+  )
   const search = () => filter().search
   // Everything first. Where not all of it fits in a reading, what a person asked for is read by itself: it reaches further back.
   const all = useRead<Told>(() => (wanted() ? saidAsk(env(), window(), { search: search() }) : null))

@@ -14,7 +14,9 @@ import {
   readPage,
   readTally,
   rowsOf,
+  type Slot,
   shapeOf,
+  slotsOf,
   tallies,
   troubles,
 } from '../src/model/logs-lines'
@@ -120,6 +122,8 @@ describe('the rows', () => {
     const back = line(41_902, 'started, no routes', { worker: 'tracker' })
     expect(told(rows([...talks, back]))).toContain('tracker said nothing for 33 seconds')
     expect(told(rows([talks[0], back])).join()).not.toContain('said nothing')
+    // With lines left out nobody knows whether it was quiet.
+    expect(told(rows([...talks, back], { whole: false })).join()).not.toContain('said nothing')
   })
   it('say where lines are missing, also after the last one', () => {
     const holes = [
@@ -141,6 +145,49 @@ describe('the rows', () => {
     const all = rows(page?.lines ?? [])
     expect(all.length).toBeGreaterThan(5)
     expect(new Set(all.map((r) => r.key)).size).toBe(all.length)
+  })
+})
+
+describe('side by side', () => {
+  const page = () =>
+    readPage(
+      (answerLog('/teams/acme/environments/cour-prod/logs', { until: iso(at(0, 15, 6, 40)) }) as { body: Json }).body,
+    )?.lines ?? []
+  it('each voice keeps its column, in the order of one clock', () => {
+    const all = slotsOf(
+      [
+        line(11_700, 'queue near: 4 waiting', { worker: null, source: 'engine' }),
+        line(11_951, 'FATAL ERROR', { worker: 'tracker', level: 'error' }),
+        line(12_008, 'GET /a 503', { level: 'error' }),
+        line(12_330, 'tracker left', { worker: null, source: 'engine', level: 'warn' }),
+        line(12_400, 'POST /b 503', { level: 'error' }),
+        line(15_000, 'started', { worker: 'tracker' }),
+      ],
+      ['tracker', 'api', 'iii'],
+      { folded: true, open: NONE },
+    )
+    const cells = all.flatMap((s) =>
+      s.kind === 'slot' ? [s.cells.map((c) => (c?.kind === 'line' ? c.text : null))] : [],
+    )
+    expect(cells).toEqual([
+      [null, null, 'queue near: 4 waiting'],
+      // Said right after, and yet not beside what was usual.
+      ['FATAL ERROR', 'GET /a 503', 'tracker left'],
+      [null, 'POST /b 503', null],
+      ['started', null, null],
+    ])
+  })
+  it('says no more than what each of them says alone', () => {
+    const voices = ['api', 'notify', 'tracker', 'iii']
+    const slots = slotsOf(page(), voices, { folded: true, open: NONE }).filter((s): s is Slot => s.kind === 'slot')
+    voices.forEach((who, i) => {
+      const alone = rows(page().filter((l) => l.who === who)).filter((r) => r.kind !== 'minute')
+      expect(slots.flatMap((s) => s.cells[i] ?? [])).toEqual(alone)
+      // Two murmurs of one voice never stand one under the other within a minute.
+      const kinds = rows(page().filter((l) => l.who === who)).map((r) => r.kind)
+      expect(kinds.some((k, n) => k === 'murmur' && kinds[n + 1] === 'murmur')).toBe(false)
+    })
+    expect(new Set(slots.map((s) => s.key)).size).toBe(slots.length)
   })
 })
 

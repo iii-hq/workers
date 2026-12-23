@@ -81,7 +81,7 @@ export function Rails(props: {
               visible={s().n === r().longest || rails().length > 0}
               height={s().n === r().longest ? 72 : apart(s().gap)}
             >
-              <Spacer size={58} />
+              <Column width={58} />
               <Rail />
               <Show when={s().n === r().longest}>
                 <Column weight={1} justify="center" padding={[0, 0, 0, 14]} testTag="silence">

@@ -28,6 +28,7 @@ import { isLive, type Window } from '../model/logs-read'
 import { SECOND } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { Gate } from '../ui/gate'
+import { Book } from '../ui/logbook'
 import { LineView, lineOf } from '../ui/logline'
 import { KEYS, type Stream, StreamColumn, useStream } from '../ui/loglines'
 import { type LogPlace, useLogPlace, type View, worst } from '../ui/logplace'
@@ -50,7 +51,7 @@ export function LogsPage(props: { params: JsonObject }) {
       testTag="logs"
       title={env()?.project ?? 'iii cloud'}
       subtitle={env() ? `${env()?.name} log` : null}
-      shortcuts={place()?.view() === 'lines' ? KEYS : []}
+      shortcuts={place()?.view() === 'lines' || place()?.view() === 'lanes' ? KEYS : []}
       onShortcut={(key) => stream?.key(key)}
       actions={
         <Show when={place()}>
@@ -167,9 +168,10 @@ function Log(props: {
   )
   const stream = useStream(p, isLive(props.window) ? null : props.window.from)
   props.onPlace(p, stream)
-  /** An older worker tells no sentences: there are only the lines, and nothing to choose. */
+  /** An older worker tells no sentences. A book needs two pages, and columns a desk: a window that got smaller goes back to the lines. */
+  const views = createMemo(() => VIEWS.filter((v) => (v.in ? v.in === room() : v.id !== 'said' || p.folds())))
   createEffect(() => {
-    if (!p.folds() && p.view() === 'said') p.setView('lines')
+    if (!views().some((v) => v.id === p.view())) p.setView('lines')
   })
   const toLines = (at: number) => {
     p.setLine(null)
@@ -193,26 +195,28 @@ function Log(props: {
         </Show>
       }
     >
-      {(l: Accessor<LogLine>) => <LineView place={p} line={l} onLines={p.view() === 'lines' ? undefined : toLines} />}
+      {(l: Accessor<LogLine>) => (
+        <LineView place={p} line={l} onLines={p.view() === 'lines' || p.view() === 'lanes' ? undefined : toLines} />
+      )}
     </Show>
   )
   const Views = () => (
-    <Row gap={10} align="center" padding={[8, 16, 4, 16]} visible={p.folds() || p.view() === 'lines'}>
-      <Show when={p.folds()} fallback={<Spacer weight={1} />}>
+    <Row gap={10} align="center" padding={[8, 16, 4, 16]} visible={views().length > 1 || p.view() === 'lines'}>
+      <Show when={views().length > 1} fallback={<Spacer weight={1} />}>
         <Segmented
           testTag="view"
           compact
           weight={1}
-          options={VIEWS.map((v) => v.name)}
-          selected={VIEWS.findIndex((v) => v.id === p.view())}
+          options={views().map((v) => v.name)}
+          selected={views().findIndex((v) => v.id === p.view())}
           onSelect={(i: number) => {
             p.setLine(null)
             p.setOpen(null)
-            p.setView(VIEWS[i]?.id ?? 'said')
+            p.setView(views()[i]?.id ?? 'lines')
           }}
         />
       </Show>
-      <Show when={p.view() === 'lines'}>
+      <Show when={p.view() === 'lines' || p.view() === 'lanes'}>
         <WindowPick place={p} />
       </Show>
     </Row>
@@ -223,7 +227,7 @@ function Log(props: {
       fallback={
         <ListDetail
           listTitle="Log"
-          showDetail={!!(p.line() || p.sentence())}
+          showDetail={p.view() !== 'both' && !!(p.line() || p.sentence())}
           listFill
           onDismiss={() => {
             // From a line of a sentence back to the sentence.
@@ -234,8 +238,10 @@ function Log(props: {
             <Column weight={1}>
               <Asleep place={p} />
               <Views />
-              <Show when={p.view() === 'lines'} fallback={<SaidColumn place={p} />}>
-                <StreamColumn place={p} stream={stream} />
+              <Show when={p.view() !== 'said'} fallback={<SaidColumn place={p} />}>
+                <Show when={p.view() === 'both'} fallback={<StreamColumn place={p} stream={stream} />}>
+                  <Book place={p} stream={stream} line={<Open />} />
+                </Show>
               </Show>
               <Show when={p.view() === 'said' && p.world.canHand() && worst(p.shown()).length}>
                 <Divider />
@@ -253,8 +259,10 @@ function Log(props: {
         <Column weight={1}>
           <Asleep place={p} />
           <Views />
-          <Show when={p.view() === 'lines'} fallback={<SaidDesk place={p} />}>
-            <StreamColumn place={p} stream={stream} />
+          <Show when={p.view() !== 'said'} fallback={<SaidDesk place={p} />}>
+            <Show when={p.view() === 'lanes'} fallback={<StreamColumn place={p} stream={stream} />}>
+              <StreamColumn place={p} stream={stream} lanes />
+            </Show>
           </Show>
         </Column>
         <Divider vertical />
@@ -264,9 +272,7 @@ function Log(props: {
             fallback={
               <Column weight={1} padding={20} gap={12}>
                 <Text tone="muted">
-                  {p.view() === 'lines'
-                    ? 'Pick a line to see what is around it.'
-                    : 'Pick a sentence to read its lines.'}
+                  {p.view() !== 'said' ? 'Pick a line to see what is around it.' : 'Pick a sentence to read its lines.'}
                 </Text>
                 <Show when={p.view() === 'said'}>
                   <HandAll place={p} />
@@ -281,7 +287,10 @@ function Log(props: {
     </Show>
   )
 }
-const VIEWS: readonly { id: View; name: string }[] = [
+/** `in`: the only layout with room for it. */
+const VIEWS: readonly { id: View; name: string; in?: 'fold' | 'desk' }[] = [
   { id: 'said', name: 'In short' },
   { id: 'lines', name: 'Every line' },
+  { id: 'lanes', name: 'Side by side', in: 'desk' },
+  { id: 'both', name: 'Two versions', in: 'fold' },
 ]

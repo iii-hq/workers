@@ -128,7 +128,7 @@ export function LineView(props: {
             />
           )}
         </Show>
-        <Show when={l().trace}>
+        <Show when={l().trace && r()?.steps.length !== 1}>
           <ListRow
             testTag="line-request"
             title={

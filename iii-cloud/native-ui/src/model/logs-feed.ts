@@ -255,7 +255,8 @@ export function useFeed(
   /** Lines that came by themselves. */
   const arrive = (more: LogLine[]) => {
     const f = untrack(filter)
-    const mine = more.filter((l) => passes(l, f))
+    // They come as they were sent: two workers are a little out of step.
+    const mine = more.filter((l) => passes(l, f)).sort((a, b) => a.at - b.at)
     if (!mine.length) return
     if (!untrack(live) || !untrack(last) || away) {
       setLast(false)

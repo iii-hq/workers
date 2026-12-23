@@ -100,6 +100,13 @@ describe('as it is written', () => {
     expect(texts().filter((t) => t === 'tracker is back')).toHaveLength(1)
     expect(rows().slice(-1)[0]).toMatchObject({ text: 'tracker is back', sec: '03.000' })
   })
+  it('puts lines that come a little out of step in their order', async () => {
+    await open(speaking())
+    await say(written(3002, 'then this'))
+    await say(written(3001, 'first this'))
+    await host.tick(400)
+    expect(texts().slice(-2)).toEqual(['first this', 'then this'])
+  })
   it('counts what comes while a person reads further up, and goes there', async () => {
     await open(speaking())
     await host.emit('lines', 'startReached')

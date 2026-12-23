@@ -853,7 +853,7 @@ export function SaidColumn(props: { place: LogPlace }) {
 }
 
 /** The version before, for its name and its commit. */
-const priorOf = (all: readonly Deployment[], id: string | undefined): Deployment | undefined => {
+export const priorOf = (all: readonly Deployment[], id: string | undefined): Deployment | undefined => {
   const it = all.find((d) => d.id === id)
   return it && all.find((d) => d.number < it.number && d.status !== 'failed' && d.finishedAt !== null)
 }
