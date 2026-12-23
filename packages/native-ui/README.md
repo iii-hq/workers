@@ -1170,8 +1170,12 @@ namespace before the host's `init`. Then:
   each time the app opens: first look for what is there twice.
   `dropTestTags: true` leaves out the `testTag` of what only shows something
   (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
-  the bundle your tests run on without it. `shortChildren: true` writes every
-  component's children in about 14 bytes less, and changes nothing else.
+  the bundle your tests run on without it. `shortChildren: true` writes
+  what JSX hands a component in fewer bytes, about 14 for its children and 7
+  for each other prop read by a getter. They are the same getters, defined
+  as the component is made: drawing takes a few percent longer, and
+  `Object.keys(props)` gives the plain ones first. Beside a spread they stay
+  as they are, since the order says which one wins.
   With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
   in an app with widgets): the smoke run looks at each widget's icon, and
   the build fails on a name that isn't there, where the app would only log

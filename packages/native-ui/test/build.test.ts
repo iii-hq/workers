@@ -263,6 +263,97 @@ describe('buildNativeUi', () => {
       }
     })
 
+    describe('the other props', () => {
+      const both = async () => [
+        await built('getters.js', {}, 'getters'),
+        await built('getters-short.js', { shortChildren: true }, 'getters'),
+      ]
+      const left = (source: string) => source.match(/\bget [\w$]+\(\)\{return/g)?.length ?? 0
+
+      it('are fewer bytes too, and a bundle that doesn’t ask for it has none of it', async () => {
+        const [usual, short] = await both()
+        expect(short.bytes).toBeLessThan(usual.bytes)
+        expect(left(short.source)).toBeLessThan(left(usual.source) / 2)
+        expect((await built('getters-off.js', { shortChildren: false }, 'getters')).sha256).toBe(usual.sha256)
+      })
+
+      it('are the same getters, by the same names', async () => {
+        for (const { host } of await both())
+          expect(said(host, 'shape')).toEqual({
+            keys: ['a', 'b', 'c', 'data-d'],
+            has: ['a', 'b', 'c', 'data-d'],
+            own: true,
+            a: ['function', 'undefined', true, true],
+            b: 'undefined',
+          })
+      })
+
+      it('are read when somebody asks, and again each time', async () => {
+        for (const { host } of await both()) expect(said(host, 'read')).toEqual({ before: 0, twice: [1, 2] })
+      })
+
+      it('throw who reads them, each time, and nobody else', async () => {
+        for (const { host } of await both()) {
+          expect(said(host, 'throws')).toEqual(['no such thing', 'no such thing', 0])
+          expect(host.find('fell').props?.text).toBe('no such thing')
+        }
+      })
+
+      it('give way to a spread that comes after them, and win over one that comes before', async () => {
+        for (const { host } of await both()) {
+          const now = (n: number) => {
+            expect(said(host, 'spread-first')).toEqual([`getter ${n}`, 'spread'])
+            expect(said(host, 'spread-last')).toEqual(['spread', 'spread'])
+            expect(said(host, 'spread-between')).toEqual(['spread', `getter ${n}`])
+            expect(said(host, 'spread-live')).toEqual([`live ${n}`, n])
+          }
+          now(0)
+          await host.press('more')
+          now(1)
+        }
+      })
+
+      it('give way to the same name written after them, and win over it before', async () => {
+        const entry = write(
+          'twice.tsx',
+          `import { Column, createSignal, defineApp, Text } from '@iii-dev/native-ui'
+          const Said = (props) => <Text testTag={props.name}>{JSON.stringify([props.a, props.b])}</Text>
+          const [n] = createSignal(1)
+          defineApp({ pages: { root: () => (
+            <Column>
+              <Said name="plain" a={n() + 1} b={n()} a="last" />
+              <Said name="getter" a="first" b={n()} a={n() + 1} />
+            </Column>
+          ) } })`,
+        )
+        for (const shortChildren of [false, true]) {
+          const outfile = join(dir, `twice-${shortChildren}.js`)
+          await buildNativeUi({ entry, outfile, ns: 'demo', shortChildren })
+          const host = await createTestHost({ bundle: readFileSync(outfile, 'utf8'), ns: 'demo' })
+          await host.mount('root')
+          expect([said(host, 'plain'), said(host, 'getter')]).toEqual([
+            ['last', 1],
+            [2, 1],
+          ])
+        }
+      })
+
+      it('follow what changes, also where they are taken apart late', async () => {
+        for (const { host } of await both()) {
+          for (let n = 0; n < 3; n++) {
+            if (n) await host.press('more')
+            const rest = { b: 1, c: n * 2 }
+            expect(said(host, 'late')).toEqual({ first: 0, a: n, rest })
+            expect(said(host, 'merged')).toEqual({ a: `getter ${n}`, b: 'plain', c: 'default', get: 'function' })
+            expect(said(host, 'follows')).toEqual([0, 1, 2].slice(0, n + 1))
+            expect(host.find('shown').props?.text).toBe(n ? `shown ${n}` : 'not yet')
+          }
+          expect(said(host, 'this')).toEqual([['counter'], 2])
+          expect([host.errors, host.exceptions, host.violations]).toEqual([[], [], []])
+        }
+      })
+    })
+
     it('draws the same, with or without the other option', async () => {
       const drawn = (host: TestHost) =>
         host.findAll({}).map(({ type, props: { testTag: _, ...props } = {} }) => ({ type, ...props }))
