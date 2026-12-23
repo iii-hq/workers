@@ -1,7 +1,7 @@
 /**
  * Made-up workers for the cold start test: as many page files, of the same
  * total size, as a console with 89 workers installed was measured to load
- * (129 files, 16.6 MB). Six of those files come with every console, four from
+ * (129 files, about 16.4 MB). Six of those files come with every console, four from
  * the ADE and two from the engine, so the fixture stands in for the other 87
  * workers and their 123 files.
  *

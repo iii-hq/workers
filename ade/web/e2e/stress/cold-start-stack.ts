@@ -9,7 +9,7 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { openSync } from 'node:fs'
+import { openSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -39,6 +39,8 @@ export interface ServedFile {
 
 export interface ColdStartStack {
   url: string
+  /** Removed with the stack: browser profiles go here. */
+  dir: string
   /** What was served since the last call. */
   take(): ServedFile[]
   /** Resolves once no file was in flight for `quietMs`. */
@@ -171,7 +173,14 @@ export async function startColdStartStack(options: {
   const children: ChildProcess[] = []
   const closers: (() => unknown)[] = []
 
-  const start = (name: string, bin: string, args: string[]) => {
+  // A timed-out or interrupted run never reaches `stop`.
+  const abandon = () => {
+    for (const child of children) child.kill('SIGKILL')
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  }
+  process.once('exit', abandon)
+
+  const start = async (name: string, bin: string, args: string[]) => {
     const log = openSync(path.join(options.logDir, `${name}.log`), 'w')
     const child = spawn(bin, args, {
       cwd: dir,
@@ -184,6 +193,11 @@ export async function startColdStartStack(options: {
         III_CONSOLE_ONBOARDING_AUTO_OPEN: 'false',
       },
       stdio: ['ignore', log, log],
+    })
+    // A binary that is not there is an `error` event, not an exit.
+    await new Promise((resolve, reject) => {
+      child.once('spawn', resolve)
+      child.once('error', reject)
     })
     children.push(child)
   }
@@ -200,7 +214,8 @@ export async function startColdStartStack(options: {
         clearTimeout(timer)
       }),
     )
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+    process.off('exit', abandon)
   }
 
   try {
@@ -212,7 +227,7 @@ export async function startColdStartStack(options: {
       path.join(dir, 'ade.yaml'),
       `http_port: ${adePort}\nhttp_host: 127.0.0.1\ndata_dir: ${dir}/ade\n`,
     )
-    start('engine', options.engineBin, [
+    await start('engine', options.engineBin, [
       '--config',
       path.join(dir, 'engine.yaml'),
       '--no-update-check',
@@ -224,7 +239,7 @@ export async function startColdStartStack(options: {
         socket.once('error', () => resolve(false))
       }).finally(() => socket.destroy()) as Promise<boolean>
     })
-    start('ade', options.adeBin, [
+    await start('ade', options.adeBin, [
       '--url',
       engineUrl,
       '--config',
@@ -266,6 +281,7 @@ export async function startColdStartStack(options: {
     closers.push(() => proxy.close())
     return {
       url: `http://127.0.0.1:${port}/`,
+      dir,
       take: proxy.take,
       idle: proxy.idle,
       stop,

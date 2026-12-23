@@ -554,7 +554,10 @@ jobs:
           III_ENGINE_BIN="$(command -v iii)"
           export III_ENGINE_BIN
           pnpm exec playwright install --with-deps chromium
-          pnpm test:cold-start
+          pnpm test:cold-start || {
+            tail -n 100 "$GITHUB_WORKSPACE"/target/console-stress/cold-start-logs/*/*.log
+            exit 1
+          }
 
       # The next push to this pull request skips the worker if nothing it is
       # built or tested from changed (discover). main never skips.

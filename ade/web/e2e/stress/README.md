@@ -67,10 +67,13 @@ the times are not those of a real server: they are for comparing two builds.
 
 The limits are `LIMITS` in the spec. They fail the `ade` row of `ci.yml` on
 pull requests. The times are printed as median (min–max) and never fail: a busy
-machine changes them, not the counts. `cold-start.json` in the report folder
+machine changes them. It moves the count of files that waited by one or two,
+which its limit leaves room for, and no other count. `cold-start.json` in the report folder
 names every file sent, largest first.
 
-To compare two builds, name the older one as well. They are opened in turns on
+To compare two builds, make both with `cargo build --release`: a debug `ade`
+reads `web/dist` from the checkout when it runs, so two debug builds of one
+checkout serve the same app. Name the older one as well. They are opened in turns on
 the same machine, so whatever else it does lands on both:
 
 ```sh
