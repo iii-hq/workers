@@ -44,6 +44,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         thinking_budgets: None,
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     })
 }
