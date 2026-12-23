@@ -54,10 +54,19 @@ after every action.
   the local machine when nothing is configured; an `image` boots a sandboxed
   desktop through the iii-sandbox worker; an `endpoint` connects to a desktop
   somebody else booted.
-- `computer::screencast::*` and `computer::frame` are console-UI plumbing, not
-  agent surface.
+- `computer::screencast::*`, `computer::frame`, `computer::look` and
+  `computer::resize` are plumbing of the console and the iii app, not agent
+  surface.
+- A person can take the wheel of a computer. Until they give it back,
+  `computer::act`, `computer::run`, `computer::screenshot`, `computer::observe`
+  and `computer::find` fail with `busy: a person has the wheel of this
+  computer`: don't retry in a loop, and never start another session to
+  get around it (the wheel is of the desktop: every session on it is refused).
+  Say that you wait, check `hold` in `computer::sessions::list`,
+  and take a new screenshot before you go on: they may have changed the screen.
 - Coordinates are integer pixels, top-left origin, in the space of the most
-  recent screenshot. Re-screenshot after the screen changes before acting.
+  recent screenshot. Re-screenshot after the screen changes before acting; when
+  its size changed, `computer::act` refuses the old ones with `screen_changed`.
 - Acting by element (refs) is native only; remote and sandbox sessions act by
   coordinate. A native Linux session on Wayland is the reverse: refs only
   (`coordinates.supported` is false), so observe with `include_image: false`.
@@ -70,7 +79,13 @@ after every action.
 - `computer::sessions::start` — connect a desktop session; returns the
   session_id every session-scoped function needs (all but
   `computer::sessions::list` and `computer::displays`), plus the screen size.
-- `computer::sessions::list` — live sessions with endpoint, OS, and screen.
+- `computer::sessions::list` — live sessions with endpoint, OS, screen, `name`,
+  and `hold` when a person has the wheel.
+- `computer::sessions::rename` — the name people see for a session in the iii
+  app; a short one for what it is used for.
+- `computer::journal::list` — what was done on the computers, newest first:
+  the action, where, and whether the screen changed. Of typed text, only how
+  many characters.
 - `computer::sessions::stop` — stop a session; idempotent.
 - `computer::screenshot` — the desktop as a viewable image; how you see the
   screen before acting.
@@ -156,8 +171,12 @@ step is one cheap classification, not a model turn.
 - It only invokes, sets, toggles and selects by ref: no mouse, keyboard,
   scrolling or menus. Approving one run approves every action it takes, so do
   not use it for destructive actions.
-- Input on the desktop (a click in the console viewport) or
-  `computer::sessions::stop` ends a run as `interrupted`.
+- Input on the desktop (a click in the console viewport), a person who takes the
+  wheel, `computer::run::stop` or `computer::sessions::stop` ends a run as
+  `interrupted`. You can end only the runs you started.
+- `busy: another task of this computer waits for a person's answer`: leave it to
+  them, and say so. Don't answer it, and don't stop that session; one on which
+  somebody else's task works or waits is refused to you.
 - A dialog already open when the run starts (a print being sent, a save in
   progress) ends it at once as `blocked`: finish or close it first. The run
   acts only in dialogs its own actions opened, and never on a control that
@@ -183,10 +202,14 @@ not reflexively after each action; a `computer::act` returns a short confirming
 Observe a `computer::*` event function when another function should react to
 session activity instead of polling. The functions:
 `computer::on-session-started` (the event carries `endpoint`, `os`, `screen`),
-`computer::on-session-stopped` (the event carries `reason`) and
+`computer::on-session-stopped` (the event carries `reason`),
+`computer::on-session-changed` (`what`: `hold`, `run`, `name` or `screen`),
 `computer::on-activity` (a `computer::act` call reached the session, or a
-`computer::run` started on it; the event carries `function`). None takes args;
-select a session with a filter on `input.session_id`.
+`computer::run` started on it; the event carries `function`) and
+`computer::on-acted` (one action: which, where, and once the screen settled,
+whether it changed). None takes args; select a session with a filter on
+`input.session_id`. `computer::act` and `computer::run` themselves cannot be
+observed (`NOT_OBSERVABLE`): what they type can be a password.
 
 ### How to observe
 

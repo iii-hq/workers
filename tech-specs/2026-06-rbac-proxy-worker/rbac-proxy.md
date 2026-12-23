@@ -209,6 +209,8 @@ Add the defense-in-depth deny next to the existing integrated-worker entries in
 rbac-proxy:
   - '!rbac-proxy::on-config-change'      # internal reload handler — never agent-callable
   - '!rbac-proxy::on-functions-changed'  # internal catalog-cache handler — never agent-callable
+  - '!rbac-proxy::*::on-config-change'      # the same, for a named instance
+  - '!rbac-proxy::*::on-functions-changed'
 ```
 
 (No `config-status` surface in the Tier-1 pattern, so nothing else to deny.)
@@ -219,6 +221,20 @@ The proxy registers one public function. The targets of its own observers,
 `rbac-proxy::on-config-change` and `rbac-proxy::on-functions-changed`, are
 internal and not part of the public catalog. It hosts no observable event
 source.
+
+**Instances.** Function ids are unique per engine namespace, so the engine
+refuses the ids of a second proxy while the first is connected
+(`FUNCTION_NAMESPACE_CONFLICT`), and the second's observers call the first's
+handlers. A second proxy also needs its own `III_WORKER_NAME` and
+`III_CONFIG_NAME`. A proxy started with an instance name
+(`--instance`, or `RBAC_PROXY_INSTANCE`; lowercase kebab-case, at most 63
+characters, anything else stops it at startup) registers
+`rbac-proxy::<instance>::status`, `rbac-proxy::<instance>::on-config-change`
+and `rbac-proxy::<instance>::on-functions-changed`, and its observers target
+those. Without one it registers the ids above, unchanged. The instance name is
+not derived from the configuration id: a supervisor names every entry after
+its container (`<namespace>-<container>` under Compose), so that would rename
+the functions of every existing deployment.
 
 ### `rbac-proxy::status`
 

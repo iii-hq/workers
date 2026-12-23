@@ -68,6 +68,12 @@ pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transc
      mime?, language?} to {provider, model, text, segments?}. Resolves the provider from the \
      catalog's stt models when none is named.";
 
+pub const TRANSCRIBE_LIVE_ID: &str = "router::transcribe_live";
+pub const TRANSCRIBE_LIVE_DESC: &str = "Speech to text while it is said, through provider::<id>::transcribe_live: {model?, \
+     provider?, audio, sample_rate?, partials, language?}. audio is a stream of mono pcm16 to read, \
+     partials a stream to write {text} messages into; the reply, once audio ends, is \
+     router::transcribe's. The service is paid for all the sound sent, silence too.";
+
 pub const SPEAK_ID: &str = "router::speak";
 pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, \
      language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, \
@@ -201,6 +207,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::speech::RouterTranscribeRequest, crate::speech::RouterTranscribeResponse>(
             TRANSCRIBE_ID,
             TRANSCRIBE_DESC,
+        ),
+        spec::<crate::speech::RouterTranscribeLiveRequest, crate::speech::RouterTranscribeResponse>(
+            TRANSCRIBE_LIVE_ID,
+            TRANSCRIBE_LIVE_DESC,
         ),
         spec::<crate::speech::RouterSpeakRequest, crate::speech::RouterSpeakResponse>(
             SPEAK_ID, SPEAK_DESC,

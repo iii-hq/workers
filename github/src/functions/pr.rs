@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::writes::LineComment;
 use super::{argv, push_bool, push_each, push_opt};
 use crate::repo::{Head, Repo};
 
@@ -24,13 +25,13 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
 
 pub const REVIEW_ID: &str = "github::pr::review";
-pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews.";
+pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.";
 
 pub const DIFF_ID: &str = "github::pr::diff";
 pub const DIFF_DESC: &str = "Read the code changes of a pull request as a unified diff. truncated is true when the diff exceeded the capture cap.";
@@ -95,6 +96,15 @@ impl ReviewEvent {
             ReviewEvent::Approve => "--approve",
             ReviewEvent::RequestChanges => "--request-changes",
             ReviewEvent::Comment => "--comment",
+        }
+    }
+
+    /// The same for REST.
+    pub(crate) fn as_event(self) -> &'static str {
+        match self {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+            ReviewEvent::Comment => "COMMENT",
         }
     }
 }
@@ -225,10 +235,17 @@ pub struct MergeRequest {
     pub number: u64,
     /// Merge method.
     pub method: MergeMethod,
-    /// Delete the head branch after merging.
+    /// Delete the head branch after merging. Not for a branch with a merge
+    /// queue, where gh refuses it, and nothing with `auto`.
     pub delete_branch: Option<bool>,
     /// Enable auto-merge: merge automatically once requirements pass.
     pub auto: Option<bool>,
+    /// The newest commit the caller saw, by its whole id: with a newer one the
+    /// call fails with the code `head_moved` and nothing is merged.
+    pub head_sha: Option<String>,
+    /// The branch the caller saw it go into: when it goes into another one by
+    /// now, the call fails with the code `base_moved` and nothing is merged.
+    pub base: Option<String>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {
@@ -242,6 +259,7 @@ pub fn merge_args(r: &MergeRequest) -> Vec<String> {
     ]);
     push_bool(&mut a, "--delete-branch", r.delete_branch);
     push_bool(&mut a, "--auto", r.auto);
+    push_opt(&mut a, "--match-head-commit", r.head_sha.as_deref());
     a
 }
 
@@ -277,6 +295,12 @@ pub struct ReviewRequest {
     pub event: ReviewEvent,
     /// Review body (gh requires it for request-changes and comment).
     pub body: Option<String>,
+    /// Comments on lines of the diff, sent with the review as one.
+    pub comments: Option<Vec<LineComment>>,
+    /// The commit that was read, by its whole id (default: the newest one). `approve` and
+    /// `request-changes` fail with the code `head_moved` when a newer one
+    /// arrived, and nothing is sent. A `comment` stays on this one.
+    pub commit_sha: Option<String>,
 }
 
 pub fn review_args(r: &ReviewRequest) -> Vec<String> {

@@ -26,6 +26,7 @@ packages:
   - sandbox-code-runner/ui
   - code-runner/ui
   - computer/ui
+  - computer/native-ui
   - database/ui
   - eval/ui
   - harness/ui
@@ -45,6 +46,7 @@ packages:
   - security-scan/ui
   - sentinel/ui
   - github/ui
+  - github/native-ui
   - iii-cloud/ui
   - llm-router/ui
   - provider-openai-codex/ui
