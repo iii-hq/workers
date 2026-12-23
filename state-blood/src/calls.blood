@@ -4,7 +4,8 @@ namespace state_blood.calls
 /// What to do with the answer.
 pub enum Why {
     Reload
-    Claim { invoke: state_blood.wire.Invoke }
+    /// A claim, which waits for the name of its caller.
+    Claim { invoke: state_blood.wire.Invoke, request: state_blood.claims.Request }
 }
 
 priv struct Waiting { invocation_id: str, why: Why, deadline: u64 }

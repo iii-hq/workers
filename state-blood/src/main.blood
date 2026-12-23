@@ -17,7 +17,7 @@ priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
 
-/// save_at is the clock reading of the next save.
+/// save_at is the clock reading of the next save. tickets is the number of the last reply that was held.
 priv struct Worker {
     url: str
     kv: config.Kv
@@ -26,8 +26,15 @@ priv struct Worker {
     watchers: observers.Watchers
     save_at: u64
     store: store.Store
+    claims: claims.Claims
     saver: saver.Saver
+    calls: calls.Calls
+    held: Vec<Held>
+    tickets: u64
 }
+
+/// A reply that waits for a save.
+priv struct Held { ticket: u64, invocation_id: str, function_id: str, reply: canon.Json }
 
 /// The way to the thread that writes the files, and back.
 priv struct Writer { jobs: view std.sync.Channel<saver.Job>, dones: view std.sync.Channel<saver.Done> }
@@ -82,6 +89,8 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     }
     // on-changed first: when the engine sends the first write, it has said who watches.
     let functions: Vec<specs.FunctionSpec> = [specs.on_changed()]
+    // These before the public ones: who sees that we serve can reach its private scopes too.
+    for prefix in w.claims.prefixes() { functions.append_move(specs.accessors(prefix)) }
     functions.append_move(specs.public())
     link.register(move functions)
     let dir = w.kv.dir.clone()
@@ -132,7 +141,7 @@ priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.Signa
                 e => note("cannot connect to ${w.url}: ${e.why}"),
             }
         }
-        save(mut w, writer)
+        save(mut w, mut link, writer)
         if stopped(signals, turn_ms(w)) { return false }
     }
 }
@@ -142,16 +151,19 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
     needs { std.sys.Host }
 {
     loop {
-        save(mut w, writer)
+        save(mut w, mut link, writer)
+        give_up(mut w, mut link)
         if stopped(signals, 0) { return .Some(End.Stopped) }
         match link.next(turn_ms(w)) {
+            .Call(invoke) if invoke.function_id == claims.CLAIM => begin_claim(mut w, mut link, move invoke),
             .Call(invoke) => {
                 let (reply, change) = answer(mut w, mut invoke, link.v2())
                 if change is .Some(c) { link.emit(specs.ON_CHANGED, handlers.event(c), invoke) }
-                if invoke.invocation_id is .Some(_) { link.enqueue(move reply) }
+                if reply is .Some(text) && invoke.invocation_id is .Some(_) { link.enqueue(text) }
             },
-            // Nothing here makes a call yet.
-            .Answer { .. } => {},
+            .Answer { invocation_id, reply } => {
+                if w.calls.take(invocation_id) is .Some(why) { finish(mut w, mut link, move why, reply) }
+            },
             .Observed { function_id, ids } => {
                 if function_id == specs.ON_CHANGED { w.watchers.registered(ids) }
             },
@@ -174,22 +186,72 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
     }
 }
 
-/// The reply, and the change that the watchers of on-changed must hear of before it goes.
-priv fn answer(mut w: Worker, mut invoke: wire.Invoke, v2: bool) -> (str, Option<handlers.Change>) {
+/// Asks the engine who makes this claim. Other calls are served until it answers.
+priv fn begin_claim(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke) needs { std.sys.Host } {
+    let request = try { handlers.claim_request(mut invoke)? } catch {
+        e => {
+            if invoke.invocation_id is .Some(id) { link.enqueue(wire.result_err(id, invoke.function_id, e.code, e.message)) }
+            return
+        },
+    }
+    let id = try { calls.new_id()? } catch {
+        _ => {
+            let none = wire.Reply.Failed { code: "no_random", message: "no random bytes" }
+            return finish(mut w, mut link, calls.Why.Claim { invoke: move invoke, request: move request }, none)
+        },
+    }
+    link.enqueue(wire.invoke(.Some(id.clone()), "engine::workers::list", .None, canon.Json { text: "{}" }, .Some(invoke)))
+    w.calls.add(id, calls.Why.Claim { invoke: move invoke, request: move request }, after(LIST_MS))
+}
+
+/// Does what a call of ours was for, with what the engine answered.
+priv fn finish(mut w: Worker, mut link: session.Session, move why: calls.Why, got: wire.Reply) needs { std.sys.Host } {
+    // Nothing makes a Reload yet.
+    let .Claim { invoke, request } = move why else { return }
+    let id = invoke.invocation_id ?? ""
+    let text = try {
+        let granted = handlers.claim(mut w.store, mut w.claims, request, got)?
+        if granted.new_namespace {
+            note("${request.prefix} has private scopes")
+            // Before the reply: who gets it can call them.
+            link.register(specs.accessors(request.prefix))
+        }
+        wire.result_ok(id, invoke.function_id, granted.reply, link.v2())
+    } catch {
+        e => wire.result_err(id, invoke.function_id, e.code, e.message),
+    }
+    if invoke.invocation_id is .Some(_) { link.enqueue(text) }
+}
+
+/// Ends the calls of ours that the engine did not answer in time.
+priv fn give_up(mut w: Worker, mut link: session.Session) needs { std.sys.Host } {
+    let late = w.calls.expired(std.sys.Clock.now())
+    for why in move late { finish(mut w, mut link, why, wire.Reply.TimedOut) }
+}
+
+/// The reply, and the change that the watchers of on-changed must hear of before it goes. No reply when
+/// it waits for the disk.
+priv fn answer(mut w: Worker, mut invoke: wire.Invoke, v2: bool) -> (Option<str>, Option<handlers.Change>) {
     let id = invoke.invocation_id ?? ""
     // Nothing reads the input after the call.
     let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
     let rules = handlers.Rules { max_value_bytes: w.max_value_bytes, watched: w.events_enabled && w.watchers.any() }
     try {
-        let handlers.Outcome { reply, change } = handlers.dispatch(mut w.store, invoke.function_id, move data, rules)?
-        (wire.result_ok(id, invoke.function_id, reply, v2), move change)
+        let handlers.Outcome { reply, change, durable } = handlers.dispatch(mut w.store, invoke.function_id, w.claims, move data, rules)?
+        if durable && !w.kv.in_memory {
+            w.tickets += 1
+            w.saver.request(.Some(w.tickets))
+            w.held.push(Held { ticket: w.tickets, invocation_id: id.clone(), function_id: invoke.function_id.clone(), reply: move reply })
+            return (.None, move change)
+        }
+        (.Some(wire.result_ok(id, invoke.function_id, reply, v2)), move change)
     } catch {
-        e => (wire.result_err(id, invoke.function_id, e.code, e.message), .None),
+        e => (.Some(wire.result_err(id, invoke.function_id, e.code, e.message)), .None),
     }
 }
 
-/// Moves the saving on and never waits for the disk.
-priv fn save(mut w: Worker, writer: Writer) needs { std.sys.Host } {
+/// Moves the saving on, never waits for the disk, and sends the replies that waited for a save that ended.
+priv fn save(mut w: Worker, mut link: session.Session, writer: Writer) needs { std.sys.Host } {
     if w.kv.in_memory { return }
     // Not while one runs: between two saves there is a turn for connect, also when each save is slow.
     if !w.saver.busy() && std.sys.Clock.now() >= w.save_at {
@@ -197,32 +259,54 @@ priv fn save(mut w: Worker, writer: Writer) needs { std.sys.Host } {
         w.save_at = after(w.kv.save_ms)
     }
     if writer.dones.try_recv() is .Ok(d) { w.saver.finished(mut w.store, d) }
-    let failed = send_next(mut w, writer) ?? 0
-    if failed > 0 { note("could not save $failed scope(s) to ${w.kv.dir}; next try within ${w.kv.save_ms} ms") }
+    for b in send_next(mut w, writer) {
+        if b.failed > 0 { note("could not save ${b.failed} scope(s) to ${w.kv.dir}; next try within ${w.kv.save_ms} ms") }
+        if !b.tickets.is_empty() { release(mut w, mut link, b) }
+    }
 }
 
-/// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed.
+/// Sends the replies that waited for this save.
+priv fn release(mut w: Worker, mut link: session.Session, b: saver.Batch) needs { std.sys.Host } {
+    let all = std.mem.take(mut w.held)
+    for h in move all {
+        if !b.tickets.contains(h.ticket) {
+            w.held.push(h)
+            continue
+        }
+        if h.invocation_id.is_empty() { continue }
+        if b.failed == 0 {
+            link.enqueue(wire.result_ok(h.invocation_id, h.function_id, h.reply, link.v2()))
+        } else {
+            let e = handlers.not_saved()
+            link.enqueue(wire.result_err(h.invocation_id, h.function_id, e.code, e.message))
+        }
+    }
+}
+
+/// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed. The
+/// connection is closed, so nobody gets a reply that waits for this.
 priv fn save_rest(mut w: Worker, writer: Writer) -> u64 {
     if w.kv.in_memory { return 0 }
     w.saver.request(.None)
     loop {
-        let failed = send_next(mut w, writer)
-        if !w.saver.busy() { return failed ?? 0 }
+        let failed: u64 = 0
+        for b in send_next(mut w, writer) { failed = b.failed }
+        if !w.saver.busy() { return failed }
         let .Ok(d) = try writer.dones.recv() else { return 1 }
         w.saver.finished(mut w.store, d)
     }
 }
 
-/// Gives the writer its next job, if it is free. When a save ended: how many of its scopes failed.
-priv fn send_next(mut w: Worker, writer: Writer) -> Option<u64> {
+/// Gives the writer its next job, if it is free. Returns the saves that ended.
+priv fn send_next(mut w: Worker, writer: Writer) -> Vec<saver.Batch> {
     if w.saver.next(mut w.store) is .Some(job) {
         let sent = writer.jobs.try_send(move job)
         // The writer had no job, so there was room.
         assert sent is .Ok(_)
     }
-    let failed: Option<u64> = .None
-    while w.saver.take_batch() is .Some(b) { failed = .Some(b.failed) }
-    failed
+    let ended: Vec<saver.Batch> = []
+    while w.saver.take_batch() is .Some(b) { ended.push(b) }
+    ended
 }
 
 priv fn turn_ms(w: Worker) -> u64 { if w.saver.busy() { SAVING_TURN_MS } else { TURN_MS } }

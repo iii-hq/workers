@@ -50,7 +50,9 @@ priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -
     let kv = try { config.kv(settings, std.sys.Env.var("III_COMPOSE_DIR"), here, home())? } catch {
         e => fail CannotStart { why: e.why.clone() },
     }
-    let loaded = open_dir(settings, kv)?
+    let kept = store.Store.from_loaded(open_dir(settings, kv)?)
+    let (private, skipped) = claims.restore(kept)
+    for line in skipped { note(line) }
     Worker {
         url: url.clone(),
         save_at: after(kv.save_ms),
@@ -58,8 +60,12 @@ priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -
         events_enabled: settings.events_enabled ?? true,
         max_value_bytes: settings.max_value_bytes,
         watchers: observers.Watchers.new(),
-        store: store.Store.from_loaded(move loaded),
+        store: move kept,
+        claims: move private,
         saver: saver.Saver.new(),
+        calls: calls.Calls.new(),
+        held: [],
+        tickets: 0,
     }
 }
 
@@ -197,7 +203,13 @@ priv fn open_dir(settings: config.Config, kv: config.Kv) -> disk.Loaded
     let loaded = try { disk.load(kv.dir)? } catch {
         e => fail CannotStart { why: "cannot read ${kv.dir}: $e" },
     }
-    for file in loaded.skipped { note("skipped a file it cannot read: ${kv.dir}/$file") }
+    for file in loaded.skipped {
+        // Without this one, what is private would be open to everybody, and the next claim would replace it.
+        if disk.scope_of(file) == .Some(claims.SCOPE) {
+            fail CannotStart { why: "cannot read the private namespaces in ${kv.dir}/$file" }
+        }
+        note("skipped a file it cannot read: ${kv.dir}/$file")
+    }
     loaded
 }
 

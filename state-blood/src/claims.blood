@@ -1,0 +1,220 @@
+/// Which scopes are private and whose they are: the rules of PrivateNamespaces in state/src/functions.rs.
+/// handlers applies them, and keeps each claim in the store.
+namespace state_blood.claims
+
+/// One key per prefix, with what its worker claimed.
+pub const SCOPE: str = "__state_private_namespaces"
+
+pub const CLAIM: str = "state::claim-namespace"
+
+priv const VERBS: [str; 3] = ["get", "list", "compare-and-set"]
+
+pub struct BadClaim { pub why: str }
+
+pub enum Claimed {
+    /// These scopes are the prefix's from now on. new_namespace: it has no functions yet.
+    Fresh { scopes: Vec<str>, new_namespace: bool }
+    Owned
+    /// Nothing changed.
+    Conflict { why: str }
+}
+
+/// owners has each claimed scope with its prefix, sorted. served has the prefixes that have functions. A
+/// scope can have an owner that is not served: see restore.
+pub struct Claims { priv owners: Vec<(str, str)>, priv served: Vec<str> }
+
+/// A claim that is in order, but for the name of the worker that makes it.
+pub struct Request { pub prefix: str, pub scopes: Vec<str>, pub worker_id: str }
+
+pub fn Claims.new() -> Claims { Claims { owners: [], served: [] } }
+
+/// Gives the prefix all these scopes, or none of them. Whoever comes first has a scope.
+pub fn Claims.claim(mut c: Claims, prefix: str, scopes: [str]) -> Claimed
+    ensures { r => r is .Conflict { .. } || c.owns_all(prefix, scopes) }
+{
+    let new_namespace = !c.served.contains(prefix)
+    let fresh: Vec<str> = []
+    for scope in scopes {
+        if is_ours(scope) { return Claimed.Conflict { why: "scope `$scope` is reserved by the state worker" } }
+        if c.find(scope) is .Some(at) {
+            if c.owners[at].1 != prefix {
+                return Claimed.Conflict { why: "scope `$scope` is already claimed by namespace `${c.owners[at].1}`" }
+            }
+            if !new_namespace { continue }
+        }
+        fresh.push(scope.clone())
+    }
+    if fresh.is_empty() { return Claimed.Owned }
+    c.give(prefix, fresh)
+    if new_namespace { c.served.push(prefix.clone()) }
+    Claimed.Fresh { scopes: move fresh, new_namespace }
+}
+
+/// Closed to the public functions.
+pub fn Claims.is_reserved(c: Claims, scope: str) -> bool { is_ours(scope) || c.find(scope) is .Some(_) }
+
+/// Sorted.
+pub fn Claims.owned(c: Claims, prefix: str) -> Vec<str> {
+    [pair.0.clone() for pair in c.owners if pair.1 == prefix]
+}
+
+pub fn Claims.owns(c: Claims, prefix: str, scope: str) -> bool {
+    c.find(scope) is .Some(at) && c.owners[at].1 == prefix
+}
+
+priv fn Claims.owns_all(c: Claims, prefix: str, scopes: [str]) -> bool {
+    for scope in scopes {
+        if !c.owns(prefix, scope) { return false }
+    }
+    true
+}
+
+/// The prefix and the verb of a function that a claim made.
+pub fn Claims.owner_of(c: Claims, function_id: str) -> Option<(str, str)> {
+    for verb in VERBS {
+        let .Ok(prefix) = try function_id.strip_suffix("::state::$verb") else { continue }
+        if c.served.contains(prefix) { return .Some((prefix, verb.clone())) }
+    }
+    .None
+}
+
+/// Who has functions, in the order of the claims.
+pub fn Claims.prefixes(c: Claims) -> Vec<str> { c.served.clone() }
+
+/// The claims in the store, and a line for each one that is skipped. The scopes of a skipped claim stay
+/// closed if it can be read. The Rust worker opens them to everybody.
+pub fn restore(s: state_blood.store.Store) -> (Claims, Vec<str>) {
+    let c = Claims.new()
+    let skipped: Vec<str> = []
+    let refused: Vec<(str, Vec<str>)> = []
+    for key in s.keys(SCOPE) {
+        let (prefix, scopes) = try { read_stored(s.get(SCOPE, key))? } catch {
+            e => {
+                skipped.push("skipped the private namespace in $key, which is damaged: ${e.why}")
+                continue
+            },
+        }
+        if c.claim(prefix, scopes) is .Conflict { why } {
+            skipped.push("skipped the private namespace of $prefix: $why")
+            refused.push((move prefix, move scopes))
+        } else if !c.served.contains(prefix) {
+            // A stored claim gives functions also when it has no scopes.
+            c.served.push(move prefix)
+        }
+    }
+    // Last: they must take nothing from a claim that holds. Only their prefix can claim them again.
+    for claim in refused { c.give(claim.0, claim.1) }
+    (move c, move skipped)
+}
+
+/// What the store keeps of a prefix.
+pub fn stored(prefix: str, scopes: Vec<str>) -> state_blood.canon.Json {
+    let list = std.text.join([std.json.encode(scope) for scope in scopes], ",")
+    state_blood.canon.Json { text: "{\"functions_prefix\":${std.json.encode(prefix)},\"scopes\":[$list]}" }
+}
+
+/// The input of state::claim-namespace. worker_id is what the engine says about the caller; what the
+/// input says about it does not count.
+pub fn read_request(move data: std.json.Value, worker_id: Option<str>) -> Request
+    fails { BadClaim, state_blood.input.BadInput }
+{
+    let fields = [
+        state_blood.input.required("functions_prefix", .Text),
+        state_blood.input.required("scopes", .Texts),
+        state_blood.input.Field { name: "_caller_worker_id", alias: .None, required: false, kind: .OptionalText },
+    ]
+    let slots = state_blood.input.read(move data, "ClaimNamespaceInput", fields)?
+    let prefix = state_blood.input.text(taken(mut slots, 0))?
+    let scopes = state_blood.input.texts(taken(mut slots, 1))?
+    if !valid_prefix(prefix) { fail BadClaim { why: "INVALID_PREFIX: functions_prefix must be non-empty [A-Za-z0-9_-]" } }
+    for scope in scopes {
+        if scope.is_empty() { fail BadClaim { why: "INVALID_SCOPE: scopes must be non-empty" } }
+    }
+    for scope in scopes {
+        if is_ours(scope) { fail BadClaim { why: "RESERVED_SCOPE: `$scope` is state worker bookkeeping" } }
+    }
+    let .Some(worker_id) = worker_id else {
+        fail BadClaim { why: "UNKNOWN_CALLER: the engine did not identify the caller" }
+    }
+    Request { prefix: move prefix, scopes: move scopes, worker_id: worker_id.clone() }
+}
+
+/// The name of a worker, from what engine::workers::list answered.
+pub fn name_of(worker_id: str, workers: state_blood.wire.Reply) -> str fails { BadClaim } {
+    match workers {
+        .Ok(value) => {
+            if value.get_view("workers") is .Some(.List { items }) {
+                for i in 0..items.len() {
+                    if text_of(items[i], "id") != .Some(worker_id.clone()) { continue }
+                    if text_of(items[i], "name") is .Some(name) { return name }
+                    break
+                }
+            }
+            fail BadClaim { why: "UNKNOWN_CALLER: worker id `$worker_id` is not registered" }
+        },
+        .Failed { code, message } => fail BadClaim { why: "CALLER_LOOKUP_ERROR: remote error ($code): $message" },
+        .TimedOut => fail BadClaim { why: "CALLER_LOOKUP_ERROR: invocation timed out" },
+    }
+}
+
+/// Gives the prefix those of these scopes that nobody has.
+priv fn Claims.give(mut c: Claims, prefix: str, scopes: [str]) {
+    let new: Vec<(str, str)> = [(scope.clone(), prefix.clone()) for scope in scopes if !c.is_reserved(scope)]
+    new.sort()
+    new.dedup()
+    c.owners.append_move(new)
+    c.owners.sort()
+}
+
+/// Where the scope is in owners. By hand, and not a Map: the contract of claim needs a function that is
+/// total for the compiler, and no lookup in a Map is, nor < on texts. A search from the start would let
+/// one large claim stop the worker.
+priv fn Claims.find(c: Claims, scope: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = c.owners.len()
+    for _ in 0..64 {
+        if low == high { break }
+        let middle = low + (high - low) / 2
+        if c.owners[middle].0 == scope { return .Some(middle) }
+        if is_before(c.owners[middle].0, scope) { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+/// The order of sort.
+priv fn is_before(a: str, b: str) -> bool {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) }
+    }
+    a.len() < b.len()
+}
+
+priv fn read_stored(record: Option<state_blood.canon.Json>) -> (str, Vec<str>) fails { state_blood.input.BadInput } {
+    let fields = [state_blood.input.required("functions_prefix", .Text), state_blood.input.required("scopes", .Texts)]
+    let value = match record {
+        .Some(json) => json.value(),
+        .None => std.json.Value.Null,
+    }
+    let slots = state_blood.input.read(move value, "PrivateNamespace", fields)?
+    let prefix = state_blood.input.text(taken(mut slots, 0))?
+    (move prefix, state_blood.input.texts(taken(mut slots, 1))?)
+}
+
+/// Whether the scope is one of the worker itself.
+priv fn is_ours(scope: str) -> bool { scope == SCOPE || scope == state_blood.barrier.SCOPE }
+
+/// Whether it can be the first part of a function id.
+priv fn valid_prefix(prefix: str) -> bool {
+    for b in std.bytes.of_str(prefix) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !plain { return false }
+    }
+    !prefix.is_empty()
+}
+
+priv fn text_of(v: std.json.Value, name: str) -> Option<str> {
+    let .Some(member) = v.get_view(name) else { return .None }
+    member.as_str()
+}
+
+priv fn taken(mut slots: Vec<Option<std.json.Value>>, at: u64) -> std.json.Value { slots[at].take() ?? std.json.Value.Null }

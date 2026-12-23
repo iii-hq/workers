@@ -10,6 +10,9 @@ import { client, exactClient, kv, num, ready, sleep, startBlood, startEngine, st
 const NAMESPACES = { rust: 'default', blood: 'blood' }
 const START = { rust: startRust, blood: startBlood }
 
+/** What a call gives: its result, or its code and its message. */
+const outcome = (calling) => calling.then((result) => ({ result }), ({ code, message }) => ({ code, message }))
+
 /** Runs body with a fresh engine and the named workers, each on its directory and with these settings too. */
 async function withWorkers(dirs, body, settings = {}) {
   const engine = await startEngine()
@@ -28,12 +31,8 @@ async function withWorkers(dirs, body, settings = {}) {
       return rust
     }
     /** Like one, with the message of an error, and numbers as JS has them. */
-    const reply = (kind, fn, payload) =>
-      sdk.call('state::' + fn, payload, NAMESPACES[kind]).then(
-        (result) => ({ result }),
-        ({ code, message }) => ({ code, message }),
-      )
-    await body({ one, both, reply, raw, sdk })
+    const reply = (kind, fn, payload) => outcome(sdk.call('state::' + fn, payload, NAMESPACES[kind]))
+    await body({ one, both, reply, raw, sdk, url: engine.url })
   } catch (error) {
     error.message += workers.map((w) => '\n--- worker log\n' + w.logs.slice(-2000)).join('')
     throw error
@@ -419,7 +418,7 @@ test('both refuse bad input', () =>
   }))
 
 /** The functions that both workers have. */
-const FUNCTIONS = ['on-changed', 'set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
+const FUNCTIONS = ['on-changed', 'claim-namespace', 'set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
 
 test('same registrations', () =>
   withWorkers(pair(), async ({ raw }) => {
@@ -448,8 +447,9 @@ const FIELDS = {
   list_groups: [],
   'compare-and-set': ['scope', 'key', 'expected', 'value'],
   barrier: ['event', 'condition_config'],
+  'claim-namespace': ['functions_prefix', 'scopes'],
 }
-const GOOD = { scope: 's', key: 'k', value: 1, ops: [], expected: 1, event: { key: 'a' }, condition_config: { id: 'good', expect: 3 } }
+const GOOD = { functions_prefix: 'state-blood-tests', scopes: ['private'], scope: 's', key: 'k', value: 1, ops: [], expected: 1, event: { key: 'a' }, condition_config: { id: 'good', expect: 3 } }
 
 /** Inputs of state::update with one op, right after the value 2 is stored. */
 const OPS = [
@@ -533,6 +533,11 @@ function badInputs() {
     ['update', { scope: 1, key: 'k', ops: [1] }],
     ['update', { ...at, ops: [{ type: 'remove', path: 'a' }, 1] }],
     ['update', ['s', 'k', [['set', '', 3]]]],
+    ...[null, 1, 'x', {}, [1], ['a', null], ['a', '']].map((scopes) => ['claim-namespace', { ...GOOD, scopes }]),
+    ...[null, 1, '', 'a b', 'é', 'a::b'].map((functions_prefix) => ['claim-namespace', { ...GOOD, functions_prefix }]),
+    ...[null, 1, 'w1'].map((_caller_worker_id) => ['claim-namespace', { ...GOOD, _caller_worker_id }]),
+    ['claim-namespace', ['state-blood-tests', ['private'], null]],
+    ['claim-namespace', ['state-blood-tests', ['private'], null, 1]],
   )
   calls.push(...barrierInputs().map((input) => ['barrier', input]))
   for (const op of OPS) calls.push(['set', { ...at, value: 2 }], ['update', { ...at, ops: [op] }])
@@ -566,6 +571,164 @@ test('same error texts', () =>
       assert.ok(blood.message.includes('"' + input + '"'), blood.message)
     }
   }))
+
+const LEDGER = '__state_private_namespaces'
+
+/** Runs body with one client per name, when the engine knows them all. */
+async function withTenants(url, names, body) {
+  const tenants = Object.fromEntries(names.map((name) => [name, client(url, name)]))
+  try {
+    await waitFor(async () => {
+      const { workers } = await tenants[names[0]].call('engine::workers::list', {}, 'default')
+      return names.every((name) => workers.some((worker) => worker.name === name))
+    }, 5000)
+    await body(tenants)
+  } finally {
+    for (const tenant of Object.values(tenants)) await tenant.close()
+  }
+}
+
+/** Calls by two tenants: who, the function and its input. */
+function tenantCalls() {
+  const claim = (who, scopes, functions_prefix = who) => [who, 'state::claim-namespace', { functions_prefix, scopes }]
+  const swap = (who, prefix, scope, more) => [who, prefix + '::state::compare-and-set', { scope, key: 'k', value: { b: 1, a: 'é' }, ...more }]
+  const read = (who, prefix, verb, scope) => [who, prefix + '::state::' + verb, { scope, key: 'k' }]
+  const open = ['set', 'get', 'delete', 'update', 'list', 'list_keys', 'compare-and-set']
+  const inputs = [
+    null, 1, 'x', [], ['a1'], ['a1', 'k'], ['a1', 'k', 1], ['a1', 'k', 1, 2], ['a1', 'k', 1, 2, true], {}, { scope: 'a1' }, { scope: 'a1', key: 'k' },
+    { scope: 1, key: 1 }, { scope: 'b1', key: 1 }, ...[null, 1, 'x', true, false].map((durable) => ({ scope: 'a1', key: 'k', value: 1, durable })),
+    { scope: 'a1', key: 'k', data: 1 }, { scope: 'a1', key: 'k', value: 1, extra: 1 }, { scope: 1, durable: 1 },
+  ]
+  return [
+    read('tenant-a', 'tenant-a', 'get', 'a1'),
+    ['tenant-a', 'state::set', { scope: 'a1', key: 'before', value: 1 }],
+    claim('tenant-a', []),
+    read('tenant-a', 'tenant-a', 'get', 'a1'),
+    claim('tenant-a', ['a2', 'a1', 'a2']),
+    claim('tenant-a', ['a1']),
+    claim('tenant-a', []),
+    claim('tenant-a', ['a3 "é"', 'a1']),
+    claim('tenant-b', ['b1']),
+    claim('tenant-b', ['new', 'a1']),
+    ['tenant-b', 'state::set', { scope: 'new', key: 'k', value: 1 }],
+    claim('tenant-b', ['x'], 'tenant-a'),
+    claim('tenant-b', ['x'], 'nobody'),
+    claim('tenant-a', ['x'], 'not::valid'),
+    claim('tenant-a', ['x'], ''),
+    claim('tenant-a', ['x', '']),
+    claim('tenant-a', ['x', LEDGER]),
+    claim('tenant-a', ['state_barrier']),
+    ...['a1', 'b1', 'a3 "é"', LEDGER, 'state_barrier'].flatMap((scope) =>
+      open.map((fn) => ['tenant-a', 'state::' + fn, { scope, key: 'k', ops: [], value: 1 }]),
+    ),
+    ['tenant-a', 'state::list_groups', {}],
+    ['tenant-a', 'state::barrier', arrival('own', 'a', 2)],
+    ['tenant-a', 'state::barrier', arrival('own', 'b', 2)],
+    ['tenant-a', 'state::list_groups', {}],
+    read('tenant-a', 'tenant-a', 'get', 'a1'),
+    read('tenant-a', 'tenant-a', 'list', 'a1'),
+    swap('tenant-a', 'tenant-a', 'a1'),
+    swap('tenant-a', 'tenant-a', 'a1'),
+    swap('tenant-a', 'tenant-a', 'a1', { expected: { a: 'é', b: 1 }, value: 2 }),
+    swap('tenant-a', 'tenant-a', 'a1', { expected: 2, value: null, durable: true }),
+    swap('tenant-a', 'tenant-a', 'a1', { expected: 2, durable: true }),
+    swap('tenant-b', 'tenant-b', 'b1'),
+    ...['get', 'list'].flatMap((verb) => [
+      read('tenant-a', 'tenant-a', verb, 'a1'),
+      ...['b1', 'new', 'nope', '', LEDGER, 'state_barrier'].map((scope) => read('tenant-a', 'tenant-a', verb, scope)),
+      // The rule is about the scopes, not about who calls.
+      read('tenant-b', 'tenant-a', verb, 'a1'),
+    ]),
+    ...['b1', 'new', LEDGER, 'state_barrier'].map((scope) => swap('tenant-a', 'tenant-a', scope, { durable: true })),
+    ...['get', 'list', 'compare-and-set'].flatMap((verb) => inputs.map((input) => ['tenant-a', 'tenant-a::state::' + verb, input])),
+    ['tenant-a', 'tenant-a::state::set', { scope: 'a1', key: 'k', value: 1 }],
+    ['tenant-a', 'state::list_groups', {}],
+  ]
+}
+
+test('same private namespaces', async () => {
+  const dirs = pair()
+  await withWorkers(dirs, async ({ raw, sdk, url }) =>
+    withTenants(url, ['tenant-a', 'tenant-b'], async (tenants) => {
+      const seen = { rust: await watch(sdk, 'rust'), blood: await watch(sdk, 'blood') }
+      const run = async (kind, [who, fn, input]) => {
+        const got = await outcome(tenants[who].call(fn, input, NAMESPACES[kind]))
+        // The engine's text for a function that is not there names the namespace.
+        return got.code === 'function_not_found' ? got.code : got
+      }
+      const codes = new Set()
+      for (const call of tenantCalls()) {
+        const [rust, blood] = [await run('rust', call), await run('blood', call)]
+        assert.deepStrictEqual(blood, rust, JSON.stringify(call))
+        codes.add(rust.message?.match(/handler error: ([A-Z_]+):/)?.[1])
+      }
+      for (const code of ['FORBIDDEN', 'INVALID_PREFIX', 'INVALID_SCOPE', 'RESERVED_SCOPE', 'SCOPE_CONFLICT']) assert.ok(codes.has(code), code)
+
+      for (const verb of ['get', 'list', 'compare-and-set']) {
+        const [rust, blood] = await Promise.all(
+          Object.values(NAMESPACES).map(async (namespace) => {
+            const { result } = await raw.call('engine::functions::info', { function_id: 'tenant-a::state::' + verb, namespace })
+            const { namespace: _, worker_name, ...rest } = result
+            return rest
+          }),
+        )
+        assert.ok(rust.metadata.internal, verb)
+        assert.deepStrictEqual(blood, rust, verb)
+      }
+
+      // The writes to private scopes made no event, and this one does.
+      await Promise.all(['rust', 'blood'].map((kind) => sdk.call('state::set', { scope: 'open', key: 'last', value: 1 }, NAMESPACES[kind])))
+      for (const kind of ['rust', 'blood']) {
+        await waitFor(() => seen[kind].some(({ input }) => input.key === 'last'), 5000)
+        assert.deepEqual(seen[kind].map(({ input }) => input.scope + '/' + input.key), ['a1/before', 'new/k', 'open/last'], kind)
+      }
+    }),
+  )
+  const file = LEDGER + '.bin'
+  assert.ok(readFileSync(join(dirs.blood, file)).equals(readFileSync(join(dirs.rust, file))))
+})
+
+test('a claim that an observer makes has no owner', () =>
+  withWorkers(pair(), async ({ url, sdk }) =>
+    withTenants(url, ['tenant-a'], async ({ 'tenant-a': tenant }) => {
+      const seen = {}
+      for (const [kind, namespace] of Object.entries(NAMESPACES)) {
+        const claim = { function_id: 'state::claim-namespace', namespace }
+        const ended = []
+        const target = 'tests::ended-' + kind
+        sdk.iii.registerFunction(target, async ({ error }) => (ended.push(error.message), null))
+        const observers = [
+          sdk.iii.observe({ ...claim, on: 'complete', capture: ['input', 'output', 'error'] }, target),
+          // Its target gets the input of the set, which is a claim too.
+          tenant.iii.observe({ function_id: 'state::set', namespace, deliver: 'input' }, claim),
+        ]
+        await waitFor(() => observers.every(({ state }) => state === 'active'), 5000)
+        await tenant.call('state::set', { scope: 'open', key: 'k', value: 1, functions_prefix: 'tenant-a', scopes: ['x'] }, namespace)
+        await waitFor(() => ended.length > 0, 5000)
+        seen[kind] = { ended, x: await outcome(tenant.call('state::get', { scope: 'x', key: 'k' }, namespace)) }
+      }
+      assert.deepStrictEqual(seen.blood, seen.rust)
+      assert.deepEqual(seen.blood.ended, ['handler error: UNKNOWN_CALLER: the engine did not identify the caller'])
+      assert.deepEqual(seen.blood.x, { result: null })
+    }),
+  ))
+
+test('one winner per scope', () =>
+  withWorkers(pair(), async ({ url }) =>
+    withTenants(url, ['tenant-a', 'tenant-b'], async (tenants) => {
+      for (const [kind, namespace] of Object.entries(NAMESPACES)) {
+        for (let i = 0; i < 10; i++) {
+          const replies = await Promise.all(
+            Object.entries(tenants).map(([name, tenant]) =>
+              outcome(tenant.call('state::claim-namespace', { functions_prefix: name, scopes: ['race' + i] }, namespace)),
+            ),
+          )
+          assert.equal(replies.filter(({ result }) => result?.claimed).length, 1, kind)
+          assert.match(replies.find(({ message }) => message).message, /SCOPE_CONFLICT: scope `race\d` is already claimed by namespace/, kind)
+        }
+      }
+    }),
+  ))
 
 /** Writes with one worker, stops it, and reads the same directory with the other. */
 async function swap(writer, reader) {

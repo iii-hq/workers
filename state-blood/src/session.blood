@@ -78,12 +78,12 @@ pub fn Session.new(move cfg: Config) -> Session {
     }
 }
 
-/// Offers these functions, on this connection and on each new one.
+/// Offers these functions too, on this connection and on each new one.
 pub fn Session.register(mut s: Session, move functions: Vec<state_blood.specs.FunctionSpec>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     let texts = [state_blood.wire.register_function(f) for f in functions]
-    s.functions = move functions
+    s.functions.append_move(functions)
     // If one does not go out, the connection is lost, and the next one gets them all.
     for text in texts { if !s.send(text) { return } }
 }

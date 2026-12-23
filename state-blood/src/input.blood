@@ -4,10 +4,10 @@ namespace state_blood.input
 
 pub struct BadInput { pub why: str }
 
-/// What a field must hold. Path: null, a text or a list of texts. Ops: the operations of
-/// state::update. Expect: what a barrier waits for, a count or a list of texts. Rule: null or the
-/// condition_config of state::barrier.
-pub enum Kind { Any, Text, OptionalText, Integer, Bool, Map, Path, Ops, Expect, Rule }
+/// What a field must hold. Texts: a list of texts. Path: null, a text or a list of texts. Ops: the
+/// operations of state::update. Expect: what a barrier waits for, a count or a list of texts. Rule: null
+/// or the condition_config of state::barrier.
+pub enum Kind { Any, Text, Texts, OptionalText, Integer, Bool, Map, Path, Ops, Expect, Rule }
 
 /// A field that is not required has a default: it may be absent, also at the end of a list.
 pub struct Field { pub name: str, pub alias: Option<str>, pub required: bool, pub kind: Kind }
@@ -51,6 +51,13 @@ priv fn part(mut parts: buf<std.json.Value>, place: Option<u64>) -> Option<std.j
 }
 
 pub fn text(v: std.json.Value) -> str fails { BadInput } { v.as_str() ?? fail invalid_type(v, "a string") }
+
+pub fn texts(v: std.json.Value) -> Vec<str> fails { BadInput } {
+    let .List { items } = v else { fail invalid_type(v, "a sequence") }
+    let out: Vec<str> = []
+    for i in 0..items.len() { out.push(text(items[i])?) }
+    out
+}
 
 pub fn integer(v: std.json.Value) -> i64 fails { BadInput } {
     let .Number { value } = v else { fail invalid_type(v, "i64") }
@@ -131,6 +138,7 @@ priv fn check(v: std.json.Value, kind: Kind) fails { BadInput } {
     match kind {
         .Any => {},
         .Text => { let _ = text(v)? },
+        .Texts => { let _ = texts(v)? },
         .OptionalText => if !(v is .Null) { let _ = text(v)? },
         .Integer => { let _ = integer(v)? },
         .Bool => if !(v is .Bool { .. }) { fail invalid_type(v, "a boolean") },

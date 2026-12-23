@@ -267,7 +267,8 @@ export const BOTH = [
   (args, env) => start(BLOOD, args, env),
 ]
 
-/** call() rejects with the engine's error: { code, message }. observe() runs seen for each event that the filters let through. */
+/** call() rejects with the engine's error: { code, message }. observe() runs seen for each event that the filters let through.
+ * iii is the SDK, for what these do not do. */
 export function client(url, workerName = 'state-blood-tests') {
   // Without one the SDK takes III_URL, and then the port of a real engine.
   if (!url) throw new Error('a client needs an address')
@@ -281,6 +282,7 @@ export function client(url, workerName = 'state-blood-tests') {
       return iii.observe({ function_id: functionId, namespace, filters }, target)
     },
     close: () => iii.shutdown(),
+    iii,
   }
 }
 

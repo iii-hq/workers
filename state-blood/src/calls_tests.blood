@@ -43,7 +43,7 @@ test "an id is a version 4 UUID" {
 }
 
 priv fn claim(invocation_id: str) -> calls.Why {
-    calls.Why.Claim(wire.Invoke {
+    let invoke = wire.Invoke {
         invocation_id: .Some(invocation_id.clone()),
         function_id: "state::claim-namespace",
         data: std.json.Value.Null,
@@ -52,7 +52,8 @@ priv fn claim(invocation_id: str) -> calls.Why {
         observe_depth: 0,
         traceparent: .None,
         baggage: .None,
-    })
+    }
+    calls.Why.Claim { invoke: move invoke, request: claims.Request { prefix: "acme", scopes: [], worker_id: "w1" } }
 }
 
 priv fn taken(mut c: calls.Calls, invocation_id: str) -> str {
@@ -67,6 +68,6 @@ priv fn overdue(mut c: calls.Calls, now: u64) -> str { std.text.join([reason(why
 priv fn reason(why: calls.Why) -> str {
     match why {
         .Reload => "reload",
-        .Claim(invoke) => "claim ${invoke.invocation_id ?? ""}",
+        .Claim { invoke, .. } => "claim ${invoke.invocation_id ?? ""}",
     }
 }

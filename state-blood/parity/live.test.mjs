@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -116,13 +118,15 @@ test('delivers a reply that was cut off', async () => {
 })
 
 /** Runs body against a worker whose engine is the test. */
-async function withFakeEngine(body) {
-  const fake = await startFakeEngine()
-  const worker = startBlood({ url: fake.url, dataDir: join(tempDir(), 'data'), saveMs: 60000 })
+async function withFakeEngine(body, { answers, ...options } = {}) {
+  const fake = await startFakeEngine({ answers })
+  const worker = startBlood({ url: fake.url, dataDir: join(tempDir(), 'data'), saveMs: 60000, ...options })
   try {
     await body(fake, await fake.link(0))
   } catch (error) {
     error.message += '\n--- worker log\n' + worker.logs
+    // It may wait for a disk that the test holds.
+    worker.proc.kill('SIGKILL')
     throw error
   } finally {
     await worker.stop()
@@ -548,6 +552,251 @@ test('keeps serving when the disk fails', async () => {
     renameSync(dataDir, dataDir + '.file')
     await waitFor(() => existsSync(join(dataDir, 's.bin')), 3000)
   })
+})
+
+const LEDGER = '__state_private_namespaces'
+
+/** A data folder in which these private namespaces are stored, or this text in the place of their file. */
+function storedClaims(records) {
+  const dataDir = join(tempDir(), 'data')
+  mkdirSync(dataDir)
+  writeFileSync(join(dataDir, LEDGER + '.bin'), typeof records === 'string' ? records : scopeFile(JSON.stringify(records)))
+  return dataDir
+}
+
+test('restores claims before serving', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const tenant = client(engine.url, 'tenant-a')
+  const own = (verb, payload) => tenant.call('tenant-a::state::' + verb, { scope: 'ledger', key: 'k', ...payload }, 'blood')
+  try {
+    await withWorker({ dataDir }, async () => {
+      const { claimed } = await tenant.call('state::claim-namespace', { functions_prefix: 'tenant-a', scopes: ['ledger'] }, 'blood')
+      assert.equal(claimed, true)
+      assert.deepEqual(await own('compare-and-set', { value: 7 }), { durable: false, swapped: true })
+    })
+    await withWorker({ dataDir }, async () => {
+      // The public functions answer, so these do too.
+      assert.equal(await own('get'), 7)
+      assert.deepEqual(await own('list'), [7])
+      assert.deepEqual(await own('compare-and-set', { expected: 7, value: 8 }), { durable: false, swapped: true })
+      await assert.rejects(call('get', { scope: 'ledger', key: 'k' }), /RESERVED_SCOPE/)
+      assert.deepEqual(await call('list_groups', {}), { groups: [] })
+    })
+  } finally {
+    await tenant.close()
+  }
+})
+
+test('skips a damaged claim', async () => {
+  const records = {
+    bad: { functions_prefix: 1 },
+    good: { functions_prefix: 'good', scopes: ['ledger'] },
+    late: { functions_prefix: 'late', scopes: ['own', 'ledger'] },
+    list: ['list', ['listed']],
+    none: { functions_prefix: 'none', scopes: [] },
+  }
+  // The functions that each worker offers before the first one that everybody may call.
+  const offers = []
+  for (const start of [startRust, startBlood]) {
+    const fake = await startFakeEngine()
+    const worker = start({ url: fake.url, dataDir: storedClaims(records) })
+    try {
+      const link = await fake.link(0)
+      const ids = () => link.messages.filter(({ type }) => type === 'registerfunction').map(({ id }) => id)
+      await waitFor(() => ids().includes('state::set'), 5000)
+      offers.push(ids().slice(0, ids().indexOf('state::set')))
+    } finally {
+      await worker.stop()
+      fake.close()
+    }
+  }
+  assert.deepEqual(offers[1], offers[0])
+  await withWorker({ dataDir: storedClaims(records) }, async (worker) => {
+    assert.match(worker.logs, /skipped the private namespace in bad, which is damaged: /)
+    assert.match(worker.logs, /skipped the private namespace of late: scope `ledger` is already claimed by namespace `good`/)
+    assert.equal(await c.call('good::state::get', { scope: 'ledger', key: 'k' }, 'blood'), null)
+    // The Rust worker opens the other scopes of a claim that it skips.
+    for (const scope of ['ledger', 'own', 'listed']) await assert.rejects(call('get', { scope, key: 'k' }), /RESERVED_SCOPE/)
+  })
+})
+
+test('does not start when it cannot know what is private', async () => {
+  const dataDir = storedClaims('this was a file with claims')
+  const worker = startBlood({ url: engine.url, dataDir, configName: entryOf(dataDir) })
+  try {
+    await waitFor(() => worker.proc.exitCode === 1, 5000)
+  } finally {
+    await worker.stop()
+  }
+  assert.match(worker.logs, /cannot read the private namespaces in .*__state_private_namespaces\.bin/)
+  assert.equal(readFileSync(join(dataDir, LEDGER + '.bin'), 'utf8'), 'this was a file with claims')
+})
+
+/** An engine with the workers w1 and w2, named one and two. While held is true it does not say so. */
+function workersList() {
+  const list = {
+    held: false,
+    result: { workers: [{ id: 'w1', name: 'one' }, { id: 'w2', name: 'two' }] },
+    answers: { 'engine::workers::list': () => (list.held ? undefined : list.result) },
+  }
+  return list
+}
+
+/** Sends a call of the worker w1, or of another one. */
+const invoke = (link, invocation_id, function_id, data, worker_id = 'w1') =>
+  link.send({ type: 'invokefunction', invocation_id, function_id, data, caller: { worker_id } })
+
+const claimOf = (functions_prefix, ...scopes) => ({ functions_prefix, scopes })
+const swapOf = (value, more) => ({ scope: 'ledger', key: 'k', value, ...more })
+
+/** The reply to a call: its result, or the message of its error. */
+const replyTo = (link, id, ms = 5000) =>
+  waitFor(() => {
+    const reply = link.replies().find(({ invocation_id }) => invocation_id === id)
+    return reply && { reply: reply.error?.message ?? reply.result }
+  }, ms).then(({ reply }) => reply)
+
+test('a claim waits for the engine and nobody waits for the claim', () => {
+  const list = workersList()
+  return withFakeEngine(async (fake, link) => {
+    list.held = true
+    const asked = () => link.messages.filter(({ function_id, invocation_id }) => function_id === 'engine::workers::list' && invocation_id)
+    const before = asked().length
+    const say = (n) => link.send({ type: 'invocationresult', invocation_id: asked()[before + n].invocation_id, function_id: 'engine::workers::list', result: list.result })
+    invoke(link, 'c1', 'state::claim-namespace', claimOf('one', 'ledger', 'first'), 'w1')
+    invoke(link, 'c2', 'state::claim-namespace', claimOf('two', 'ledger'), 'w2')
+    invoke(link, 'c3', 'state::claim-namespace', claimOf('one', 'late'), 'w1')
+    // Nobody has the scope yet.
+    invoke(link, 's1', 'state::set', swapOf(1))
+    assert.deepEqual(await replyTo(link, 's1'), { old_value: null, new_value: 1 })
+    assert.deepEqual(link.replies().map(({ invocation_id }) => invocation_id), ['s1'])
+    assert.equal(asked().length, before + 3)
+
+    // The first answer decides, not the first claim.
+    say(1)
+    assert.equal((await replyTo(link, 'c2')).claimed, true)
+    say(0)
+    assert.equal(await replyTo(link, 'c1'), 'handler error: SCOPE_CONFLICT: scope `ledger` is already claimed by namespace `two`')
+    const sent = link.messages.map(({ type, id, invocation_id }) => (type === 'registerfunction' ? id : invocation_id))
+    const accessors = ['two::state::get', 'two::state::list', 'two::state::compare-and-set']
+    assert.deepEqual(sent.slice(sent.indexOf('two::state::get')), [...accessors, 'c2', 'c1'])
+    invoke(link, 's2', 'state::get', swapOf())
+    assert.match(await replyTo(link, 's2'), /RESERVED_SCOPE/)
+    invoke(link, 's3', 'state::get', { scope: 'first', key: 'k' })
+    assert.equal(await replyTo(link, 's3'), null)
+
+    assert.equal(await replyTo(link, 'c3', 8000), 'handler error: CALLER_LOOKUP_ERROR: invocation timed out')
+    say(2)
+    invoke(link, 's4', 'state::get', { scope: 'late', key: 'k' })
+    assert.equal(await replyTo(link, 's4'), null)
+    assert.equal(link.replies().length, 7)
+  }, { answers: list.answers })
+})
+
+test('a claim and its functions outlive the connection', () => {
+  const list = workersList()
+  return withFakeEngine(async (fake, first) => {
+    invoke(first, 'c1', 'state::claim-namespace', claimOf('one', 'ledger'))
+    assert.equal((await replyTo(first, 'c1')).claimed, true)
+    list.held = true
+    const calls = fake.calls.length
+    invoke(first, 'c2', 'state::claim-namespace', claimOf('one', 'more'))
+    await waitFor(() => fake.calls.length > calls, 5000)
+    first.ws.terminate()
+    const link = await fake.link(1)
+    const ids = ({ messages }) => messages.filter(({ type }) => type === 'registerfunction').map(({ id }) => id)
+    assert.ok(ids(first).includes('one::state::get'))
+    assert.deepEqual(ids(link), ids(first))
+    invoke(link, 's1', 'one::state::get', swapOf())
+    assert.equal(await replyTo(link, 's1'), null)
+    // The answer went to the connection that is gone.
+    assert.match(await replyTo(link, 'c2', 8000), /CALLER_LOOKUP_ERROR: invocation timed out/)
+  }, { answers: list.answers })
+})
+
+test('durable waits for the disk', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const list = workersList()
+  const path = (scope) => join(dataDir, scope + '.bin')
+  // The writer cannot save this scope until somebody reads what it writes.
+  const hold = (scope) => assert.equal(spawnSync('mkfifo', [path(scope) + '.tmp']).status, 0)
+  const letGo = (scope) => assert.equal(spawnSync('cat', [path(scope) + '.tmp'], { timeout: 5000 }).status, 0)
+  const swap = (link, id, value, more) => invoke(link, id, 'one::state::compare-and-set', swapOf(value, { durable: true, ...more }))
+  const options = { dataDir, answers: list.answers }
+  await withFakeEngine(async (fake, first) => {
+    invoke(first, 'c1', 'state::claim-namespace', claimOf('one', 'ledger', 'other'))
+    await replyTo(first, 'c1')
+    hold('ledger')
+    hold('other')
+    swap(first, 'd1', 1)
+    invoke(first, 's1', 'one::state::get', swapOf())
+    assert.equal(await replyTo(first, 's1'), 1)
+    await sleep(500)
+    const replied = () => first.replies().map(({ invocation_id }) => invocation_id)
+    assert.deepEqual(replied(), ['c1', 's1'])
+    // This one missed the save that runs, so it needs the next one.
+    swap(first, 'd2', 2, { scope: 'other' })
+    invoke(first, 's2', 'one::state::get', swapOf(0, { scope: 'other' }))
+    assert.equal(await replyTo(first, 's2'), 2)
+    letGo('ledger')
+    assert.deepEqual(await replyTo(first, 'd1'), { durable: true, swapped: true })
+    await sleep(500)
+    assert.deepEqual(replied(), ['c1', 's1', 's2', 'd1'])
+    letGo('other')
+    assert.deepEqual(await replyTo(first, 'd2'), { durable: true, swapped: true })
+
+    // The reply outlives its connection.
+    hold('ledger')
+    swap(first, 'd3', 3, { expected: 1 })
+    invoke(first, 's3', 'one::state::get', swapOf())
+    assert.equal(await replyTo(first, 's3'), 3)
+    first.ws.terminate()
+    await sleep(300)
+    letGo('ledger')
+    const link = await fake.link(1)
+    assert.deepEqual(await replyTo(link, 'd3'), { durable: true, swapped: true })
+  }, options)
+})
+
+test('loses nothing that is durable', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const tenant = client(engine.url, 'tenant-a')
+  const swap = (value, expected) =>
+    tenant.call('tenant-a::state::compare-and-set', { scope: 'ledger', key: 'k', value, expected, durable: true }, 'blood')
+  try {
+    await withWorker({ dataDir, saveMs: 60000 }, async (worker) => {
+      await tenant.call('state::claim-namespace', { functions_prefix: 'tenant-a', scopes: ['ledger'] }, 'blood')
+      assert.deepEqual(await swap(1), { durable: true, swapped: true })
+      assert.ok(existsSync(join(dataDir, 'ledger.bin')))
+      await worker.stop('SIGKILL')
+    })
+    await withWorker({ dataDir, saveMs: 60000 }, async (worker) => {
+      assert.deepEqual(await swap(2, 5), { current: 1, durable: true, swapped: false })
+      chmodSync(dataDir, 0o500)
+      await assert.rejects(swap(2, 1), {
+        code: 'invocation_failed',
+        message: 'invocation_failed: handler error: FLUSH_ERROR: private state could not be persisted',
+      })
+      chmodSync(dataDir, 0o700)
+      // The write is there, and only the disk does not have it. So the call that repeats it waits too.
+      assert.deepEqual(await swap(2, 1), { current: 2, durable: true, swapped: false })
+      await worker.stop('SIGKILL')
+    })
+    await withWorker({ dataDir }, async () => assert.equal((await swap(3, 1)).current, 2))
+  } finally {
+    await tenant.close()
+  }
+})
+
+test('durable does not wait with in_memory', () => {
+  const list = workersList()
+  const seed = { adapter: { name: 'kv', config: { store_method: 'in_memory' } } }
+  return withFakeEngine(async (_, link) => {
+    invoke(link, 'c1', 'state::claim-namespace', claimOf('one', 'ledger'))
+    await replyTo(link, 'c1')
+    invoke(link, 'd1', 'one::state::compare-and-set', swapOf(1, { durable: true }))
+    assert.deepEqual(await replyTo(link, 'd1'), { durable: true, swapped: true })
+  }, { answers: list.answers, seed })
 })
 
 test('registers the same configuration entry', async () => {

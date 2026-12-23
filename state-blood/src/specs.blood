@@ -39,9 +39,52 @@ pub fn ui_content() -> FunctionSpec {
     }
 }
 
+/// The functions that a worker gets for its private scopes. prefix is its name.
+pub fn accessors(prefix: str) -> Vec<FunctionSpec> {
+    [
+        accessor(
+            "$prefix::state::get",
+            "Internal: read private `$prefix` bookkeeping state",
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"key":{"description":"Identifier for the value within the scope.","type":"string"},"scope":{"description":"Namespace that groups related keys.","type":"string"}},"required":["key","scope"],"title":"StateGetInput","type":"object"}"#,
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"The raw private value, or null if absent.","title":"PrivateStateGetResponse","type":["string","number","boolean","object","array","null"]}"#,
+        ),
+        accessor(
+            "$prefix::state::list",
+            "Internal: list private `$prefix` bookkeeping state",
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"scope":{"description":"Namespace whose keys should be listed as a group.","type":"string"}},"required":["scope"],"title":"StateGetGroupInput","type":"object"}"#,
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Private values in the given scope.","title":"PrivateStateListResponse","type":["string","number","boolean","object","array","null"]}"#,
+        ),
+        accessor(
+            "$prefix::state::compare-and-set",
+            "Internal: atomically update private `$prefix` bookkeeping state",
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Everything a function handler needs; one Arc cloned per registration.","properties":{"durable":{"default":false,"description":"Flush the adapter before acknowledging, including an unmatched retry.","type":"boolean"},"expected":{"default":null,"description":"The value the caller believes is there. Omit to mean \"expect absent\" — the set-if-absent form."},"key":{"type":"string"},"scope":{"type":"string"},"value":true},"required":["key","scope","value"],"title":"PrivateCompareAndSetInput","type":"object"}"#,
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"current":true,"durable":{"description":"Explicitly acknowledge the requested flush; older workers omit this field.","type":"boolean"},"swapped":{"type":"boolean"}},"required":["durable","swapped"],"title":"PrivateCompareAndSetResult","type":"object"}"#,
+        ),
+    ]
+}
+
+priv fn accessor(id: str, description: str, request_format: str, response_format: str) -> FunctionSpec {
+    FunctionSpec {
+        id: id.clone(),
+        description: description.clone(),
+        request_format: request_format.clone(),
+        response_format: response_format.clone(),
+        metadata: .Some(r#"{"internal":true,"trace_hidden":true}"#),
+        r#private: false,
+    }
+}
+
 /// The functions that anybody may call.
 pub fn public() -> Vec<FunctionSpec> {
     [
+        FunctionSpec {
+            id: "state::claim-namespace",
+            description: r#"Reserve a private state namespace for the calling worker (its own worker name only): its scopes leave public state::* and state::on-changed, and `<prefix>::state::{get, list, compare-and-set}` accessors are registered. Idempotent."#,
+            request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Input for [`CLAIM_NAMESPACE_ID`]. The handler resolves the caller (see `caller_worker_id`) to its worker NAME and requires it to equal `functions_prefix`. `_caller_worker_id` is kept for 0.24 engines, which identify the caller only there, and is read only on such an engine.","properties":{"_caller_worker_id":{"default":null,"type":["string","null"]},"functions_prefix":{"description":"Must equal the calling worker's name.","type":"string"},"scopes":{"description":"Storage scopes to reserve for this namespace.","items":{"type":"string"},"type":"array"}},"required":["functions_prefix","scopes"],"title":"ClaimNamespaceInput","type":"object"}"#,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"claimed":{"description":"False when the namespace already owned everything asked for.","type":"boolean"},"functions":{"description":"The accessor ids now serving this namespace.","items":{"type":"string"},"type":"array"},"scopes":{"description":"Every scope this namespace owns after the call.","items":{"type":"string"},"type":"array"}},"required":["claimed","functions","scopes"],"title":"ClaimNamespaceResult","type":"object"}"#,
+            metadata: .None,
+            r#private: false,
+        },
         FunctionSpec {
             id: "state::set",
             description: r#"Store or write a value at a key in a state scope; it persists across sessions"#,

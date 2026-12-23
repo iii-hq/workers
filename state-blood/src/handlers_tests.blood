@@ -7,7 +7,7 @@ priv fn call(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJso
 priv fn outcome(mut s: store.Store, id: str, data: str, rules: handlers.Rules) -> handlers.Outcome
     fails { canon.BadJson, handlers.HandlerError }
 {
-    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?, rules)?
+    handlers.dispatch(mut s, id, claims.Claims.new(), canon.parse(std.bytes.of_str(data))?, rules)?
 }
 
 /// The event of a call, or "none".
@@ -23,7 +23,7 @@ priv fn code_of(id: str, data: str) -> str fails { canon.BadJson } {
     let s = new_store()
     let input = canon.parse(std.bytes.of_str(data))?
     try {
-        let _ = handlers.dispatch(mut s, id, input, handlers.Rules { max_value_bytes: .None })?
+        let _ = handlers.dispatch(mut s, id, claims.Claims.new(), input, handlers.Rules { max_value_bytes: .None })?
         "no failure"
     } catch {
         handlers.HandlerError { code, .. } => code,
@@ -160,11 +160,132 @@ test "the event comes back without what the engine added" {
 
 test "describes every function it serves" {
     let all = specs.public()
-    assert all.len() == 9
+    assert all.len() == 10
     for f in all {
         assert canon.parse(std.bytes.of_str(f.request_format))?.is_object()
         assert canon.parse(std.bytes.of_str(f.response_format))?.is_object()
         assert f.description.len() > 0
-        assert code_of(f.id, "null")? == "invocation_failed"
+        // A claim needs an answer of the engine, so main serves it.
+        if f.id != claims.CLAIM { assert code_of(f.id, "null")? == "invocation_failed" }
     }
+}
+
+/// The reply of a call while acme owns the scopes ledger and owner, and wf owns runs. "durable" after it
+/// when the reply must wait for the disk, or why the call failed.
+priv fn guarded(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson } {
+    let c = claims.Claims.new()
+    let _ = c.claim("acme", ["ledger", "owner"])
+    let _ = c.claim("wf", ["runs"])
+    let input = canon.parse(std.bytes.of_str(data))?
+    try {
+        let out = handlers.dispatch(mut s, id, c, input, handlers.Rules { max_value_bytes: .Some(20) })?
+        assert out.change is .None
+        if out.durable { "${out.reply.text} durable" } else { out.reply.text }
+    } catch {
+        handlers.HandlerError { code, message } => {
+            assert code == "invocation_failed" || code == "function_not_found"
+            message
+        },
+    }
+}
+
+test "the public functions refuse every private scope" {
+    let s = new_store()
+    for scope in ["ledger", "owner", "runs", claims.SCOPE, barrier.SCOPE] {
+        let _ = s.set(scope, "k", kept("1")?)
+        let why = "handler error: RESERVED_SCOPE: `$scope` is private worker bookkeeping"
+        for name in ["set", "get", "delete", "update", "list", "list_keys", "compare-and-set"] {
+            // The value is over the limit, and that does not matter here.
+            let data = "{\"scope\":\"$scope\",\"key\":\"k\",\"ops\":[],\"expected\":1,\"value\":\"$why\"}"
+            assert guarded(mut s, "state::$name", data)? == why
+        }
+        assert text_of(s.get(scope, "k")) == "1"
+    }
+    assert guarded(mut s, "state::get", r#"{"scope":"ledger"}"#)? == "serialization error: missing field `key`"
+    let _ = s.set("open", "k", kept("1")?)
+    assert guarded(mut s, "state::list_groups", "{}")? == r#"{"groups":["open"]}"#
+    assert guarded(mut s, "state::list", r#"{"scope":"open"}"#)? == "[1]"
+    // The barrier goes on using its own scope.
+    assert guarded(mut s, "state::barrier", r#"{"event":{"key":"a"},"condition_config":{"id":"j","expect":2}}"#)?.starts_with(r#"{"decision":"skip""#)
+    assert s.get(barrier.SCOPE, "j") is .Some(_)
+}
+
+test "an owner reaches its own scopes and nothing else" {
+    let s = new_store()
+    let at = r#""scope":"ledger","key":"k""#
+    // The function, its input and its reply, one after the other.
+    for c in [
+        ("get", "{$at}", "null"),
+        ("compare-and-set", "{$at,\"value\":\"over the limit of the public set\"}", r#"{"durable":false,"swapped":true}"#),
+        ("compare-and-set", "{$at,\"value\":2}", r#"{"current":"over the limit of the public set","durable":false,"swapped":false}"#),
+        ("compare-and-set", "{$at,\"value\":2,\"durable\":true}", r#"{"current":"over the limit of the public set","durable":true,"swapped":false} durable"#),
+        ("compare-and-set", "{$at,\"value\":2,\"expected\":\"over the limit of the public set\",\"durable\":true}", r#"{"durable":true,"swapped":true} durable"#),
+        ("get", "{$at}", "2"),
+        ("list", "{$at}", "[2]"),
+        ("list", r#"{"scope":"owner"}"#, "[]"),
+        ("get", r#"["ledger","k"]"#, "2"),
+        ("compare-and-set", r#"["ledger","k",null,1]"#, "serialization error: invalid type: sequence, expected struct PrivateCompareAndSetInput"),
+        ("compare-and-set", "null", "serialization error: invalid type: null, expected struct PrivateCompareAndSetInput"),
+        ("compare-and-set", r#"{"scope":1,"key":"k","value":1,"durable":1}"#, "serialization error: invalid type: integer `1`, expected a boolean"),
+    ] {
+        assert guarded(mut s, "acme::state::${c.0}", c.1)? == c.2
+    }
+    let _ = s.set("open", "k", kept("1")?)
+    let _ = s.set("runs", "k", kept("1")?)
+    for scope in ["runs", "open", "nope", claims.SCOPE, barrier.SCOPE] {
+        for name in ["get", "list", "compare-and-set"] {
+            let data = "{\"scope\":\"$scope\",\"key\":\"k\",\"expected\":1,\"value\":3,\"durable\":true}"
+            assert guarded(mut s, "acme::state::$name", data)? == "handler error: INVALID_SCOPE: `$scope` is not private state of namespace `acme`"
+        }
+    }
+    assert guarded(mut s, "wf::state::list", r#"{"scope":"runs"}"#)? == "[1]"
+    for id in ["acme::state::set", "nobody::state::get", "acme::state::list_keys"] {
+        assert guarded(mut s, id, r#"{"scope":"ledger","key":"k"}"#)? == "Function not found"
+    }
+}
+
+/// The reply of a claim that acme, the worker w1, makes, or why it is refused.
+priv fn asked(mut s: store.Store, mut c: claims.Claims, prefix: str, scopes: Vec<str>) -> str fails { canon.BadJson } {
+    let r = claims.Request { prefix: prefix.clone(), scopes: scopes.clone(), worker_id: "w1" }
+    let workers = wire.Reply.Ok(canon.parse(std.bytes.of_str(r#"{"workers":[{"id":"w1","name":"acme"}]}"#))?)
+    try {
+        let got = handlers.claim(mut s, mut c, r, workers)?
+        if got.new_namespace { "new ${got.reply.text}" } else { got.reply.text }
+    } catch { e => e.message }
+}
+
+test "a claim is kept in the store and says what the worker has" {
+    let s = new_store()
+    let c = claims.Claims.new()
+    let functions = r#""functions":["acme::state::get","acme::state::list","acme::state::compare-and-set"]"#
+    assert asked(mut s, mut c, "acme", [])? == "{\"claimed\":false,$functions,\"scopes\":[]}"
+    assert asked(mut s, mut c, "other", ["a"])? == "handler error: FORBIDDEN: worker `acme` may only claim namespace `acme`, not `other`"
+    assert s.keys(claims.SCOPE).is_empty() && !c.is_reserved("a")
+    assert asked(mut s, mut c, "acme", ["b", "a", "b"])? == "new {\"claimed\":true,$functions,\"scopes\":[\"a\",\"b\"]}"
+    assert text_of(s.get(claims.SCOPE, "acme")) == r#"{"functions_prefix":"acme","scopes":["a","b"]}"#
+    assert asked(mut s, mut c, "acme", ["a"])? == "{\"claimed\":false,$functions,\"scopes\":[\"a\",\"b\"]}"
+    let _ = c.claim("wf", ["runs"])
+    assert asked(mut s, mut c, "acme", ["c", "runs"])? == "handler error: SCOPE_CONFLICT: scope `runs` is already claimed by namespace `wf`"
+    assert text_of(s.get(claims.SCOPE, "acme")) == r#"{"functions_prefix":"acme","scopes":["a","b"]}"#
+    assert asked(mut s, mut c, "acme", ["c \"q\""])? == "{\"claimed\":true,$functions,\"scopes\":[\"a\",\"b\",\"c \\\"q\\\"\"]}"
+    assert text_of(s.get(claims.SCOPE, "acme")) == r#"{"functions_prefix":"acme","scopes":["a","b","c \"q\""]}"#
+}
+
+test "a claim comes from the worker that the engine names" {
+    let whole = r#"{"type":"invokefunction","invocation_id":"i1","function_id":"state::claim-namespace","data":{"functions_prefix":"acme","scopes":["a"],"_caller_worker_id":"w9"}"#
+    let none = "handler error: UNKNOWN_CALLER: the engine did not identify the caller"
+    for c in [
+        (r#","caller":{"worker_id":"w1"}}"#, "w1"),
+        (r#","caller":{"worker_name":"acme"}}"#, none.clone()),
+        ("}", none.clone()),
+        // An observer made it, so nobody did.
+        (r#","caller":{"worker_id":"w1"},"activation":{"observer_id":"o"}}"#, none),
+    ] {
+        let invoke = received("$whole${c.0}")?
+        let got = try { handlers.claim_request(mut invoke)?.worker_id } catch { e => e.message }
+        assert got == c.1
+    }
+    let broken = received(r#"{"type":"invokefunction","function_id":"state::claim-namespace","data":1}"#)?
+    let why = try { handlers.claim_request(mut broken)?.worker_id } catch { e => "${e.code}: ${e.message}" }
+    assert why == "invocation_failed: serialization error: invalid type: integer `1`, expected struct ClaimNamespaceInput"
 }
