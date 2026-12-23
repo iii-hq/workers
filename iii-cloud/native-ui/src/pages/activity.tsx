@@ -422,7 +422,7 @@ function Hours(props: {
             hue={props.hue}
             height={96}
             at={null}
-            label={`${props.env.project} ${props.env.name}, requests`}
+            label={`${props.env.project} ${props.env.name}`}
           />
           <Axis span={span()} at={null} every={bars().every} />
         </Column>

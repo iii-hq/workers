@@ -20,6 +20,7 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
+import { quickHeard } from '../model/heard'
 import { sameList } from '../model/same'
 import { bytes, lasting } from '../model/words'
 import { now, useWorld, type World } from '../store'
@@ -301,7 +302,7 @@ function DeskView(props: { place: Place }) {
                   unit="%"
                   hues={[p.hue()]}
                   selected={null}
-                  a11yLabel="The share of requests answered within 0.3 seconds"
+                  a11yLabel={quickHeard(quick())}
                 />
               </DayRow>
             )}

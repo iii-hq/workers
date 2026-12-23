@@ -84,6 +84,13 @@ export function greedy(host: TestHost): string[] {
   return out
 }
 
+/** Charts whose name doesn't say what they show: a screen reader would say `Chart, 12 points`. */
+export const nameless = (host: TestHost): string[] =>
+  host
+    .findAll({ type: 'Chart' })
+    .map((n) => String(n.props?.a11yLabel ?? 'no name'))
+    .filter((name) => !/\d|not (known|read)|aren’t|none/.test(name))
+
 /** Every size a page can be turned into, and back to the first. */
 const ROOMS = [FOLD, DESK, TURNED, FOLD, PHONE, DESK, PHONE, TURNED, PHONE] as const
 /** Through every size: what is read there is said to be the same as before. */

@@ -8,7 +8,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { recorded, wrote } from './acts'
 import { computer, farm, giveComputers } from './computers'
-import { app, called, DESK, FOLD, greedy, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, greedy, nameless, type Worker, worker } from './fake'
 import { giveInside, inside, SECRET } from './inside'
 import { bucket, postgres, queue, store } from './machines'
 import { domain } from './settings'
@@ -173,7 +173,7 @@ describe('the inside of an environment', () => {
           await host.mount(page, params as never)
           await host.tick(400)
           expect(words().length, where).toBeGreaterThan(0)
-          expect(greedy(host), where).toEqual([])
+          expect([...greedy(host), ...nameless(host)], where).toEqual([])
           const pressed = new Set<string>()
           for (let round = 0; round < 40; round++) {
             const next = buttons().find((tag) => !pressed.has(tag))

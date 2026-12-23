@@ -207,6 +207,26 @@ describe('what is read', () => {
     expect(activity()).toBe(before)
   })
 
+  it('says since when, and after what, only once the whole answer is here', async () => {
+    const w = worker(world())
+    const { answer } = await import('./world')
+    const late: (() => void)[] = []
+    w.more['iii-cloud::api'] = (p) => {
+      const said = answer(w.cloud, 'GET', String(p.path), (p.query ?? {}) as never)
+      return String(p.path).endsWith('/health') ? new Promise((done) => late.push(() => done(said as never))) : said
+    }
+    await open(w)
+    const card = () => read(host, 'failing:cour-prod')
+    // By the quarter alone it began at 14:00, six minutes after #57: it was at 14:10.
+    expect(card()).toContain('tracker keeps restarting')
+    expect(card()).toContain('1 request in 12 fails.')
+    expect(card()).not.toContain('since')
+    expect(card().join(' ')).not.toMatch(/It began|after #57/)
+    for (const go of late.splice(0)) go()
+    await host.tick(50)
+    expect(card()).toContain('since')
+    expect(card()).toContain('It began 16 minutes after #57 went live. 1 request in 12 fails.')
+  })
   it('asks four things at a time at most', async () => {
     const w = worker(world())
     let flying = 0

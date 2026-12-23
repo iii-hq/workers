@@ -237,7 +237,7 @@ function EnvLine(props: {
               height={loud() ? 72 : 40}
               at={props.at}
               onMoment={props.onMoment}
-              label={`${props.env.project} ${props.env.name}, requests`}
+              label={`${props.env.project} ${props.env.name}`}
             />
             <Show when={full()}>
               {(g) => (

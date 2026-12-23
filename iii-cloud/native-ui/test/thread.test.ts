@@ -80,7 +80,7 @@ const seen = (more: Partial<Seen> = {}): Seen => ({
 })
 const failing = (began: number, more: Partial<Seen> = {}): Seen => ({
   ...seen(),
-  known: (id) => ({ ...seen().known(id), ...(id === 'cour-prod' ? { bars: day(began) } : {}) }),
+  known: (id) => ({ ...seen().known(id), ...(id === 'cour-prod' ? { bars: day(began), vitals: null } : {}) }),
   state: (e) => (e.id === 'cour-prod' ? 'failing' : 'well') as State,
   ...more,
 })

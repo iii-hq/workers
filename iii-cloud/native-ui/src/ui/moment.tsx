@@ -24,6 +24,7 @@ import { openLog } from '../doors'
 import { sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, lastHours, type State, startOf, sum } from '../model/day'
+import { memoryHeard, problemsHeard } from '../model/heard'
 import { usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
 import {
@@ -57,6 +58,7 @@ import {
 } from '../model/words'
 import {
   activityAsk,
+  answerOf,
   deploymentsAsk,
   FN,
   groupsAsk,
@@ -128,13 +130,13 @@ export function usePlaceOf(
   const bars = createMemo(() => lastHours(day(), hours()))
   const span = createMemo(() => ({ from: bars().from, to: startOf(bars(), bars().requests.length) }))
   const state = createMemo(() => world.state(env()))
-  const since = createMemo(() => beganAt(day(), vitals().value))
+  const since = createMemo(() => beganAt(day(), answerOf(vitals())))
   const at = createMemo((): number | null => {
     const c = chosen()
     if (c === 'now') return null
     if (c !== null) return c
-    // What a person asks first about something that fails is how it began.
-    const s = since()
+    // What a person asks first about something that fails is how it began: about when, until the restarts say it to the second.
+    const s = since() ?? beganAt(day(), null)
     return state() === 'failing' && s !== null && s >= span().from ? s : null
   })
   const moment = createMemo(() =>
@@ -186,7 +188,7 @@ export function StateLine(props: {
   beside?: boolean
 }) {
   const p = () => props.place
-  const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: p().deployments().value })
+  const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: answerOf(p().deployments()) })
   const title = (): string => {
     const env = p().env()
     const latest = env.latest
@@ -269,7 +271,7 @@ export function RequestsChart(props: { place: Place; height: number }) {
         height={props.height}
         at={p().at()}
         onMoment={p().setAt}
-        label={`Requests, the last ${p().hours()} hours`}
+        label={`The last ${p().hours()} hours`}
       />
     </Show>
   )
@@ -323,7 +325,7 @@ export function Memory(props: {
     <Clocked at={props.at} span={props.span} height={props.height}>
       <Chart
         testTag={`memory:${props.group.name}`}
-        a11yLabel={`Memory of ${props.group.name}${props.group.limit ? `, of ${bytes(props.group.limit)}` : ''}`}
+        a11yLabel={memoryHeard(memoryTitle(props.group), points(), props.group.limit, restarts().length)}
         kind="bar"
         width={-1}
         height={props.height}
@@ -360,7 +362,7 @@ export function ProblemsChart(props: { place: Place; height: number }) {
         height={props.height}
         series={(p().problems().value?.warn ?? []).map((n, i) => n + (p().problems().value?.error[i] ?? 0))}
         tones={(p().problems().value?.error ?? []).map((n) => (n > 0 ? 'danger' : 'warning'))}
-        a11yLabel="Warnings and errors in the log"
+        a11yLabel={problemsHeard(p().problems().value?.warn ?? [], p().problems().value?.error ?? [])}
       />
     </Clocked>
   )
@@ -500,7 +502,8 @@ export function ChangeCard(props: { place: Place }) {
   const p = () => props.place
   const change = createMemo(() => {
     const all = p().deployments().value
-    if (!all) return null
+    // How long before it began is said once it is known to the second.
+    if (!all || (p().state() === 'failing' && answerOf(p().vitals()) === undefined)) return null
     const since = p().since()
     const at = p().at()
     if (p().state() === 'failing' && since !== null && (at === null || at === since)) {

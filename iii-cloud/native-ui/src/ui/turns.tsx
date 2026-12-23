@@ -26,6 +26,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Bars } from '../model/api'
 import { clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
+import { requestsHeard, servedHeard, tookHeard } from '../model/heard'
 import { edgeOf } from '../model/release'
 import { sameList } from '../model/same'
 import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
@@ -125,7 +126,11 @@ export function Turns(props: {
         <Column width={-1} height={props.height} justify="end">
           <Chart
             testTag="took"
-            a11yLabel="How long each version took to go live"
+            a11yLabel={tookHeard(
+              props.turns.map((t) => t.took),
+              props.usual,
+              props.turns.filter((t) => t.went === 'failed').length,
+            )}
             kind="bar"
             width={-1}
             height={room()}
@@ -161,7 +166,7 @@ export function Turns(props: {
       </Row>
       <Chart
         testTag="served"
-        a11yLabel="How long each version served"
+        a11yLabel={servedHeard(props.turns.map((t) => ({ number: t.d.number, ms: servedFor(t, props.now) })))}
         kind="bar"
         stack="opposed"
         width={-1}
@@ -259,7 +264,7 @@ export function Week(props: {
                   height={REQUESTS()}
                   series={[...b().requests]}
                   hues={[props.hue]}
-                  a11yLabel="Requests, two hours a bar"
+                  a11yLabel={requestsHeard('Its week, two hours a bar', b())}
                 />
               </Column>
             )}

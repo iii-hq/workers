@@ -79,7 +79,7 @@ export function DayPage() {
     stories(
       world.envs().map((env) => {
         const bars = lastHours(world.bars(env), 24)
-        return { env, bars, began: beganAt(bars, world.known(env.id).vitals ?? null) }
+        return { env, bars, began: beganAt(bars, world.known(env.id).vitals) }
       }),
       3,
     ),
@@ -254,7 +254,7 @@ export function Lane(props: {
           height={props.height}
           at={props.at}
           onMoment={props.onMoment}
-          label={`${props.env.project} ${props.env.name}, requests`}
+          label={`${props.env.project} ${props.env.name}`}
         />
       </Show>
     </Column>

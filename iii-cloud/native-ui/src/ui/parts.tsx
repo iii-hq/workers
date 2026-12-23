@@ -269,14 +269,7 @@ export function EnvTag(props: { env: Pick<Env, 'name' | 'production'>; onPress?:
       when={props.env.production}
       fallback={<Chip testTag="tag:other" text={props.env.name} height={tag()} onPress={props.onPress} />}
     >
-      <Button
-        testTag="tag:production"
-        kind="primary"
-        small
-        height={tag()}
-        a11yLabel={props.env.name}
-        onPress={props.onPress}
-      >
+      <Button testTag="tag:production" kind="primary" small height={tag()} onPress={props.onPress}>
         {props.env.name}
       </Button>
     </Show>
@@ -303,7 +296,7 @@ export function How(props: {
   const since = () =>
     state() !== 'failing'
       ? null
-      : (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals ?? null))
+      : (props.since ?? beganAt(props.world.bars(props.env), props.world.known(props.env.id).vitals))
   const apart = () => !!props.named && isLong(props.env)
   const Name = () => (
     <>
