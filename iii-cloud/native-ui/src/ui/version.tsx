@@ -34,7 +34,7 @@ import {
   usualOf,
 } from '../model/deploys'
 import { beforeIt } from '../model/versions'
-import { grouped, lasting, reasonOf, stageName, stoppedAt, titleOf, why } from '../model/words'
+import { grouped, lasting, many, reasonOf, stageName, stoppedAt, titleOf, why } from '../model/words'
 import {
   activityAsk,
   changesAsk,
@@ -281,6 +281,8 @@ export function FileChange(props: { env: Env; path: string; from: string; to: st
     if (w.includes('binary')) return 'It isn’t text'
     return null
   }
+  /** On the side with the most: the same one stands on both. */
+  const hidden = () => Math.max(kept().value?.from.hidden ?? 0, kept().value?.to.hidden ?? 0)
   const patch = createMemo(() => {
     const f = kept().value
     return f && !said() ? patchOf(f.from.text ?? '', f.to.text ?? '') : null
@@ -303,6 +305,12 @@ export function FileChange(props: { env: Env; path: string; from: string; to: st
             <CodeView text={p().text} language="diff" lineNumbers numbers={p().numbers} />
             <Small visible={p().cut || !!kept().value?.to.cut || !!kept().value?.from.cut}>
               Only the beginning is here
+            </Small>
+            <Small testTag="hidden" visible={hidden() > 0}>
+              {`${many(hidden(), 'value')} hidden`}
+            </Small>
+            <Small testTag="unhidden" visible={!!kept().value?.unhidden}>
+              {kept().value?.unhidden ?? ''}
             </Small>
           </>
         )}

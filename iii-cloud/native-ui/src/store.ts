@@ -29,7 +29,7 @@ import {
   type Commit,
   type Deployment,
   type Env,
-  type FileSide,
+  type FileInTwo,
   type Group,
   type Line,
   type Look,
@@ -405,7 +405,7 @@ export const changesAsk = (e: Place, from: string, to: string): Ask<Changes> => 
   run: async () =>
     sure(readChanges, await iii.call(FN.changes, { environment_id: e.id, from, to }, { timeoutMs: 60_000 })),
 })
-export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<{ from: FileSide; to: FileSide }> => ({
+export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<FileInTwo> => ({
   key: `file ${e.id} ${from} ${to} ${path}`,
   every: DAY,
   run: async () =>

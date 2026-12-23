@@ -200,9 +200,11 @@ export function changesOf(env: string, all: readonly Json[], fromId: unknown, to
 /** `iii-cloud::version::file`. */
 export function fileOf(env: string, path: string, fromId: unknown, toId: unknown): Json {
   const side = (id: unknown): Json => {
-    if (isSecret(path)) return { state: 'secret', text: null, cut: false }
+    if (isSecret(path)) return { state: 'secret', text: null, cut: false, hidden: 0 }
     const text = textAt(env, path, numberOf(id))
-    return text === null ? { state: 'absent', text: null, cut: false } : { state: 'text', text, cut: false }
+    return text === null
+      ? { state: 'absent', text: null, cut: false, hidden: 0 }
+      : { state: 'text', text, cut: false, hidden: 0 }
   }
   return { path, from_path: null, from: side(fromId), to: side(toId) }
 }
