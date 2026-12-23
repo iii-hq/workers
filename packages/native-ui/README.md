@@ -85,7 +85,9 @@ page per new piece, with the testTags a host's instrumented tests use, and
 `dist/catalog3.js`: a dashboard-like overview, then a page per piece) and
 [`examples/catalog5`](examples/catalog5) for catalogue 5 (`build:catalog5`,
 `dist/catalog5.js`) and [`examples/catalog6`](examples/catalog6) for
-catalogue 6 (`build:catalog6`, `dist/`, with what its functions answer).
+catalogue 6 (`build:catalog6`, `dist/`, with what its functions answer) and
+[`examples/catalog7`](examples/catalog7) for catalogue 7 (`build:catalog7`,
+the same).
 
 ### Pages
 
@@ -116,7 +118,10 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `titleLines`, `CodeView.numbers`, `Timestamp.size`, `DataGrid.checked`,
 `Diff kind="words"`, `Chart.ahead` and `zeros`, `Meter.tones`,
 `Timeline.nowLabel`, `Waveform.source`, `onHold`, `Button.keys`,
-`Page.shortcuts`, `iii.chat` and `iii.mic`),
+`Page.shortcuts`, `iii.chat` and `iii.mic`), `catalog: 7` for catalogue 7
+(`Canvas`, `Compare`, `Blocks`, `Pin`, `HtmlView.page`, `resize`, `fold` and
+`cover`, `iii.clipboard.writeFile`, and a `file` in `iii.share` and
+`iii.saveFile`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
@@ -144,7 +149,8 @@ One component per catalogue type, with the catalogue's names: `Column`,
 `CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps` and `Waveform`;
 catalogue 5 adds `Slider`, `TimePicker`, `Sentence`, `DataGrid`,
 `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`, `Diff`, `Treemap`
-and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
+and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
+`Canvas`, `Compare`, `Blocks` and `Pin`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -165,7 +171,7 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
   them (`actions`, `top`, `bottom`, `leading`, `trailing`, `list`, `detail`,
   `emptyDetail`, `header`, `empty`, `footer`, `control`). Where slot 0 has another name
   (`EmptyState.actions`, `StatusPanel.action`, `Page.body`,
-  `Sheet.content`, `Lanes.lanes`), that prop works too.
+  `Sheet.content`, `Lanes.lanes`, `Canvas.bar`), that prop works too.
 - **Text**: the JSX children of `Text`, `Button`, `Badge`, `Chip`,
   `Markdown`, `Checkbox` and `CodeView` become their `text`
   (`<Text>Count {n()}</Text>`). Text anywhere else is not shown (a warning
@@ -829,6 +835,207 @@ resolves, with `reason`: `stopped`, `limit`, `left`, `interrupted` or
 `failed`. The app shows the person that the microphone is on, with a Stop of
 its own.
 
+### Catalogue 7: a surface of boards, before and after, a page at its own width
+
+All of these need `defineApp({ catalog: 7, … })`. The rules every host
+follows are in `catalog.json`, `surface`, then in each type's and prop's docs.
+[`examples/catalog7`](examples/catalog7) has a page per piece.
+
+**`Canvas`**: pictures at their places on a surface the person moves and
+enlarges. The script gives the boards and hears what was tapped; the camera,
+the gestures, and which file of a picture is fetched and when are the app's,
+so nothing runs in the script while a finger moves.
+
+```tsx
+<Canvas
+  label="Checkout, 8 screens"
+  weight={1}
+  boards={screens().map((s) => ({
+    id: s.id,
+    x: s.x,
+    y: s.y,
+    w: s.w,
+    h: s.h,
+    title: s.title,
+    playable: true,
+    state: s.drawn ? 'ready' : 'drawing',
+    files: [320, 640, 1280].map((w) => ({
+      w,
+      fn: 'canvas::screen::picture',
+      payload: { id: s.id, w },
+      key: `${s.hash}:${w}`,
+    })),
+  }))}
+  labels={[{ id: 'phones', x: 0, y: 0, text: 'Phones', detail: '6 screens' }]}
+  pins={[{ id: 'n1', board: 'cart', x: 0.5, y: 0.8, n: 1, state: 'waiting' }]}
+  selected={selected()}
+  onPress={(board) => setSelected(board)}
+  onSelect={setSelected}
+  onOpen={openNote}
+/>
+```
+
+- **Places** are in units, which are dp at zoom 1; `x` grows to the right in
+  every language. The boards are told apart by `id`: one that is there with
+  another `x`, `y`, `w` or `h` slides to it, a new one fades in. So to show
+  another drawing use another `Canvas` (`<Show keyed>`), or its boards walk
+  from one to the other.
+- **`files`** is one picture at several widths, each a `HostFile` (above) with
+  `w`, its own width in px. The app takes the narrowest that is wide enough
+  for the size on the screen, so give three or four, twice as wide each time;
+  one alone works, and is heavy in a surface with many. Give each a `key`.
+- **`onPress(board, x, y)`**: a tap, with the place on the board in fractions
+  of it; on no board, `null` and the place in the world. A tap selects nothing
+  by itself. `onSelect(id)`: a board's title, an arrow key, or a label;
+  `onOpen(pin)`: a pin; `onLongPress` has `onPress`'s arguments. A double tap
+  goes to the board, or to all, and says its first tap as `onPress`.
+- **`view`** asks for a place: `{ all: true }`, `{ boards: ['cart'] }`,
+  `{ x, y, w, h }`, each with `pad` in dp (24), or `{ by: 1.35 }`, a step
+  larger. It asks each time its signal is set, with the same place too, so a
+  button "All" is `setView({ all: true })` and needs nothing else. Make the
+  object anew: a signal set to the very same one says nothing. A place made in
+  the JSX goes out when it changes. A view holds: until the person moves the
+  surface, "all" stays all as boards come and the window changes. With none, a
+  new Canvas shows all.
+- **`onRegion(x, y, w, h, zoom)`** says where it came to rest, whoever moved
+  it. `{ x, y, w, h, pad: 0 }` with what it said goes back there: that is how
+  to open a drawing where the person left it.
+- **`inset`** is the room that something you draw over the surface takes (a
+  strip at the bottom, a panel): what is placed goes in what is left.
+- **`bar`**: buttons for the selected board, which the app keeps by it:
+
+  ```tsx
+  bar={
+    <>
+      <IconButton icon="play" label="Play" onPress={play} />
+      <IconButton icon="copy" label="Copy as a picture" onPress={copy} />
+    </>
+  }
+  ```
+
+- **`mode="point"`** while the person is to say where: a crosshair, and every
+  tap at once. **`mode="still"`** for a few boards inside a page that scrolls.
+- **`playing={{ board, src }}`** puts the live page of a board in its place,
+  sealed as an `HtmlView`'s, with `onReady`, `onError` and `onLink`. A tap
+  beside it is `onPress`, and Escape `onDismiss`: the script stops it, with
+  `null`.
+- **`cursor={{ board, x, y, label: 'Mira' }}`**: who works on it, and where.
+- **`labels`** are words at a place, at their own size whatever the zoom: a
+  section's name over its boards, or (`place="below"`, with `hue` and
+  `detail`) a drawing's under them. `minZoom` hides one where names would run
+  into each other.
+- At most 1,000 boards, 200 labels and 500 pins. `selected` takes an array
+  too: one outline around them all.
+
+**`Compare`**: before and after of one picture. `wipe` cuts one over the
+other at a line the person drags, `side` puts them side by side, `hold` shows
+the before while it is pressed.
+
+```tsx
+<Compare
+  label="Payment, before and after round 4"
+  before={{ fn: 'canvas::screen::picture', payload: { id: 'pay', round: 3 }, key: 'r3:pay' }}
+  after={{ fn: 'canvas::screen::picture', payload: { id: 'pay', round: 4 }, key: 'r4:pay' }}
+  beforeLabel="Round 3"
+  afterLabel="Now"
+  aspect={390 / 844}
+  fold
+/>
+```
+
+With `fold`, on a foldable held as a book the hinge is the line: the before
+on one page, the after on the other. `at` (0 to 1) puts the line somewhere
+from the script; no event says where the person left it. `pins` are the notes
+that asked for the change, on either side.
+
+**`Blocks`**: one block per thing: done, being done, to come. Its `label`
+says it in words. It draws no more than it has room for, then `+N`.
+
+```tsx
+<Blocks
+  label="2 of 4 screens are drawn"
+  items={[{ state: 'done' }, { state: 'done' }, { state: 'doing' }, { state: 'todo', w: 2 }]}
+/>
+```
+
+`size="tile"` draws them tall, a screen each; `w` (1 to 4) is how wide one is
+beside the others, a computer's screen beside a phone's. `past` is one done
+before this time.
+
+**`Pin`**: a note's number as the Canvas draws it, in the list of the notes.
+
+```tsx
+<ListRow title="Say when the order arrives" leading={<Pin n={2} state="doing" />} onPress={() => goTo(2)} />
+```
+
+**`HtmlView` at a page's width.** `page` lays the page out at a size of its
+own, whatever the box's, and scales it to fit, so that a phone can show a
+computer's screen, and a computer a phone's. With `resize` the person changes
+that width with a handle at each side:
+
+```tsx
+const [page, setPage] = createSignal<PageSize>({ w: 390, h: 844, radius: 24 })
+
+<HtmlView
+  label="Checkout, playing"
+  src={{ fn: 'canvas::screen::page', payload: { id: 'cart' }, key: 'r4:cart' }}
+  page={page()}
+  resize={{
+    min: 320,
+    max: 1440,
+    stops: [
+      { w: 390, h: 844, label: 'Phone' },
+      { w: 820, h: 1180, label: 'Tablet' },
+      { w: 1440, h: 900, label: 'Computer' },
+    ],
+  }}
+  cover={{ fn: 'canvas::screen::picture', payload: { id: 'cart' }, key: 'r4:cart:640' }}
+  onFrame={(w, _h, scale) => setSize(`${w} dp, at ${Math.round(scale * 100)} %`)}
+/>
+```
+
+`onFrame(w, h, scale)` says the size as it is, also while a handle moves (at
+most 10 times a second); `onEnd(w, h)` once, where it was let go. `page` asks
+as `view` does: set the signal again and a page the person made wider goes
+back. `cover` is drawn until the page's first frame. `fold` draws the shadow
+of a foldable's middle.
+
+**A file to the clipboard, to another app, to Downloads.** What the worker
+has goes there without passing through the script:
+
+```tsx
+await iii.clipboard.writeFile({ fn: 'canvas::screen::picture', payload: { id, w: 1280 }, key }, 'image')
+iii.ui.toast('Copied')
+
+await iii.share({ file: { fn: 'canvas::screen::picture', payload: { id, w: 1280 }, key }, filename: 'cart.png' })
+const { path } = await iii.saveFile({ file: { fn: 'canvas::file', payload: { id } }, filename: 'checkout.html' })
+```
+
+`writeFile` takes a picture `as` `'image'` or UTF-8 `as` `'text'` (a page's
+HTML, to paste in an editor), within 60 s of a touch of the person on a page
+of the app, else `forbidden`: long enough to ask the worker to draw the
+picture first. It resolves when the file is there: say "Copied" then. A newer
+copy takes the place of one on its way (`cancelled`). `share` and `saveFile`
+take up to 100 MiB this way, and show the person that they are on their way
+past 1 s, with Cancel (`cancelled`).
+
+**`iii.env.hinge`**: `{ at, size }`, where the screen bends, in dp of the
+page's box: from its start side when `posture` is `book`, from its top when it
+is `tabletop`; `null` when nothing bends there. So a page can put one thing on
+each side:
+
+```tsx
+<Show when={iii.env.posture === 'book' && iii.env.hinge} fallback={<Phone />}>
+  {(hinge) => (
+    <Row>
+      <Box width={hinge().at}><Notes /></Box>
+      <Spacer size={hinge().size} />
+      <Box weight={1}><Surface /></Box>
+    </Row>
+  )}
+</Show>
+```
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -1011,9 +1218,9 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
-| `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. From a widget the three are `forbidden` (Home widgets, above). |
+| `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7). From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |

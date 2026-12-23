@@ -3,10 +3,19 @@
 import type { JSX } from 'solid-js'
 import type {
   Binding,
+  Block,
+  Board,
+  CanvasCursor,
+  CanvasInset,
+  CanvasLabel,
+  CanvasPin,
+  CanvasPlaying,
+  CanvasView,
   ChartLive,
   ChartSeries,
   ChartThreshold,
   ChartTones,
+  ComparePin,
   DialMark,
   FlowLink,
   FlowNode,
@@ -19,7 +28,9 @@ import type {
   MarkdownImages,
   NodeRef,
   Padding,
+  PageResize,
   PageShortcut,
+  PageSize,
   PicturePoint,
   PictureRegion,
   Prop,
@@ -711,7 +722,7 @@ export interface BlocksProps extends CommonProps {
   /** Required: what a screen reader says for all of it (3 of 6 screens are drawn). */
   label?: Prop<string>
   /** [{state?, w?, hue?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the muted ink. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays muted. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. */
-  items?: Prop<JsonValue>
+  items?: Prop<readonly Block[]>
   /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. */
   size?: Prop<BlocksSize>
 }
@@ -979,13 +990,13 @@ export interface HtmlViewProps extends CommonProps {
   /** Required: what it is, for a screen reader. */
   label?: Prop<string>
   /** Catalogue 7: {w, h?, radius?}: the size the page is laid out at, in dp, whatever the box's; it is drawn as large as lets all of it be in the box, never larger than its size (surface.page). null = as wide as the box. */
-  page?: Prop<JsonValue>
+  page?: Prop<PageSize>
   /** Catalogue 7: {min, max, stops?: [{w, h?, label}]}: a handle at each side of the page, with which the person changes its width (surface.resize). Ignored without page and in a widget. */
-  resize?: Prop<JsonValue>
+  resize?: Prop<PageResize>
   /** Catalogue 7, with page: where a foldable bends, a soft shadow down the page's middle, 24 dp wide, black at 9 % in its middle and nothing at its sides; it takes no touch. A host that can't draw over its web view draws in its place two lines, 2 dp wide and 8 tall, in the faint tone, right over the page and right under it, at its middle. */
   fold?: Prop<boolean>
   /** Catalogue 7: a picture of the page (media.file), drawn in its place until its first frame: as wide as the page is drawn, from its top, cut at its bottom. A cover that fails, or a page that does, leaves the box as without one. */
-  cover?: Prop<JsonValue>
+  cover?: Prop<HostFile>
   onLink?: (href: string) => void
   onError?: (message: string) => void
   onReady?: (item?: any) => void
@@ -998,23 +1009,23 @@ export interface CanvasProps extends CommonProps {
   /** Required: what the surface holds, for a screen reader (Checkout, 8 screens). */
   label?: Prop<string>
   /** [{id, x, y, w, h, title?, playable?, files?, state?, dim?, radius?, a11y?}], at most limits.maxCanvasBoards. x, y, w, h: its place and size in units (surface.world). title: over it (surface.words). playable: true draws a small play sign before the title. files: [{w, fn, payload?, key?}], its picture at several widths in px, from which the host takes the one it needs (surface.pictures). state: a name of enums.boardState, missing or unknown = ready. ready: its picture. planned: a dashed outline, for one not drawn yet, or not there at the time shown, or without the words looked for. drawing: diagonal lines that move over the picture it has, or over nothing. dim: true draws it at a quarter of its ink. radius: its corners, in units (default 24), never more than 10 dp on the screen. All these: surface.look. a11y: what a screen reader says for it; missing = the title. */
-  boards?: Prop<JsonValue>
+  boards?: Prop<readonly Board[]>
   /** [{id, x, y, text, detail?, role?, hue?, place?, minZoom?}], at most limits.maxCanvasLabels: words at a place in the world, always at their own size on the screen (surface.words): the name of a section over its boards, a canvas's name under them. */
-  labels?: Prop<JsonValue>
+  labels?: Prop<readonly CanvasLabel[]>
   /** [{id, board, x, y, n?, state?, hue?, active?, a11y?}], at most limits.maxCanvasPins: a note's number at a place of a board (x and y fractions of it), always at its own size on the screen (surface.pin). state: a name of enums.pinState. */
-  pins?: Prop<JsonValue>
+  pins?: Prop<readonly CanvasPin[]>
   /** A board's id, or an array of ids: the outline (surface.look), and what bar stands by. Several share one outline, as a canvas of a library does. Ids that aren't there are ignored; null, or none there = none. */
-  selected?: Prop<JsonValue>
+  selected?: Prop<string | readonly string[]>
   /** browse. point: to say where: a crosshair for a pointer, and every tap at once, with no double tap; everything still moves (surface.press). still: a table that doesn't move, for a few boards in a page that scrolls: taps and keys as ever, no drag, wheel, pinch, double tap nor map (surface.moving). */
   mode?: Prop<CanvasMode>
   /** Where to go: {all: true}, {boards: [ids]}, {x, y, w, h} in units, each with pad? in dp, or {by: n}, n times larger around the middle (surface.view). Every set is a request, also one with the value it had. null asks for nothing; a new node with none shows all. */
-  view?: Prop<JsonValue>
+  view?: Prop<CanvasView>
   /** {top?, end?, bottom?, start?} in dp, missing or not above 0 = 0: the room at each side that something the script draws over the surface takes. What is left is the free area, in which everything is placed (surface.camera). The boards are drawn under it all the same. */
-  inset?: Prop<JsonValue>
+  inset?: Prop<CanvasInset>
   /** {board, src, page?}: the live page of a board, in its place while the surface rests (surface.playing). src as HtmlView.src, page as HtmlView.page without radius. null = none, and the page is gone. */
-  playing?: Prop<JsonValue>
+  playing?: Prop<CanvasPlaying>
   /** {board, x?, y?, label}: the agent at work, at a place of a board (fractions of it, missing = 0.5): an arrow 22 dp tall with its tip there, in the ink with an edge of the ground's colour, and label (its name, at most 40 characters) beside its foot on a small chip, the ink as its fill. Always at that size. A new place: it slides there in 600 ms, starting and ending slowly; with reduced motion it jumps. It takes no tap. Not drawn when the board isn't there, or plays. */
-  cursor?: Prop<JsonValue>
+  cursor?: Prop<CanvasCursor>
   /** The small copy of the whole surface at the bottom, while not all of it is in view (surface.map). */
   map?: Prop<boolean>
   onPress?: (board: string | null, x: number, y: number) => void
@@ -1037,9 +1048,9 @@ export interface CompareProps extends CommonProps {
   /** Required: what the two pictures show, for a screen reader. */
   label?: Prop<string>
   /** The picture as it was (media.file). */
-  before?: Prop<JsonValue>
+  before?: Prop<HostFile>
   /** The picture as it is (media.file). */
-  after?: Prop<JsonValue>
+  after?: Prop<HostFile>
   /** The before's name (Before, round 3). wipe and hold: on a small chip at the bottom of its side, 12 dp from the edges, #0A0A0A with white words in both themes, not drawn while its side is narrower than the chip and 24 dp. side and fold: in small over the picture, 10 dp from it, muted. */
   beforeLabel?: Prop<string>
   /** The after's name: as beforeLabel, over the picture in the ink. */
@@ -1057,5 +1068,5 @@ export interface CompareProps extends CommonProps {
   /** The corners of the frame, or of each picture where they stand apart. */
   radius?: Prop<number>
   /** [{x, y, n?, state?, hue?, active?, side?}], at most limits.maxCanvasPins: the notes that asked for the change, at their places in fractions of a picture, as a Canvas draws them (surface.pin). side: before (missing too) or after. They are cut with their picture, are no buttons, and a screen reader skips them. */
-  pins?: Prop<JsonValue>
+  pins?: Prop<readonly ComparePin[]>
 }

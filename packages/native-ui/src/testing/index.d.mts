@@ -18,6 +18,11 @@ export interface Env {
    */
   width?: number
   height?: number
+  /**
+   * Catalogue 7: where the screen bends, in dp of that box; null when nothing does. Sent only when the test gives it,
+   * with the `posture` it goes with.
+   */
+  hinge?: { at: number; size: number } | null
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>

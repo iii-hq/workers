@@ -53,8 +53,8 @@ export const DEFAULT_ENV = Object.freeze({
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
-  // width and height (catalogue 5) only when a test gives them: an app reads 0 by default, as before a host has
-  // measured its pages, and the recorded flows stay as they were.
+  // width and height (catalogue 5) and hinge (catalogue 7) only when a test gives them: an app reads 0 and null by
+  // default, as before a host has measured its pages, and the recorded flows stay as they were.
 })
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
@@ -452,6 +452,7 @@ class TestHost {
       delete env.width
       delete env.height
     }
+    if (this.catalog < 7) delete env.hinge
     return {
       catalog: this.catalog,
       features: [...catalog.features],
@@ -1161,7 +1162,7 @@ class TestHost {
   async env(changes) {
     const diff = {}
     for (const [k, v] of Object.entries(changes)) {
-      if (this.envState[k] !== v) diff[k] = v
+      if (JSON.stringify(this.envState[k]) !== JSON.stringify(v)) diff[k] = v
     }
     Object.assign(this.envState, diff)
     // The app leaves the screen: the system takes the touch, and none before counts when it is back.

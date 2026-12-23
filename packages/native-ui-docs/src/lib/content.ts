@@ -118,8 +118,8 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.chat\` | \`start(text)\`, \`open(session)\`: the app's Chat (catalogue 6). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
-| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box. |
-| \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. From a [widget](/widget) the last three are \`forbidden\`. |
+| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box, from 7 the hinge. |
+| \`iii.clipboard\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard (\`writeText\`; \`writeFile\` from catalogue 7), browser, share sheet and files. From a [widget](/widget) all but \`writeText\` are \`forbidden\`. |
 | \`iii.reportError(err, { fatal? })\` | The log, or the app's failure screen. |
 
 ## Calls and observers
@@ -222,7 +222,7 @@ api-storage
 
 ## The environment
 
-\`iii.env\` is reactive in Solid scopes, and \`iii.onEnv(handler)\` hears each change; \`useEnv()\` is the hook. \`windowClass\` is \`compact\` or \`wide\` (the cut is 720 dp), \`posture\` is \`flat\`, \`tabletop\` or \`book\`, \`platform\` is \`android\`, \`ios\`, \`ipados\`, \`macos\` or \`web\` (these previews), then \`visible\`, \`theme\`, \`locale\` and \`online\`. Catalogue 5 adds \`timeZone\`, the device's IANA zone (\`UTC\` from an older host), for the worker to work out days and schedules in, and \`width\` and \`height\`, the box the app's pages are drawn in, in dp (0 from an older host), for a layout the window class doesn't settle. Use \`visible\` to stop work nobody sees. Don't lay [Lanes](/lanes) out from the window class: the host decides from its own width.
+\`iii.env\` is reactive in Solid scopes, and \`iii.onEnv(handler)\` hears each change; \`useEnv()\` is the hook. \`windowClass\` is \`compact\` or \`wide\` (the cut is 720 dp), \`posture\` is \`flat\`, \`tabletop\` or \`book\`, \`platform\` is \`android\`, \`ios\`, \`ipados\`, \`macos\` or \`web\` (these previews), then \`visible\`, \`theme\`, \`locale\` and \`online\`. Catalogue 5 adds \`timeZone\`, the device's IANA zone (\`UTC\` from an older host), for the worker to work out days and schedules in, and \`width\` and \`height\`, the box the app's pages are drawn in, in dp (0 from an older host), for a layout the window class doesn't settle. Catalogue 7 adds \`hinge\`, \`{ at, size }\` in dp of that box, from its start side when \`posture\` is \`book\` and from its top when it is \`tabletop\`, for a page laid out on both sides of the fold; \`null\` when nothing bends there. Use \`visible\` to stop work nobody sees. Don't lay [Lanes](/lanes) out from the window class: the host decides from its own width.
 
 \`\`\`example
 api-env
@@ -234,6 +234,12 @@ api-env
 
 \`\`\`example
 api-clipboard-url
+\`\`\`
+
+**A file the worker has** (catalogue 7) goes there by itself, and the script never holds it. \`iii.clipboard.writeFile(file, 'image')\` puts a PNG, JPEG or WebP on the clipboard as a picture, \`writeFile(file, 'text')\` a text, as a page's HTML. It resolves when the file is there: say "Copied" then. It needs a touch of the person on a page of the app in the last 60 s, so the worker may draw the picture first; else it is \`forbidden\`. \`iii.share({ file, filename })\` and \`iii.saveFile({ file, filename })\` take \`file\` in place of \`data\`, up to ${catalog.limits.maxFileBytes / 1024 / 1024} MiB. \`file\` is \`{ fn, payload?, key? }\`, as an [Image](/image#notes)'s. They reject with \`cancelled\` when the person stopped one, or a newer copy took its place, and with \`too_big\`, \`unsupported\` or what the function failed with.
+
+\`\`\`example
+api-files
 \`\`\`
 
 ## Errors

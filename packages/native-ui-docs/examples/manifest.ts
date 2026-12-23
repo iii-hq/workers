@@ -178,6 +178,49 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'HtmlView',
     description: 'A published page with a slider of its own, in a sealed box; its link asks before it opens.',
   },
+  {
+    id: 'html-view-page',
+    title: 'At a width of its own',
+    component: 'HtmlView',
+    description: 'Catalogue 7: a page laid out as a phone, a tablet or a computer, with handles that change its width.',
+    height: 560,
+  },
+
+  // ── The canvas (catalogue 7) ──────────────────────────────────────────────
+  {
+    id: 'canvas',
+    title: 'Canvas',
+    component: 'Canvas',
+    description:
+      'Four screens, one being drawn and one to come, with notes, a bar by the selected one and steps of zoom.',
+    height: 560,
+  },
+  {
+    id: 'canvas-playing',
+    title: 'A board that plays',
+    component: 'Canvas',
+    description: "A board's live page in its place, whose links go to the other boards.",
+    height: 560,
+  },
+  {
+    id: 'compare',
+    title: 'Compare',
+    component: 'Compare',
+    description: 'A screen before and after a round, in the three modes, and on the two pages of a foldable.',
+    height: 620,
+  },
+  {
+    id: 'blocks',
+    title: 'Blocks',
+    component: 'Blocks',
+    description: 'What is drawn and what is to come, as a line and as tiles, and more than fit.',
+  },
+  {
+    id: 'pin',
+    title: 'Pin',
+    component: 'Pin',
+    description: 'The numbers of four notes, in their four states, beside their words.',
+  },
 
   // ── Inputs ────────────────────────────────────────────────────────────────
   {
@@ -630,6 +673,12 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'Clipboard and URLs',
     topic: 'api',
     description: 'Copy text, open https and mailto URLs, and a scheme the SDK refuses.',
+  },
+  {
+    id: 'api-files',
+    title: 'Files of the worker',
+    topic: 'api',
+    description: 'Catalogue 7: a file the worker has, copied, shared and saved without passing through the script.',
   },
 ]
 

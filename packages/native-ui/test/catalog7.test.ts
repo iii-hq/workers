@@ -1,8 +1,9 @@
-/** Catalogue 7 (the canvas) in the schema: what three hosts are built from has to hold together by itself. */
+/** Catalogue 7 (the canvas): the schema, which three hosts are built from and has to hold together by itself, then the SDK and the test host. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { pkg } from './helpers'
+import { createTestHost, type TestHost, type TestHostOptions, VmFailure } from '../src/testing/index.mjs'
+import { fixture, mounted, opsSince, pkg } from './helpers'
 
 interface Prop {
   tag: number
@@ -136,5 +137,140 @@ describe('what catalogue 7 adds to the schema', () => {
     }
     expect(catalog.protocol.errorCodes).toEqual(expect.arrayContaining(['not_found', 'too_big', 'bad_answer']))
     expect(catalog.protocol.env.hinge).toMatch(/^\{at, size\} \| null/)
+  })
+})
+
+/** `page` of the fixture surface.tsx on screen. */
+async function surface(page: string, options: Partial<TestHostOptions> = {}): Promise<TestHost> {
+  const h = await createTestHost({ bundle: await fixture('surface'), ...options })
+  await h.mount(page)
+  return h
+}
+const log = (h: TestHost) => (h.prop('log', 'text') as string | undefined) ?? ''
+
+describe('the version an app declares', () => {
+  it('names what catalogue 7 added: types, props, events and the app functions', async () => {
+    const h = await mounted('undeclared7')
+    for (const tag of ['copy', 'share', 'save']) await h.press(tag)
+    const warned = h.logs.filter((l) => l.level === 'warn').map((l) => l.message.split(' is catalogue 7')[0])
+    expect(warned.sort()).toEqual(
+      [
+        'Canvas',
+        'Compare',
+        'Blocks',
+        'Pin',
+        'HtmlView.page',
+        'HtmlView.resize',
+        'HtmlView.fold',
+        'HtmlView.cover',
+        'HtmlView.onFrame',
+        'HtmlView.onEnd',
+        'iii.clipboard.writeFile',
+        'iii.share of a file',
+        'iii.saveFile of a file',
+      ]
+        .map((name) => `native-ui: ${name}`)
+        .sort(),
+    )
+  })
+
+  it('keeps an app of catalogue 7 off a host of catalogue 6', async () => {
+    const failure = createTestHost({ bundle: await fixture('surface'), catalog: 6 })
+    await expect(failure).rejects.toThrow(VmFailure)
+    await expect(failure).rejects.toThrow(/needs catalog 7; this host renders 6/)
+  })
+})
+
+describe('a place asked for', () => {
+  /** What was sent for `view` (or `page`) of `tag` since message `from`. */
+  const asked = (h: TestHost, from: number, tag: string) => {
+    const { id, type: name } = h.find(tag)
+    const prop = type(name).props.find((p) => p.name === (name === 'Canvas' ? 'view' : 'page'))?.tag
+    return opsSince(h, from)
+      .filter((op) => op[0] === 2 && op[1] === id && op[2] === prop)
+      .map((op) => op[3])
+  }
+  const places = async () => {
+    const h = await surface('places')
+    const ask = async (step: string, tag: string) => {
+      const from = h.messages.length
+      await h.emitObserved('demo::on-place', step)
+      return asked(h, from, tag)
+    }
+    return { h, ask }
+  }
+
+  it('goes out each time its signal is set, with the value it had too, whatever the app listens to', async () => {
+    const { ask } = await places()
+    for (let i = 0; i < 3; i++) expect(await ask('all', 'held')).toEqual([{ all: true }])
+    // Two steps are two steps.
+    for (let i = 0; i < 2; i++) expect(await ask('closer', 'held')).toEqual([{ by: 1.35 }])
+    expect(await ask('nowhere', 'held')).toEqual([null])
+    expect(await ask('nowhere', 'held')).toEqual([])
+  })
+
+  it('is the same for a page the person may have made wider', async () => {
+    const { ask } = await places()
+    for (let i = 0; i < 2; i++) expect(await ask('phone', 'page')).toEqual([{ w: 390, h: 844 }])
+  })
+
+  it.each([
+    ['made in the JSX', 'made', [{ boards: ['addr'], pad: 8 }]],
+    ['read out of data that a poll replaces', 'picked', [{ boards: ['addr'] }]],
+    ['of a page, made in the JSX', 'wide', [{ w: 820 }]],
+  ])('%s goes out when it changes, never with a poll that pulls the surface back', async (_, tag, other) => {
+    const { ask } = await places()
+    for (let i = 0; i < 2; i++) expect(await ask('poll', tag)).toEqual([])
+    expect(await ask('other', tag)).toEqual(other)
+  })
+
+  it('is once where nothing it is made of changes', async () => {
+    const { h } = await places()
+    const from = h.messages.length
+    for (const step of ['all', 'poll', 'other']) await h.emitObserved('demo::on-place', step)
+    expect(asked(h, from, 'literal')).toEqual([])
+    expect(h.prop('literal', 'view')).toEqual({ all: true })
+  })
+})
+
+describe('what goes on the wire', () => {
+  it('a Canvas with its bar in slot 0, one id or several', async () => {
+    const h = await surface('root')
+    expect(h.find('canvas').slots?.bar?.map((n) => n.type)).toEqual(['IconButton'])
+    expect(h.prop('canvas', 'selected')).toBeUndefined()
+    await h.emitObserved('demo::on-step', 'several')
+    expect(h.prop('canvas', 'selected')).toEqual(['cart', 'addr'])
+    await h.emitObserved('demo::on-step', 'no-bar')
+    expect(h.find('canvas').slots?.bar ?? []).toEqual([])
+  })
+
+  it('a Pin and a Blocks bound to a row, a Compare with its enums by name', async () => {
+    const h = await surface('pieces')
+    const [pin] = h.findAll({ type: 'Pin' }, { templates: true })
+    expect(pin.props).toMatchObject({ n: { $item: 'n' }, state: 'doing', hue: 'blue' })
+    const blocks = h.findAll({ type: 'Blocks' }, { templates: true })
+    expect(blocks.map((b) => b.props?.items)).toContainEqual({ $item: 'items' })
+    expect(h.find('compare').props).toMatchObject({ mode: 'side', at: 0.4, before: { fn: 'demo::file' } })
+    expect(h.find('blocks').props).toMatchObject({ size: 'tile' })
+  })
+
+  it('the hinge, null until a host says where it is, and again only when it moved', async () => {
+    const h = await surface('hinge')
+    expect(h.prop('hinge', 'text')).toBe('none')
+    await h.env({ posture: 'book', hinge: { at: 420, size: 0 } })
+    expect(h.prop('hinge', 'text')).toBe('420 0')
+    // The same place in a new object is no change for the script.
+    await h.deliver([[5, { hinge: { at: 420, size: 0 } }]])
+    await h.env({ posture: 'flat', hinge: null })
+    expect(log(h)).toBe('posture hinge 420+0, posture hinge flat')
+  })
+
+  it('no hinge for a host of catalogue 6 to say', async () => {
+    const h = await createTestHost({
+      bundle: await fixture('undeclared7'),
+      env: { hinge: { at: 1, size: 0 } },
+      catalog: 6,
+    })
+    expect((h.initInfo() as { env: object }).env).not.toHaveProperty('hinge')
   })
 })
