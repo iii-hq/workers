@@ -22,6 +22,8 @@ struct Data {
     pass_lists: usize,
     /// The observers `functionregistered` lists, by function id.
     observers: BTreeMap<String, Vec<Value>>,
+    /// The calls the worker reported to the observers of its functions.
+    observed: Vec<Value>,
     /// Failures for the next binding-record reads.
     fail_binding_gets: usize,
     /// Failures for the next binding-record compare-and-sets.
@@ -46,6 +48,8 @@ struct Data {
     /// The `status` and `status_reason` `session::get` answers; unset, absent.
     status: Value,
     status_reason: Value,
+    /// When session-manager last changed the session.
+    updated_at: i64,
     /// What `session::patch-meta` wrote, by session, over `metadata`.
     patched: BTreeMap<String, serde_json::Map<String, Value>>,
     /// The stored `harness` `session::get` and `session::ensure` answer;
@@ -191,7 +195,7 @@ impl Data {
                     }
                 }
                 Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":self.status,"status_reason":self.status_reason,"forked_from":self.forked_from.get(session)}}),
+                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":self.status,"status_reason":self.status_reason,"updated_at":self.updated_at,"forked_from":self.forked_from.get(session)}}),
                 )
             }
             "session::patch-meta" => {
@@ -212,7 +216,7 @@ impl Data {
                     .get(parent)
                     .into_iter()
                     .flatten()
-                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent}}))
+                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent},"status":self.status,"status_reason":self.status_reason,"updated_at":self.updated_at}))
                     .collect();
                 Ok(json!({ "sessions": sessions }))
             }
@@ -333,6 +337,10 @@ impl Stack {
                         .cloned()
                         .unwrap_or_default();
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
+                } else if request["type"] == "invocationsobserved" {
+                    let items = request["items"].as_array().cloned().unwrap_or_default();
+                    shared.lock().unwrap().observed.extend(items);
+                    continue;
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
                     let result =
@@ -6318,5 +6326,129 @@ mod sent_again_after_a_crash {
         assert_eq!(turn(&stack).await.turn_id, again.turn_id);
         assert_eq!(turn(&stack).await.status, TurnStatus::Running);
         assert_eq!(transcript(&stack)[0], TEXT);
+    }
+}
+
+/// What the control plane is told of a session, as session-manager's events reach the provider.
+struct Told {
+    stack: Stack,
+}
+
+impl Told {
+    async fn new() -> Self {
+        let stack = Stack::new().await;
+        stack.data.lock().unwrap().observers.insert(
+            "harness::activities::on-changed".into(),
+            vec![json!({ "id": "o_plane", "target": "test::plane" })],
+        );
+        crate::activity::register(&stack.deps.iii, &Arc::new(stack.deps.clone()));
+        for _ in 0..200 {
+            if stack
+                .deps
+                .iii
+                .is_observed("harness::activities::on-changed")
+            {
+                return Self { stack };
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("nothing observes the provider");
+    }
+
+    /// session-manager has the session in this status since `at`.
+    fn stored(&self, status: &str, reason: Option<&str>, at: i64) {
+        let mut data = self.stack.data.lock().unwrap();
+        data.status = json!(status);
+        data.status_reason = json!(reason);
+        data.updated_at = at;
+    }
+
+    async fn event(&self, status: &str, reason: Option<&str>, at: i64) {
+        let event = json!({ "session_id": "s", "status": status, "status_reason": reason,
+            "previous_status": "working", "timestamp": at });
+        let delivered = crate::observed::envelope("session::on-status-changed", event);
+        crate::activity::on_status(
+            &self.stack.deps,
+            serde_json::from_value(delivered).expect("an observer envelope"),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The states sent, in the order of their `seq`, once `count` of them left, and the last record.
+    async fn states(&self, count: usize) -> (Vec<String>, Value) {
+        let sent = || -> BTreeMap<u64, Value> {
+            let data = self.stack.data.lock().unwrap();
+            let events = data
+                .observed
+                .iter()
+                .filter(|item| item["function_id"] == "harness::activities::on-changed")
+                .map(|item| &item["input"]);
+            events
+                .map(|event| (event["seq"].as_u64().unwrap(), event["activity"].clone()))
+                .collect()
+        };
+        for _ in 0..200 {
+            if sent().len() >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // One more than expected would still come.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let sent = sent();
+        let states = sent
+            .values()
+            .map(|record| record["observed_state"].as_str().unwrap().to_owned());
+        let last = sent.values().last().expect("a record was sent").clone();
+        (states.collect(), last)
+    }
+}
+
+/// D-35: the harness reads a session once (it was updated 75 ms after it began) and then follows
+/// its status events. A session that ends 290 s later finished then; one a schedule fires again
+/// finishes at its last end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_finishes_when_its_status_says_so_not_when_it_was_read() {
+    let told = Told::new().await;
+    told.stored("working", None, 1_075);
+    told.event("working", None, 1_075).await;
+    told.event("done", None, 291_000).await;
+    let (_, ended) = told.states(2).await;
+    assert_eq!(ended["finished_at"], 291_000);
+    told.event("working", None, 300_000).await;
+    let (_, again) = told.states(3).await;
+    assert_eq!(again["finished_at"], Value::Null);
+    told.event("done", None, 322_000).await;
+    let (_, ended) = told.states(4).await;
+    assert_eq!(ended["finished_at"], 322_000);
+}
+
+/// D-116: the events of session-manager come in no order. "stopping" that lands after the end it
+/// announced, made before it or in the same millisecond, does not bring the session back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_that_arrives_after_the_end_does_not_undo_it() {
+    for stopping_at in [2_000, 2_004] {
+        let told = Told::new().await;
+        told.stored("working", None, 1_000);
+        told.event("working", None, 1_000).await;
+        told.stored("done", Some("stopped"), 2_004);
+        told.event("done", Some("stopped"), 2_004).await;
+        told.event("working", Some("stopping"), stopping_at).await;
+        let (states, last) = told.states(2).await;
+        assert_eq!(states, ["running", "stopped"], "stopping at {stopping_at}");
+        assert_eq!(last["finished_at"], 2_004);
+    }
+    // In the order they were made, each one shows, the same millisecond or not.
+    for ended_at in [2_004, 2_000] {
+        let told = Told::new().await;
+        told.stored("working", None, 1_000);
+        told.event("working", None, 1_000).await;
+        told.stored("working", Some("stopping"), 2_000);
+        told.event("working", Some("stopping"), 2_000).await;
+        told.stored("done", Some("stopped"), ended_at);
+        told.event("done", Some("stopped"), ended_at).await;
+        let (states, _) = told.states(3).await;
+        assert_eq!(states, ["running", "stopping", "stopped"]);
     }
 }

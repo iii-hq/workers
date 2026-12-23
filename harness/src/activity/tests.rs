@@ -38,33 +38,6 @@ fn a_meta_event_keeps_the_title_and_the_metadata_it_carries() {
     assert_eq!(event.harness, None);
 }
 
-/// D-35: the harness reads a session once (it was updated 75 ms after it
-/// began) and then follows its status events. A session that ends 290 s later
-/// finished then; one a schedule fires again finishes at its last end.
-#[test]
-fn a_session_finishes_when_its_status_says_so_not_when_it_was_read() {
-    let mut facts = Facts {
-        status: "working".into(),
-        created_at: 1_000,
-        updated_at: 1_075,
-        ..Facts::default()
-    };
-    status_changed(&mut facts, "done".into(), None, 291_000);
-    let record = record::build_record("s_1", &facts, Waiting::default());
-    assert!(record.observed_state.is_terminal());
-    assert_eq!(record.finished_at, Some(291_000));
-
-    status_changed(&mut facts, "working".into(), None, 300_000);
-    let again = record::build_record("s_1", &facts, Waiting::default());
-    assert_eq!(again.finished_at, None);
-    status_changed(&mut facts, "done".into(), None, 322_000);
-    let ended = record::build_record("s_1", &facts, Waiting::default());
-    assert_eq!(ended.finished_at, Some(322_000));
-    // An event older than what is known does not move it back.
-    status_changed(&mut facts, "done".into(), None, 0);
-    assert_eq!(facts.updated_at, 322_000);
-}
-
 #[test]
 fn the_provider_declares_what_it_sends() {
     let manifest = ProviderManifest::new(context::PROVIDER, "1.24.0").kind(record::kind_manifest());

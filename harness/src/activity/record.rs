@@ -54,6 +54,9 @@ pub struct Facts {
     /// `working`, `done`, `error` or `idle`.
     pub status: String,
     pub status_reason: Option<String>,
+    /// Up to when the status is known, on session-manager's clock: a change it
+    /// made before is older than what is here.
+    pub status_at: i64,
     pub metadata: Map<String, Value>,
     pub created_at: i64,
     pub updated_at: i64,

@@ -145,7 +145,7 @@ impl Hub {
         let before_status = facts.status.clone();
         let usage_due = match change {
             Change::Status { status, reason, at } => {
-                status_changed(&mut facts, status, reason, at);
+                status_changed(deps, session_id, &mut facts, status, reason, at).await;
                 facts.status != "working" && (facts.usage.is_none() || before_status == "working")
             }
             Change::Meta {
@@ -342,6 +342,7 @@ async fn facts_of(summary: SessionSummary) -> Facts {
         harness: summary.harness,
         status: summary.status.unwrap_or_else(|| "idle".into()),
         status_reason: summary.status_reason,
+        status_at: summary.updated_at,
         workspace: Workspace::of(&metadata).await,
         metadata,
         created_at: summary.created_at,
@@ -520,10 +521,37 @@ pub struct StatusEvent {
 /// A status change, at the time session-manager made it: the session last
 /// changed then, so a session that ends says it finished then, not when the
 /// harness first read it (D-35).
-fn status_changed(facts: &mut Facts, status: String, reason: Option<String>, at: i64) {
-    facts.status = status;
-    facts.status_reason = reason;
-    facts.updated_at = facts.updated_at.max(at);
+///
+/// The events come in no order: "stopping" may land after the end it announced,
+/// and nothing follows it. One that is not newer than what is known does not
+/// say what the session is, so session-manager is asked (D-116).
+async fn status_changed(
+    deps: &Deps,
+    session_id: &str,
+    facts: &mut Facts,
+    status: String,
+    reason: Option<String>,
+    at: i64,
+) {
+    if at > facts.status_at {
+        facts.status = status;
+        facts.status_reason = reason;
+        facts.status_at = at;
+        facts.updated_at = facts.updated_at.max(at);
+    } else if (&facts.status, &facts.status_reason) != (&status, &reason) {
+        match deps.session().await.summary(session_id).await {
+            Ok(Some(now)) => {
+                facts.status = now.status.unwrap_or_else(|| "idle".into());
+                facts.status_reason = now.status_reason;
+                facts.status_at = now.updated_at;
+                facts.updated_at = facts.updated_at.max(now.updated_at);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not read a session whose events came out of order")
+            }
+        }
+    }
 }
 
 /// `session::on-meta-updated`, the fields the provider reads.
