@@ -54,7 +54,20 @@ Read-aloud with the `host` engine and Whisper with a custom external command run
 
 The optional `piper` TTS backend invokes the user's `piper-tts` installation
 as a separate process (https://github.com/OHF-Voice/piper1-gpl, GPL-3.0); it is
-not linked into or shipped with the worker. Piper Faber pt-BR medium is
+not linked into or shipped with the worker.
+
+Where there is none, on Linux x86-64, the worker offers to download Piper
+2023.11.14-2 (https://github.com/rhasspy/piper, MIT). The archive is fetched on
+the user's machine, after a yes to its size, from its authors' own release page
+(https://github.com/rhasspy/piper/releases/tag/2023.11.14-2), and verified
+against a pinned SHA-256. It carries espeak-ng 1.52 and its data
+(https://github.com/rhasspy/espeak-ng, GPL-3.0-or-later), piper-phonemize
+(https://github.com/rhasspy/piper-phonemize, MIT) and ONNX Runtime 1.14.1
+(https://github.com/microsoft/onnxruntime, MIT). It runs as a separate program,
+never linked. The worker neither ships nor mirrors it: it is in no release, image
+or package of the worker, and `voice::choices::remove` deletes it.
+
+Piper Faber pt-BR medium is
 downloaded separately from
 https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR/faber/medium.
 Its model card identifies the training dataset as CC0 and notes fine-tuning

@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Piper reads on Linux without anything installed by hand.** The first voice
+  brings the program that reads it, from its authors' release, in one yes to the
+  whole size (90 MB for a medium voice). `parts` of the option says what the size
+  is made of, with the license and the page of each; `voice::voices::list` has
+  `download_bytes`, `needs_program` and `program`, and `voice::models::list` has
+  `program_bytes`. An installed Piper, or a command that you named, comes first.
+  12 of the 176 voices need a later Piper and say so before any download.
+- **`voice::choices::remove` with `engine:piper`** deletes that program, 53 MB, and
+  leaves the voices.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
   and `stop`, `voice::transcribe`, `voice::speak` and `voice::call::start` take
   the ids of the services the person said yes to. Any other is refused with

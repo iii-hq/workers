@@ -120,7 +120,8 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   again, choose another). It does not turn to another service or to a local
   model.
 - **`voice::choices::remove`** tells what goes and what stays when you take a
-  service out, and with `apply: true` lets go of it.
+  service out, and with `apply: true` lets go of it. For `engine:piper` it is the
+  [program](#install-and-use-piper) that Voice brought, which it deletes.
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
@@ -520,6 +521,8 @@ Python module). Match package/library versions using ONNX Runtime's CUDA
 requirements. The worker installs no GPU runtime or drivers automatically.
 This CUDA path does not enable Apple Metal or AMD acceleration.
 
+The program that Voice brings always uses the processor.
+
 Doctor/Overview show the requested policy, not the actual provider used. The
 CLI does not report its effective provider in the speech response; successful
 auto synthesis alone is not proof of GPU usage. Model quality and voice do
@@ -528,11 +531,40 @@ short requests because Piper currently loads the model per request.
 
 ### Install and use Piper
 
-For a more natural voice than eSpeak, select **Piper · natural local voice** in
-Voice → Overview or Settings. Install `piper-tts==1.8.0` separately on the worker
-(for example with `uv tool install piper-tts==1.8.0 --python 3.12`). The executable
-must be on the worker's PATH, or set `tts.piper.command` to its absolute path.
-Piper is invoked as a separate process, not linked into the worker.
+For a more natural voice than eSpeak, choose **Piper** under **Who reads aloud**
+in Voice → Setup. Its voices need a program that reads them:
+
+- **On Linux x86-64 Voice can bring it.** The first voice brings the program too,
+  in one yes to the whole size: 90 MB for a medium voice, of which 27 MB are the
+  program. Later voices come alone, 64 MB each. It is the last build that
+  Piper's authors released (2023.11.14-2), fetched from
+  [their release page](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2)
+  after the yes and checked against a SHA-256 in Voice's code before it is
+  unpacked. It takes 53 MB on the disk, in `piper-program` under `models_dir`,
+  and needs glibc 2.29. It is MIT and carries espeak-ng, which is
+  GPL-3.0-or-later.
+- **On macOS and Windows, or to use another Piper, install it by hand**, for
+  example with `uv tool install piper-tts==1.8.0 --python 3.12`. The executable
+  must be on the worker's PATH, or set `tts.piper.command` to its absolute path.
+  One that you installed always comes before the one Voice brings, and a command
+  that you named is never replaced by it.
+
+The program of Voice reads 164 of the 176 voices. These 12 were made for a later
+Piper and need one installed by hand; Voice says so before any download:
+
+| Language | Voices that need a later Piper | Others |
+| --- | --- | --- |
+| Bengali, Estonian, Hebrew, Japanese, Korean, Marathi, Thai | all | none |
+| Chinese | Chaowen, Xiao Ya | Huayan |
+| English (US) | Mike | 16 more, Amy among them |
+| Norwegian | NVCC | Talesyntese |
+| Urdu | Aegis female | Fasih |
+
+Piper runs as a separate process, not linked into the worker. The text goes to it
+by its input, never as an argument. The one Voice brings gets none of the
+worker's environment, has a process group of its own and ends with the worker.
+`voice::choices::remove` with `engine:piper` deletes it, and leaves the voices and
+the choice as they are.
 
 For example, filter by `pt-BR`, download **Piper Faber · Brazilian Portuguese**
 in Models (~63 MB), then choose **Use model**. Other languages use the same flow. ONNX weights, configuration and the model card are SHA-256 verified.
@@ -822,7 +854,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |
 | `tts.backend` | `host` | `piper` (natural local neural voice), `host` (local WAV synthesis with `say` on macOS or `espeak-ng` on Linux, returned to the browser), `openai` (`/v1/audio/speech`, audio returned to the caller), `router` (llm-router's `router::speak`, any registered speech provider, audio returned to the caller), or `off`. |
 | `tts.piper.device` | `auto` | Prefer NVIDIA CUDA, with CPU fallback; `cpu` forces CPU. Requires GPU dependencies in the Piper environment to accelerate. |
-| `tts.piper.command`, `tts.piper.model` | `piper`, `piper-pt-br-faber-medium` | Local neural TTS executable and downloaded voice catalog id. Audio plays in the browser. |
+| `tts.piper.command`, `tts.piper.model` | `piper`, `piper-pt-br-faber-medium` | Local neural TTS executable and downloaded voice catalog id. `piper` is the one on the PATH, else the one Voice brings on Linux x86-64. Audio plays in the browser. |
 | `tts.voice`, `tts.rate_wpm` | system default | Host voice and speaking rate. |
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |

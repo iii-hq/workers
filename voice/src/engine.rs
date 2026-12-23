@@ -891,8 +891,7 @@ impl Engine {
                 let mut dirs: Vec<PathBuf> = models::catalog()
                     .iter()
                     .map(|spec| spec.dir(&models_dir))
-                    // Beside them the program of Piper.
-                    .chain([models_dir.clone()])
+                    .chain([piper_program::home(&models_dir)])
                     .collect();
                 #[cfg(voice_accelerator)]
                 dirs.extend(engine.accelerator.as_ref().map(|it| it.cache().to_owned()));

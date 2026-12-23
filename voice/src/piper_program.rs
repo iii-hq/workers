@@ -53,7 +53,7 @@ const NOT_READ: [&str; 12] = [
     allow(dead_code)
 )]
 pub struct Build {
-    /// Its folder beside the voices.
+    /// Its folder in [`home`].
     folder: &'static str,
     url: &'static str,
     sha256: &'static str,
@@ -72,7 +72,7 @@ pub struct Build {
 /// for. The Mac's archives of it lack libraries, and nobody has tried the one
 /// for Windows.
 static LINUX: Build = Build {
-    folder: "piper-2023.11.14-2-linux-x86_64",
+    folder: "2023.11.14-2-linux-x86_64",
     url: "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz",
     sha256: "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992",
     size_bytes: 26_460_462,
@@ -94,6 +94,12 @@ static LINUX: Build = Build {
 
 /// The oldest C library it starts with.
 const LEAST_GLIBC: (u32, u32) = (2, 29);
+
+/// The folder beside the voices that is the program's alone, also while it
+/// comes.
+pub(crate) fn home(models_dir: &Path) -> PathBuf {
+    models_dir.join(PART)
+}
 
 /// The build for this computer, when there is one.
 pub fn build() -> Option<&'static Build> {
@@ -242,7 +248,7 @@ pub fn with_the_program(cfg: &WorkerConfig, mut problem: Problem) -> Problem {
 
 impl Build {
     pub fn dir(&self, models_dir: &Path) -> PathBuf {
-        models_dir.join(self.folder)
+        home(models_dir).join(self.folder)
     }
 
     fn program(&self, models_dir: &Path) -> PathBuf {
@@ -269,9 +275,10 @@ impl Build {
             return Ok(false);
         }
         // Gone at once: what is left of it never looks whole.
-        let going = tempfile::tempdir_in(models_dir)?;
+        let going = tempfile::tempdir_in(home(models_dir))?;
         std::fs::rename(&dir, going.path().join("piper"))?;
         going.close()?;
+        let _ = std::fs::remove_dir(home(models_dir));
         Ok(true)
     }
 }
@@ -307,7 +314,13 @@ pub async fn bring(
     let (Some(build), Some(_)) = (build(), bytes_for(cfg, voice)) else {
         return Ok(());
     };
-    install::install(build, &cfg.models_path(), voice.id, progress).await
+    let models_dir = cfg.models_path();
+    let come = install::install(build, &models_dir, voice.id, progress).await;
+    if come.is_err() {
+        // Only when nothing is in it.
+        let _ = std::fs::remove_dir(home(&models_dir));
+    }
+    come
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -322,9 +335,9 @@ mod install {
     use super::*;
     use crate::models::ModelFile;
 
-    /// Everything happens in a folder of its own beside the voices, and the
-    /// program moves out of it whole. Stopped at any point, what is left of it
-    /// is that folder, which goes with this or with the next sweep.
+    /// Everything happens in a folder of its own, and the program moves out of
+    /// it whole. Stopped at any point, what is left of it is that folder, which
+    /// goes with this or with the next sweep.
     pub(super) async fn install(
         build: &'static Build,
         models_dir: &Path,
@@ -332,8 +345,9 @@ mod install {
         progress: &ProgressSink,
     ) -> Result<(), String> {
         let away = |error: std::io::Error| format!("the program of Piper: {error}");
-        tokio::fs::create_dir_all(models_dir).await.map_err(away)?;
-        let staging = tempfile::tempdir_in(models_dir).map_err(away)?;
+        let home = home(models_dir);
+        tokio::fs::create_dir_all(&home).await.map_err(away)?;
+        let staging = tempfile::tempdir_in(&home).map_err(away)?;
         let archive = ModelFile {
             name: PART,
             url: build.url,
@@ -565,7 +579,7 @@ mod installing {
     fn build_of(url: &'static str, archive: &[u8], files: &[(&'static str, &str)]) -> Build {
         let files: Vec<_> = files.iter().map(|it| (it.0, it.1.len() as u64)).collect();
         Build {
-            folder: "piper-of-a-test",
+            folder: "of-a-test",
             url,
             sha256: format!("{:x}", Sha256::digest(archive)).leak(),
             size_bytes: archive.len() as u64,
@@ -603,9 +617,10 @@ mod installing {
         let files = [("piper", TELLS), ("data/sounds", "sounds")];
         let build = build_of(url, &archive, &files);
         install(build, here.path()).await.unwrap();
-        assert_eq!(names(here.path()), ["piper-of-a-test"], "and nothing else");
+        assert_eq!(names(here.path()), [PART]);
+        assert_eq!(names(&home(here.path())), ["of-a-test"], "and nothing else");
 
-        let dir = here.path().join("piper-of-a-test");
+        let dir = home(here.path()).join("of-a-test");
         let link = std::fs::read_link(dir.join("lib.so")).unwrap();
         assert_eq!(link, Path::new("lib.so.1"));
         let got = std::fs::read_to_string(dir.join("piper.env")).unwrap();
@@ -639,7 +654,8 @@ mod installing {
                 _ => build.files = &[("piper", 1)],
             }
             let error = install(build, here.path()).await.unwrap_err();
-            assert_eq!(names(here.path()), [] as [String; 0], "{change}: {error}");
+            let left = names(&home(here.path()));
+            assert_eq!(left, [] as [String; 0], "{change}: {error}");
         }
     }
 
@@ -654,7 +670,7 @@ mod installing {
         let problem = Problem::of(&error).unwrap_or_else(|| panic!("{error}"));
         assert_eq!(problem.code, "program_missing");
         assert!(problem.message.contains("does not start"), "{error}");
-        assert_eq!(names(here.path()), [] as [String; 0]);
+        assert_eq!(names(&home(here.path())), [] as [String; 0]);
         // It is not offered again for a second try of the same.
         let mut cfg = WorkerConfig {
             models_dir: here.path().to_string_lossy().into_owned(),
