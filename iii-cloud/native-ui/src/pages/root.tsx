@@ -54,14 +54,20 @@ export function RootPage() {
   const menu = async () => {
     const who = world.look().value?.who
     const items = [
-      ['Who changed what', 'history', () => iii.nav.push('activity')],
-      ['Read it again', 'refresh-cw', () => again()],
-    ].slice(world.projects().length ? 0 : 1) as [string, IconName, () => unknown][]
+      [world.projects().length > 0, 'Who changed what', 'history', () => iii.nav.push('activity')],
+      [
+        world.look().value?.sign === 'in' && !world.look().value?.key,
+        'Computers',
+        'monitor',
+        () => iii.nav.push('computers'),
+      ],
+      [true, 'Read it again', 'refresh-cw', () => again()],
+    ].filter(([has]) => has) as [boolean, string, IconName, () => unknown][]
     const i = await iii.ui.actionMenu(more, {
       ...(who ? { title: `Signed in as ${who}` } : {}),
-      actions: items.map(([label, icon]) => ({ label, icon })),
+      actions: items.map(([, label, icon]) => ({ label, icon })),
     })
-    await items[i]?.[2]()
+    await items[i]?.[3]()
   }
   const actions = (): JSX.Element => (
     <>

@@ -327,7 +327,7 @@ export function answered(raw: unknown): unknown {
 }
 
 /** An answer that can't be read is a failure, never an empty screen. */
-const sure = <T>(read: (raw: unknown) => T | null, raw: unknown): T => {
+export const sure = <T>(read: (raw: unknown) => T | null, raw: unknown): T => {
   const value = read(raw)
   if (value === null) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
   return value

@@ -57,7 +57,12 @@ function SignIn(props: { world: World }) {
   )
 }
 
-export function Gate(props: { world: World; children: JSX.Element }) {
+export function Gate(props: {
+  world: World
+  /** What it opens needs nobody's project. */
+  bare?: boolean
+  children: JSX.Element
+}) {
   const look = () => props.world.look()
   const failed = () => (look().value ? null : look().error)
   const unread = () => props.world.projects().length === 0 && props.world.silent().length > 0
@@ -94,6 +99,7 @@ export function Gate(props: { world: World; children: JSX.Element }) {
           }
         />
       </Match>
+      <Match when={props.bare && look().value}>{props.children}</Match>
       <Match when={props.world.ready() && unread()}>
         <EmptyState
           testTag="error"

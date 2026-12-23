@@ -16,6 +16,7 @@ import { AgentPage } from './pages/agent'
 import { AgentsPage } from './pages/agents'
 import { BackPage } from './pages/back'
 import { CodePage } from './pages/code'
+import { ComputersPage, NewComputerPage } from './pages/computers'
 import { ConfigPage } from './pages/config'
 import { DataPage, StorePage } from './pages/data'
 import { DayPage } from './pages/day'
@@ -52,6 +53,8 @@ defineApp({
     back: screen(BackPage),
     up: screen(UpPage),
     activity: screen(ActivityPage),
+    computers: screen(ComputersPage),
+    'computer-new': { component: screen(NewComputerPage), modal: true },
     agent: screen(AgentPage),
     agents: screen(AgentsPage),
     day: screen(DayPage),
