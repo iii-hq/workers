@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use crate::config::WorkerConfig;
 use crate::functions::render_html::{Job, PageError, PageSize};
-use crate::pdf_render::RenderSlots;
 use sealed::Sealed;
 
 /// Pages drawn at the same time.
@@ -42,7 +42,8 @@ pub struct Rendered {
 
 /// The browsers that draw pages, and whose turn it is.
 pub struct Renderer {
-    turns: RenderSlots,
+    /// First come, first served.
+    turns: Semaphore,
     idle: Arc<Idle>,
 }
 
@@ -52,7 +53,7 @@ type Idle = Mutex<Vec<(Sealed, Instant)>>;
 impl Default for Renderer {
     fn default() -> Self {
         Self {
-            turns: RenderSlots::new(AT_ONCE),
+            turns: Semaphore::new(AT_ONCE),
             idle: Arc::default(),
         }
     }
@@ -66,14 +67,13 @@ impl Renderer {
     /// Draws one page. A caller that goes away takes its page with it: the
     /// browser is this future's own, and ends when it drops.
     pub async fn render(&self, config: &WorkerConfig, job: &Job) -> Result<Rendered, String> {
-        let _turn = tokio::time::timeout(QUEUE, self.turns.acquire())
-            .await
-            .map_err(|_| {
-                format!(
-                    "busy: other pages took all of {} s; try again",
-                    QUEUE.as_secs()
-                )
-            })?;
+        let turn = tokio::time::timeout(QUEUE, self.turns.acquire()).await;
+        let Ok(Ok(_turn)) = turn else {
+            return Err(format!(
+                "busy: other pages took all of {} s; try again",
+                QUEUE.as_secs()
+            ));
+        };
         let browser = self.take(config).await?;
         let context = browser
             .call(

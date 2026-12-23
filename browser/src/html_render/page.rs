@@ -43,6 +43,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const AS_JSON: &str = "(it, most) => { const text = JSON.stringify(it) ?? 'null'; \
      return new TextEncoder().encode(text).length > most ? null : text }";
 
+/// How much of a picture's base64 is read for its size.
+const HEAD_CHARS: usize = 64 * 1024;
 /// Name of the world the worker's scripts run in.
 const WORLD: &str = "render-html";
 /// A page can say things faster than they are read.
@@ -85,7 +87,12 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => page.hear(event)?,
-                Err(_) => return Err(failed(CdpError::Closed)),
+                // Every command got its answer before this: the one the page
+                // waited for may know why Chromium went.
+                Err(_) => return Err((&mut work)
+                    .now_or_never()
+                    .and_then(Result::err)
+                    .unwrap_or_else(|| failed(CdpError::Closed))),
             },
             drawn = &mut work => break drawn,
         }
@@ -141,6 +148,8 @@ impl Page<'_> {
                 }
                 if self.served {
                     self.life.send_replace(Life::Arrived);
+                    // Nowhere to go back to: it came from an empty page.
+                    self.say("Page.resetNavigationHistory", json!({}))?;
                 }
             }
             "Inspector.targetCrashed" => {
@@ -174,10 +183,7 @@ impl Page<'_> {
             "Audits.issueAdded" => {
                 let violation = &params["issue"]["details"]["contentSecurityPolicyIssueDetails"];
                 if let Some(blocked) = violation["blockedURL"].as_str() {
-                    let line = violation["sourceCodeLocation"]["lineNumber"]
-                        .as_u64()
-                        .and_then(|line| u32::try_from(line + 1).ok());
-                    self.refuse(blocked, line);
+                    self.refuse(blocked);
                 }
             }
             _ => {}
@@ -205,7 +211,7 @@ impl Page<'_> {
                 }),
             );
         }
-        self.refuse(url.as_str().unwrap_or_default(), None);
+        self.refuse(url.as_str().unwrap_or_default());
         // `Aborted` leaves the page where it is; any other reason puts
         // Chromium's own error page in its place.
         let reason = if paused["resourceType"] == "Document" {
@@ -219,10 +225,12 @@ impl Page<'_> {
         )
     }
 
-    fn refuse(&mut self, url: &str, line: Option<u32>) {
+    /// No line: the one Chromium gives for an element is where the parser was
+    /// when it asked, not where the element is.
+    fn refuse(&mut self, url: &str) {
         // Chromium asks for the tab's icon by itself.
         if url != "https://render-html.invalid/favicon.ico" {
-            self.errors.add(PageErrorKind::Refused, address(url), line);
+            self.errors.add(PageErrorKind::Refused, address(url), None);
         }
     }
 }
@@ -416,15 +424,18 @@ async fn work(
     if job.format != PictureFormat::Png {
         shot["quality"] = json!(QUALITY);
     }
-    let shot = call("Page.captureScreenshot", shot).await?;
-    let data = shot["data"].as_str().unwrap_or_default().to_string();
+    let mut shot = call("Page.captureScreenshot", shot).await?;
+    let Value::String(data) = shot["data"].take() else {
+        return Err("drawing the page failed: Chromium gave no picture".into());
+    };
     if data.len() > MAX_DATA_BYTES {
         return Err(too_heavy());
     }
+    // The size is at the start, and whole groups of four decode by themselves.
     let (width, height) = STANDARD
-        .decode(&data)
+        .decode(data.get(..HEAD_CHARS).unwrap_or(&data))
         .ok()
-        .and_then(|bytes| picture_size(job.format, &bytes))
+        .and_then(|head| picture_size(job.format, &head))
         .ok_or("drawing the page failed: Chromium gave no picture")?;
     Ok(Rendered {
         data,

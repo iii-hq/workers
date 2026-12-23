@@ -143,7 +143,8 @@ pub struct PageError {
     /// The error's first line, or the address as the page wrote it. At most
     /// 300 characters.
     pub text: String,
-    /// Where in the document, when it is known. The first line is 1.
+    /// Where a script's error is in the document, when it is known. The
+    /// first line is 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
 }

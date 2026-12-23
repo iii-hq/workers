@@ -22,15 +22,14 @@ use crate::scrapling::cdp::{CdpClient, CdpError, CdpSession};
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Closing a page that works takes milliseconds.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(3);
-/// Most memory for one page's browser, all its processes together. The
-/// largest picture takes about a third of it.
+/// Most memory for one page's browser, all its processes together. An
+/// ordinary screen takes about 200 MiB; 40 megapixels of noise in a canvas,
+/// 1.7 GiB.
 pub(super) const MAX_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const MEMORY_CHECK: Duration = Duration::from_millis(200);
 
 /// What the browser does by itself (updates, sync, casting, reporting) is off:
-/// it would find no network, and only take time. `IsolateSandboxedIframes` is
-/// off so that a frame of the page stays in the page's process, where the
-/// script that takes the peer connections away runs before its own.
+/// it would find no network, and only take time.
 const ARGS: &[&str] = &[
     "--headless=new",
     "--proxy-bypass-list=<-loopback>",
@@ -38,7 +37,7 @@ const ARGS: &[&str] = &[
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--force-webrtc-ip-handling-policy",
     "--disable-quic",
-    "--disable-features=DialMediaRouteProvider,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,Translate",
+    "--disable-features=DialMediaRouteProvider,MediaRouter,OptimizationHints,PaintHolding,Translate",
     "--deny-permission-prompts",
     "--disable-background-networking",
     "--disable-client-side-phishing-detection",

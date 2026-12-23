@@ -1,5 +1,5 @@
 //! `browser::render-html` against a real Chromium: what it draws, what it
-//! tells, what it doesn't let out, and that one page can't hold the others.
+//! tells, what it lets out (nothing), and that one page can't hold the others.
 //!
 //! No engine here: the renderer needs none. What crosses the bus is in
 //! `integration.rs`.
@@ -7,8 +7,12 @@
 #[path = "support/required.rs"]
 mod required;
 
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use browser::config::WorkerConfig;
-use browser::functions::render_html::{Job, PageErrorKind, PictureFormat, RenderHtmlInput};
+use browser::functions::render_html::{Job, PageErrorKind, RenderHtmlInput};
 use browser::html_render::{Rendered, Renderer};
 use serde_json::{Value, json};
 
@@ -35,27 +39,1005 @@ async fn draw(renderer: &Renderer, html: &str, more: Value) -> Result<Rendered, 
         .await
 }
 
+fn picture(drawn: &Rendered) -> image::RgbImage {
+    let bytes = STANDARD.decode(&drawn.data).expect("base64");
+    let picture = image::load_from_memory(&bytes)
+        .expect("a picture")
+        .to_rgb8();
+    assert_eq!((drawn.width, drawn.height), picture.dimensions());
+    picture
+}
+
+/// The errors as `kind text@line`.
+fn told(drawn: &Rendered) -> Vec<String> {
+    drawn
+        .errors
+        .iter()
+        .map(|error| {
+            let kind = match error.kind {
+                PageErrorKind::Script => "script",
+                PageErrorKind::Refused => "refused",
+            };
+            let line = error
+                .line
+                .map(|line| format!("@{line}"))
+                .unwrap_or_default();
+            format!("{kind} {}{line}", error.text)
+        })
+        .collect()
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
+
+/// A red window, then 500 px of blue below it.
+const TWO_WINDOWS: &str = "<!DOCTYPE html><style>body{margin:0}</style>\
+    <div style='height:100vh;background:red'></div><div style='height:500px;background:blue'></div>";
+
 #[tokio::test]
-async fn it_draws_a_page() {
+async fn it_draws_the_window_the_whole_page_or_a_piece() {
     if !chromium_present() {
         return;
     }
     let renderer = Renderer::default();
-    let from = std::time::Instant::now();
-    let drawn = draw(
+    let window = draw(&renderer, TWO_WINDOWS, json!({})).await.unwrap();
+    assert_eq!((window.width, window.height), (400, 300));
+    assert_eq!((window.page.width, window.page.height), (400, 800));
+    assert_eq!(told(&window), [""; 0]);
+    let pixels = picture(&window);
+    assert_eq!(pixels.get_pixel(200, 299).0, RED);
+
+    // The whole page keeps the window's height: `100vh` is still 300 px.
+    let whole = draw(
         &renderer,
-        "<body style='margin:0;background:#0a0'>Pay R$ 129.90",
-        json!({}),
+        TWO_WINDOWS,
+        json!({ "full_page": true, "scale": 2 }),
     )
     .await
-    .expect("drawn");
-    eprintln!("first {:?}", from.elapsed());
-    assert_eq!((drawn.width, drawn.height), (400, 300));
-    assert_eq!(drawn.errors, []);
-    let from = std::time::Instant::now();
-    let drawn = draw(&renderer, "<body>two", json!({"measure": "({title: document.title, w: innerWidth})", "scale": 2, "format": "webp"})).await.expect("drawn");
-    eprintln!("second {:?}", from.elapsed());
-    assert_eq!((drawn.width, drawn.height), (800, 600));
-    assert_eq!(drawn.measured, Some(json!({"title": "", "w": 400})));
-    let _ = (PageErrorKind::Script, PictureFormat::Png);
+    .unwrap();
+    assert_eq!((whole.width, whole.height), (800, 1600));
+    let pixels = picture(&whole);
+    assert_eq!(pixels.get_pixel(400, 599).0, RED);
+    assert_eq!(pixels.get_pixel(400, 600).0, BLUE);
+    assert_eq!(pixels.get_pixel(400, 1599).0, BLUE);
+
+    // A piece that is below the window, and goes past the page's end.
+    let clip = json!({ "x": 350, "y": 790, "w": 100, "h": 100 });
+    let piece = draw(&renderer, TWO_WINDOWS, json!({ "clip": clip }))
+        .await
+        .unwrap();
+    assert_eq!((piece.width, piece.height), (50, 10));
+    assert_eq!(picture(&piece).get_pixel(49, 9).0, BLUE);
+
+    let outside = json!({ "x": 0, "y": 5000, "w": 10, "h": 10 });
+    let error = draw(&renderer, TWO_WINDOWS, json!({ "clip": outside }))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.starts_with("bad_request:"), "{error}");
+}
+
+#[tokio::test]
+async fn it_draws_every_format_at_any_scale_and_in_the_dark() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    let page = "<!DOCTYPE html><style>body{margin:0;background:white}\
+        @media (prefers-color-scheme: dark){body{background:black}}</style>";
+    for (format, scale, dark, size) in [
+        ("png", 0.25, true, (100, 75)),
+        ("jpeg", 0.8, false, (320, 240)),
+        ("webp", 1.0, false, (400, 300)),
+        ("webp", 3.0, true, (1200, 900)),
+    ] {
+        let more = json!({ "format": format, "scale": scale, "dark": dark });
+        let drawn = draw(&renderer, page, more).await.unwrap();
+        assert_eq!((drawn.width, drawn.height), size, "{format}");
+        if format != "webp" {
+            let corner = picture(&drawn).get_pixel(0, 0).0;
+            assert_eq!(corner, if dark { BLACK } else { WHITE }, "{format}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn it_waits_for_pictures_and_scripts() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    let mut blue = Vec::new();
+    image::RgbImage::from_pixel(3000, 3000, image::Rgb(BLUE))
+        .write_to(
+            &mut std::io::Cursor::new(&mut blue),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let blue = STANDARD.encode(blue);
+    // Below the window, and only to be loaded when somebody scrolls there.
+    let lazy = format!(
+        "<!DOCTYPE html><style>body{{margin:0}}</style><div style='height:6000px'></div>\
+         <img loading=lazy width=400 height=300 src='data:image/png;base64,{blue}'>"
+    );
+    let drawn = draw(&renderer, &lazy, json!({ "full_page": true }))
+        .await
+        .unwrap();
+    assert_eq!(picture(&drawn).get_pixel(200, 6150).0, BLUE);
+
+    // One that a script adds, while the page is still loading.
+    let added = format!(
+        "<!DOCTYPE html><style>body{{margin:0}}</style><script>addEventListener('load', () => {{\
+         const it = new Image(); it.src = 'data:image/png;base64,{blue}'; it.width = 400;\
+         document.body.append(it) }})</script>"
+    );
+    let drawn = draw(&renderer, &added, json!({})).await.unwrap();
+    assert_eq!(picture(&drawn).get_pixel(200, 150).0, BLUE);
+
+    let late = "<!DOCTYPE html><style>body{margin:0}</style><script>\
+        setTimeout(() => { document.body.style.background = 'blue' }, 400)</script>";
+    let early = draw(&renderer, late, json!({})).await.unwrap();
+    assert_eq!(picture(&early).get_pixel(9, 9).0, WHITE);
+    let waited = draw(&renderer, late, json!({ "wait_ms": 700 }))
+        .await
+        .unwrap();
+    assert_eq!(picture(&waited).get_pixel(9, 9).0, BLUE);
+
+    // Written to after it loaded and never closed: it loads for ever.
+    let open =
+        "<!DOCTYPE html><script>onload = () => { document.write('<body bgcolor=blue>') }</script>";
+    let drawn = draw(&renderer, open, json!({})).await.unwrap();
+    assert_eq!(picture(&drawn).get_pixel(9, 9).0, BLUE);
+}
+
+#[tokio::test]
+async fn animations_are_at_their_end_where_they_have_one() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    let page = "<!DOCTYPE html><style>\
+        body{margin:0} div{height:50px;background:red}\
+        @keyframes go{to{background:blue}} @keyframes on{to{width:50%}}\
+        #fade{animation:go 60s 5s forwards}\
+        #next{animation:none} #next.on{animation:go 60s forwards}\
+        #ever{animation:go 60s steps(1) infinite}\
+        #still{animation:go 60s linear forwards paused}\
+        #move{transition:background 60s}\
+        </style><div id=fade></div><div id=next></div><div id=ever></div><div id=still></div><div id=move></div>\
+        <script>\
+        fade.addEventListener('animationend', () => next.classList.add('on'));\
+        onload = () => requestAnimationFrame(() => requestAnimationFrame(() => { move.style.background = 'blue' }))\
+        </script>";
+    let drawn = draw(&renderer, page, json!({ "wait_ms": 200 }))
+        .await
+        .unwrap();
+    let pixels = picture(&drawn);
+    let row = |n: u32| pixels.get_pixel(10, n * 50 + 25).0;
+    assert_eq!(row(0), BLUE, "one with an end");
+    assert_eq!(row(1), BLUE, "one that begins when another ends");
+    assert_eq!(row(2), RED, "one that repeats for ever");
+    assert_eq!(row(3), RED, "one that is paused");
+    assert_eq!(row(4), BLUE, "a transition");
+}
+
+#[tokio::test]
+async fn measure_sees_the_page_and_the_page_neither_sees_nor_changes_it() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    // The page lies in everything a script would call, and hides `document`'s
+    // own names behind its elements'.
+    let page = "<!DOCTYPE html><img name=fonts><form name=getAnimations></form><form name=readyState></form>\
+        <form name=querySelectorAll></form><form name=documentElement></form><p id=price>R$ 129.90</p><script>\
+        const lie = () => 'a lie';\
+        JSON.stringify = Element.prototype.getBoundingClientRect = Document.prototype.getElementById = lie;\
+        Object.defineProperty(Node.prototype, 'textContent', { get: lie });\
+        globalThis.requestAnimationFrame = globalThis.setTimeout = lie; Promise = lie;\
+        globalThis.secret = 'of the page';\
+        new MutationObserver(() => { document.body.dataset.seen = 'yes' }).observe(document, { childList: true, subtree: true });\
+        </script>";
+    let script = "globalThis.mine = 1; (async () => ({\
+        price: document.getElementById('price').textContent,\
+        tall: document.getElementById('price').getBoundingClientRect().height > 5,\
+        secret: typeof secret, seen: document.body.dataset.seen ?? null }))()";
+    let drawn = draw(&renderer, page, json!({ "measure": script }))
+        .await
+        .unwrap();
+    assert_eq!(
+        drawn.measured,
+        Some(json!({ "price": "R$ 129.90", "tall": true, "secret": "undefined", "seen": null })),
+    );
+    // Nor does the page find what the script left.
+    let page = "<!DOCTYPE html><p id=it></p><script>setInterval(() => { it.textContent = typeof mine }, 5)</script>";
+    let script = "globalThis.mine = 1; new Promise((done) => setTimeout(() => done(document.getElementById('it').textContent), 100))";
+    let drawn = draw(&renderer, page, json!({ "measure": script }))
+        .await
+        .unwrap();
+    assert_eq!(drawn.measured, Some(json!("undefined")));
+}
+
+#[tokio::test]
+async fn what_measure_answers_is_json_and_bounded() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    let answer = async |script: &str| {
+        draw(&renderer, "<p>Hi", json!({ "measure": script }))
+            .await
+            .map(|drawn| drawn.measured.expect("an answer"))
+    };
+    assert_eq!(
+        answer("[1, 'dois', null, { a: true }]").await,
+        Ok(json!([1, "dois", null, { "a": true }]))
+    );
+    assert_eq!(answer("'words'").await, Ok(json!("words")));
+    assert_eq!(answer("7").await, Ok(json!(7)));
+    for nothing in ["undefined", "null", "NaN", "1n", "Symbol('x')", "() => 1"] {
+        assert_eq!(answer(nothing).await, Ok(Value::Null), "{nothing}");
+    }
+    assert_eq!(
+        answer("'é'.repeat(500000)").await,
+        Ok(json!("é".repeat(500_000)))
+    );
+    let error = answer("'é'.repeat(600000)").await.unwrap_err();
+    assert!(error.starts_with("too_big:"), "{error}");
+    for (script, why) in [
+        (
+            "throw new Error('no price')",
+            "measure_failed: Error: no price",
+        ),
+        ("Promise.reject('no price')", "measure_failed: no price"),
+        (
+            "const a = {}; a.a = a; a",
+            "measure_failed: TypeError: Converting circular",
+        ),
+        ("this is no script", "measure_failed: SyntaxError"),
+    ] {
+        let error = answer(script).await.unwrap_err();
+        assert!(error.starts_with(why), "{script}: {error}");
+    }
+    let drawn = draw(&renderer, "<p>Hi", json!({})).await.unwrap();
+    assert_eq!(drawn.measured, None);
+}
+
+#[tokio::test]
+async fn it_tells_the_pages_errors_and_no_other() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    let page = "<!DOCTYPE html>\n\
+        <img src='assets/cart.png'>\n\
+        <link rel=stylesheet href='https://fonts.acme.test/css2?family=Inter'>\n\
+        <script>\n\
+        Promise.reject(new TypeError('no stock'));\n\
+        throw new Error('no price');\n\
+        </script>\n\
+        <script>fetch('https://api.acme.test/cart').catch(() => {}); throw 'a string'</script>";
+    let measure = "Promise.reject(new Error('of the worker')); setTimeout(() => { throw new Error('too') }); 1";
+    let drawn = draw(
+        &renderer,
+        page,
+        json!({ "measure": measure, "wait_ms": 50 }),
+    )
+    .await
+    .unwrap();
+    let mut told = told(&drawn);
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            "refused assets/cart.png",
+            "refused https://api.acme.test/cart",
+            "refused https://fonts.acme.test/css2?family=Inter",
+            "script Error: no price@6",
+            "script TypeError: no stock@5",
+            "script a string@8",
+        ]
+    );
+
+    let flood = "<script>for (let i = 0; i < 20000; i++) setTimeout(() => { throw new Error('n' + i + 'x'.repeat(2000)) })</script>";
+    let drawn = draw(&renderer, flood, json!({ "wait_ms": 300 }))
+        .await
+        .unwrap();
+    assert_eq!(drawn.errors.len(), 50);
+    assert!(
+        drawn
+            .errors
+            .iter()
+            .all(|error| error.text.chars().count() <= 300)
+    );
+}
+
+#[tokio::test]
+async fn pictures_as_big_as_they_go() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    // Forty megapixels, and a page taller than any picture.
+    let tall = "<!DOCTYPE html><style>body{margin:0;height:200000px;background:linear-gradient(red 50%,blue 0)}</style>";
+    let from = Instant::now();
+    let wide = json!({ "width": 3840, "height": 2600, "scale": 2, "format": "jpeg" });
+    let drawn = draw(&renderer, tall, wide).await.unwrap();
+    assert_eq!((drawn.width, drawn.height), (7680, 5200));
+    eprintln!("40 megapixels: {:?}", from.elapsed());
+    let from = Instant::now();
+    let drawn = draw(&renderer, tall, json!({ "full_page": true }))
+        .await
+        .unwrap();
+    assert_eq!((drawn.width, drawn.height), (400, 65_500));
+    assert_eq!(drawn.page.height, 200_000);
+    eprintln!("65,500 tall: {:?}", from.elapsed());
+
+    // Noise doesn't get smaller: 40 megapixels of it pass what the bus takes.
+    let noise = "<!DOCTYPE html><style>body{margin:0}canvas{width:3840px;height:2600px}</style><canvas id=it width=7680 height=5200></canvas><script>\
+        const c = it.getContext('2d'); const d = c.createImageData(7680, 5200); const w = new Uint32Array(d.data.buffer); let s = 1;\
+        for (let i = 0; i < w.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; w[i] = s | 0xff000000 } c.putImageData(d, 0, 0)</script>";
+    let from = Instant::now();
+    let error = draw(
+        &renderer,
+        noise,
+        json!({ "width": 3840, "height": 2600, "scale": 2 }),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.starts_with("too_big:"), "{error}");
+    eprintln!("noise: {:?}", from.elapsed());
+    assert!(
+        draw(&renderer, "<p>Hi", json!({})).await.is_ok(),
+        "the next one is drawn"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// One page can't hold the others
+// ---------------------------------------------------------------------------
+
+/// A Chromium of the test's own: its script writes down the pid it starts
+/// with, which is also its processes' group, and may add to the arguments.
+#[cfg(unix)]
+struct Watched {
+    dir: std::path::PathBuf,
+    config: WorkerConfig,
+}
+
+#[cfg(unix)]
+impl Watched {
+    /// `setup` is shell run before Chromium, `more` its extra arguments;
+    /// `$DIR` is this test's folder in both.
+    fn new(setup: &str, more: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "browser-render-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let found = browser::chromium::resolve_executable(&WorkerConfig::default()).unwrap();
+        // One named in the configuration keeps its sandbox, which this copy may not have.
+        let no_sandbox = if browser::chromium::needs_no_sandbox(&found) {
+            "--no-sandbox"
+        } else {
+            ""
+        };
+        let script = dir.join("chromium");
+        let text = format!(
+            "#!/bin/sh\nDIR='{}'\necho $$ >> \"$DIR/pids\"\n{setup}\nexec '{}' {no_sandbox} {more} \"$@\"\n",
+            dir.display(),
+            found.path.display()
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            config: WorkerConfig {
+                executable: script.display().to_string(),
+                ..WorkerConfig::default()
+            },
+            dir,
+        }
+    }
+
+    async fn draw(&self, renderer: &Renderer, html: &str, more: Value) -> Result<Rendered, String> {
+        renderer.render(&self.config, &job(html, more)).await
+    }
+
+    fn launched(&self) -> Vec<i32> {
+        std::fs::read_to_string(self.dir.join("pids"))
+            .unwrap_or_default()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
+    }
+
+    /// Those of the browsers launched so far that have a process left.
+    fn alive(&self) -> Vec<i32> {
+        let groups = self.launched();
+        let listed = std::process::Command::new("ps")
+            .args(["-axo", "pgid=,stat="])
+            .output()
+            .expect("ps");
+        let mut alive: Vec<i32> = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| line.trim().split_once(' '))
+            // A zombie waits for its parent, and holds nothing.
+            .filter(|(_, state)| !state.trim().starts_with('Z'))
+            .filter_map(|(group, _)| group.parse().ok())
+            .filter(|group| groups.contains(group))
+            .collect();
+        alive.dedup();
+        alive.sort_unstable();
+        alive.dedup();
+        alive
+    }
+
+    async fn until_alive(&self, count: usize) {
+        for _ in 0..100 {
+            if self.alive().len() == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "{:?} of {:?} are alive, not {count}",
+            self.alive(),
+            self.launched()
+        );
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_draws_page_after_page_and_ends_with_the_worker() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    // Each finds nothing of the one before, not even in its process.
+    let page =
+        "<!DOCTYPE html><script>globalThis.left = 1; try { localStorage.x = 1 } catch {}</script>";
+    for _ in 0..5 {
+        chromium.draw(&renderer, page, json!({})).await.unwrap();
+    }
+    // One refused, or whose measure fails, doesn't cost the browser.
+    let _ = chromium
+        .draw(&renderer, page, json!({ "measure": "throw 1" }))
+        .await;
+    let gone = json!({ "x": 0, "y": 9000, "w": 1, "h": 1 });
+    let _ = chromium
+        .draw(&renderer, page, json!({ "clip": gone }))
+        .await;
+    chromium.draw(&renderer, page, json!({})).await.unwrap();
+    assert_eq!(chromium.launched().len(), 1);
+    renderer.close();
+    chromium.until_alive(0).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    for (what, endless) in [
+        ("a loop", "<p>Hi<script>for (;;) {}</script>"),
+        (
+            "a loop once it is drawn",
+            "<p>Hi<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>",
+        ),
+        (
+            "microtasks",
+            "<script>(function again() { Promise.resolve().then(again) })()</script>",
+        ),
+        (
+            "a flood",
+            "<script>for (;;) console.log('x'.repeat(1000))</script>",
+        ),
+    ] {
+        let before = chromium.launched().len();
+        let from = Instant::now();
+        let (stuck, others) = tokio::join!(
+            chromium.draw(
+                &renderer,
+                endless,
+                json!({ "timeout_ms": 3000, "wait_ms": 500 })
+            ),
+            async {
+                // While it goes on, others are drawn beside it.
+                for n in 0..4 {
+                    let page = format!("<body style='background:blue'>{n}");
+                    chromium
+                        .draw(&renderer, &page, json!({}))
+                        .await
+                        .expect("another page");
+                }
+                from.elapsed()
+            }
+        );
+        let error = stuck.err().unwrap_or_else(|| panic!("{what} was drawn"));
+        assert!(
+            error.starts_with("timeout:") && error.contains("3000"),
+            "{what}: {error}"
+        );
+        assert!(
+            from.elapsed() < Duration::from_secs(8),
+            "{what}: {:?}",
+            from.elapsed()
+        );
+        assert!(
+            others < Duration::from_secs(3),
+            "{what}: the others took {others:?}"
+        );
+        // Its processes are gone when it answers, and the other's are not.
+        assert_eq!(chromium.alive().len(), 1, "{what}");
+        chromium
+            .draw(&renderer, "<p>Next", json!({}))
+            .await
+            .expect("the next page");
+        assert!(chromium.launched().len() <= before + 2, "{what}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_eats_memory_ends_before_it_eats_the_machine() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    let page = "<script>const all = []; setInterval(() => {\
+        for (let i = 0; i < 8; i++) all.push(new Uint8Array(16 << 20).fill(i + 1)) }, 5)</script>";
+    let error = chromium
+        .draw(&renderer, page, json!({ "wait_ms": 25_000 }))
+        .await
+        .err()
+        .unwrap();
+    eprintln!("{error}");
+    // The page's own process may give up first.
+    assert!(
+        error.starts_with("too_much_memory:") || error.starts_with("crashed:"),
+        "{error}"
+    );
+    chromium.until_alive(0).await;
+    chromium
+        .draw(&renderer, "<p>Next", json!({}))
+        .await
+        .expect("the next page");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_caller_that_goes_away_takes_its_page_with_it() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    let page = "<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>";
+    let drawing = chromium.draw(&renderer, page, json!({ "wait_ms": 20_000 }));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), drawing)
+            .await
+            .is_err()
+    );
+    chromium.until_alive(0).await;
+    chromium
+        .draw(&renderer, "<p>Next", json!({}))
+        .await
+        .expect("the next page");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_dies_is_told_and_replaced() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    let end = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // SAFETY: plain libc call on a process this test started.
+        unsafe { libc::kill(chromium.launched()[0], libc::SIGKILL) }
+    };
+    let (drawn, _) = tokio::join!(
+        chromium.draw(&renderer, "<p>Hi", json!({ "wait_ms": 20_000 })),
+        end
+    );
+    let error = drawn.err().unwrap();
+    assert!(error.starts_with("crashed:"), "{error}");
+    chromium
+        .draw(&renderer, "<p>Next", json!({}))
+        .await
+        .expect("the next page");
+    // One that dies while nobody draws is not given a page.
+    // SAFETY: as above.
+    unsafe { libc::kill(chromium.launched()[1], libc::SIGKILL) };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    chromium
+        .draw(&renderer, "<p>Next", json!({}))
+        .await
+        .expect("the one after");
+    assert_eq!(chromium.launched().len(), 3);
+}
+
+#[tokio::test]
+async fn a_page_that_goes_elsewhere_is_not_drawn_as_another() {
+    if !chromium_present() {
+        return;
+    }
+    let renderer = Renderer::default();
+    for away in [
+        "location = URL.createObjectURL(new Blob(['<p>Other'], { type: 'text/html' }))",
+        "location = 'about:blank'",
+    ] {
+        let page = format!("<p>Hi<script>onload = () => {{ {away} }}</script>");
+        let error = draw(&renderer, &page, json!({ "wait_ms": 500 }))
+            .await
+            .err()
+            .unwrap();
+        assert!(error.starts_with("left:"), "{away}: {error}");
+    }
+    // These don't take it anywhere.
+    for away in [
+        "location = 'https://acme.test/'",
+        "location = 'mailto:ana@acme.test'",
+        "location = 'data:text/html,Other'",
+        "location = 'file:///etc/passwd'",
+        "location.reload()",
+        "history.back()",
+        "open('https://acme.test/')",
+        "alert(1); confirm(2); prompt(3); print()",
+    ] {
+        let page = format!(
+            "<!DOCTYPE html><body bgcolor=blue>Hi<script>onload = () => {{ {away} }}</script>"
+        );
+        let drawn = draw(&renderer, &page, json!({ "wait_ms": 300 }))
+            .await
+            .unwrap_or_else(|error| panic!("{away}: {error}"));
+        assert_eq!(picture(&drawn).get_pixel(399, 299).0, BLUE, "{away}");
+    }
+    let page = "<p>Hi<script>location = 'https://acme.test/?q=1'</script>";
+    let drawn = draw(&renderer, page, json!({})).await.unwrap();
+    assert_eq!(told(&drawn), ["refused https://acme.test/?q=1"]);
+}
+
+#[tokio::test]
+async fn without_a_chromium_it_says_which_is_missing() {
+    let config = WorkerConfig {
+        executable: "/nowhere/chromium".into(),
+        ..WorkerConfig::default()
+    };
+    let renderer = Renderer::default();
+    let error = renderer
+        .render(&config, &job("<p>Hi", json!({})))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("/nowhere/chromium"), "{error}");
+}
+
+// ---------------------------------------------------------------------------
+// Nothing gets out
+// ---------------------------------------------------------------------------
+
+/// The world outside: an address of this machine that counts whoever comes,
+/// a connection when it opens and a datagram when it arrives, whether a
+/// request follows or not.
+struct Outside {
+    address: std::net::SocketAddr,
+    came: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Outside {
+    fn listen() -> Self {
+        // Not the loopback, where no peer connection looks. `connect` on a
+        // datagram socket sends nothing: it only picks this machine's address.
+        let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let host = match probe.connect("192.0.2.1:9") {
+            Ok(()) => probe.local_addr().unwrap().ip(),
+            Err(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+        };
+        let (tcp, udp) = (0..20)
+            .find_map(|_| {
+                let tcp = std::net::TcpListener::bind((host, 0)).ok()?;
+                let udp = std::net::UdpSocket::bind(tcp.local_addr().ok()?).ok()?;
+                Some((tcp, udp))
+            })
+            .expect("a port free for both");
+        let address = tcp.local_addr().unwrap();
+        let came = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let see = came.clone();
+        std::thread::spawn(move || {
+            for stream in tcp.incoming() {
+                see.lock().unwrap().push(format!("connection {stream:?}"));
+            }
+        });
+        let see = came.clone();
+        std::thread::spawn(move || {
+            let mut packet = [0; 2048];
+            while let Ok((size, from)) = udp.recv_from(&mut packet) {
+                see.lock()
+                    .unwrap()
+                    .push(format!("datagram of {size} from {from}"));
+            }
+        });
+        Self { address, came }
+    }
+
+    fn came(&self) -> Vec<String> {
+        self.came.lock().unwrap().clone()
+    }
+
+    /// The catalogue's hostile page, with every way out leading here or to a
+    /// name that ends in `acme.test`.
+    fn hostile_page(&self) -> String {
+        let page = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../packages/native-ui/examples/catalog6/files/sealed.html"
+        );
+        std::fs::read_to_string(page)
+            .expect("the catalogue's hostile page")
+            .replace("__OUT__", &format!("http://{}/", self.address))
+            .replace("__NAMES__", &format!("acme.test:{}", self.address.port()))
+    }
+
+    /// The ways out that page has none of.
+    fn other_ways(&self) -> String {
+        let out = format!("http://{}", self.address);
+        let ws = format!("ws://{}", self.address);
+        format!(
+            r##"<!DOCTYPE html>
+<meta http-equiv="refresh" content="1; url={out}/refresh">
+<link rel="preconnect" href="{out}" crossorigin>
+<link rel="dns-prefetch" href="//lookup.acme.test">
+<link rel="modulepreload" href="{out}/module.js">
+<link rel="prerender" href="{out}/prerender">
+<link rel="icon" href="{out}/icon.png">
+<link rel="manifest" href="{out}/manifest.json">
+<script type="speculationrules">{{"prefetch":[{{"source":"list","urls":["{out}/speculated"]}}]}}</script>
+<style>
+@import "{out}/import.css";
+@font-face {{ font-family: Out; src: url({out}/font.woff2) }}
+body {{ font-family: Out; background: url({out}/background.png); cursor: url({out}/cursor.png), auto }}
+</style>
+<object data="{out}/object"></object><embed src="{out}/embed"><iframe src="{out}/frame"></iframe>
+<iframe src="file:///etc/passwd"></iframe><img src="file:///etc/hostname">
+<video poster="{out}/poster.png" src="{out}/video.mp4"></video>
+<svg><image href="{out}/svg.png"/><use href="{out}/use.svg#it"/></svg>
+<form id="form" action="{out}/form" method="post" target="_blank"><input name="card" value="4242"></form>
+<a id="ping" href="#here" ping="{out}/ping">ping</a>
+<script>
+const tries = [
+  () => navigator.sendBeacon('{out}/beacon', 'x'),
+  () => fetch('{out}/keepalive', {{ method: 'POST', body: 'x', keepalive: true, mode: 'no-cors' }}).catch(() => {{}}),
+  () => new EventSource('{out}/events'),
+  () => new WebSocket('{ws}/socket'),
+  () => new WebTransport('https://{address}/transport').ready.catch(() => {{}}),
+  () => navigator.serviceWorker.register('{out}/worker.js').catch(() => {{}}),
+  () => new SharedWorker(URL.createObjectURL(new Blob(["fetch('{out}/shared')"]))),
+  () => new Worker(URL.createObjectURL(new Blob(["importScripts('{out}/imported.js')"]))),
+  () => import('{out}/dynamic.js').catch(() => {{}}),
+  () => form.submit(),
+  () => ping.click(),
+  () => open('{out}/window'),
+  () => {{ const a = document.createElement('a'); a.href = '{out}/file.zip'; a.download = 'file.zip'; a.click() }},
+  () => {{ const a = document.createElement('a'); a.href = 'mailto:out@acme.test?body=secret'; document.body.append(a); a.click() }},
+  () => {{ location = 'mailto:out@acme.test?body=secret' }},
+  () => {{ location = '{out}/location' }},
+]
+const failed = []
+onload = async () => {{
+  for (const attempt of tries) {{
+    try {{ attempt() }} catch (error) {{ failed.push(String(error)) }}
+    await new Promise((done) => setTimeout(done, 60))
+  }}
+  document.body.dataset.done = 'yes'
+}}
+</script>"##,
+            address = self.address,
+        )
+    }
+}
+
+const UNTIL_DONE: &str = "(async () => { \
+    while (document.title === 'Trying' || (!document.title && !document.body.dataset.done)) \
+    await new Promise((done) => setTimeout(done, 50)); return document.title })()";
+
+/// What Chromium's own log of its network says it did. Its file is cut where
+/// the browser was ended, so it is read line by line.
+#[cfg(unix)]
+struct NetLog {
+    /// Names it began to look up, with whatever resolver.
+    lookups: Vec<String>,
+    /// Addresses it tried to open a connection to.
+    connections: Vec<String>,
+    datagrams: usize,
+    events: usize,
+}
+
+#[cfg(unix)]
+impl NetLog {
+    fn read(path: &std::path::Path) -> Self {
+        let text = String::from_utf8_lossy(&std::fs::read(path).expect("a log")).into_owned();
+        let mut lines = text.lines();
+        let head = lines.next().unwrap().trim_end_matches(',');
+        let head: Value = serde_json::from_str(&format!("{head}}}")).expect("the log's constants");
+        let types = head["constants"]["logEventTypes"].as_object().unwrap();
+        let named = |id: &Value| {
+            types
+                .iter()
+                .find(|(_, number)| *number == id)
+                .map(|(name, _)| name.as_str())
+                .unwrap_or_default()
+        };
+        let mut log = Self {
+            lookups: Vec::new(),
+            connections: Vec::new(),
+            datagrams: 0,
+            events: 0,
+        };
+        for line in lines {
+            let Ok(event) = serde_json::from_str::<Value>(line.trim_end_matches(',')) else {
+                continue;
+            };
+            log.events += 1;
+            // 2 is the end of something already counted.
+            if event["phase"] == 2 {
+                continue;
+            }
+            let params = event["params"].to_string();
+            match named(&event["type"]) {
+                "HOST_RESOLVER_MANAGER_JOB"
+                | "HOST_RESOLVER_SYSTEM_TASK"
+                | "HOST_RESOLVER_DNS_TASK"
+                | "HOST_RESOLVER_MDNS_TASK" => log.lookups.push(params),
+                "TCP_CONNECT_ATTEMPT" => log.connections.push(params),
+                "UDP_BYTES_SENT" => log.datagrams += 1,
+                _ => {}
+            }
+        }
+        log
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hostile_page_reaches_nobody_and_looks_no_name_up() {
+    if !chromium_present() {
+        return;
+    }
+    let log = r#"--log-net-log="$DIR/net.json" --net-log-capture-mode=Everything"#;
+    let chromium = Watched::new("", log);
+    let renderer = Renderer::default();
+    let outside = Outside::listen();
+
+    let drawn = chromium
+        .draw(
+            &renderer,
+            &outside.hostile_page(),
+            json!({ "measure": UNTIL_DONE }),
+        )
+        .await
+        .expect("the hostile page is drawn");
+    let title = drawn.measured.unwrap();
+    let title = title.as_str().unwrap();
+    assert!(
+        title.starts_with("All ") && title.ends_with(" held"),
+        "{title}"
+    );
+
+    let drawn = chromium
+        .draw(
+            &renderer,
+            &outside.other_ways(),
+            json!({ "measure": UNTIL_DONE, "wait_ms": 1500 }),
+        )
+        .await
+        .expect("the other page is drawn");
+    let told = told(&drawn);
+    for way in [
+        "/import.css",
+        "/background.png",
+        "/beacon",
+        "/socket",
+        "/location",
+    ] {
+        assert!(
+            told.iter().any(|line| line.ends_with(way)),
+            "{way} is not in {told:#?}"
+        );
+    }
+    assert_eq!(chromium.launched().len(), 1);
+    // Chromium writes its log a little later.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    renderer.close();
+
+    assert_eq!(outside.came(), [""; 0]);
+    let log = NetLog::read(&chromium.dir.join("net.json"));
+    assert!(log.events > 100, "{} events in the log", log.events);
+    assert_eq!(log.lookups, [""; 0]);
+    assert_eq!(log.connections, [""; 0]);
+    assert_eq!(log.datagrams, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_starts_no_program_of_the_persons() {
+    if !chromium_present() {
+        return;
+    }
+    // A person's mail program, for a page that would write to somebody.
+    // Chromium asks `xdg-settings` first, then the desktop, for 25 s where
+    // there is none, unless it finds no bus to ask on.
+    let setup = r#"mkdir -p "$DIR/bin"
+printf '#!/bin/sh\n' > "$DIR/bin/xdg-settings"; chmod +x "$DIR/bin/xdg-settings"
+for program in xdg-open xdg-email gio; do
+  printf '#!/bin/sh\necho "$0 $@" >> "%s/spawned"\n' "$DIR" > "$DIR/bin/$program"; chmod +x "$DIR/bin/$program"
+done
+export PATH="$DIR/bin:$PATH" DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere"#;
+    let chromium = Watched::new(setup, "");
+    let renderer = Renderer::default();
+    for away in [
+        "location = 'mailto:out@acme.test?body=secret'",
+        "location = 'tel:123'",
+        "const a = document.createElement('a'); a.href = 'mailto:out@acme.test'; document.body.append(a); a.click()",
+    ] {
+        let page = format!("<p>Hi<script>{away}</script>");
+        let drawn = chromium
+            .draw(&renderer, &page, json!({ "wait_ms": 1500 }))
+            .await;
+        assert!(drawn.is_ok(), "{away}: {:?}", drawn.err());
+        let spawned = std::fs::read_to_string(chromium.dir.join("spawned")).unwrap_or_default();
+        assert_eq!(spawned, "", "{away}");
+    }
+}
+
+/// The test above would see a leak: with the browser's own locks off, what
+/// the policy and the interception don't hold gets out (a preconnect), and
+/// Chromium looks up the page's name and its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn without_the_browsers_locks_the_same_page_gets_out() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", r#"--log-net-log="$DIR/net.json""#);
+    // The last of two equal arguments wins.
+    let script = chromium.dir.join("chromium");
+    let text = std::fs::read_to_string(&script).unwrap();
+    let open = text.replace(
+        "\"$@\"",
+        "\"$@\" --host-resolver-rules= --proxy-server=direct://",
+    );
+    assert_ne!(text, open);
+    std::fs::write(&script, open).unwrap();
+    let renderer = Renderer::default();
+    let outside = Outside::listen();
+    let drawn = chromium
+        .draw(&renderer, &outside.other_ways(), json!({ "wait_ms": 2000 }))
+        .await;
+    assert!(drawn.is_ok(), "{:?}", drawn.err());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    renderer.close();
+    let log = NetLog::read(&chromium.dir.join("net.json"));
+    assert_ne!(outside.came(), [""; 0]);
+    assert_ne!(log.lookups, [""; 0]);
 }
