@@ -43,6 +43,36 @@ function twoTeams(): Worker {
   return w
 }
 
+describe('iii cloud stopped looking', () => {
+  // Its own times are all there is to tell it by, and they stand still: a device's clock may be hours away.
+  const still = (w: World, looked = NOW - MINUTE): World => {
+    for (const p of w.projects) for (const e of p.envs) e.looked = looked
+    w.counted = NOW - 4 * MINUTE
+    return w
+  }
+  it.each([0, 3 * HOUR, -3 * HOUR])('isn’t well any more after ten minutes, by a clock %s ms away', async (away) => {
+    const w = worker(still(calm()))
+    host = await app(w, { env: PHONE, now: NOW + away })
+    await host.mount('root')
+    await host.tick(9 * MINUTE)
+    expect(read(host, 'headline')).toEqual(['Nothing needs you', 'Everything that is live answers.'])
+    await host.tick(3 * MINUTE)
+    expect(read(host, 'headline')).toEqual(['courier production and 6 more can’t be read'])
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(500)
+    expect(read(host, 'state')).not.toContain('It is well')
+    // It looks again.
+    still(w.cloud, NOW + 13 * MINUTE)
+    await host.tick(MINUTE)
+    expect(read(host, 'state')).toContain('It is well')
+  })
+  it('and is well all the time while it looks', async () => {
+    await open(worker(calm()), 'env', { id: 'cour-prod' })
+    await host.tick(25 * MINUTE)
+    expect(read(host, 'state')).toContain('It is well')
+  })
+})
+
 describe('the headline of the first page', () => {
   it.each(ROOMS)('is calm when all of it was read and is well, $width wide', async (env) => {
     await open(worker(calm()), 'root', {}, env)

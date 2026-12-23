@@ -432,14 +432,16 @@ function readSeries(raw: unknown, from: number, every: number, asOf: number | nu
 /** iii cloud looks at an environment more than once a minute, and counts the requests every five: later than this it stopped. */
 const LOOKED = 10 * 60_000
 const COUNTED = 30 * 60_000
-export function readSummary(raw: unknown, team: Team): Summary | null {
+/** `since`: how long ago this device first heard of that time of iii cloud's, by its own stopwatch. */
+export function readSummary(raw: unknown, team: Team, since: (said: number) => number = () => 0): Summary | null {
   const o = obj(raw)
   const from = time(o?.since)
   const every = num(o?.step_seconds)
   if (!o || !Array.isArray(o.projects) || from === null || !every) return null
   const asOf = time(o.as_of)
-  // What time it is there, as near as the answer says: a phone's own clock may be hours away.
-  const there = Math.max(
+  // What time it is there, as near as the answer says: a phone's own clock may be hours away. Where all of its times
+  // stand still it stopped, and what passed here since then passed there too.
+  const newest = Math.max(
     asOf ?? 0,
     ...o.projects.flatMap((p) =>
       each(obj(p)?.environments, (e) => {
@@ -448,6 +450,7 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
       }),
     ),
   )
+  const there = newest + since(newest)
   const counted = asOf !== null && there - asOf <= COUNTED
   return {
     team,

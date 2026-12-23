@@ -511,10 +511,22 @@ export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({
 /** Read on this computer, and not from iii cloud: often while it is at work. */
 export const feedAsk = (id: string): Ask<Feed> =>
   workerAsk(`feed ${id}`, 5 * SECOND, FN.feed, { handoff_id: id }, readFeed)
+/** The newest time iii cloud told of each team, and when that was heard here: by the stopwatch, no clock is asked. */
+const heard = new Map<string, { said: number; at: number }>()
+const sinceHeard = (team: Team) => (said: number) => {
+  const [had, at] = [heard.get(team.id), performance.now()]
+  if (had && said <= had.said) return at - had.at
+  heard.set(team.id, { said, at })
+  return 0
+}
 const summaryAsk = (team: Team): Ask<Summary> =>
-  cloudAsk(`summary ${team.id}`, 30 * SECOND, `/teams/${team.id}/projects/summary`, (raw) => readSummary(raw, team), {
-    period: '24h',
-  })
+  cloudAsk(
+    `summary ${team.id}`,
+    30 * SECOND,
+    `/teams/${team.id}/projects/summary`,
+    (raw) => readSummary(raw, team, sinceHeard(team)),
+    { period: '24h' },
+  )
 /** Counted every five minutes: asked no oftener than every one. */
 export const trafficAsk = (e: Place, every = MINUTE): Ask<Bars> =>
   cloudAsk(`traffic ${e.id}`, every, `${envPath(e)}/traffic`, readTraffic, { period: '24h' })
