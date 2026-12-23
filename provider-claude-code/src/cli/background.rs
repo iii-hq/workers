@@ -882,7 +882,7 @@ pub struct Notification {
 
 const TRACKED_TOOLS: &[&str] = &["Bash", "Monitor", "TaskStop", "KillShell"];
 
-fn text_of(content: &Value) -> String {
+pub fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
