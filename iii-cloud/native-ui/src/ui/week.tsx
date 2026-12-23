@@ -29,7 +29,12 @@ export function useWeek(world: World) {
   /** Whose week can't be told: a team that wasn't read, and an environment that refuses. */
   const silent = createMemo(() => [
     ...unseenIn(world),
-    ...each().flatMap(({ env, kept }) => (kept?.error && (!kept.value || isLost(kept)) ? [called(env)] : [])),
+    // Where its team can't be read either, how old all of it is is said beside.
+    ...each().flatMap(({ env, kept }) =>
+      kept?.error && (!kept.value || (isLost(kept) && !world.silent().some((s) => s.team.id === env.teamId)))
+        ? [called(env)]
+        : [],
+    ),
   ])
   /** Told once every one of them answered, or refused. */
   const all = createMemo((): Kept<WeekTold> => {

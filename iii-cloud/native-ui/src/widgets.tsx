@@ -447,6 +447,7 @@ function DayView() {
       tag="day"
       home={h}
       none="No visits are counted"
+      from={h.env() && bars() === read().value ? read() : undefined}
       aside="24 hours"
       open="env"
       params={{ id: h.env()?.id ?? '' }}
