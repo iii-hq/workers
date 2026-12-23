@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "iii-queue"
-version = "0.22.8"
+version = "0.22.9"
 dependencies = [
  "anyhow",
  "async-trait",
