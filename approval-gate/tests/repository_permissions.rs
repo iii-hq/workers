@@ -45,6 +45,31 @@ fn mesh_reads_are_allowed_in_root_and_worker_permissions() {
 }
 
 #[test]
+fn a_tailscale_whois_that_names_a_capability_waits_for_a_person() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../tailscale/iii-permissions.yaml")),
+    ] {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let check = |args: Value| permissions.check("tailscale::whois", &args, mode);
+            for args in [
+                json!({ "ip": "100.64.0.9" }),
+                json!({ "ip": "100.64.0.9", "capability": null }),
+            ] {
+                assert!(
+                    matches!(check(args.clone()), Decision::Allow { .. }),
+                    "{args}"
+                );
+            }
+            for capability in ["example.com/cap/app", ""] {
+                let args = json!({ "ip": "100.64.0.9", "capability": capability });
+                assert_eq!(check(args.clone()), Decision::NeedsApproval, "{args}");
+            }
+        }
+    }
+}
+
+#[test]
 fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     for permissions in [
         repository_permissions(),

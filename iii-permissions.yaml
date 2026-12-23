@@ -761,7 +761,12 @@ rules:
   - tailscale::ip
   - tailscale::netcheck
   - tailscale::ping
-  - tailscale::whois
+  # A whois that names a `capability` reads the tailnet policy's grants to a
+  # machine, so it falls through to needs_approval.
+  - function: tailscale::whois
+    action: allow
+    args:
+      capability: { equals: null }
   - tailscale::dns::status
   - tailscale::dns::query
   - tailscale::peers::list
