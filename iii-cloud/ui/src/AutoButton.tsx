@@ -6,10 +6,10 @@ import { Bot } from '@iii-workers/icons'
 import { useState } from 'react'
 import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
-import { handOff } from './handoff'
+import { handOff, openUnsent } from './handoff'
 import { hubOf, useActions } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
-import { agentOn, recommendedMode } from './model'
+import { agentOn, recommendedMode, unsent } from './model'
 import type { AutoMode, Check, Status } from './types'
 
 const CHOICES: Record<AutoMode, { label: string; what: string }> = {
@@ -47,6 +47,13 @@ export async function withCheck(
 /** `onCheck`: on the Check its own head is the next action, so a done agent leaves no button here. */
 export function AutoButton({ host, status, onCheck }: { host: Host; status: Status; onCheck?: boolean }) {
   const next = useNext()
+  // Its message was left in the chat and not sent: nobody is on it yet.
+  if (unsent(status.agent))
+    return (
+      <Button variant="secondary" onClick={() => void openUnsent(host, status)}>
+        Open chat
+      </Button>
+    )
   if (agentOn(status)) return <OnItButton status={status} />
   if (next) return onCheck ? null : <NextButton next={next} />
   return <AskAuto host={host} status={status} />

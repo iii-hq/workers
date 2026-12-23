@@ -1,5 +1,5 @@
 import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { clock } from './asked'
+import { clock, SEND_IT } from './asked'
 import type { BarPart } from './StageBar'
 import type {
   AgentRun,
@@ -933,6 +933,14 @@ export function followUp(s: Status, kind: HandoffKind): boolean {
 }
 
 /**
+ * The message of another hand-off waits in its chat for the person to send it, and this request would reach nobody: the
+ * worker takes it for that agent, which has not begun. A fix of a deployment, or of what is live, takes its place and
+ * begins (`fix::join`).
+ */
+export const draftFirst = (s: Status, kind: HandoffKind): boolean =>
+  followUp(s, kind) && unsent(s.agent) && kind !== 'deploy_fix' && kind !== 'live_fix'
+
+/**
  * "Do it for me" is at work on this environment and the request goes into its chat: the worker starts no other agent
  * (`handoff::create`). Only the check's problems do: a fix of a deployment, or of what is live, waits for that agent
  * and then begins as its own (`fix::join`).
@@ -952,10 +960,12 @@ const goesToAuto = (s: Status, kind: HandoffKind, envId: string | undefined): bo
  * What the press of a fix of this environment lets it do, said beside the button (`PressNote`). Outside production no
  * pull request is opened; an environment that is not known counts as production, as in the worker (`leave.rs`). iii
  * cloud says the same beside "Fix on <machine>" (`reachWords`). What goes to the automatic agent is under that button's
- * words, not these: it asks as any chat, and deploys what is not production (`auto::deploy`).
+ * words, not these: it asks as any chat, and deploys what is not production (`auto::deploy`). While a message waits to
+ * be sent, the button only leads to it.
  */
 export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.environment?.id): string => {
   const p = s.project
+  if (draftFirst(s, kind) && (s.agent?.environment_id ?? p?.environment?.id) === envId) return SEND_IT
   const env = p?.environments.find((e) => e.id === envId) ?? (p?.environment?.id === envId ? p?.environment : null)
   if (goesToAuto(s, kind, envId))
     return `This goes to the agent already working on ${env?.name ?? 'this environment'}. It asks for your OK as any chat here does${env?.production === false ? ', and deploys when the check passes.' : '. Nothing goes live.'}`
@@ -966,8 +976,10 @@ export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.env
   return `Your agent edits a copy of your code, runs it on this machine${sends}, without asking. Your CI runs on that push. Nothing goes live.`
 }
 
-export const sendLabel = (s: Status, kind: HandoffKind, normal: string) =>
-  followUp(s, kind) ? 'Send to your agent' : normal
+export const sendLabel = (s: Status, kind: HandoffKind, normal: string) => {
+  if (draftFirst(s, kind)) return 'Open chat'
+  return followUp(s, kind) && !unsent(s.agent) ? 'Send to your agent' : normal
+}
 
 /** A page of an environment in the iii cloud console (default: the selected one): '' is its overview, else `config`, `deployments`, `deployments/<n>`, `new-environment`. */
 export function envPageUrl(s: Status, page: string, env?: string): string | null {

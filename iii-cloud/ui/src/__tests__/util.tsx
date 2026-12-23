@@ -36,6 +36,11 @@ export const withAuto = (s: Status, envId: string, state: AgentRun['state'] = 'w
   agent: { ...agent(state), kind: 'auto', environment_id: envId, question: null, problem_ids: [] },
   handoff_brief: null,
 })
+/** The same status with the message of "Do it for me" left in its chat, not sent. */
+export const withUnsentAuto = (s: Status, envId: string): Status => {
+  const auto = withAuto(s, envId, 'starting')
+  return { ...auto, agent: { ...(auto.agent as AgentRun), draft: true, session_id: null } }
+}
 /** The same status with this environment production or not, and every other one the other way. */
 export const withProduction = (s: Status, envId: string, production: boolean): Status => {
   const p = s.project as NonNullable<Status['project']>

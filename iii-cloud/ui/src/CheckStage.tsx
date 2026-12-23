@@ -29,6 +29,7 @@ import {
   clearAnnouncement,
   clock,
   FOLDER_NOTE,
+  SEND_IT,
   useAnnouncement,
   useFolderNote,
   useLaunch,
@@ -2772,7 +2773,7 @@ export function CheckStage(props: CheckStageProps) {
                   : agentAsks(s)
                     ? 'Your agent is waiting for your answer in its chat.'
                     : unsent(s.agent)
-                      ? 'The message is in the chat. Send it to start your agent.'
+                      ? SEND_IT
                       : s.agent?.state === 'stalled'
                         ? 'Your agent stopped. Open its chat to tell it what to do.'
                         : s.agent?.state === 'waiting'

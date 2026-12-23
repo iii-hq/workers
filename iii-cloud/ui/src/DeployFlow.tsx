@@ -78,6 +78,7 @@ import {
   sha7,
   stageKeyOf,
   stageRows,
+  unsent,
   usualOf,
   type WentLive,
 } from './model'
@@ -1329,7 +1330,7 @@ function Follow({
             } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
             action={
               <span className="iii-cloud-cs-acts">
-                {bar ? null : agentOn(status) ? (
+                {bar ? null : agentOn(status) && !unsent(status.agent) ? (
                   <OnItButton status={status} />
                 ) : next ? (
                   <NextButton next={next} />

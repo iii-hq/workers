@@ -33,6 +33,7 @@ import {
   where,
   windowOpen,
   withProduction,
+  withUnsentAuto,
 } from './util'
 
 usePage()
@@ -889,6 +890,12 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(chat.openDraft).not.toHaveBeenCalled()
     // It stays on the deployment: that is where the agent's bar is.
     expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe("Deployment #6 can't start as it is")
+  })
+
+  it('what its plan blocks can be fixed while the message of "Do it for me" is not sent: nobody is on it (D-119)', async () => {
+    await mount(withUnsentAuto(status(blocked), DEV.id), at, cloudList())
+    expect(btn('Your agent is on it')).toBeNull()
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.other)
   })
 
   it('the button of what its plan blocks names the pull request when the environment is production', async () => {

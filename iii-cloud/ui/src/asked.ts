@@ -97,6 +97,8 @@ export type Launch =
   /** The agent has a question open: the person answers it in the chat first. `then`: what comes of a fix after that. */
   | { kind: 'asks'; check?: string; then?: string }
   | { kind: 'waiting'; check?: string }
+  /** The agent has not begun: the person is in the chat where its message waits to be sent. */
+  | { kind: 'unsent' }
   | { kind: 'started' }
   | { kind: 'error'; retry: () => void }
   /** The worker refused the hand-off itself: its answer is shown, and no chat is opened. */
@@ -106,10 +108,14 @@ export type Launch =
   | null
 let launch: Launch = null
 
+/** What the person does before anything else reaches an agent whose first message waits in its chat. */
+export const SEND_IT = 'The message is in the chat. Send it to start your agent.'
+
 /** What a launch says to a screen reader (the visible note is `LaunchNote`'s). */
 const LAUNCH_SAYS: Partial<Record<NonNullable<Launch>['kind'], string>> = {
   sent: "Sent to your agent's chat.",
   waiting: 'Sent to your agent. Waiting for it to pick this up.',
+  unsent: SEND_IT,
 }
 
 export function setLaunch(next: Launch) {

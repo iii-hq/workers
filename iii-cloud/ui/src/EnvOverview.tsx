@@ -30,6 +30,7 @@ import {
   composeFile,
   DOING,
   deployOrigin,
+  draftFirst,
   failedStage,
   failureWords,
   heldCall,
@@ -41,6 +42,7 @@ import {
   plural,
   projectName,
   roleOf,
+  sendLabel,
   servingDeploy,
   sha7,
   sourceLabel,
@@ -612,8 +614,10 @@ export function NextCard({
   // blocks.
   const leaves = useNext()
   const idle = next.state === 'current' && !leaves
+  // While a message waits to be sent, the check's own button is the way to it.
+  const sameWay = fixes && draftFirst(status, 'ready')
   const auto =
-    label === 'Next' && !idle && !['failed', 'fix'].includes(next.state) ? (
+    label === 'Next' && !idle && !sameWay && !['failed', 'fix'].includes(next.state) ? (
       <AutoButton host={host} status={status} />
     ) : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
@@ -680,7 +684,7 @@ export function NextCard({
               ) : act ? (
                 <Button variant={variant} size="sm" disabled={blocked} onClick={press}>
                   {RUNS.has(next.state) ? <Rocket aria-hidden /> : null}
-                  {act.label}
+                  {fixes ? sendLabel(status, 'ready', act.label) : act.label}
                 </Button>
               ) : null)}
           </div>

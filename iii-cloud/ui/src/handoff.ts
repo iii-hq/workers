@@ -72,6 +72,12 @@ export async function handOff(
   }
   if (kind === 'live_fix' || (kind === 'deploy_fix' && deploy && (isFailedDeploy(deploy) || planHeld(deploy))))
     return startFix(host, status, kind, deploy, text, more.live, more.pressed)
+  // Another hand-off's message waits to be sent, and the worker would take this for its agent, which has not begun: the
+  // person goes to that chat, and nothing is said to be on its way.
+  if (!more.candidate && followUp(status, kind) && unsent(status.agent)) {
+    if (!more.auto) await openUnsent(host, status)
+    return false
+  }
   // The pull request this asks for is open for the checked commit: the step is done, nothing is sent.
   if (!text && kind === 'pull_request' && usablePr(status)) return true
   const sentence =
@@ -402,6 +408,12 @@ export const chatOf = (a: { handoff_id: string; session_id?: string | null } | n
 export function openAgentChat(host: Host, status: Status): boolean {
   const id = chatOf(status.agent)
   return id ? openChatFor(host, id) : false
+}
+
+/** Takes the person to the chat where the agent's first message waits for them to send it, reopened when this tab lost it. */
+export async function openUnsent(host: Host, status: Status): Promise<void> {
+  if (!openAgentChat(host, status) && lostDraft(status)) await reopenDraft(host, status)
+  if (chatOf(status.agent)) setLaunch({ kind: 'unsent' })
 }
 
 /** The hand-off's message waits in a draft chat this tab doesn't know (it reloaded or switched tab before sending). */

@@ -679,6 +679,24 @@ async fn a_fix_that_waits_for_an_answer_never_gets_stuck() {
     assert_eq!(w.handoff().deployment_id.as_deref(), Some(OTHER_FAILED));
 }
 
+/// The message of "Do it for me" was left in its chat and never sent: nobody is on the environment, and
+/// a fix begins in its place.
+#[tokio::test]
+async fn a_fix_begins_while_a_message_of_the_page_waits_to_be_sent() {
+    let w = world(&["boom"]).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.kind, h.fix) = (HandoffKind::Auto, None);
+        (h.agent.state, h.agent.draft) = (AgentPhase::Starting, true);
+        h.agent.session_id = None;
+    });
+    let fix = w.ask(w.deploy_fix(OTHER_FAILED)).await;
+    assert!(fix.delivered && !fix.waits && !fix.asks, "{fix:?}");
+    let all = w.h.ctx.store.read(|s| s.handoffs.clone());
+    assert_eq!((all.len(), &all[0].id), (1, &fix.id));
+}
+
 /// The agent of "Do it for me", or of the check, is no fix: what waits for its answer says so all the same.
 #[tokio::test]
 async fn a_fix_waits_for_the_answer_an_agent_of_the_page_needs() {

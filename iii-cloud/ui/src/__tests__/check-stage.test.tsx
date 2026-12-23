@@ -38,6 +38,7 @@ import {
   usePage,
   withAuto,
   withProduction,
+  withUnsentAuto,
 } from './util'
 
 usePage()
@@ -396,6 +397,34 @@ describe('Your agent', () => {
       expect(beside).toContain(words)
       expect(beside).not.toContain('without asking')
     }
+  })
+
+  it('while the message of "Do it for me" is not sent, the button of a problem leads to it (D-119)', async () => {
+    const openDraft = vi.fn(() => 'd-unsent')
+    const openScreen = vi.fn()
+    const s = withUnsentAuto({ ...B('deploy-problems'), secrets: [] }, found.environment_id)
+    const id = s.agent!.handoff_id
+    const h = await stage(s, { 'iii-cloud::handoff': { id, marker: '[m]', reused: true, sent: false } }, { openScreen })
+    const chat = (h.host as unknown as { chat: Record<string, unknown> }).chat
+    Object.assign(chat, { openDraft, requestWorkingDirectoryChange: vi.fn(() => true) })
+    const button = () => el.querySelector('.iii-cloud-cs-fixask button')
+    expect(button()?.textContent).toBe('Open chat')
+    const beside = button()?.parentElement?.textContent
+    expect(beside).toContain('The message is in the chat. Send it to start your agent.')
+    expect(beside).not.toMatch(/already working|without asking/)
+    // This tab does not know that chat: the same message opens again, and it is not the problem's own.
+    await click(button())
+    await flush()
+    expect(handoffs(h).map((c) => c.payload?.kind)).toEqual(['auto'])
+    expect(openDraft).toHaveBeenCalledTimes(1)
+    // From then on it only goes there, and says what is left to do.
+    await click(button())
+    await flush()
+    expect(openScreen).toHaveBeenLastCalledWith(expect.objectContaining({ screen: 'chat:d-unsent' }))
+    expect(handoffs(h)).toHaveLength(1)
+    expect([...el.querySelectorAll('[aria-live=polite]')].map((x) => x.textContent)).toContain(
+      'The message is in the chat. Send it to start your agent.',
+    )
   })
 
   it('Do it for me asks how far to go and opens the chat with the message ready, not sent', async () => {
@@ -2594,6 +2623,15 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect(buttonsOf()).toContain('Fix with your agent')
     expect(stop()?.textContent).toContain(TO_AUTO.other(name))
     expect(stop()?.textContent).not.toContain('Nothing goes live')
+  })
+
+  it('the button of the failed run leads to the message of "Do it for me" while it is not sent (D-119)', async () => {
+    const st = owned('agent')
+    const h = await stageRun(withUnsentAuto(st, st.check!.environment_id))
+    expect(buttonsOf()).toEqual(['Open chat', 'Run again'])
+    expect(stop()?.textContent).toContain('The message is in the chat. Send it to start your agent.')
+    expect(stop()?.textContent).not.toMatch(/already working|is on it|without asking/)
+    expect(handoffs(h)).toHaveLength(0)
   })
 
   it("person: a tool missing on this machine is the person's, no count; the agent can still be asked about it", async () => {

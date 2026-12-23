@@ -10,7 +10,7 @@ import { boards } from '../fixtures/index'
 import { WATCHING_AT } from '../fixtures/overview'
 import { handOff } from '../handoff'
 import { hubOf } from '../hub'
-import { pressAllows } from '../model'
+import { pressAllows, sendLabel } from '../model'
 import { PressNote } from '../parts'
 import type { Status } from '../types'
 import { fakeHost } from './host'
@@ -28,6 +28,7 @@ import {
   usePage,
   withAuto,
   withProduction,
+  withUnsentAuto,
 } from './util'
 
 usePage()
@@ -72,6 +73,23 @@ describe('what the press of a fix allows', () => {
       // And a fix of a deployment, or of what is live, waits for that agent and is its own (`fix::join`).
       for (const kind of ['deploy_fix', 'live_fix'] as const)
         expect(pressAllows(withAuto(s, ENV.id), kind, ENV.id)).toBe(own)
+    }
+  })
+
+  it('is only to send the message, while the one of "Do it for me" waits in its chat', () => {
+    for (const production of [true, false]) {
+      const s = withUnsentAuto(withProduction(base, ENV.id, production), ENV.id)
+      const own = production ? PRESS.production : PRESS.other
+      for (const kind of ['ready', 'pull_request'] as const) {
+        expect(pressAllows(s, kind, ENV.id)).toBe('The message is in the chat. Send it to start your agent.')
+        expect(sendLabel(s, kind, 'Fix it')).toBe('Open chat')
+      }
+      // A fix of a deployment, or of what is live, begins in its place (`fix::join`).
+      for (const kind of ['deploy_fix', 'live_fix'] as const) {
+        expect(pressAllows(s, kind, ENV.id)).toBe(own)
+        expect(sendLabel(s, kind, 'Fix it')).toBe('Fix it')
+      }
+      expect(pressAllows(withUnsentAuto(s, DEV.id), 'ready', ENV.id)).toBe(own)
     }
   })
 

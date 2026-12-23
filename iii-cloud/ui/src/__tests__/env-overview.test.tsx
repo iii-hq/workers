@@ -12,7 +12,22 @@ import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
 import type { CloudDeployment, Deploy, Status } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, PRESS, text, usePage, where } from './util'
+import {
+  board,
+  btn,
+  byText,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  mount,
+  PRESS,
+  text,
+  usePage,
+  where,
+  withUnsentAuto,
+} from './util'
 
 usePage()
 
@@ -825,6 +840,17 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     // No automatic fix: nothing asks the agent but the check's own hand-off, never a bare check.
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ kind: 'ready' })
+  })
+
+  it('while the message of "Do it for me" is not sent, the one button leads to it, and nobody is "on it" (D-119)', async () => {
+    const b = boards['env-blocked']
+    const env = b.status.project!.environment!.id
+    await mount(withUnsentAuto(b.status, env), ctx({ at: 'env', env }, 9), cloudAnswers(b.cloud ?? {}))
+    await settle()
+    const labels = [...(card()?.querySelectorAll('button') ?? [])].map((x) => x.textContent)
+    expect(labels).toEqual(['Open chat'])
+    expect(card()?.textContent).toContain('The message is in the chat. Send it to start your agent.')
+    expect(card()?.textContent).not.toMatch(/is on it|without asking/)
   })
 
   it('Check again says it reads until iii cloud answers, then when it read: the same answer still shows it ran', async () => {
