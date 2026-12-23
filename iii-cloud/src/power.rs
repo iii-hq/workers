@@ -458,7 +458,8 @@ async fn observer_of(ctx: &Ctx, id: &str) -> Result<(), String> {
 }
 
 /// Every schedule that calls this function is one the person made. The cron worker calls in its own name and says no
-/// schedule, so one of an agent's among them is enough to refuse.
+/// schedule, so one of an agent's among them is enough to refuse. What it can't tell: `created_by` is what the maker
+/// typed, and a change keeps it, so one made or changed through a relay can read as the person's.
 async fn schedules_of(ctx: &Ctx, id: &str) -> Result<(), String> {
     let list = ctx
         .plat

@@ -2,14 +2,22 @@
 //! taken out of it (`Order 57 accepted` is `Order {0} accepted`). One pass over the bytes, no
 //! regular expression: the lines are strangers' text.
 
+use sha2::{Digest, Sha256};
+
 use super::words;
 
 /// Where a value was, in a template. Input never holds it: control characters are dropped.
 pub const MARK: char = '\u{1}';
-/// Bytes of a line read as words; what follows is one value.
+/// Bytes of a line read at all.
+const READ: usize = 16 << 10;
+/// Bytes of a sentence; what follows is one value, and the codes in it.
 const HEAD: usize = 2_000;
-/// Values told apart in one line; what follows them is one value.
+/// Values told apart in one line; what follows them is one value, and the codes in it.
 const HOLES: usize = 40;
+/// Codes told of what follows; more of them are one word made of all.
+const CODES: usize = 12;
+/// Bytes of the fields of a JSON line; more of them are one word made of all.
+const FIELDS: usize = 1_500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -37,7 +45,74 @@ pub struct Sentence {
     pub holes: Vec<Hole>,
 }
 
+/// What a field of a JSON line says.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    /// A status, a code, a name the code has: a word, whatever it looks like.
+    Code(String),
+    /// Read as any text.
+    Text(String),
+    Value(Kind, String, Option<f64>),
+}
+
 impl Sentence {
+    /// `other` after this one.
+    pub fn join(&mut self, between: &str, other: Sentence) {
+        if !self.template.is_empty() {
+            self.template.push_str(between);
+        }
+        self.template.push_str(&other.template);
+        self.holes.extend(other.holes);
+    }
+
+    /// The fields after what was said: ` status=404 cause="no weight"`.
+    pub fn fields(&mut self, fields: &[(String, Said)], failing: bool) {
+        let mut size = 0;
+        let mut left = Hash::default();
+        for (key, said) in fields {
+            let mut one = Sentence {
+                template: format!("{key}="),
+                holes: Vec::new(),
+            };
+            match said {
+                Said::Code(word) => one.template.push_str(word),
+                Said::Text(text) => {
+                    let read = sentence_of(text, failing);
+                    let quote = if read.template.contains(' ') {
+                        "\""
+                    } else {
+                        ""
+                    };
+                    one.template.push_str(quote);
+                    one.join_raw(read);
+                    one.template.push_str(quote);
+                }
+                Said::Value(kind, value, n) => {
+                    one.template.push(MARK);
+                    one.holes.push(Hole {
+                        kind: *kind,
+                        value: short(value),
+                        n: *n,
+                    });
+                }
+            }
+            size += one.template.len();
+            if size > FIELDS || self.holes.len() + one.holes.len() > 2 * HOLES {
+                left.add(&one.template);
+            } else {
+                self.join(" ", one);
+            }
+        }
+        if let Some(word) = left.word() {
+            self.template.push_str(&word);
+        }
+    }
+
+    fn join_raw(&mut self, other: Sentence) {
+        self.template.push_str(&other.template);
+        self.holes.extend(other.holes);
+    }
+
     /// The template with its values named: `{0}`, `{1}`.
     pub fn say(template: &str) -> String {
         let mut out = String::with_capacity(template.len() + 8);
@@ -51,6 +126,23 @@ impl Sentence {
             }
         }
         out
+    }
+}
+
+/// Words too many to be told, as one word: other words give another.
+#[derive(Default)]
+struct Hash(Option<Sha256>);
+
+impl Hash {
+    fn add(&mut self, word: &str) {
+        let hash = self.0.get_or_insert_with(Sha256::new);
+        hash.update(word.as_bytes());
+        hash.update([0]);
+    }
+
+    fn word(self) -> Option<String> {
+        self.0
+            .map(|hash| format!(" …{}", hex::encode(&hash.finalize()[..4])))
     }
 }
 
@@ -97,24 +189,29 @@ pub fn invisible(c: char) -> bool {
 
 /// The sentence of one line.
 pub fn sentence(line: &str) -> Sentence {
-    let text = clean(line, HEAD * 2);
-    let start = skip_clock(&text);
-    let mut end = text.len();
-    if end - start > HEAD {
-        end = start + HEAD;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-    }
-    let mut scan = Scan::new(&text[start..end]);
+    sentence_of(line, false)
+}
+
+/// The sentence of a text. `failing`: it is known to be about a failure, though its words may not
+/// say so, and what may be a code in it is one.
+pub fn sentence_of(line: &str, failing: bool) -> Sentence {
+    let text = clean(line, READ);
+    let mut scan = Scan::new(&text[skip_clock(&text)..]);
+    scan.errorish = failing.then_some(true);
     scan.run();
-    if end < text.len() {
-        scan.rest(&text[end..]);
-    }
     Sentence {
         template: scan.out,
         holes: scan.holes,
     }
+}
+
+/// The codes in a text that is not told: each once, in order.
+pub fn codes(text: &str, failing: bool) -> String {
+    let mut scan = Scan::new(text);
+    scan.errorish = failing.then_some(true);
+    scan.codes = Some(Vec::new());
+    scan.read();
+    scan.told()
 }
 
 /// The time a logger puts first says nothing the line's own time doesn't: `[…]`, `time=…` too.
@@ -180,19 +277,25 @@ struct Scan<'a> {
     i: usize,
     out: String,
     holes: Vec<Hole>,
-    /// The last two words, when nothing but punctuation and links stand between them and here.
+    /// The last three words, when nothing but punctuation stands between them and here; of
+    /// several articles, only the last.
     word: &'a str,
     before: &'a str,
+    third: &'a str,
     /// The text is about a failure; asked once.
     errorish: Option<bool>,
     /// It is a database's query; asked once.
     sql: Option<bool>,
     /// A method and an address were read, and no status yet.
     request: bool,
+    /// The status stood before the method: `404 GET /orders/57`.
+    answered: bool,
     /// No closing quote of this kind from here on.
     unclosed: Vec<char>,
-    /// The end of a quoted text being read as words: its closing quote opens nothing.
-    closing: usize,
+    /// The quoted texts being read as words: until its end, a quote of the same kind opens nothing.
+    closing: Vec<(char, usize)>,
+    /// Set while what is read is told no more, but for the codes in it.
+    codes: Option<Vec<&'a str>>,
     /// The ends of the runs already found to hold no email address, and no id of mixed letters.
     no_email: usize,
     no_mixed: usize,
@@ -210,11 +313,14 @@ impl<'a> Scan<'a> {
             holes: Vec::new(),
             word: "",
             before: "",
+            third: "",
             errorish: None,
             sql: None,
             request: false,
+            answered: false,
             unclosed: Vec::new(),
-            closing: usize::MAX,
+            closing: Vec::new(),
+            codes: None,
             no_email: 0,
             no_mixed: 0,
             list: false,
@@ -233,24 +339,14 @@ impl<'a> Scan<'a> {
         *self.errorish.get_or_insert_with(|| words::errorish(self.s))
     }
 
-    /// The rest of the text as one value (`from` is what was read of it, if anything).
-    fn rest(&mut self, from: &str) {
-        self.holes.push(Hole {
-            kind: Kind::Text,
-            value: short(from.trim_start()),
-            n: None,
-        });
-        if !self.out.is_empty() && !self.out.ends_with(' ') {
-            self.out.push(' ');
-        }
-        self.out.push(MARK);
-    }
-
     fn hole(&mut self, end: usize, kind: Kind, n: Option<f64>) {
         let value = &self.s[self.i..end];
         self.i = end;
         self.word = "";
         self.before = "";
+        if self.codes.is_some() {
+            return self.out.push(MARK);
+        }
         // `[1, 2, 3]` is one list, whatever its length; `Order 57, 3 items` is not.
         let tail = self.out.trim_end_matches(' ');
         if let Some(last) = self.holes.last_mut()
@@ -285,20 +381,69 @@ impl<'a> Scan<'a> {
     /// `self.i..end` is a word, kept as it is.
     fn keep(&mut self, end: usize) {
         let word = &self.s[self.i..end];
-        self.before = self.word;
+        if !words::article(self.word) {
+            self.third = self.before;
+            self.before = self.word;
+        }
         self.word = word;
         self.words(end);
     }
 
+    /// `self.i..end` is a code: told also when nothing else is.
+    fn code(&mut self, end: usize) {
+        let word = &self.s[self.i..end];
+        if let Some(codes) = &mut self.codes
+            && !codes.contains(&word)
+            && codes.len() < 200
+        {
+            codes.push(word);
+        }
+        self.keep(end);
+    }
+
     fn run(&mut self) {
-        let mut prev = ' ';
+        self.read();
+        let from = self.i;
+        if self.s[from..].trim().is_empty() {
+            return;
+        }
+        // Words enough: the rest is one value, and its codes.
+        let (out, holes) = (self.out.clone(), self.holes.clone());
+        self.codes = Some(Vec::new());
+        self.read();
+        let codes = self.told();
+        (self.out, self.holes) = (out, holes);
+        self.holes.push(Hole {
+            kind: Kind::Text,
+            value: short(self.s[from..].trim_start()),
+            n: None,
+        });
+        if !self.out.is_empty() && !self.out.ends_with(' ') {
+            self.out.push(' ');
+        }
+        self.out.push(MARK);
+        self.out.push_str(&codes);
+    }
+
+    /// The codes read, each after a space.
+    fn told(&mut self) -> String {
+        let codes = self.codes.take().unwrap_or_default();
+        let mut out = String::new();
+        for code in codes.iter().take(CODES) {
+            out.push(' ');
+            out.push_str(code);
+        }
+        let mut left = Hash::default();
+        codes.iter().skip(CODES).for_each(|code| left.add(code));
+        out.push_str(&left.word().unwrap_or_default());
+        out
+    }
+
+    /// Words and values from here on, until there are enough.
+    fn read(&mut self) {
+        let mut prev = self.s[..self.i].chars().next_back().unwrap_or(' ');
         while self.i < self.b.len() {
-            if self.holes.len() >= HOLES {
-                let rest = &self.s[self.i..];
-                self.i = self.b.len();
-                if !rest.trim().is_empty() {
-                    self.rest(rest);
-                }
+            if self.codes.is_none() && (self.holes.len() >= HOLES || self.out.len() >= HEAD) {
                 return;
             }
             let from = self.i;
@@ -319,9 +464,7 @@ impl<'a> Scan<'a> {
             b'0'..=b'9' if boundary => self.digits(),
             b'+' | b'-' if self.at(self.i + 1).is_ascii_digit() && signs(prev) => self.digits(),
             b'a'..=b'z' | b'A'..=b'Z' if boundary => self.letters(),
-            b'"' | b'\'' if self.i != self.closing && (c == b'"' || boundary) => {
-                self.quoted(char::from(c), char::from(c));
-            }
+            b'"' | b'\'' if c == b'"' || boundary => self.quoted(char::from(c), char::from(c)),
             b'/' if signs(prev) || prev == '"' => self.path(self.i),
             b'$' if self.at(self.i + 1).is_ascii_digit() && boundary => {
                 // A statement's parameter; `$12.50` is an amount.
@@ -402,7 +545,7 @@ impl<'a> Scan<'a> {
             return;
         }
         if signed == 0
-            && let Some(end) = self.long_id(from)
+            && let Some(end) = self.long_id(from, self.b.len())
         {
             return self.hole(end, Kind::Id, None);
         }
@@ -422,60 +565,116 @@ impl<'a> Scan<'a> {
             return self.letters();
         }
         if self.literal_number(from, whole) {
-            return self.keep(whole);
+            return self.code(whole);
         }
         if let Some((end, kind, n)) = measure(self.s, from) {
             return self.hole(end, kind, n);
         }
         let (end, n, version) = number(self.b, from);
+        // `550 5.1.1`: the second says why.
+        if version && self.word.len() == 3 && enhanced(self.word.as_bytes()[0], &self.s[from..end])
+        {
+            return self.code(end);
+        }
         self.hole(end, if version { Kind::Id } else { Kind::Number }, n);
     }
 
     /// The digits at `from..end` are a word: an exit code, an HTTP status, an error's number.
+    /// Where it can't be told, they are: a sentence too many is seen, one too few hides a failure.
     fn literal_number(&mut self, from: usize, end: usize) -> bool {
         let next = self.at(end);
-        let len = end - from;
+        let len = end - from - usize::from(!self.b[from].is_ascii_digit());
         // `{0}` in a line would read as one of our own values.
         if next == b'}' && self.out.ends_with('{') {
             return false;
         }
-        if len > 6 || next == b'.' && self.at(end + 1).is_ascii_digit() || next == b'%' {
+        if len > 10 || next == b'.' && self.at(end + 1).is_ascii_digit() || next == b'%' {
             return false;
         }
         let (word, before) = (self.word, self.before);
-        if words::before_number_code(word) && len <= 5 + usize::from(!self.b[from].is_ascii_digit())
-        {
+        if words::before_number_code(word) && len <= 5 {
             return !words::code_of_a_thing(before);
+        }
+        // `the code was 1006`.
+        if words::link(word) && words::before_number_code(before) && len <= 5 {
+            return !words::code_of_a_thing(self.third);
         }
         let error = word.eq_ignore_ascii_case("error");
         if error && before.eq_ignore_ascii_case("os") {
             return true;
         }
+        let goes = &self.s[end..];
         // `ERROR 1062 (23000)`.
-        if error && len == 4 && self.s[end..].starts_with(" (") {
+        if error && len == 4 && goes.starts_with(" (") {
             return true;
         }
-        if len == 5 && self.at(end) == b')' && self.out.ends_with("(") && self.after_code() {
+        if len == 5 && next == b')' && self.out.ends_with('(') && self.after_code() {
+            return true;
+        }
+        // `SQLSTATE[HY000] [2002]`, `NOT_LEADER (6)`, `curl: (6)`, `(1045, "Access denied")`.
+        if len <= 5
+            && (next == b']' && self.out.ends_with("] [") && before == "SQLSTATE"
+                || next == b')'
+                    && self.out.ends_with('(')
+                    && !word.is_empty()
+                    && !words::thing(word)
+                    && self.failing()
+                || len >= 4
+                    && self.out.ends_with('(')
+                    && !self.query()
+                    && goes.starts_with(',')
+                    && goes.get(1..3).is_some_and(|g| matches!(g, " \"" | " '"))
+                || next == b')' && self.out.ends_with(": (") && !words::thing(word)
+                || next == b')'
+                    && self.out.ends_with('(')
+                    && word.len() >= 3
+                    && word.bytes().all(|c| c.is_ascii_uppercase())
+                    && !words::thing(word))
+        {
+            return true;
+        }
+        // "returned 503 rows" counts something.
+        let counts = next == b' '
+            && self.at(end + 1).is_ascii_lowercase()
+            && !words::after_status(first_word(&goes[1..]));
+        let alone = matches!(
+            next,
+            0 | b' ' | b':' | b')' | b']' | b',' | b';' | b'.' | b'"' | b'\''
+        ) && !(next == b' ' && unit(self.s, end + 1, true).is_some())
+            || next >= 0x80;
+        if alone && self.ends(&self.s[from..end], len, counts, goes) {
             return true;
         }
         if len != 3 || !(b'1'..=b'5').contains(&self.b[from]) {
             return false;
         }
         let digits = &self.s[from..end];
-        let after = self.s[end..].trim_start_matches([' ', ':', ',', '-']);
+        // `404 GET /orders/57`, `[404] GET …`: before what was asked.
+        let asked = goes.trim_start_matches([' ', ']', ')', '-', '|', ':', ',']);
+        let method = first_word(asked);
+        if words::method(method) && asked[method.len()..].starts_with([' ', '"']) {
+            self.answered = true;
+            return true;
+        }
+        if goes
+            .get(1..)
+            .is_some_and(|g| enhanced(self.b[from], first_word_of_digits(g)))
+        {
+            return true;
+        }
+        let after = goes.trim_start_matches([' ', ':', ',', '-']);
         let speaks = word.is_empty() || words::before_status(word) || words::link(word);
         if words::reason(digits, after, speaks) {
             self.request = false;
             return true;
         }
         let bad = self.b[from] >= b'4';
-        let piped = self.out.ends_with("| ") && self.s[end..].starts_with(" |");
+        let piped = self.out.ends_with("| ") && goes.starts_with(" |");
         let named = words::before_status(word) || words::link(word) && words::before_status(before);
-        // "returned 503 rows" counts something.
-        let counts = !error
-            && next == b' '
-            && self.at(end + 1).is_ascii_lowercase()
-            && !words::after_status(first_word(&self.s[end + 1..]));
+        // `500 internal server error` counts nothing; `500 orders` does.
+        let counts = counts
+            && !error
+            && !(bad && (words::protocol(word) || !words::counted(first_word(&goes[1..]))));
         let literal = piped
             || named
                 && !counts
@@ -486,11 +685,52 @@ impl<'a> Scan<'a> {
                         "got" | "received" | "returned" | "failed" | "completed"
                     ))
             || self.request && !counts && (word.is_empty() || words::link(word))
-            || bad && next == b')' && self.out.ends_with('(') && self.failing();
+            || bad && alone && !counts && self.may_be_a_status(next, goes);
         if literal {
             self.request = false;
         }
         literal
+    }
+
+    /// An error's number, or how something ended: `MySQL error 1213`, `exited with 137`, `closed: 1006`.
+    fn ends(&self, digits: &str, len: usize, counts: bool, goes: &str) -> bool {
+        let (word, before) = (self.word, self.before);
+        // `ERROR 57 --- [main]`, `ERROR [57]`: the process that wrote it.
+        if words::before_error_number(word)
+            || words::link(word) && words::before_error_number(before)
+        {
+            let many = counts && (len < 4 || self.out.ends_with(": "));
+            return !many && !goes.starts_with(" ---") && !self.out.ends_with('[');
+        }
+        if len > 5 || counts {
+            return false;
+        }
+        // A socket's own numbers begin at 1000.
+        let tied = self.out.ends_with(['(', ':', '='])
+            || self.out.ends_with(": ")
+            || word.eq_ignore_ascii_case("exited")
+            || len == 4 && digits.starts_with("10");
+        words::ended(word) && tied
+            || words::link(word) && words::ended(before)
+            || word == "returned" && words::program(before)
+            || word == "alert" && matches!(before, "SSL" | "TLS")
+    }
+
+    /// A number from 400 to 599 where nothing says what it is: a status, if something failed and
+    /// the word before it isn't one that numbers have.
+    fn may_be_a_status(&mut self, next: u8, goes: &str) -> bool {
+        // `redis:443`, `main.rs:450`; `[2026-12-23 10:05:03] [450] [ERROR]`: its process.
+        if self.out.ends_with(':')
+            || self.out == "[" && goes.starts_with("] [")
+            || words::thing(self.word)
+            || words::names_one(self.word)
+        {
+            return false;
+        }
+        words::before_status(self.before)
+            || next == b')' && self.out.ends_with('(') && !self.word.is_empty()
+            || next == b':' && self.out.is_empty()
+            || self.failing()
     }
 
     fn after_code(&self) -> bool {
@@ -533,7 +773,10 @@ impl<'a> Scan<'a> {
                 return self.words(end);
             }
         }
-        if let Some(end) = self.long_id(from).or_else(|| version_named(self.b, from)) {
+        if let Some(end) = self
+            .long_id(from, self.b.len())
+            .or_else(|| version_named(self.b, from))
+        {
             return self.hole(end, Kind::Id, None);
         }
         // Who asked, in an access log: `10.0.0.7 - ana [23/Dec/2026…`.
@@ -550,7 +793,11 @@ impl<'a> Scan<'a> {
                 } else {
                     digits
                 };
-                return self.keep(digits);
+                return if words::dashed_code(token) {
+                    self.code(digits)
+                } else {
+                    self.keep(digits)
+                };
             }
         }
         if words::method(token) && next == b' ' {
@@ -559,21 +806,36 @@ impl<'a> Scan<'a> {
             if self.at(from) == b'/' {
                 self.words(from);
                 self.path(from);
-                self.request = true;
+                self.request = !self.answered;
             } else if self.s[from..].starts_with("http") || self.at(from) == b'"' {
-                self.request = true;
+                self.request = !self.answered;
             }
             return;
         }
         match self.shape(token) {
+            Shape::Word if words::says_why(token) || token.starts_with("0x") => self.code(end),
             Shape::Word => self.keep(end),
-            Shape::Id => self.hole(end, Kind::Id, None),
+            Shape::Id => self.hole(self.pod(end), Kind::Id, None),
             Shape::Numbered(letters) => {
                 self.words(from + letters);
                 let n = self.s[self.i..end].parse().ok();
                 self.hole(end, Kind::Number, n);
             }
         }
+    }
+
+    /// `7d9f8b6c5d-x2x4z`: the end of a pod's name, whose letters are never a word's (it has no
+    /// vowel), belongs to the id before it.
+    fn pod(&self, end: usize) -> usize {
+        let last = run(self.b, end + 1, |c| {
+            matches!(c, b'b'..=b'z' | b'2' | b'4'..=b'9')
+                && !matches!(c, b'e' | b'i' | b'o' | b'u' | b'y')
+        });
+        let pod = self.at(end) == b'-'
+            && last == end + 6
+            && !self.at(last).is_ascii_alphanumeric()
+            && !matches!(self.at(last), b'-' | b'_');
+        if pod { last } else { end }
     }
 
     fn shape(&mut self, token: &str) -> Shape {
@@ -590,7 +852,18 @@ impl<'a> Scan<'a> {
         if words::code_shape(token) && self.code_here(token) {
             return Shape::Word;
         }
+        // `failed with 0xC0000005`: Windows' own statuses begin with 8 or C.
         let b = token.as_bytes();
+        if b.len() == 10
+            && token.starts_with("0x")
+            && matches!(b[2] | 0x20, b'8' | b'c')
+            && hex(b)
+            && (words::before_code(self.word)
+                || matches!(self.word, "hr" | "HRESULT")
+                || self.failing())
+        {
+            return Shape::Word;
+        }
         let (mut turns, mut digits, mut longest, mut letters) = (0, 0, 0, 0);
         for (i, c) in b.iter().enumerate() {
             let digit = c.is_ascii_digit();
@@ -613,7 +886,11 @@ impl<'a> Scan<'a> {
 
     /// `P2002` where an error's code stands; `parcel P1001` is a parcel.
     fn code_here(&mut self, token: &str) -> bool {
-        if words::before_code(self.word) {
+        if words::before_code(self.word)
+            || words::ended(self.word)
+            || words::link(self.word)
+                && (words::ended(self.before) || words::before_code(self.before))
+        {
             return !words::code_of_a_thing(self.before);
         }
         let end = self.i + token.len();
@@ -624,21 +901,22 @@ impl<'a> Scan<'a> {
         (start || alone) && self.failing()
     }
 
-    /// A UUID; or, where a run of letters, digits and dashes begins, an id made of all of it.
-    fn long_id(&mut self, from: usize) -> Option<usize> {
-        if let Some(end) = uuid(self.b, from) {
+    /// A UUID before `to`; or, where a run of letters, digits and dashes begins, an id made of all of it.
+    fn long_id(&mut self, from: usize, to: usize) -> Option<usize> {
+        let b = &self.b[..to];
+        if let Some(end) = uuid(b, from) {
             return Some(end);
         }
         if from < self.no_mixed {
             return None;
         }
         // `cus_9s6XKzkNRiz8i3`: what the id is of stays a word.
-        let kind = run(self.b, from, u8::is_ascii_lowercase);
+        let kind = run(b, from, u8::is_ascii_lowercase);
         if (2..=6).contains(&(kind - from)) && self.at(kind) == b'_' {
             self.no_mixed = kind;
             return None;
         }
-        let end = mixed(self.b, from);
+        let end = mixed(b, from);
         if end.is_err_and(|run| {
             self.no_mixed = run;
             true
@@ -676,6 +954,7 @@ impl<'a> Scan<'a> {
 
     /// `scheme` ends where `://` begins.
     fn url(&mut self, scheme: usize) {
+        let web = self.s[self.i..scheme].starts_with("http");
         self.words(scheme + 3);
         let from = self.i;
         let end = run(self.b, from, |c| address_char(*c));
@@ -687,7 +966,7 @@ impl<'a> Scan<'a> {
         if let Some(ip) = ip4(self.b, from).filter(|e| *e <= host) {
             self.hole(ip, Kind::Address, None);
         } else if self.at(from) == b'[' {
-            let close = run(self.b, from, |c| *c != b']').min(host);
+            let close = run(&self.b[..host], from, |c| *c != b']');
             let end = run(self.b, close + 1, |c| c.is_ascii_digit() || *c == b':').min(host);
             if close < host {
                 self.hole(end, Kind::Address, None);
@@ -695,6 +974,8 @@ impl<'a> Scan<'a> {
         }
         self.pieces(host, false);
         self.path(from);
+        // `fetch http://shop/57: 502`.
+        self.request = web && !self.answered;
     }
 
     /// From here to the end of the address: `/orders/57?page=2`.
@@ -712,11 +993,14 @@ impl<'a> Scan<'a> {
         self.pieces(query, true);
         while self.i < end {
             // `?page=`, `&sort=`: the names stay, the values go.
-            let name = run(self.b, self.i + 1, |c| !matches!(c, b'=' | b'&' | b'#')).min(end);
+            let asked = &self.b[..end];
+            let name = run(asked, (self.i + 1).min(end), |c| {
+                !matches!(c, b'=' | b'&' | b'#')
+            });
             self.words(name);
             if self.at(name) == b'=' && name < end {
                 self.words(name + 1);
-                let value = run(self.b, name + 1, |c| !matches!(c, b'&' | b'#')).min(end);
+                let value = run(asked, name + 1, |c| !matches!(c, b'&' | b'#'));
                 if value > self.i {
                     let kind = kind_of(&self.s[self.i..value]).0;
                     self.hole(value, kind, None);
@@ -729,19 +1013,23 @@ impl<'a> Scan<'a> {
 
     /// The parts of a host or of a path, up to `end`: an id among them is a value.
     fn pieces(&mut self, end: usize, path: bool) {
+        // Where the segment being read ends: found once, however many words it has.
+        let mut part = self.i;
         while self.i < end {
             if !self.at(self.i).is_ascii_alphanumeric() && self.at(self.i) != b'%' {
                 self.words(self.i + char_len(self.b, self.i));
                 continue;
             }
-            let part = run(self.b, self.i, |c| {
-                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'%' | b'~' | b'+')
-            })
-            .min(end);
-            let text = &self.s[self.i..part];
-            if text.contains('%') {
-                self.hole(part, Kind::Text, None);
-            } else if let Some(id) = self.long_id(self.i).filter(|e| *e <= part) {
+            if self.i >= part {
+                part = run(&self.b[..end], self.i, |c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'%' | b'~' | b'+')
+                });
+                if self.b[self.i..part].contains(&b'%') {
+                    self.hole(part, Kind::Text, None);
+                    continue;
+                }
+            }
+            if let Some(id) = self.long_id(self.i, part) {
                 self.hole(id, Kind::Id, None);
             } else {
                 let word = run(self.b, self.i, |c| c.is_ascii_alphanumeric()).min(part);
@@ -825,7 +1113,8 @@ impl<'a> Scan<'a> {
 
     fn quoted(&mut self, open: char, close: char) {
         let from = self.i + open.len_utf8();
-        if self.unclosed.contains(&close) {
+        let inside = |(c, end): &(char, usize)| *c == close && self.i <= *end;
+        if self.unclosed.contains(&close) || self.closing.iter().any(inside) {
             return self.words(from);
         }
         let mut end = from;
@@ -847,7 +1136,8 @@ impl<'a> Scan<'a> {
         let after = end + close.len_utf8();
         if !text.is_empty() && self.reads(text, after) {
             self.words(from);
-            self.closing = end;
+            self.closing.retain(|(c, _)| *c != close);
+            self.closing.push((close, end));
             return;
         }
         // `'a', 'b', 'c'` is one list.
@@ -898,7 +1188,8 @@ impl<'a> Scan<'a> {
         // `Error: 'Ana' not found` goes on after it: a value.
         let whole = next.is_empty()
             || next.starts_with([',', '}', ')', ']', ';'])
-            || next.split(' ').next().is_some_and(|w| w.contains('='));
+            // `key=` comes next, whatever its value.
+            || next.bytes().take(64).take_while(|c| *c != b' ').any(|c| c == b'=');
         // `msg="ready"`, `Error: "the van is gone"`; `KeyError: 'weight'` names a value.
         let said = whole
             && (self.out.ends_with(['=', ':']) || spaced && self.out.ends_with(": "))
@@ -908,7 +1199,18 @@ impl<'a> Scan<'a> {
             && (words::before_word(self.word)
                 || words::link(self.word) && words::before_word(self.before));
         let request = words::method(first_word(text)) && text.contains(" /");
+        // `column "weight"`, `KeyError: 'weight'`, `'AccessDenied'`: a name the code has.
+        let named = !spaced
+            && words::name(text)
+            && !self.query()
+            && (words::before_name(self.word)
+                || words::state(text)
+                || next.starts_with("object ")
+                || self.word == "name" && next.starts_with("is not defined")
+                || whole && self.out.ends_with(": ") && words::before_code(self.word)
+                || words::camel(text) && !words::names_one(self.word) && !words::thing(self.word));
         key || said
+            || named
             || word
             || request
             || !spaced && (text.starts_with('/') || text.contains("://"))
@@ -975,7 +1277,7 @@ fn short(value: &str) -> String {
 }
 
 /// What a value is, when the whole of it is one thing.
-fn kind_of(text: &str) -> (Kind, Option<f64>) {
+pub(super) fn kind_of(text: &str) -> (Kind, Option<f64>) {
     if text.len() > 80 {
         return (Kind::Text, None);
     }
@@ -1032,10 +1334,40 @@ fn signs(prev: char) -> bool {
     ) || !prev.is_ascii() && !latin(prev)
 }
 
+/// `5.1.1` after a status that begins alike: mail's own code for why.
+fn enhanced(status: u8, text: &str) -> bool {
+    let mut parts = text.split('.');
+    let mut part = || {
+        parts
+            .next()
+            .is_some_and(|p| (1..=3).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit()))
+    };
+    matches!(status, b'2' | b'4' | b'5')
+        && text.as_bytes().first() == Some(&status)
+        && text.as_bytes().get(1) == Some(&b'.')
+        && part()
+        && part()
+        && part()
+        && !part()
+}
+
+/// Digits and dots from the start of `text`, at most eleven of them.
+fn first_word_of_digits(text: &str) -> &str {
+    let end = run(&text.as_bytes()[..text.len().min(11)], 0, |c| {
+        c.is_ascii_digit() || *c == b'.'
+    });
+    &text[..end]
+}
+
+/// The first word of `text`, looked for in its first forty bytes.
 fn first_word(text: &str) -> &str {
-    text.split([' ', ',', ';', ':', '.', ')', '"'])
-        .next()
-        .unwrap_or("")
+    let near = &text.as_bytes()[..text.len().min(40)];
+    let ends = |c: &u8| matches!(c, b' ' | b',' | b';' | b':' | b'.' | b')' | b'"');
+    let mut end = near.iter().position(ends).unwrap_or(near.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn address_char(c: u8) -> bool {
@@ -1158,11 +1490,10 @@ fn number(b: &[u8], from: usize) -> (usize, Option<f64>, bool) {
     let threes = groups[1..].iter().all(|g| g.2 - g.1 == 3) && groups[0].2 - groups[0].1 <= 3;
     if dots >= 2 && !threes && groups[1..].iter().all(|g| g.0 == b'.') {
         // `1.4.2-rc.1+57` too.
-        let tail = run(b, end, |c| {
-            c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.')
-        });
         let more = if matches!(b.get(end), Some(b'-' | b'+')) {
-            tail
+            run(b, end, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.')
+            })
         } else {
             end
         };
@@ -1303,7 +1634,9 @@ fn measure(s: &str, from: usize) -> Option<(usize, Kind, Option<f64>)> {
     let b = s.as_bytes();
     let mut i = from;
     let mut found: Option<(usize, Kind, f64)> = None;
-    loop {
+    // Days, hours, minutes, seconds and three smaller: a longer chain is none, and reading it from
+    // each of its numbers would take forever.
+    for _ in 0..7 {
         let (end, n, version) = number(b, i);
         if version || b[end - 1] == b'%' {
             break;
@@ -1440,10 +1773,12 @@ fn part(b: &[u8], i: usize, min: usize, max: usize, low: u32, high: u32) -> Opti
     (low..=high).contains(&n).then_some(end)
 }
 
+/// The word at `i`, for a month or a day: a longer one than any of them isn't read to its end.
 fn word_at(b: &[u8], i: usize) -> &[u8] {
     let end = i.min(b.len())
         + b[i.min(b.len())..]
             .iter()
+            .take(12)
             .take_while(|c| c.is_ascii_alphabetic() || **c >= 0x80)
             .count();
     &b[i.min(b.len())..end]
@@ -1687,8 +2022,35 @@ fn named_date(b: &[u8], from: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    fn said(line: &str) -> String {
-        Sentence::say(&sentence(line).template)
+    /// What a line of the log says, whatever it is written in.
+    fn whole(line: &str) -> String {
+        use crate::fold::entry::{Level, Line, entries};
+        let (level, line) = match line.strip_prefix("! ") {
+            Some(line) => (Level::Error, line),
+            None => (Level::Info, line),
+        };
+        let line = match line.starts_with('{') {
+            true => line.to_string(),
+            false => line
+                .replace("\\e", "\u{1b}")
+                .replace("\\n", "\n")
+                .replace("\\t", "\t"),
+        };
+        let line = Line {
+            at: 0,
+            source: "worker".into(),
+            worker: None,
+            group: None,
+            deployment: None,
+            level,
+            text: line,
+            trace: None,
+        };
+        let said: Vec<String> = entries(&[line], true)
+            .iter()
+            .map(|e| Sentence::say(&e.sentence.template))
+            .collect();
+        said.join(" // ")
     }
 
     /// Every line of the corpus says its group's sentence, and no two groups say the same.
@@ -1707,12 +2069,7 @@ mod tests {
                 continue;
             }
             lines += 1;
-            let line = if line.starts_with('{') {
-                line.to_string()
-            } else {
-                line.replace("\\e", "\u{1b}").replace("\\n", "\n")
-            };
-            let got = said(&crate::fold::head::head(&line).text);
+            let got = whole(line);
             if got != want {
                 wrong.push(format!("{line}\n  want {want}\n  got  {got}"));
             }
@@ -1723,6 +2080,6 @@ mod tests {
             wrong.len(),
             wrong.join("\n")
         );
-        assert!(lines >= 400, "{lines} lines");
+        assert!(lines >= 1_000, "{lines} lines");
     }
 }

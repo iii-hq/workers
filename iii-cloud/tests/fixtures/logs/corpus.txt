@@ -1,8 +1,9 @@
 # Made-up log lines, and the sentence each group of them says.
 #
 # `= sentence` begins a group: every line under it, up to an empty line, must read as that
-# sentence, and no two groups may read alike. `\n` in a line is a line break in the message,
-# `\e` the escape of a color. In JSON lines they are JSON's own.
+# sentence, and no two groups may read alike. `\n` in a line is a line break in the message, `\t`
+# a tab, `\e` the escape of a color; in JSON lines they are JSON's own. `! ` before a line: iii
+# cloud says it is an error. ` // ` between two sentences: the message is read as two.
 
 # ── Plain sentences: numbers, ids, amounts ──────────────────────────────────────────────
 = Order {0} accepted
@@ -102,7 +103,7 @@ Checking hono@4.12.0 for updates
 worker1 is ready
 worker12 is ready
 
-= pod courier-{0}-{1} evicted
+= pod courier-{0} evicted
 pod courier-7d9f8b6c5d-x2x4z evicted
 pod courier-6c8d5b9f7f-q8w2k evicted
 
@@ -408,8 +409,10 @@ Connection reset by peer (os error 104)
 = Connection refused (os error 111)
 Connection refused (os error 111)
 
-= ERROR 1062 (23000): Duplicate entry '{0}' for key '{1}'
+= ERROR 1062 (23000): Duplicate entry '{0}' for key 'orders.PRIMARY'
 ERROR 1062 (23000): Duplicate entry '57' for key 'orders.PRIMARY'
+
+= ERROR 1062 (23000): Duplicate entry '{0}' for key 'customers.email'
 ERROR 1062 (23000): Duplicate entry 'ana@acme.test' for key 'customers.email'
 
 = ERROR 1213 (40001): Deadlock found when trying to get lock
@@ -455,8 +458,10 @@ Customer "Ana Souza" not found
 Customer "Leo" not found
 Customer "57" not found
 
-= relation "{0}" does not exist
+= relation "orders" does not exist
 relation "orders" does not exist
+
+= relation "parcels" does not exist
 relation "parcels" does not exist
 
 = Can't find '{0}' in the catalogue
@@ -519,8 +524,10 @@ slow query (1204.3ms): SELECT count(*) FROM orders WHERE city = $1
 slow query (902ms): SELECT count(*) FROM orders WHERE city = $1
 
 # ── Node ────────────────────────────────────────────────────────────────────────────────
-= TypeError: Cannot read properties of undefined (reading '{0}')
+= TypeError: Cannot read properties of undefined (reading 'weight')
 TypeError: Cannot read properties of undefined (reading 'weight')
+
+= TypeError: Cannot read properties of undefined (reading 'id')
 TypeError: Cannot read properties of undefined (reading 'id')
 
 = (node:{0}) DeprecationWarning: punycode is deprecated
@@ -540,6 +547,8 @@ SyntaxError: Unexpected token < in JSON at position 57
 {"level":30,"time":1766484303123,"pid":57,"hostname":"courier-7d9f","orderId":57,"msg":"order accepted"}
 {"level":30,"time":1766484309123,"pid":57,"hostname":"courier-7d9f","orderId":58,"msg":"order accepted"}
 {"msg":"order accepted","orderId":59,"level":"info"}
+{"level":"info","msg":"order accepted","orderId":57}
+{"level":"info","msg":"order accepted","orderId":1204}
 
 = order {0} accepted
 {"level":"info","msg":"order 57 accepted"}
@@ -548,9 +557,13 @@ SyntaxError: Unexpected token < in JSON at position 57
 = request completed (GET /orders/{0} 200)
 {"level":30,"req":{"id":1,"method":"GET","url":"/orders/57"},"res":{"statusCode":200},"responseTime":12,"msg":"request completed"}
 {"level":30,"req":{"id":2,"method":"GET","url":"/orders/58"},"res":{"statusCode":200},"responseTime":3,"msg":"request completed"}
+{"level":30,"time":1766484000123,"pid":7,"hostname":"a-1","msg":"request completed","responseTime":12,"req":{"id":1,"method":"GET","url":"/orders/57"},"res":{"statusCode":200}}
+{"level":30,"time":1766484000999,"pid":7,"hostname":"a-2","msg":"request completed","responseTime":3,"req":{"id":2,"method":"GET","url":"/orders/58"},"res":{"statusCode":200}}
 
 = request completed (GET /orders/{0} 500)
 {"level":30,"req":{"id":3,"method":"GET","url":"/orders/57"},"res":{"statusCode":500},"responseTime":3,"msg":"request completed"}
+{"level":"info","msg":"request completed","request":{"method":"GET","uri":"/orders/57"},"status":500}
+{"level":"info","msg":"request completed","req":{"method":"GET","url":"/orders/57"},"res":{"status":500}}
 
 = pickup failed: connect ECONNREFUSED {0} code=ECONNREFUSED
 {"level":"error","msg":"pickup failed","err":{"type":"Error","message":"connect ECONNREFUSED 10.0.0.7:443","code":"ECONNREFUSED","stack":"Error: connect ECONNREFUSED 10.0.0.7:443\n    at pickup (/app/pickup.js:57:5)"}}
@@ -613,8 +626,10 @@ INFO:     10.0.0.7:53211 - "GET /orders/57 HTTP/1.1" 404 Not Found
 ERROR:root:Failed to pack order 57
 ERROR:root:Failed to pack order 58
 
-= KeyError: '{0}'
+= KeyError: 'weight'
 KeyError: 'weight'
+
+= KeyError: 'carrier'
 KeyError: 'carrier'
 
 = [{0}: INFO/MainProcess] Task courier.tasks.sync[{1}] succeeded in {2}: None
@@ -641,6 +656,7 @@ Usuário “Leo” não encontrado
 = 注文 {0} を受け付けました
 注文 57 を受け付けました
 注文 58 を受け付けました
+注文 1204 を受け付けました
 
 = 注文{0}を受け付けました（{1}）
 注文57を受け付けました（1.2秒）
@@ -704,16 +720,20 @@ java.lang.IllegalStateException: Order 58 is already packed
 = java.lang.NullPointerException: Order {0} is already packed
 java.lang.NullPointerException: Order 57 is already packed
 
-= PHP Warning: Undefined array key "{0}" in /app/src/Order.php on line {1}
+= PHP Warning: Undefined array key "weight" in /app/src/Order.php on line {0}
 PHP Warning:  Undefined array key "weight" in /app/src/Order.php on line 57
+
+= PHP Warning: Undefined array key "city" in /app/src/Order.php on line {0}
 PHP Warning:  Undefined array key "city" in /app/src/Order.php on line 9
 
 = ActiveRecord::RecordNotFound (Couldn't find Order with 'id'={0}):
 ActiveRecord::RecordNotFound (Couldn't find Order with 'id'=57):
 ActiveRecord::RecordNotFound (Couldn't find Order with 'id'=58):
 
-= duplicate key value violates unique constraint "{0}"
+= duplicate key value violates unique constraint "orders_pkey"
 duplicate key value violates unique constraint "orders_pkey"
+
+= duplicate key value violates unique constraint "customers_email_key"
 duplicate key value violates unique constraint "customers_email_key"
 
 = canceling statement due to statement timeout after {0}
@@ -861,3 +881,2151 @@ ConnectionError: Error 111 connecting to redis:6379. Connection refused.
 = WebSocket connection to 'ws://{0}/' failed: Unexpected response code: 502
 WebSocket connection to 'ws://127.0.0.1:49134/' failed: Unexpected response code: 502
 WebSocket connection to 'ws://10.0.0.7:49134/' failed: Unexpected response code: 502
+
+# ── Two failures are never one: the pairs of a review ─────────────────────────────────
+= request failed status=404
+{"level":"error","msg":"request failed","status":"404"}
+{"level":"error","msg":"request failed","httpStatus":404}
+{"level":"error","msg":"request failed","response":{"status":404,"data":"x"}}
+{"level":"error","msg":"request failed","error":{"response":{"status":404}}}
+
+= request failed status=500
+{"level":"error","msg":"request failed","status":"500"}
+{"level":"error","msg":"request failed","httpStatus":500}
+{"level":"error","msg":"request failed","response":{"status":500,"data":"x"}}
+{"level":"error","msg":"request failed","error":{"response":{"status":500}}}
+
+= request failed responseStatus=404
+{"level":"error","msg":"request failed","responseStatus":404}
+
+= request failed responseStatus=500
+{"level":"error","msg":"request failed","responseStatus":500}
+
+= request failed http.response.status_code=404
+{"level":"error","msg":"request failed","http.response.status_code":404}
+
+= request failed http.response.status_code=500
+{"level":"error","msg":"request failed","http.response.status_code":500}
+
+= request failed status_code=404
+{"level":"error","message":"request failed","http":{"response":{"status_code":404}}}
+
+= request failed status_code=500
+{"level":"error","message":"request failed","http":{"response":{"status_code":500}}}
+
+= upstream failed upstream_status=404
+{"level":"error","msg":"upstream failed","upstream_status":404}
+
+= upstream failed upstream_status=500
+{"level":"error","msg":"upstream failed","upstream_status":500}
+
+= request failed: bad status=404
+{"level":"error","msg":"request failed","err":{"message":"bad","status":404}}
+
+= request failed: bad status=500
+{"level":"error","msg":"request failed","err":{"message":"bad","status":500}}
+
+= request failed: bad statusCode=404
+{"level":"error","msg":"request failed","err":{"message":"bad","statusCode":404}}
+
+= request failed: bad statusCode=500
+{"level":"error","msg":"request failed","err":{"message":"bad","statusCode":500}}
+
+= container exited exitCode=137
+{"level":"error","msg":"container exited","exitCode":137}
+
+= container exited exitCode=1
+{"level":"error","msg":"container exited","exitCode":1}
+
+= container exited exit_code=137
+{"level":"error","msg":"container exited","exit_code":137}
+
+= container exited exit_code=1
+{"level":"error","msg":"container exited","exit_code":1}
+
+= container exited signal=SIGKILL
+{"level":"error","msg":"container exited","signal":"SIGKILL"}
+
+= container exited signal=SIGTERM
+{"level":"error","msg":"container exited","signal":"SIGTERM"}
+
+= connect failed errno=-104
+{"level":"error","msg":"connect failed","errno":-104}
+
+= connect failed errno=-111
+{"level":"error","msg":"connect failed","errno":-111}
+
+= connect failed code=ECONNREFUSED
+{"level":"error","msg":"connect failed","err":{"code":"ECONNREFUSED"}}
+
+= connect failed code=ETIMEDOUT
+{"level":"error","msg":"connect failed","err":{"code":"ETIMEDOUT"}}
+
+= query failed name=TimeoutError
+{"level":"error","msg":"query failed","err":{"name":"TimeoutError"}}
+
+= query failed name=DeadlockError
+{"level":"error","msg":"query failed","err":{"name":"DeadlockError"}}
+
+= query failed type=TimeoutError
+{"level":"error","msg":"query failed","err":{"type":"TimeoutError"}}
+
+= query failed type=DeadlockError
+{"level":"error","msg":"query failed","err":{"type":"DeadlockError"}}
+
+= query failed sqlState=40001
+{"level":"error","msg":"query failed","sqlState":"40001"}
+
+= query failed sqlState=23505
+{"level":"error","msg":"query failed","sqlState":"23505"}
+
+= query failed sqlstate=40001
+{"level":"error","msg":"query failed","sqlstate":"40001"}
+
+= query failed sqlstate=23505
+{"level":"error","msg":"query failed","sqlstate":"23505"}
+
+= query failed code=40001
+{"level":"error","msg":"query failed","err":{"code":"40001"}}
+
+= query failed code=23505
+{"level":"error","msg":"query failed","err":{"code":"23505"}}
+
+= query failed errno=1062
+{"level":"error","msg":"query failed","err":{"errno":1062}}
+
+= query failed errno=1213
+{"level":"error","msg":"query failed","err":{"errno":1213}}
+
+= query failed: deadlock
+{"level":"error","msg":"query failed","error":"deadlock"}
+
+= query failed: timeout
+{"level":"error","msg":"query failed","error":"timeout"}
+
+= query failed cause=deadlock
+{"level":"error","msg":"query failed","cause":"deadlock"}
+{"level":"error","msg":"query failed","err":{"cause":{"message":"deadlock"}}}
+
+= query failed cause=timeout
+{"level":"error","msg":"query failed","cause":"timeout"}
+{"level":"error","msg":"query failed","err":{"cause":{"message":"timeout"}}}
+
+= call failed grpc_code=14
+{"level":"error","msg":"call failed","grpc_code":14}
+
+= call failed grpc_code=4
+{"level":"error","msg":"call failed","grpc_code":4}
+
+= job done result=ok
+{"level":"info","msg":"job done","result":"ok"}
+
+= job done result=failed
+{"level":"info","msg":"job done","result":"failed"}
+
+= job done outcome=ok
+{"level":"info","msg":"job done","outcome":"ok"}
+
+= job done outcome=failed
+{"level":"info","msg":"job done","outcome":"failed"}
+
+= job done ok=true
+{"level":"info","msg":"job done","ok":true}
+
+= job done ok=false
+{"level":"info","msg":"job done","ok":false}
+
+= job done success=true
+{"level":"info","msg":"job done","success":true}
+
+= job done success=false
+{"level":"info","msg":"job done","success":false}
+
+= GET /orders/{0} -> 404
+GET /orders/57 -> 404
+
+= GET /orders/{0} -> 500
+GET /orders/57 -> 500
+
+= GET /orders/{0} → 404 ({1})
+GET /orders/57 → 404 (12ms)
+
+= GET /orders/{0} → 500 ({1})
+GET /orders/57 → 500 (12ms)
+
+= GET /orders/{0} => 404
+GET /orders/57 => 404
+
+= GET /orders/{0} => 500
+GET /orders/57 => 500
+
+= GET /orders/{0} [404] {1}
+GET /orders/57 [404] 12ms
+
+= GET /orders/{0} [500] {1}
+GET /orders/57 [500] 12ms
+
+= GET /orders/{0} - 404 - {1}
+GET /orders/57 - 404 - 12ms
+
+= GET /orders/{0} - 500 - {1}
+GET /orders/57 - 500 - 12ms
+
+= [404] GET /orders/{0}
+[404] GET /orders/57
+
+= [500] GET /orders/{0}
+[500] GET /orders/57
+
+= 404 GET /orders/{0} {1}
+404 GET /orders/57 12ms
+
+= 500 GET /orders/{0} {1}
+500 GET /orders/57 12ms
+
+= 404 - GET /orders/{0} {1}
+404 - GET /orders/57 12ms
+
+= 500 - GET /orders/{0} {1}
+500 - GET /orders/57 12ms
+
+= ← 404 GET /orders/{0}
+← 404 GET /orders/57
+
+= ← 500 GET /orders/{0}
+← 500 GET /orders/57
+
+= <-- GET /orders/{0} 404
+<-- GET /orders/57 404
+
+= <-- GET /orders/{0} 500
+<-- GET /orders/57 500
+
+= --> GET /orders/{0} 404 {1}
+--> GET /orders/57 404 12ms
+
+= --> GET /orders/{0} 500 {1}
+--> GET /orders/57 500 12ms
+
+= GET /orders/{0} in {1} 404
+GET /orders/57 in 12ms 404
+
+= GET /orders/{0} in {1} 500
+GET /orders/57 in 12ms 500
+
+= GET /orders/{0} {1} 404
+GET /orders/57 12ms 404
+
+= GET /orders/{0} {1} 500
+GET /orders/57 12ms 500
+
+= GET /orders/{0} status 404 in {1}
+GET /orders/57 status 404 in 12ms
+
+= GET /orders/{0} status 500 in {1}
+GET /orders/57 status 500 in 12ms
+
+= GET /orders/{0} finished with 404
+GET /orders/57 finished with 404
+
+= GET /orders/{0} finished with 500
+GET /orders/57 finished with 500
+
+= GET /orders/{0} answered 404
+GET /orders/57 answered 404
+
+= GET /orders/{0} answered 500
+GET /orders/57 answered 500
+
+= Request to the shop failed: 404
+Request to the shop failed: 404
+
+= Request to the shop failed: 500
+Request to the shop failed: 500
+
+= Request to the shop failed (404)
+Request to the shop failed (404)
+
+= Request to the shop failed (500)
+Request to the shop failed (500)
+
+= Request to the shop failed with 404
+Request to the shop failed with 404
+
+= Request to the shop failed with 500
+Request to the shop failed with 500
+
+= Request to the shop failed with a 404
+Request to the shop failed with a 404
+
+= Request to the shop failed with a 500
+Request to the shop failed with a 500
+
+= Request to the shop gave 404
+Request to the shop gave 404
+
+= Request to the shop gave 500
+Request to the shop gave 500
+
+= Upstream 502 from courier
+Upstream 502 from courier
+
+= Upstream 504 from courier
+Upstream 504 from courier
+
+= upstream=courier 502
+upstream=courier 502
+
+= upstream=courier 504
+upstream=courier 504
+
+= got a 404 from courier
+got a 404 from courier
+
+= got a 500 from courier
+got a 500 from courier
+
+= courier said 404
+courier said 404
+
+= courier said 500
+courier said 500
+
+= HTTP 404
+HTTP 404
+
+= HTTP 500
+HTTP 500
+
+= HTTP error 404
+HTTP error 404
+
+= HTTP error 500
+HTTP error 500
+
+= HTTPError: 404 Client Error: Not Found for url: http://shop/x
+HTTPError: 404 Client Error: Not Found for url: http://shop/x
+
+= HTTPError: 500 Server Error: Internal Server Error for url: http://shop/x
+HTTPError: 500 Server Error: Internal Server Error for url: http://shop/x
+
+= HTTP/1.1 404
+HTTP/1.1 404
+
+= HTTP/1.1 500
+HTTP/1.1 500
+
+= ERROR 404 on /orders
+ERROR 404 on /orders
+
+= ERROR 500 on /orders
+ERROR 500 on /orders
+
+= Error 404
+Error 404
+
+= Error 500
+Error 500
+
+= error: 404
+error: 404
+
+= error: 500
+error: 500
+
+= err=404
+err=404
+
+= err=500
+err=500
+
+= code=404
+code=404
+
+= code=500
+code=500
+
+= code: 404
+code: 404
+
+= code: 500
+code: 500
+
+= (code 404)
+(code 404)
+
+= (code 500)
+(code 500)
+
+= (status: 404)
+(status: 404)
+
+= (status: 500)
+(status: 500)
+
+= status=404
+status=404
+
+= status=500
+status=500
+
+= status:404
+status:404
+
+= status:500
+status:500
+
+= statusCode=404
+statusCode=404
+
+= statusCode=500
+statusCode=500
+
+= status_code: 404,
+status_code: 404,
+
+= status_code: 500,
+status_code: 500,
+
+= http_status=404
+http_status=404
+
+= http_status=500
+http_status=500
+
+= resp_status=404
+resp_status=404
+
+= resp_status=500
+resp_status=500
+
+= sc=404
+sc=404
+
+= sc=500
+sc=500
+
+= Fetch failed, response was 404
+Fetch failed, response was 404
+
+= Fetch failed, response was 500
+Fetch failed, response was 500
+
+= Resposta 404 do correio
+Resposta 404 do correio
+
+= Resposta 500 do correio
+Resposta 500 do correio
+
+= Falha HTTP 404 ao chamar o correio
+Falha HTTP 404 ao chamar o correio
+
+= Falha HTTP 500 ao chamar o correio
+Falha HTTP 500 ao chamar o correio
+
+= ステータス 404 を受け取りました
+ステータス 404 を受け取りました
+
+= ステータス 500 を受け取りました
+ステータス 500 を受け取りました
+
+= ステータス: 404
+ステータス: 404
+
+= ステータス: 500
+ステータス: 500
+
+= exit code 137
+exit code 137
+
+= exit code 1
+exit code 1
+
+= exited with code 137
+exited with code 137
+
+= exited with code 1
+exited with code 1
+
+= exited with 137
+exited with 137
+
+= exited with 1
+exited with 1
+
+= exited (137)
+exited (137)
+
+= exited (1)
+exited (1)
+
+= Exited (137) {0} ago
+Exited (137) 3 seconds ago
+
+= Exited (1) {0} ago
+Exited (1) 3 seconds ago
+
+= exit status 137
+exit status 137
+
+= exit status 1
+exit status 1
+
+= exitCode=137
+exitCode=137
+
+= exitCode=1
+exitCode=1
+
+= exit=137
+exit=137
+
+= exit=1
+exit=1
+
+= process ended, code 137
+process ended, code 137
+
+= process ended, code 1
+process ended, code 1
+
+= process terminated with exit code: 137
+process terminated with exit code: 137
+
+= process terminated with exit code: 1
+process terminated with exit code: 1
+
+= process returned 137
+process returned 137
+
+= process returned 1
+process returned 1
+
+= terminated by signal 9
+terminated by signal 9
+
+= terminated by signal 15
+terminated by signal 15
+
+= killed (signal: 9)
+killed (signal: 9)
+
+= killed (signal: 15)
+killed (signal: 15)
+
+= npm ERR! code ELIFECYCLE
+npm ERR! code ELIFECYCLE
+
+= npm ERR! code ENOENT
+npm ERR! code ENOENT
+
+= npm ERR! errno 137
+npm ERR! errno 137
+
+= npm ERR! errno 1
+npm ERR! errno 1
+
+= SQLSTATE[40001]: Serialization failure
+SQLSTATE[40001]: Serialization failure
+
+= SQLSTATE[23505]: Unique violation
+SQLSTATE[23505]: Unique violation
+
+= SQLSTATE[HY000] [2002] Connection refused
+SQLSTATE[HY000] [2002] Connection refused
+
+= SQLSTATE[HY000] [1045] Connection refused
+SQLSTATE[HY000] [1045] Connection refused
+
+= ERROR 1213 (40001): x
+ERROR 1213 (40001): x
+
+= ERROR 1062 (23000): x
+ERROR 1062 (23000): x
+
+= MySQL error 1213
+MySQL error 1213
+
+= MySQL error 1062
+MySQL error 1062
+
+= Error 1213: Deadlock found
+Error 1213: Deadlock found
+
+= Error 1062: Deadlock found
+Error 1062: Deadlock found
+
+= Error 1213 (40001): Deadlock found
+Error 1213 (40001): Deadlock found
+
+= Error 1062 (23000): Deadlock found
+Error 1062 (23000): Deadlock found
+
+= pq: error 40001
+pq: error 40001
+
+= pq: error 23505
+pq: error 23505
+
+= (sqlstate 40001)
+(sqlstate 40001)
+
+= (sqlstate 23505)
+(sqlstate 23505)
+
+= ERROR: 40001: could not serialize
+ERROR: 40001: could not serialize
+
+= ERROR: 23505: could not serialize
+ERROR: 23505: could not serialize
+
+= PrismaClientKnownRequestError: P2002
+PrismaClientKnownRequestError: P2002
+
+= PrismaClientKnownRequestError: P2025
+PrismaClientKnownRequestError: P2025
+
+= Prisma P2002 on orders
+Prisma P2002 on orders
+
+= Prisma P2025 on orders
+Prisma P2025 on orders
+
+= [P2002] Unique constraint
+[P2002] Unique constraint
+
+= [P2025] Unique constraint
+[P2025] Unique constraint
+
+= Redis error MOVED
+Redis error MOVED
+
+= Redis error ASK
+Redis error ASK
+
+= WSAError 10061
+WSAError 10061
+
+= WSAError 10060
+WSAError 10060
+
+= [WinError 10061] No connection
+[WinError 10061] No connection
+
+= [WinError 10060] No connection
+[WinError 10060] No connection
+
+= [Errno 104] Connection reset
+[Errno 104] Connection reset
+
+= [Errno 111] Connection reset
+[Errno 111] Connection reset
+
+= OSError: [Errno 28] No space
+OSError: [Errno 28] No space
+
+= OSError: [Errno 24] No space
+OSError: [Errno 24] No space
+
+= os error 104
+os error 104
+
+= os error 111
+os error 111
+
+= (os error 104)
+(os error 104)
+
+= (os error 111)
+(os error 111)
+
+= error code: 1015
+error code: 1015
+
+= error code: 1020
+error code: 1020
+
+= Cloudflare error 1015
+Cloudflare error 1015
+
+= Cloudflare error 1020
+Cloudflare error 1020
+
+= kafka error code 3
+kafka error code 3
+
+= kafka error code 5
+kafka error code 5
+
+= Kafka: NOT_LEADER (6)
+Kafka: NOT_LEADER (6)
+
+= Kafka: NOT_LEADER (7)
+Kafka: NOT_LEADER (7)
+
+= error[E0502]: cannot borrow
+error[E0502]: cannot borrow
+
+= error[E0499]: cannot borrow
+error[E0499]: cannot borrow
+
+= TS2345: Argument
+TS2345: Argument
+
+= TS2322: Argument
+TS2322: Argument
+
+= error TS2345: Argument
+error TS2345: Argument
+
+= error TS2322: Argument
+error TS2322: Argument
+
+= SMTP 550 mailbox unavailable
+SMTP 550 mailbox unavailable
+
+= SMTP 421 mailbox unavailable
+SMTP 421 mailbox unavailable
+
+= SMTP error 550
+SMTP error 550
+
+= SMTP error 421
+SMTP error 421
+
+= 550 5.1.1 user unknown
+550 5.1.1 user unknown
+
+= 550 5.7.1 user unknown
+550 5.7.1 user unknown
+
+= close code 1006
+close code 1006
+
+= close code 1011
+close code 1011
+
+= WebSocket closed: 1006
+WebSocket closed: 1006
+
+= WebSocket closed: 1011
+WebSocket closed: 1011
+
+= websocket closed (1006)
+websocket closed (1006)
+
+= websocket closed (1011)
+websocket closed (1011)
+
+= websocket closed with code 1006
+websocket closed with code 1006
+
+= websocket closed with code 1011
+websocket closed with code 1011
+
+= rpc error: code = 14
+rpc error: code = 14
+
+= rpc error: code = 4
+rpc error: code = 4
+
+= rpc error: code = Unavailable desc = x
+rpc error: code = Unavailable desc = x
+
+= rpc error: code = DeadlineExceeded desc = x
+rpc error: code = DeadlineExceeded desc = x
+
+= grpc-status: 14
+grpc-status: 14
+
+= grpc-status: 4
+grpc-status: 4
+
+= AWS error 'AccessDenied'
+AWS error 'AccessDenied'
+
+= AWS error 'NoSuchKey'
+AWS error 'NoSuchKey'
+
+= AWS said "AccessDenied"
+AWS said "AccessDenied"
+
+= AWS said "NoSuchKey"
+AWS said "NoSuchKey"
+
+= S3 answered 'AccessDenied' for courier
+S3 answered 'AccessDenied' for courier
+
+= S3 answered 'NoSuchKey' for courier
+S3 answered 'NoSuchKey' for courier
+
+= KeyError: 'height'
+KeyError: 'height'
+
+= state changed to 'ready'
+state changed to 'ready'
+
+= state changed to 'failed'
+state changed to 'failed'
+
+= state changed from "ready" to "failed"
+state changed from "ready" to "failed"
+
+= state changed from "failed" to "ready"
+state changed from "failed" to "ready"
+
+= health check "database" failed
+health check "database" failed
+
+= health check "queue" failed
+health check "queue" failed
+
+= Worker 'courier' stopped
+Worker 'courier' stopped
+
+= Worker 'shop' stopped
+Worker 'shop' stopped
+
+= order accepted in Natal
+order accepted in Natal
+
+= order accepted in Recife
+order accepted in Recife
+
+= key={0} missing
+key=orders missing
+key=shop missing
+
+= name={0} missing
+name=orders missing
+name=shop missing
+
+= host={0} lost
+host=db lost
+host=queue lost
+
+= Migration {0}_init applied
+Migration 0001_init applied
+
+= Migration {0}_orders applied
+Migration 0002_orders applied
+
+= TLS {0} used
+TLS 1.2 used
+TLS 1.3 used
+
+= TLSv1.2 used
+TLSv1.2 used
+
+= TLSv1.3 used
+TLSv1.3 used
+
+= Node.js v20 found
+Node.js v20 found
+
+= Node.js v22 found
+Node.js v22 found
+
+= Python {0} found
+Python 3.11 found
+Python 3.12 found
+
+= table orders_v1 dropped
+table orders_v1 dropped
+
+= table orders_v2 dropped
+table orders_v2 dropped
+
+= temperature {0}
+temperature -5
+temperature 5
+
+= pt: conexão recusada
+pt: conexão recusada
+
+= pt: conexão aceita
+pt: conexão aceita
+
+= 接続が拒否されました
+接続が拒否されました
+
+= 接続が成功しました
+接続が成功しました
+
+= [req {0}] checkout finished in {1}
+[req 9f3a2c] checkout finished in 0.41 sec
+[req 77bc01] checkout finished in 12 sec
+
+= User {0} logged in from {1}
+User 42 logged in from 203.0.113.9
+User 7 logged in from 198.51.100.23
+
+= Pickup pi_{0} captured
+Pickup pi_3PqLkQ2eZvKYlo2C1a2b3c4d captured
+Pickup pi_1NabcdEFGHijklMNOPqrstuv captured
+
+= Label LBL-{0}-{1} generated
+Label LBL-2026-00123 generated
+Label LBL-2026-00987 generated
+
+= Order ORD-{0} packed
+Order ORD-7781 packed
+Order ORD-9012 packed
+
+= Order ORD_{0} packed
+Order ORD_7781 packed
+Order ORD_9012 packed
+
+= Task {0} done
+Task a1b2c3 done
+Task d4e5f6 done
+Task 123456 done
+
+= Task abcdef done
+Task abcdef done
+
+= job=reindex id={0} took={1}
+job=reindex id=7781 took=1.2s
+job=reindex id=7782 took=800ms
+
+= Published message with key {0} to partition {1} at offset {2}
+Published message with key 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b to partition 3 at offset 88123
+Published message with key 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8c to partition 0 at offset 9
+
+= Worker {0} (pid {1}) exited cleanly
+Worker 3 (pid 4412) exited cleanly
+Worker 11 (pid 98) exited cleanly
+
+= cron job started at {0}
+cron job started at 03:00
+cron job started at 14:30
+cron job started at 3:00 AM
+cron job started at 11:30 PM
+
+= INFO order accepted
+2026-12-23T10:00:00.123Z INFO order accepted
+2026-12-22T01:02:03Z INFO order accepted
+
+= pedido aceito
+23/12/2026 10:00:00 pedido aceito
+24/12/2026 11:30:12 pedido aceito
+12-23-2026 10:00:00 pedido aceito
+12-24-2026 11:30:12 pedido aceito
+2026/12/23 10:00:00 pedido aceito
+2026/12/24 11:30:12 pedido aceito
+
+= Pedido nº {0} aceito com {1} kg
+Pedido nº 57 aceito com 12,90 kg
+Pedido nº 58 aceito com 1.204,33 kg
+
+= 注文{0}を受け付けました
+注文57を受け付けました
+注文1204を受け付けました
+
+= ユーザー{0}がログインしました
+ユーザーana@acme.testがログインしました
+ユーザーleo@acme.testがログインしました
+
+= 処理時間: {0}
+処理時間: 1.2秒
+処理時間: 340ミリ秒
+
+= GET /v1/orders/{0}/items/{1} 200 {2}
+GET /v1/orders/57/items/abc123def456 200 12ms
+GET /v1/orders/99/items/fff999eee888 200 3ms
+
+= GET /files/report-{0}-{1}-{2}.pdf 200
+GET /files/report-2026-12-23.pdf 200
+GET /files/report-2026-12-24.pdf 200
+
+= GET /u/ana/profile 200 {0}
+GET /u/ana/profile 200 5ms
+
+= GET /u/leo/profile 200 {0}
+GET /u/leo/profile 200 5ms
+
+= GET /search?q={0}&page={1} 200 {2}
+GET /search?q=red+shoes&page=2 200 5ms
+GET /search?q=blue&page=9 200 5ms
+
+= user="{0}" action=login
+user="ana" action=login
+user="leo" action=login
+
+= user '{0}' not found
+user 'ana' not found
+user 'leo' not found
+
+= Cannot find module '{0}'
+Cannot find module './orders-57'
+Cannot find module './orders-58'
+
+= heap used {0} / {1}
+heap used 81.2MB / 512MB
+heap used 99MB / 512MB
+
+= Disk usage {0} ({1} of {2})
+Disk usage 81% (412G of 500G)
+Disk usage 83% (420G of 500G)
+
+= latency p50={0} p99={1}
+latency p50=12ms p99=180ms
+latency p50=9ms p99=1.2s
+
+= Listening on {0}
+Listening on [::]:3000
+Listening on [::]:8080
+Listening on 0.0.0.0:3000
+Listening on 127.0.0.1:8080
+
+= mac {0} joined
+mac 00:1a:2b:3c:4d:5e joined
+mac 0a:1a:2b:3c:4d:5e joined
+
+= connect to {0}%eth{1} ok
+connect to fe80::1%eth0 ok
+connect to fe80::22%eth0 ok
+
+= token={0} accepted
+token=abcDEF123ghi456JKL accepted
+token=zzzDEF123ghi456JKL accepted
+
+= coordinates {0}, {1} saved
+coordinates -5.7793, -35.2009 saved
+coordinates 40.7128, -74.0060 saved
+
+= SELECT * FROM orders WHERE id = {0} took {1}
+SELECT * FROM orders WHERE id = 57 took 12ms
+SELECT * FROM orders WHERE id = 1204 took 1ms
+
+= SELECT * FROM orders WHERE city = '{0}' took {1}
+SELECT * FROM orders WHERE city = 'Natal' took 12ms
+SELECT * FROM orders WHERE city = 'Recife' took 1ms
+
+= SELECT id FROM orders WHERE id IN ({0})
+SELECT id FROM orders WHERE id IN (1, 2, 3)
+SELECT id FROM orders WHERE id IN (4, 5, 6, 7, 8)
+SELECT id FROM orders WHERE id IN ($1,$2,$3)
+SELECT id FROM orders WHERE id IN ($1,$2)
+
+= INSERT INTO orders (id, city) VALUES ({0}, '{1}')
+INSERT INTO orders (id, city) VALUES (57, 'Natal')
+INSERT INTO orders (id, city) VALUES (58, 'Recife')
+
+= Received SIGTERM, {0} requests in flight
+Received SIGTERM, 3 requests in flight
+Received SIGTERM, 12 requests in flight
+
+= webhook evt_{0} delivered
+webhook evt_1Q2w3E4r5T6y7U8i delivered
+webhook evt_9Z8y7X6w5V4u3T2s delivered
+
+= Uploaded courier/{0}/{1}/{2}/{3}.pdf
+Uploaded courier/2026/12/23/57.pdf
+Uploaded courier/2026/12/24/1204.pdf
+
+= Order {0} packed
+Order 404 packed
+Order 500 packed
+
+= Order {0} failed
+Order 404 failed
+Order 500 failed
+
+= Processed {0} orders
+Processed 404 orders
+Processed 500 orders
+
+= Found {0} parcels
+Found 503 parcels
+Found 12 parcels
+
+= Sent {0} emails
+Sent 200 emails
+Sent 404 emails
+
+= Batch of {0} rows returned {1} rows
+Batch of 500 rows returned 500 rows
+Batch of 12 rows returned 12 rows
+
+= Customer Ana Souza updated the address
+Customer Ana Souza updated the address
+
+= Customer Leo Lima updated the address
+Customer Leo Lima updated the address
+
+= Lock held by pod courier-{0}-abcde
+Lock held by pod courier-5d9c7b8f6-abcde
+
+= Lock held by pod courier-{0}
+Lock held by pod courier-6f7c8d9b5-zzxxq
+
+= Lock held by courier-{0}
+Lock held by courier-0
+Lock held by courier-1
+
+= build sha256:{0} pushed
+build sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 pushed
+build sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752 pushed
+
+= retrying in {0}
+retrying in 1s
+retrying in 1.5 s
+retrying in 1 second
+retrying in 2 seconds
+
+= retrying (attempt #{0})
+retrying (attempt #2)
+retrying (attempt #13)
+
+= elapsed: {0}
+elapsed: 00:01:23
+elapsed: 01:44:09
+elapsed: 00:01:23.456
+elapsed: 01:44:09.001
+
+= started
+Wed Dec 23 10:00:00 2026 started
+Thu Dec 24 11:30:12 2026 started
+
+= expires {0}
+expires Wed, 23 Dec 2026 10:00:00 GMT
+expires Thu, 24 Dec 2026 11:30:12 GMT
+
+= expires on {0}
+expires on 23 de dezembro de 2026
+expires on 2 de janeiro de 2027
+
+= next run {0}
+next run 2026-12-23 10:00:00 -0300
+next run 2026-12-24 11:30:12 -0300
+next run 2026-12-23T10:00:00-03:00
+next run 2026-12-24T11:30:12Z
+
+# ── The same, wherever the code or the cause sits ──────────────────────────────────────
+= request failed data.status=404
+{"level":"error","msg":"request failed","response":{"data":{"status":404}}}
+
+= request failed data.status=500
+{"level":"error","msg":"request failed","response":{"data":{"status":500}}}
+
+= request failed statusCode=404
+{"level":"error","msg":"request failed","err":{"response":{"statusCode":"404"}}}
+
+= request failed statusCode=500
+{"level":"error","msg":"request failed","err":{"response":{"statusCode":"500"}}}
+
+= request failed meta.httpCode=404
+{"level":"error","msg":"request failed","meta":{"httpCode":404}}
+
+= request failed meta.httpCode=500
+{"level":"error","msg":"request failed","meta":{"httpCode":500}}
+
+= request failed meta.whatever=404
+{"level":"error","msg":"request failed","meta":[{"whatever":404}]}
+
+= request failed meta.whatever=500
+{"level":"error","msg":"request failed","meta":[{"whatever":500}]}
+
+= request failed x=404
+{"level":"error","msg":"request failed","x":404}
+{"level":"error","msg":"request failed","x":"404"}
+
+= request failed x=500
+{"level":"error","msg":"request failed","x":500}
+{"level":"error","msg":"request failed","x":"500"}
+
+= request done x=404
+{"level":"info","msg":"request done","x":404}
+
+= request done x=500
+{"level":"info","msg":"request done","x":500}
+
+= request done upstream=404
+{"level":"info","msg":"request done","upstream":"404"}
+
+= request done upstream=500
+{"level":"info","msg":"request done","upstream":"500"}
+
+= request failed ctx="HTTP 404"
+{"level":"error","msg":"request failed","ctx":"HTTP 404"}
+
+= request failed ctx="HTTP 500"
+{"level":"error","msg":"request failed","ctx":"HTTP 500"}
+
+= request failed ctx="it said 404"
+{"level":"error","msg":"request failed","ctx":"it said 404"}
+
+= request failed ctx="it said 500"
+{"level":"error","msg":"request failed","ctx":"it said 500"}
+
+= call done response_code=404
+{"level":"info","msg":"call done","response_code":404,"duration_ms":12}
+
+= call done response_code=500
+{"level":"info","msg":"call done","response_code":500,"duration_ms":12}
+
+= call done headers.grpc-status=14
+{"level":"info","msg":"call done","res":{"headers":{"grpc-status":"14"}}}
+
+= call done headers.grpc-status=4
+{"level":"info","msg":"call done","res":{"headers":{"grpc-status":"4"}}}
+
+= code=404 event=http
+{"level":"info","event":"http","code":404}
+
+= code=500 event=http
+{"level":"info","event":"http","code":500}
+
+= GET /orders/{0} 404
+{"level":"info","method":"GET","path":"/orders/57","status":404}
+{"level":"info","method":"GET","path":"/orders/57","status":"404"}
+{"level":"info","request":{"method":"GET","uri":"/orders/57"},"status":404}
+
+= GET /orders/{0} 500
+{"level":"info","method":"GET","path":"/orders/57","status":500}
+{"level":"info","method":"GET","path":"/orders/57","status":"500"}
+{"level":"info","request":{"method":"GET","uri":"/orders/57"},"status":500}
+
+= GET /orders/{0} result_code=404
+{"level":"info","method":"GET","path":"/orders/57","result_code":404}
+
+= GET /orders/{0} result_code=500
+{"level":"info","method":"GET","path":"/orders/57","result_code":500}
+
+= request completed (GET /orders/{0} 404)
+{"level":"info","msg":"request completed","request":{"method":"GET","uri":"/orders/57"},"status":404}
+{"level":"info","msg":"request completed","req":{"method":"GET","url":"/orders/57"},"res":{"status":404}}
+
+= query failed original.code=40001
+{"level":"error","msg":"query failed","err":{"original":{"code":"40001"}}}
+
+= query failed original.code=23505
+{"level":"error","msg":"query failed","err":{"original":{"code":"23505"}}}
+
+= query failed parent.sqlState=0A000
+{"level":"error","msg":"query failed","err":{"parent":{"sqlState":"0A000"}}}
+
+= query failed parent.sqlState=22P02
+{"level":"error","msg":"query failed","err":{"parent":{"sqlState":"22P02"}}}
+
+= query failed meta.target=email
+{"level":"error","msg":"query failed","err":{"meta":{"target":["email"]}}}
+
+= query failed meta.target=phone
+{"level":"error","msg":"query failed","err":{"meta":{"target":["phone"]}}}
+
+= query failed: bad number=1205
+{"level":"error","msg":"query failed","err":{"message":"bad","number":1205}}
+
+= query failed: bad number=2627
+{"level":"error","msg":"query failed","err":{"message":"bad","number":2627}}
+
+= child ended exit.code=137
+{"level":"error","msg":"child ended","exit":{"code":137}}
+
+= child ended exit.code=1
+{"level":"error","msg":"child ended","exit":{"code":1}}
+
+= child ended code=137
+{"level":"info","msg":"child ended","code":137,"signal":null}
+
+= child ended signal=SIGTERM
+{"level":"info","msg":"child ended","code":null,"signal":"SIGTERM"}
+
+= pack failed why="no weight"
+{"level":"error","msg":"pack failed","why":"no weight"}
+
+= pack failed why="no city"
+{"level":"error","msg":"pack failed","why":"no city"}
+
+= pack failed motivo="sem peso"
+{"level":"error","msg":"pack failed","motivo":"sem peso"}
+
+= pack failed motivo="sem cidade"
+{"level":"error","msg":"pack failed","motivo":"sem cidade"}
+
+= pack failed 理由=重さがない
+{"level":"error","msg":"pack failed","理由":"重さがない"}
+
+= pack failed 理由=住所がない
+{"level":"error","msg":"pack failed","理由":"住所がない"}
+
+= pack failed errors="no weight" errors="no city"
+{"level":"error","msg":"pack failed","errors":["no weight","no city"]}
+
+= pack failed errors="no weight"
+{"level":"error","msg":"pack failed","errors":["no weight"]}
+
+= pack failed errors.field=weight errors=missing
+{"level":"error","msg":"pack failed","errors":[{"field":"weight","message":"missing"}]}
+
+= pack failed errors.field=city errors=missing
+{"level":"error","msg":"pack failed","errors":[{"field":"city","message":"missing"}]}
+
+= pack failed stderr="no space left"
+{"level":"error","msg":"pack failed","stderr":"no space left"}
+
+= pack failed stderr="permission denied"
+{"level":"error","msg":"pack failed","stderr":"permission denied"}
+
+= pack failed retryable=true
+{"level":"error","msg":"pack failed","retryable":true}
+
+= pack failed retryable=false
+{"level":"error","msg":"pack failed","retryable":false}
+
+= pack failed error_class=TimeoutError
+{"level":"error","msg":"pack failed","error_class":"TimeoutError"}
+
+= pack failed error_class=DeadlockError
+{"level":"error","msg":"pack failed","error_class":"DeadlockError"}
+
+= pack failed gate=12
+{"level":50,"msg":"pack failed","gate":12}
+
+= pack failed gate=9
+{"level":50,"msg":"pack failed","gate":9}
+
+= pack failed kind=timeout
+{"severity":"ERROR","message":"pack failed","kind":"timeout"}
+
+= pack failed kind=deadlock
+{"severity":"ERROR","message":"pack failed","kind":"deadlock"}
+
+= no weight
+{"level":"error","error":"no weight"}
+
+= no city
+{"level":"error","error":"no city"}
+
+= pack failed: ValueError: no weight
+{"level":"error","msg":"pack failed","exc_info":"Traceback (most recent call last):\n  File \"/app/a.py\", line 3, in run\n    pack()\nValueError: no weight"}
+
+= pack failed: KeyError: 'city'
+{"level":"error","msg":"pack failed","exc_info":"Traceback (most recent call last):\n  File \"/app/a.py\", line 3, in run\n    pack()\nKeyError: 'city'"}
+
+= ValueError: no weight event="pack failed"
+{"level":"error","event":"pack failed","exception":"Traceback (most recent call last):\n  File \"/app/a.py\", line 3, in run\n    pack()\nValueError: no weight"}
+
+= ValueError: no city event="pack failed"
+{"level":"error","event":"pack failed","exception":"Traceback (most recent call last):\n  File \"/app/a.py\", line 3, in run\n    pack()\nValueError: no city"}
+
+= pack failed: no answer Caused by: Error: no weight
+{"level":"error","msg":"pack failed","err":{"message":"no answer","stack":"Error: no answer\n    at a (/a.js:1:2)\nCaused by: Error: no weight\n    at b (/b.js:1:2)"}}
+
+= pack failed: no answer Caused by: Error: no city
+{"level":"error","msg":"pack failed","err":{"message":"no answer","stack":"Error: no answer\n    at a (/a.js:1:2)\nCaused by: Error: no city\n    at b (/b.js:1:2)"}}
+
+= pack failed: no answer cause="no weight"
+{"level":"error","msg":"pack failed","err":{"message":"no answer","cause":{"message":"no weight","stack":"Error: no weight\n    at b (/b.js:1:2)"}}}
+
+= pack failed: no answer cause="no city"
+{"level":"error","msg":"pack failed","err":{"message":"no answer","cause":{"message":"no city","stack":"Error: no city\n    at b (/b.js:1:2)"}}}
+
+= pack failed: System.Exception: no weight
+{"@t":"2026-12-23T10:00:00Z","@l":"Error","@mt":"pack failed","@x":"System.Exception: no weight\n   at A.B() in /a.cs:line 3"}
+
+= pack failed: System.Exception: no city
+{"@t":"2026-12-23T10:00:00Z","@l":"Error","@mt":"pack failed","@x":"System.Exception: no city\n   at A.B() in /a.cs:line 3"}
+
+= pack failed: no weight
+{"timestamp":"2026-12-23T10:05:03Z","level":"ERROR","fields":{"message":"pack failed","error":"no weight"},"target":"courier"}
+{"level":"error","msg":"pack failed","err":{"message":"no weight","stack":"Error: no weight\n    at pack (/a.js:1:2)"}}
+{"level":"error","msg":"pack failed","err":{"message":"no weight","stack":"Error: no weight\n    at pack (/a.js:9:2)\n    at run (/a.js:3:2)"}}
+
+= pack failed: no city
+{"timestamp":"2026-12-23T10:05:03Z","level":"ERROR","fields":{"message":"pack failed","error":"no city"},"target":"courier"}
+
+= pack failed http.status=404
+{"timestamp":"2026-12-23T10:05:03Z","level":"ERROR","fields":{"message":"pack failed","http.status":404},"target":"courier"}
+
+= pack failed http.status=503
+{"timestamp":"2026-12-23T10:05:03Z","level":"ERROR","fields":{"message":"pack failed","http.status":503},"target":"courier"}
+
+= pack failed: no weight status=422
+{"level":"error","msg":"pack failed","orderId":57,"err":{"message":"no weight","status":422}}
+{"level":"error","msg":"pack failed","orderId":58,"err":{"message":"no weight","status":422}}
+
+= pack failed (POST /pack/{0} 500)
+{"level":"error","msg":"pack failed","req":{"method":"POST","url":"/pack/57","headers":{"user-agent":"curl/8.5.0","cookie":"a=1"},"query":{"code":"x1"},"remoteAddress":"10.0.0.7"},"res":{"statusCode":500},"responseTime":12}
+{"level":"error","msg":"pack failed","req":{"method":"POST","url":"/pack/58","headers":{"user-agent":"Mozilla/5.0","cookie":"b=2"},"query":{"code":"x2"},"remoteAddress":"10.0.0.9"},"res":{"statusCode":500},"responseTime":3}
+
+= parcel weighed gate={0}
+{"level":"info","msg":"parcel weighed","weight":450,"gate":"north"}
+{"level":"info","msg":"parcel weighed","weight":512,"gate":"south"}
+
+= pack failed
+{"level":"error","msg":"pack failed","customer":{"name":"Ana","city":"Natal"},"note":"ring twice"}
+{"level":"error","msg":"pack failed","customer":{"name":"Leo","city":"Recife"},"note":"leave it"}
+{"level":"error","msg":"pack failed","attempt":1,"elapsed":12.5,"bytes":404}
+{"level":"error","msg":"pack failed","attempt":2,"elapsed":9.1,"bytes":500}
+
+= courier replied with a 404
+courier replied with a 404
+
+= courier replied with a 500
+courier replied with a 500
+
+= courier 502
+! courier 502
+
+= courier 504
+! courier 504
+
+= the shop API is down (502)
+the shop API is down (502)
+
+= the shop API is down (504)
+the shop API is down (504)
+
+= Webhook delivery failed, status=404
+Webhook delivery failed, status=404
+
+= Webhook delivery failed, status=500
+Webhook delivery failed, status=500
+
+= Webhook delivery failed; got 404
+Webhook delivery failed; got 404
+
+= Webhook delivery failed; got 500
+Webhook delivery failed; got 500
+
+= Webhook delivery failed [404]
+Webhook delivery failed [404]
+
+= Webhook delivery failed [500]
+Webhook delivery failed [500]
+
+= Webhook delivery failed: HTTP 404 (Not Found)
+Webhook delivery failed: HTTP 404 (Not Found)
+
+= Webhook delivery failed: HTTP 410 (Gone)
+Webhook delivery failed: HTTP 410 (Gone)
+
+= Error: Request failed with status code 404
+Error: Request failed with status code 404
+
+= Error: Request failed with status code 500
+Error: Request failed with status code 500
+
+= Error calling shop: 404 Not Found
+Error calling shop: 404 Not Found
+
+= Error calling shop: 500 Internal Server Error
+Error calling shop: 500 Internal Server Error
+
+= Error calling shop: 404
+Error calling shop: 404
+
+= Error calling shop: 500
+Error calling shop: 500
+
+= Error calling shop - 404
+Error calling shop - 404
+
+= Error calling shop - 500
+Error calling shop - 500
+
+= "POST /pack HTTP/1.1" 404 {0}
+"POST /pack HTTP/1.1" 404 12
+
+= "POST /pack HTTP/1.1" 500 {0}
+"POST /pack HTTP/1.1" 500 12
+
+= POST /pack returned 404 in {0}
+POST /pack returned 404 in 12ms
+
+= POST /pack returned 500 in {0}
+POST /pack returned 500 in 12ms
+
+= POST /pack => 404 Not Found
+POST /pack => 404 Not Found
+
+= POST /pack => 410 Gone
+POST /pack => 410 Gone
+
+= 404 page not found
+404 page not found
+
+= {0} page not found
+500 page not found
+
+= 404: /orders/{0}
+404: /orders/57
+
+= 500: /orders/{0}
+500: /orders/57
+
+= Response code: 404
+Response code: 404
+
+= Response code: 500
+Response code: 500
+
+= response.status 404
+response.status 404
+
+= response.status 500
+response.status 500
+
+= Server responded 503
+Server responded 503
+
+= Server responded 500
+Server responded 500
+
+= the request ended in error 404
+the request ended in error 404
+
+= the request ended in error 500
+the request ended in error 500
+
+= unexpected HTTP status 404 Not Found
+unexpected HTTP status 404 Not Found
+
+= unexpected HTTP status 502 Bad Gateway
+unexpected HTTP status 502 Bad Gateway
+
+= unexpected status 404 from the shop
+unexpected status 404 from the shop
+
+= unexpected status 502 from the shop
+unexpected status 502 from the shop
+
+= unexpected answer (404) from the shop
+unexpected answer (404) from the shop
+
+= unexpected answer (502) from the shop
+unexpected answer (502) from the shop
+
+= Falha ao chamar a loja: 404
+Falha ao chamar a loja: 404
+
+= Falha ao chamar a loja: 500
+Falha ao chamar a loja: 500
+
+= a loja respondeu com 404
+a loja respondeu com 404
+
+= a loja respondeu com 500
+a loja respondeu com 500
+
+= a loja respondeu com um erro 404
+a loja respondeu com um erro 404
+
+= a loja respondeu com um erro 500
+a loja respondeu com um erro 500
+
+= エラー 404 が発生しました
+エラー 404 が発生しました
+
+= エラー 500 が発生しました
+エラー 500 が発生しました
+
+= エラーコード: 404
+エラーコード: 404
+
+= エラーコード: 500
+エラーコード: 500
+
+= child exited with 137
+child exited with 137
+
+= child exited with 143
+child exited with 143
+
+= child exited, 137
+child exited, 137
+
+= child exited, 143
+child exited, 143
+
+= child process exited with code null, signal SIGKILL
+child process exited with code null, signal SIGKILL
+
+= child process exited with code null, signal SIGTERM
+child process exited with code null, signal SIGTERM
+
+= Command failed: exit 1
+Command failed: exit 1
+
+= Command failed: exit 127
+Command failed: exit 127
+
+= Command 'pack' returned non-zero exit status 1.
+Command 'pack' returned non-zero exit status 1.
+
+= Command 'pack' returned non-zero exit status 127.
+Command 'pack' returned non-zero exit status 127.
+
+= Job courier exited (code: 137)
+Job courier exited (code: 137)
+
+= Job courier exited (code: 1)
+Job courier exited (code: 1)
+
+= container courier died (137)
+container courier died (137)
+
+= container courier died (1)
+container courier died (1)
+
+= container courier OOMKilled (137)
+container courier OOMKilled (137)
+
+= container courier Error (1)
+container courier Error (1)
+
+= worker crashed: 139
+worker crashed: 139
+
+= worker crashed: 134
+worker crashed: 134
+
+= segfault, signal 11
+segfault, signal 11
+
+= segfault, signal 6
+segfault, signal 6
+
+= Terminated by SIGTERM
+Terminated by SIGTERM
+
+= Terminated by SIGKILL
+Terminated by SIGKILL
+
+= mysql: ERROR 1045 (28000): Access denied
+mysql: ERROR 1045 (28000): Access denied
+
+= mysql: ERROR 1044 (42000): Access denied
+mysql: ERROR 1044 (42000): Access denied
+
+= (1045, "Access denied for user '{0}'@'{1}'")
+(1045, "Access denied for user 'shop'@'10.0.0.7'")
+
+= (2003, "Access denied for user '{0}'@'{1}'")
+(2003, "Access denied for user 'shop'@'10.0.0.7'")
+
+= psycopg2.errors.UniqueViolation: duplicate key
+psycopg2.errors.UniqueViolation: duplicate key
+
+= psycopg2.errors.ForeignKeyViolation: duplicate key
+psycopg2.errors.ForeignKeyViolation: duplicate key
+
+= SQLite error 5: database is locked
+SQLite error 5: database is locked
+
+= SQLite error 11: database is locked
+SQLite error 11: database is locked
+
+= sqlite3 failed: SQLITE_BUSY
+sqlite3 failed: SQLITE_BUSY
+
+= sqlite3 failed: SQLITE_CORRUPT
+sqlite3 failed: SQLITE_CORRUPT
+
+= query failed with 40P01
+query failed with 40P01
+
+= query failed with 40001
+query failed with 40001
+
+= query failed: 40P01
+query failed: 40P01
+
+= query failed: 57014
+query failed: 57014
+
+= ERROR: deadlock detected (SQLSTATE 40P01)
+ERROR:  deadlock detected (SQLSTATE 40P01)
+
+= ERROR: deadlock detected (SQLSTATE 40001)
+ERROR:  deadlock detected (SQLSTATE 40001)
+
+= redis: MOVED {0} {1}
+redis: MOVED 3999 10.0.0.7:6381
+
+= redis: ASK {0} {1}
+redis: ASK 3999 10.0.0.7:6381
+
+= connect failed: 111
+connect failed: 111
+
+= connect failed: 113
+connect failed: 113
+
+= connect failed: errno=111
+connect failed: errno=111
+
+= connect failed: errno=113
+connect failed: errno=113
+
+= connect() failed (111: Connection refused)
+connect() failed (111: Connection refused)
+
+= connect() failed (110: Connection timed out)
+connect() failed (110: Connection timed out)
+
+= curl: (6) Could not resolve host
+curl: (6) Could not resolve host
+
+= curl: (7) Could not resolve host
+curl: (7) Could not resolve host
+
+= curl error 28
+curl error 28
+
+= curl error 7
+curl error 7
+
+= SSL error: 337047686
+SSL error: 337047686
+
+= SSL error: 336151570
+SSL error: 336151570
+
+= dial tcp {0}: connect: connection refused
+dial tcp 10.0.0.7:5432: connect: connection refused
+
+= dial tcp {0}: i/o timeout
+dial tcp 10.0.0.7:5432: i/o timeout
+
+= rpc error: code = NotFound
+rpc error: code = NotFound
+
+= rpc error: code = Internal
+rpc error: code = Internal
+
+= gRPC status 14 UNAVAILABLE
+gRPC status 14 UNAVAILABLE
+
+= gRPC status 4 DEADLINE_EXCEEDED
+gRPC status 4 DEADLINE_EXCEEDED
+
+= gRPC error 14
+gRPC error 14
+
+= gRPC error 4
+gRPC error 4
+
+= kafka: error 7
+kafka: error 7
+
+= kafka: error 3
+kafka: error 3
+
+= Failed with result 'exit-code'.
+Failed with result 'exit-code'.
+
+= Failed with result 'timeout'.
+Failed with result 'timeout'.
+
+= systemd: courier.service: Main process exited, code=exited, status=1/FAILURE
+systemd: courier.service: Main process exited, code=exited, status=1/FAILURE
+
+= systemd: courier.service: Main process exited, code=exited, status=203/EXEC
+systemd: courier.service: Main process exited, code=exited, status=203/EXEC
+
+= ERR_MODULE_NOT_FOUND
+ERR_MODULE_NOT_FOUND
+
+= ERR_INVALID_ARG
+ERR_INVALID_ARG
+
+= Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers
+Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers
+
+= Error [ERR_STREAM_WRITE_AFTER_END]: Cannot set headers
+Error [ERR_STREAM_WRITE_AFTER_END]: Cannot set headers
+
+= Error: ENOENT: no such file or directory, open '/app/a.json'
+Error: ENOENT: no such file or directory, open '/app/a.json'
+
+= Error: ENOENT: no such file or directory, open '/app/b.json'
+Error: ENOENT: no such file or directory, open '/app/b.json'
+
+= error: column "weight" does not exist
+error: column "weight" does not exist
+
+= error: column "city" does not exist
+error: column "city" does not exist
+
+= ModuleNotFoundError: No module named 'requests'
+ModuleNotFoundError: No module named 'requests'
+
+= ModuleNotFoundError: No module named 'boto'
+ModuleNotFoundError: No module named 'boto'
+
+= NameError: name 'weight' is not defined
+NameError: name 'weight' is not defined
+
+= NameError: name 'city' is not defined
+NameError: name 'city' is not defined
+
+= AttributeError: 'NoneType' object has no attribute 'weight'
+AttributeError: 'NoneType' object has no attribute 'weight'
+
+= AttributeError: 'NoneType' object has no attribute 'city'
+AttributeError: 'NoneType' object has no attribute 'city'
+
+= AttributeError: 'str' object has no attribute 'pack'
+AttributeError: 'str' object has no attribute 'pack'
+
+= AttributeError: 'int' object has no attribute 'pack'
+AttributeError: 'int' object has no attribute 'pack'
+
+= ReferenceError: weight is not defined
+ReferenceError: weight is not defined
+
+= ReferenceError: city is not defined
+ReferenceError: city is not defined
+
+= E0502: cannot borrow
+E0502: cannot borrow
+
+= E0499: cannot borrow
+E0499: cannot borrow
+
+= npm error code E404
+npm error code E404
+
+= npm error code E403
+npm error code E403
+
+= npm ERR! 404 Not Found
+npm ERR! 404 Not Found
+
+= npm ERR! 500 Internal Server Error
+npm ERR! 500 Internal Server Error
+
+= AccessDenied: no
+AccessDenied: no
+
+= NoSuchKey: no
+NoSuchKey: no
+
+= An error occurred (AccessDenied) when calling PutObject
+An error occurred (AccessDenied) when calling PutObject
+
+= An error occurred (NoSuchBucket) when calling PutObject
+An error occurred (NoSuchBucket) when calling PutObject
+
+= TLS alert 40
+TLS alert 40
+
+= TLS alert 48
+TLS alert 48
+
+= HTTP/2 stream error 8
+HTTP/2 stream error 8
+
+= HTTP/2 stream error 2
+HTTP/2 stream error 2
+
+= close 1006
+close 1006
+
+= close 1011
+close 1011
+
+= ws closed with 1006
+ws closed with 1006
+
+= ws closed with 1011
+ws closed with 1011
+
+= disconnected: 1006
+disconnected: 1006
+
+= disconnected: 1011
+disconnected: 1011
+
+= hr=0x80004005
+hr=0x80004005
+
+= hr=0x80070005
+hr=0x80070005
+
+= failed with 0xC0000005
+failed with 0xC0000005
+
+= failed with 0xC0000409
+failed with 0xC0000409
+
+= Validation failed: city is empty
+Validation failed:\ncity is empty
+
+= Validation failed: weight is negative
+Validation failed:\nweight is negative
+
+= Invalid `prisma.order.create()` invocation: Unique constraint failed on the fields: (`email`)
+Invalid `prisma.order.create()` invocation:\n\n\nUnique constraint failed on the fields: (`email`)
+
+= Invalid `prisma.order.create()` invocation: Transaction already closed
+Invalid `prisma.order.create()` invocation:\n\n\nTransaction already closed
+
+= java.lang.IllegalStateException: no Caused by: java.io.IOException: disk full
+java.lang.IllegalStateException: no\n\tat a.B.c(B.java:57)\nCaused by: java.io.IOException: disk full
+
+= java.lang.IllegalStateException: no Caused by: java.io.IOException: no route
+java.lang.IllegalStateException: no\n\tat a.B.c(B.java:57)\nCaused by: java.io.IOException: no route
+
+= Error: pack failed Caused by: open shelf Caused by: disk full
+Error: pack failed\n\nCaused by:\n    0: open shelf\n    1: disk full
+
+= Error: pack failed Caused by: open shelf Caused by: no route
+Error: pack failed\n\nCaused by:\n    0: open shelf\n    1: no route
+
+= System.Exception: pack failed Caused by: System.IO.IOException: disk full
+System.Exception: pack failed\n ---> System.IO.IOException: disk full\n   at A.B()\n   --- End of inner exception stack trace ---
+
+= System.Exception: pack failed Caused by: System.IO.IOException: no route
+System.Exception: pack failed\n ---> System.IO.IOException: no route\n   at A.B()\n   --- End of inner exception stack trace ---
+
+= Error: pack failed code=E_WEIGHT
+Error: pack failed\n    at a (/a.js:1:2) {\n  code: 'E_WEIGHT'\n}
+
+= Error: pack failed code=E_CITY
+Error: pack failed\n    at a (/a.js:1:2) {\n  code: 'E_CITY'\n}
+
+= Error: pack failed status=404
+Error: pack failed\n    at a (/a.js:1:2) {\n  status: 404\n}
+
+= Error: pack failed status=500
+Error: pack failed\n    at a (/a.js:1:2) {\n  status: 500\n}
+
+= Error: pack failed Caused by: Error: no weight
+Error: pack failed\n    at a (/a.js:1:2) {\n  [cause]: Error: no weight\n      at b (/b.js:1:2)\n}
+
+= Error: pack failed Caused by: Error: no city
+Error: pack failed\n    at a (/a.js:1:2) {\n  [cause]: Error: no city\n      at b (/b.js:1:2)\n}
+
+= AggregateError [ECONNREFUSED]: Caused by: Error: connect ECONNREFUSED {0}
+AggregateError [ECONNREFUSED]:\n    at a (/a.js:1:2) {\n  [errors]: [\n    Error: connect ECONNREFUSED ::1:5432\n        at b (/b.js:1:2)\n  ]\n}
+
+= AggregateError [ECONNREFUSED]: Caused by: Error: connect ETIMEDOUT {0}
+AggregateError [ECONNREFUSED]:\n    at a (/a.js:1:2) {\n  [errors]: [\n    Error: connect ETIMEDOUT ::1:5432\n        at b (/b.js:1:2)\n  ]\n}
+
+= pack failed // ValueError: no weight
+pack failed\nTraceback (most recent call last):\n  File "/a.py", line 3, in run\nValueError: no weight
+
+= pack failed // ValueError: no city
+pack failed\nTraceback (most recent call last):\n  File "/a.py", line 3, in run\nValueError: no city
+
+= panic: pack [recovered] Caused by: no weight
+panic: pack [recovered]\n\tpanic: no weight\n\ngoroutine 1 [running]:\nmain.pack()\n\t/a.go:57
+
+= panic: pack [recovered] Caused by: no city
+panic: pack [recovered]\n\tpanic: no city\n\ngoroutine 1 [running]:\nmain.pack()\n\t/a.go:57
+
+= Order {0} has no weight
+! Order 404 has no weight
+! Order 500 has no weight
+
+= {0} orders failed
+! 57 orders failed
+! 404 orders failed
+
+= error: {0} orders lost
+error: 57 orders lost
+error: 12 orders lost
+
+= page {0} of {1} indexed
+! page 404 of 512 indexed
+! page 405 of 599 indexed
+
+= van {0} stopped after {1} km
+! van 450 stopped after 512 km
+! van 451 stopped after 590 km
+
+= Failed to pack {0} orders
+Failed to pack 57 orders
+Failed to pack 503 orders
+
+= pack failed after {0}
+pack failed after 450 ms
+pack failed after 512 ms
+
+= pack failed after {0} tries
+pack failed after 3 tries
+pack failed after 5 tries
+
+= timed out after {0}
+timed out after 450 s
+timed out after 512 s
+
+= connect ECONNREFUSED redis:{0}
+connect ECONNREFUSED redis:443
+
+= ERROR {0} --- [main] c.a.Shop : failed
+2026-12-23 10:05:03.123 ERROR 57 --- [main] c.a.Shop : failed
+2026-12-23 10:05:03.123 ERROR 1204 --- [main] c.a.Shop : failed
+
+= [{0}] [ERROR] Worker failed to boot
+[2026-12-23 10:05:03 +0000] [57] [ERROR] Worker failed to boot
+[2026-12-23 10:05:03 +0000] [404] [ERROR] Worker failed to boot
+
+= Customer '{0}' not found
+Customer 'ana' not found
+Customer 'leo' not found
+
+= Search for '{0}' failed
+Search for 'shoes' failed
+Search for 'mug' failed
+
+= coupon '{0}' is invalid
+coupon 'summer' is invalid
+coupon 'winter' is invalid
+
+= ValueError: invalid literal for int() with base {0}: '{1}'
+ValueError: invalid literal for int() with base 10: 'abc'
+ValueError: invalid literal for int() with base 10: 'x y'
+
+= java.lang.IllegalStateException: no
+java.lang.IllegalStateException: no\n\tat a.B.c(B.java:57)
+java.lang.IllegalStateException: no\n\tat a.B.c(B.java:99)\n\tat a.B.d(B.java:3)
+
+= got 500 internal server error from the shop
+got 500 internal server error from the shop
+
+= got 502 bad gateway from the shop
+got 502 bad gateway from the shop
+
+= 503 service unavailable
+503 service unavailable
+
+= 500 internal server error
+500 internal server error
+
+= the shop answered 500 internal error
+the shop answered 500 internal error
+
+= the shop answered 504 gateway timeout
+the shop answered 504 gateway timeout
+
+= 502 while calling the shop
+! 502 while calling the shop
+
+= 504 while calling the shop
+! 504 while calling the shop
+
+= query failed (40P01)
+query failed (40P01)
+
+= query failed (57014)
+query failed (57014)
+
+= error=timeout order={0}
+error=timeout order=57
+
+= error=deadlock order={0}
+error=deadlock order=57
+
+= level=error msg="pack failed" err="no weight"
+level=error msg="pack failed" err="no weight"
+
+= level=error msg="pack failed" err="no city"
+level=error msg="pack failed" err="no city"
+
+= level=error msg="pack failed" status=404
+level=error msg="pack failed" status=404
+
+= level=error msg="pack failed" status=500
+level=error msg="pack failed" status=500
+
+= level=error msg="pack failed" exit_code=137
+level=error msg="pack failed" exit_code=137
+
+= level=error msg="pack failed" exit_code=1
+level=error msg="pack failed" exit_code=1
+
+= level=error msg="pack failed" error="rpc error: code = Unavailable desc = x"
+level=error msg="pack failed" error="rpc error: code = Unavailable desc = x"
+
+= level=error msg="pack failed" error="rpc error: code = Internal desc = x"
+level=error msg="pack failed" error="rpc error: code = Internal desc = x"
+
+= level=error msg="pack failed" reason=timeout
+level=error msg="pack failed" reason=timeout
+
+= level=error msg="pack failed" reason=deadlock
+level=error msg="pack failed" reason=deadlock
+
+= ERROR courier: pack failed error=no weight
+2026-12-23T10:05:03Z ERROR courier: pack failed error=no weight
+
+= ERROR courier: pack failed error=no city
+2026-12-23T10:05:03Z ERROR courier: pack failed error=no city
+
+= ERROR courier: pack failed status=404 url="http://shop/{0}"
+2026-12-23T10:05:03Z ERROR courier: pack failed status=404 url="http://shop/57"
+
+= ERROR courier: pack failed status=500 url="http://shop/{0}"
+2026-12-23T10:05:03Z ERROR courier: pack failed status=500 url="http://shop/57"
+
+= upstream prematurely closed connection, status: 502
+upstream prematurely closed connection, status: 502
+
+= upstream prematurely closed connection, status: 504
+upstream prematurely closed connection, status: 504
+
+= "GET /orders/{0}" 502 {1}
+"GET /orders/57" 502 0.012
+
+= "GET /orders/{0}" 504 {1}
+"GET /orders/57" 504 0.012
+
+= {0} "GET /orders/{1}" 502
+10.0.0.7 "GET /orders/57" 502
+
+= {0} "GET /orders/{1}" 504
+10.0.0.7 "GET /orders/57" 504
+
+= Request GET http://shop/{0} failed: 502
+Request GET http://shop/57 failed: 502
+
+= Request GET http://shop/{0} failed: 504
+Request GET http://shop/57 failed: 504
+
+= Request to http://shop/{0} failed with 502 Bad Gateway
+Request to http://shop/57 failed with 502 Bad Gateway
+
+= Request to http://shop/{0} failed with 504 Gateway Timeout
+Request to http://shop/57 failed with 504 Gateway Timeout
+
+= fetch http://shop/{0}: 502
+fetch http://shop/57: 502
+
+= fetch http://shop/{0}: 504
+fetch http://shop/57: 504
+
+= fetch http://shop/{0} 502
+! fetch http://shop/57 502
+
+= fetch http://shop/{0} 504
+! fetch http://shop/57 504
+
+= {0} orders packed, {1} left
+2 orders packed, 404 left
+3 orders packed, 512 left
+
+= {0} parcels waiting for a van
+! 404 parcels waiting for a van
+! 503 parcels waiting for a van
+
+= listening on port {0}
+listening on port 450
+listening on port 512
+
+= could not bind port {0}
+! could not bind port 450
+! could not bind port 512
+
+= shop:{0} unreachable
+! shop:450 unreachable
+! shop:512 unreachable
+
+= at /app/orders.js:{0}:{1} pack failed
+at /app/orders.js:450:12 pack failed
+at /app/orders.js:512:9 pack failed

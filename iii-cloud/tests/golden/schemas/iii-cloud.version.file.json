@@ -50,9 +50,16 @@
             "type": "string"
           },
           {
-            "description": "It holds secrets by its name: not opened.",
+            "description": "It holds secrets, by its name or by what it says: not shown.",
             "enum": [
               "secret"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A link to another file: not followed.",
+            "enum": [
+              "link"
             ],
             "type": "string"
           }

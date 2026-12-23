@@ -152,7 +152,7 @@
             ]
           },
           "group": {
-            "description": "Which copy of the worker wrote it.",
+            "description": "The machines it was written on. Copies of the worker that run there together aren't told apart.",
             "type": [
               "string",
               "null"

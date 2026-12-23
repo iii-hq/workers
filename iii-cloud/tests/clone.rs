@@ -27,6 +27,9 @@ fn owners() -> &'static Path {
 }
 
 fn send(owner: &str, to: &str) {
+    // One at a time: git refuses to write settings that another git is writing.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     git(
         owners(),
         &[

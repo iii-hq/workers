@@ -4,6 +4,7 @@
 //! and shown, never followed.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -16,20 +17,27 @@ use tokio::time::Instant;
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
-use crate::fold::entry::{Entry, Level, Line};
+use crate::fold::entry::{self, Entry, Level, Line};
 use crate::fold::group::{self, BUCKETS, Group, Window};
+use crate::fold::keys::{self, About};
 use crate::fold::sentence::{self, Kind, Sentence};
 use crate::place::{self, Place, owner};
+use crate::redact::Hider;
 
 /// The most lines one call reads of a window.
 pub const MAX_LINES: usize = 20_000;
 /// The longest one call reads for.
 const SECONDS: u64 = 8;
-/// Bytes of one message kept, and of all of them.
+/// Bytes of one message looked at, of one kept, and of all that are kept of a window.
+const LONGEST: usize = 256 << 10;
 const MESSAGE: usize = 8 << 10;
 const BYTES: usize = 32 << 20;
-/// Parts of a window read at the same time, and the most it is cut into.
+/// Bytes and pages one call reads in all, as iii cloud sends them.
+const RAW: usize = 512 << 20;
+const PAGES: usize = 2_000;
+/// Parts of a window read at the same time, the bytes of their pages, and the most it is cut into.
 const AT_ONCE: usize = 6;
+const BESIDE: usize = 48 << 20;
 const PARTS: i64 = 24;
 /// Sentences told in one answer; the rest are counted.
 const GROUPS: usize = 400;
@@ -308,7 +316,7 @@ pub struct SaidLine {
     pub body: Option<String>,
     pub level: LogLevel,
     pub worker: Option<String>,
-    /// Which copy of the worker wrote it.
+    /// The machines it was written on. Copies of the worker that run there together aren't told apart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,8 +332,30 @@ struct Reader<'a> {
     ctx: &'a Ctx,
     place: &'a Place,
     query: Vec<(String, String)>,
-    secrets: Vec<String>,
+    secrets: Arc<Hider>,
     until: Instant,
+    raw: AtomicUsize,
+    pages: AtomicUsize,
+}
+
+/// A call's time: most of it to read, the rest to fold what was read.
+#[derive(Clone, Copy)]
+struct Limits {
+    read: Instant,
+    fold: std::time::Instant,
+    /// The window before the version is folded after the other.
+    before: std::time::Instant,
+}
+
+impl Limits {
+    fn new(limit: Duration) -> Self {
+        let now = Instant::now();
+        Limits {
+            read: now + limit * 11 / 16,
+            fold: (now + limit * 13 / 16).into_std(),
+            before: (now + limit * 15 / 16).into_std(),
+        }
+    }
 }
 
 /// The newest part of a window: every line since `stop`, or since its beginning.
@@ -376,9 +406,118 @@ fn moment(text: &str) -> Option<i64> {
 struct Page {
     lines: Vec<Line>,
     next: Option<String>,
+    /// Bytes of its messages, before they were cut.
+    raw: usize,
+    /// There was no time for the lines after these.
+    cut: bool,
 }
 
-impl Reader<'_> {
+/// `lines`, an answer's, inside `window`, newest first: each without a secret in it, and cut to what
+/// is kept. Every line is read alone: what one says never changes another.
+fn page(mut body: Value, window: Window, secrets: &Hider, until: std::time::Instant) -> Page {
+    let mut page = Page {
+        lines: Vec::new(),
+        next: body
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned),
+        raw: 0,
+        cut: false,
+    };
+    let found = body.get_mut("lines").and_then(Value::as_array_mut);
+    for v in found.into_iter().flatten() {
+        if std::time::Instant::now() >= until {
+            page.cut = true;
+            break;
+        }
+        let v = v.take();
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        let message = text("message").unwrap_or("");
+        page.raw += message.len();
+        let Some(at) = text("time").and_then(moment).filter(|at| window.holds(*at)) else {
+            continue;
+        };
+        let level = Level::read(text("level").unwrap_or("info"));
+        let owned = |key: &str| text(key).map(str::to_owned);
+        page.lines.push(Line {
+            at,
+            source: owned("source").unwrap_or_default(),
+            worker: owned("worker"),
+            group: owned("group"),
+            deployment: owned("deployment_id"),
+            level,
+            text: shorten(clean(message, secrets), level >= Level::Warn),
+            trace: owned("trace_id"),
+        });
+    }
+    page
+}
+
+/// A message without a secret in it. Hidden before anything is cut: half a secret is no longer found.
+fn clean(message: &str, secrets: &Hider) -> String {
+    let mut text = message;
+    if text.len() > LONGEST {
+        text = &text[..text.floor_char_boundary(LONGEST)];
+    }
+    let mut clean = secrets.hide(text);
+    if text.len() < message.len() {
+        // Its end may be the beginning of one.
+        let end = clean.len().saturating_sub(secrets.longest.max(1 << 10));
+        clean.truncate(clean.floor_char_boundary(end));
+    }
+    // `"pin":[redacted]` is no JSON any more: hidden in its values instead.
+    if clean.starts_with('{')
+        && clean.len() != text.len()
+        && serde_json::from_str::<serde::de::IgnoredAny>(&clean).is_err()
+        && let Ok(mut line) = serde_json::from_str::<Value>(text)
+    {
+        hide_in(&mut line, secrets);
+        return line.to_string();
+    }
+    clean
+}
+
+fn hide_in(value: &mut Value, secrets: &Hider) {
+    match value {
+        Value::String(s) => *s = secrets.hide(s),
+        Value::Number(n) => {
+            let text = n.to_string();
+            let hidden = secrets.hide(&text);
+            if hidden != text {
+                *value = Value::String(hidden);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| hide_in(v, secrets)),
+        Value::Object(fields) => {
+            for (key, mut value) in std::mem::take(fields) {
+                hide_in(&mut value, secrets);
+                fields.insert(secrets.hide(&key), value);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl<'a> Reader<'a> {
+    fn new(
+        ctx: &'a Ctx,
+        place: &'a Place,
+        query: Vec<(String, String)>,
+        secrets: Arc<Hider>,
+        until: Instant,
+    ) -> Self {
+        Reader {
+            ctx,
+            place,
+            query,
+            secrets,
+            until,
+            raw: AtomicUsize::new(0),
+            pages: AtomicUsize::new(0),
+        }
+    }
+
     /// One answer of the log search. Its lines are inside `window`, whatever the search answers.
     async fn page(&self, window: Window, cursor: Option<&str>) -> Result<Page, Stop> {
         let failed = |reason, error| Stop {
@@ -398,58 +537,33 @@ impl Reader<'_> {
         let body = tokio::time::timeout_at(self.until, self.ctx.call(&req))
             .await
             .map_err(|_| failed(CapReason::Time, None))?
-            .map_err(|e| failed(CapReason::Failed, Some(owner(e))))?;
-        let Some(found) = body.get("lines").and_then(Value::as_array) else {
+            .map_err(|e| match e.message == crate::cloud::TOO_LONG {
+                true => failed(CapReason::Lines, None),
+                false => failed(CapReason::Failed, Some(owner(e))),
+            })?;
+        if body.get("lines").and_then(Value::as_array).is_none() {
             let e = CloudError::new(
                 "CLOUD_ERROR",
                 "iii cloud answered with a log this worker can't read.",
             );
             return Err(failed(CapReason::Failed, Some(e)));
-        };
-        let messages = self.clean(found);
-        let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
-        let lines = found
-            .iter()
-            .zip(messages)
-            .filter_map(|(v, message)| {
-                Some(Line {
-                    at: v.get("time").and_then(Value::as_str).and_then(moment)?,
-                    source: text(v, "source").unwrap_or_default(),
-                    worker: text(v, "worker"),
-                    group: text(v, "group"),
-                    deployment: text(v, "deployment_id"),
-                    level: Level::read(v.get("level").and_then(Value::as_str).unwrap_or("info")),
-                    text: message,
-                    trace: text(v, "trace_id"),
-                })
-            })
-            .filter(|l| window.holds(l.at))
-            .collect();
-        Ok(Page {
-            lines,
-            next: body
-                .get("next_cursor")
-                .and_then(Value::as_str)
-                .filter(|c| !c.is_empty())
-                .map(str::to_owned),
-        })
+        }
+        let (secrets, until) = (self.secrets.clone(), self.until.into_std());
+        // A page may be of long lines: the engine's other calls go on meanwhile.
+        let page = tokio::task::spawn_blocking(move || page(body, window, &secrets, until))
+            .await
+            .map_err(|_| failed(CapReason::Failed, None))?;
+        self.raw.fetch_add(page.raw, Ordering::Relaxed);
+        self.pages.fetch_add(1, Ordering::Relaxed);
+        if page.cut && page.lines.is_empty() {
+            return Err(failed(CapReason::Time, None));
+        }
+        Ok(page)
     }
 
-    /// The messages of a page without a secret in them, each cut to what is kept.
-    fn clean(&self, found: &[Value]) -> Vec<String> {
-        // Hidden before anything is cut: half a secret is no longer found.
-        const APART: &str = "\u{1e}\u{1f}";
-        let message = |v: &Value| {
-            v.get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .replace(APART, " ")
-        };
-        let all = found.iter().map(message).collect::<Vec<_>>().join(APART);
-        let all = crate::redact::redact(&crate::redact::redact_urls(&all), &self.secrets);
-        let mut out: Vec<String> = all.split(APART).map(shorten).collect();
-        out.resize(found.len(), String::new());
-        out
+    /// As much was read as one call reads.
+    fn full(&self) -> bool {
+        self.raw.load(Ordering::Relaxed) >= RAW || self.pages.load(Ordering::Relaxed) >= PAGES
     }
 
     /// A part of the window from its newest line back, page after page.
@@ -469,6 +583,14 @@ impl Reader<'_> {
             bytes += page.lines.iter().map(|l| l.text.len()).sum::<usize>();
             read.lines.extend(page.lines);
             let at = read.lines.last().map_or(window.to, |l| l.at);
+            if page.cut {
+                read.stop = Some(Stop {
+                    at,
+                    reason: CapReason::Time,
+                    error: None,
+                });
+                return read;
+            }
             let Some(next) = page.next else { return read };
             if cursor.as_ref() == Some(&next) {
                 read.stop = Some(Stop {
@@ -478,7 +600,7 @@ impl Reader<'_> {
                 });
                 return read;
             }
-            if read.lines.len() >= room || bytes >= BYTES {
+            if read.lines.len() >= room || bytes >= BYTES || self.full() {
                 read.stop = Some(Stop {
                     at,
                     reason: CapReason::Lines,
@@ -508,20 +630,37 @@ impl Reader<'_> {
             };
             let count = page.lines.len();
             let oldest = page.lines.last().map_or(to, |l| l.at);
+            bytes += page.lines.iter().map(|l| l.text.len()).sum::<usize>();
+            if page.cut || self.full() || bytes >= BYTES {
+                let reason = match page.cut {
+                    true => CapReason::Time,
+                    false => CapReason::Lines,
+                };
+                let more = page.cut || page.next.is_some();
+                read.lines.extend(page.lines);
+                read.stop = more.then_some(Stop {
+                    at: oldest,
+                    reason,
+                    error: None,
+                });
+                break;
+            }
             let Some(next) = page.next else {
                 read.lines.extend(page.lines);
                 break;
             };
-            // How far back the lines still wanted reach, if the log is as thick there as here.
+            // How far back the lines still wanted reach, if the log is as thick there as here. No
+            // further than a page for each part: a part that is read halfway leaves a gap, and what
+            // was read after it is thrown away.
             let wanted = room.saturating_sub(read.lines.len() + count) as i128;
-            let span = i128::from(to - oldest) * wanted * 6 / 5 / count.max(1) as i128;
+            let page_long = i128::from((to - oldest).max(1));
+            let most = page_long * i128::from(PARTS) * 9 / 10;
+            let span = (page_long * wanted * 6 / 5 / count.max(1) as i128).min(most);
             let reach = oldest
                 - i64::try_from(span)
                     .unwrap_or(i64::MAX)
                     .min(oldest - window.from);
-            let pages = wanted.min(
-                i128::from(oldest - window.from) * count as i128 / i128::from((to - oldest).max(1)),
-            ) / count.max(1) as i128;
+            let pages = i128::from(oldest - reach) * 10 / 9 / page_long + 1;
             let parts = i64::try_from(pages).unwrap_or(PARTS).clamp(1, PARTS);
             if parts <= 2 || count == 0 || oldest == to {
                 // A page or two more: one after the other.
@@ -555,7 +694,8 @@ impl Reader<'_> {
                 };
                 self.part(part, None, room)
             }))
-            .buffered(AT_ONCE);
+            // Pages of long lines are heavy: fewer of them at once.
+            .buffered((BESIDE / page.raw.max(1)).clamp(1, AT_ONCE));
             while let Some(part) = reading.next().await {
                 bytes += part.lines.iter().map(|l| l.text.len()).sum::<usize>();
                 read.lines.extend(part.lines);
@@ -563,7 +703,7 @@ impl Reader<'_> {
                 if read.stop.is_some() {
                     break;
                 }
-                if read.lines.len() >= room || bytes >= BYTES {
+                if read.lines.len() >= room || bytes >= BYTES || self.full() {
                     read.stop = read.lines.last().map(|l| Stop {
                         at: l.at,
                         reason: CapReason::Lines,
@@ -590,35 +730,107 @@ impl Reader<'_> {
     }
 }
 
-/// A message as long as is kept. A JSON line stays one: its long texts are cut, not its end.
-fn shorten(message: &str) -> String {
+/// A message as long as is kept. A JSON line stays one: its long texts are cut, not its end. What
+/// tells one failure from another is kept of what is cut: its codes, the causes and the end of a
+/// trace.
+fn shorten(message: String, loud: bool) -> String {
     if message.len() <= MESSAGE {
-        return message.to_string();
-    }
-    fn trim(value: &mut Value) {
-        match value {
-            Value::String(s) if s.len() > 1_000 => {
-                // A stack keeps its frames.
-                *s = cut(s, if s.contains('\n') { 4_000 } else { 1_000 });
-            }
-            Value::Array(items) => {
-                items.truncate(20);
-                items.iter_mut().for_each(trim);
-            }
-            Value::Object(fields) => fields.values_mut().for_each(trim),
-            _ => {}
-        }
+        return message;
     }
     if message.starts_with('{')
-        && let Ok(mut line) = serde_json::from_str::<Value>(message)
+        && let Ok(mut line) = serde_json::from_str::<Value>(&message)
     {
-        trim(&mut line);
-        let line = line.to_string();
-        if line.len() <= 2 * MESSAGE {
-            return line;
+        for (text, trace, items) in [(1_000, 4_000, 20), (400, 1_600, 5)] {
+            trim(&mut line, text, trace, items, loud);
+            let whole = line.to_string();
+            if whole.len() <= 2 * MESSAGE {
+                return whole;
+            }
+        }
+        return fewer(line, loud);
+    }
+    kept(&message, MESSAGE, loud)
+}
+
+fn trim(value: &mut Value, text: usize, trace: usize, items: usize, loud: bool) {
+    match value {
+        Value::String(s) if s.len() > text => {
+            // A stack keeps its frames.
+            let max = if s.contains('\n') { trace } else { text };
+            *s = kept(s, max, loud);
+        }
+        Value::Array(all) => {
+            let left: String = all
+                .drain(items.min(all.len())..)
+                .map(|v| format!("{v} "))
+                .collect();
+            all.iter_mut()
+                .for_each(|v| trim(v, text, trace, items, loud));
+            let codes = sentence::codes(&left, loud);
+            if !codes.is_empty() {
+                all.push(Value::String(codes));
+            }
+        }
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|v| trim(v, text, trace, items, loud)),
+        _ => {}
+    }
+}
+
+/// The fields of a JSON line there is room for: first those that say what happened.
+fn fewer(line: Value, loud: bool) -> String {
+    let fields = line.as_object().cloned().unwrap_or_default();
+    let mut all: Vec<(String, Value)> = fields.into_iter().collect();
+    all.sort_by_key(|(key, _)| !matches!(keys::about(&[], key), About::Why | About::What));
+    let mut room = 2 * MESSAGE - 1_000;
+    let mut out = serde_json::Map::new();
+    let mut left = String::new();
+    for (key, value) in all {
+        let text = value.to_string();
+        let size = key.len() + text.len() + 4;
+        if size <= room {
+            room -= size;
+            out.insert(key, value);
+        } else {
+            left.push_str(&text);
+            left.push(' ');
         }
     }
-    cut(message, MESSAGE)
+    let codes = sentence::codes(&left, loud);
+    if !codes.is_empty() {
+        out.insert("rest".into(), Value::String(cut(&codes, 900)));
+    }
+    Value::Object(out).to_string()
+}
+
+/// The beginning of a long text, and what says why it failed in the rest: its codes; of a text of
+/// several lines, the causes and the end, where a trace has its reason.
+fn kept(text: &str, max: usize, loud: bool) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let split = |at: usize| text.floor_char_boundary(at);
+    if !text.contains('\n') {
+        let (head, rest) = text.split_at(split(max));
+        let codes = sentence::codes(rest, loud);
+        return format!("{head}... {codes}").trim_end().to_string();
+    }
+    let head = split(max / 2);
+    let head = text[..head].rfind('\n').unwrap_or(head);
+    let tail = split(text.len() - max * 3 / 8);
+    let tail = text[tail..].find('\n').map_or(tail, |n| tail + n + 1);
+    let mut out = format!("{}\n", &text[..head]);
+    let causes = text[head..tail.max(head)]
+        .lines()
+        .filter(|l| entry::tells_why(l))
+        .take(4);
+    for line in causes {
+        out.push_str(&cut(line, max / 40));
+        out.push('\n');
+    }
+    out.push_str(&text[tail.max(head)..]);
+    out
 }
 
 /// The window and the filters of a request, checked.
@@ -750,7 +962,7 @@ pub async fn said(ctx: &Arc<Ctx>, request: SaidRequest) -> Res<Said> {
     said_within(ctx, request, ctx.secs(SECONDS)).await
 }
 
-/// `said`, reading for at most `limit`.
+/// `said`, in at most `limit`.
 pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Res<Said> {
     read_said(ctx, request, limit, true).await
 }
@@ -779,7 +991,7 @@ pub(crate) fn sentence_of(text: &str) -> String {
 }
 
 async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bool) -> Res<Said> {
-    let until = Instant::now() + limit;
+    let limits = Limits::new(limit);
     let (window, query) = asked(
         &request.from,
         &request.to,
@@ -790,30 +1002,47 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bo
     if let Some(id) = &request.deployment_id {
         place::id("deployment_id", id)?;
     }
-    let place = place::find(ctx, &request.environment_id).await?;
-    let folder = place::folder_of(ctx, &place.environment);
-    let reader = Reader {
-        ctx,
-        place: &place,
-        query,
-        secrets: place::secrets(ctx, folder.as_deref()),
-        until,
-    };
+    let (place, secrets) = known(ctx, &request.environment_id, limits.read).await?;
+    let reader = Reader::new(ctx, &place, query, secrets, limits.read);
     let now = Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
     let (read, compared) = tokio::join!(reader.window(window, MAX_LINES), async {
         match compare {
             true => before(&reader, window, now, request.deployment_id.as_deref()).await,
-            false => Ok(Compare::default()),
+            false => Ok(Compare {
+                unknown: Some("Nothing was compared.".into()),
+                ..Compare::default()
+            }),
         }
     },);
     let read = read?;
     let compared = compared?;
     let loose = request.search.is_some();
     // Folding is work for a thread of its own: the engine's other calls go on meanwhile.
-    tokio::task::spawn_blocking(move || tell(read, compared, window, now, loose))
+    tokio::task::spawn_blocking(move || tell(read, compared, window, now, loose, limits))
         .await
         .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
 }
+
+/// Where the environment is, and what is hidden in its lines.
+async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<(Place, Arc<Hider>)> {
+    let known = async {
+        let place = place::find(ctx, environment).await?;
+        let folder = place::home(ctx, &place).await?;
+        let secrets = Hider::new(&place::secrets(ctx, folder.as_deref()));
+        Ok((place, Arc::new(secrets)))
+    };
+    tokio::time::timeout_at(until, known)
+        .await
+        .unwrap_or_else(|_| {
+            Err(CloudError::new(
+                "CLOUD_UNREACHABLE",
+                "iii cloud took too long to answer. Try again.",
+            ))
+        })
+}
+
+/// Why nothing is compared when there was no time for the window before the version.
+const TOO_SLOW: &str = "Reading the log before this version took too long.";
 
 /// The version, and its window before.
 #[derive(Default)]
@@ -892,7 +1121,7 @@ async fn before(
                 CapReason::Lines => {
                     "The log before this version is too long to read all of it.".into()
                 }
-                CapReason::Time => "Reading the log before this version took too long.".into(),
+                CapReason::Time => TOO_SLOW.into(),
                 CapReason::Failed => {
                     "iii cloud didn't answer for the log before this version.".into()
                 }
@@ -905,29 +1134,52 @@ async fn before(
     Ok(out)
 }
 
-fn tell(read: Read, mut compared: Compare, window: Window, now: i64, loose: bool) -> Said {
-    let mut lines = read.lines;
-    let count = lines.len() as u64;
+fn tell(
+    mut read: Read,
+    mut compared: Compare,
+    window: Window,
+    now: i64,
+    loose: bool,
+    limits: Limits,
+) -> Said {
+    let mut lines = std::mem::take(&mut read.lines);
     lines.reverse();
     group::in_order(&mut lines);
     let version = compared.version.as_ref();
     let live = version.and_then(|v| v.live).unwrap_or(i64::MAX);
     let ours = |l: &Line| version.is_some_and(|v| l.deployment.as_deref() == Some(v.id.as_str()));
     let since = |l: &Line| l.at >= live || ours(l);
-    let (entries, groups) = group::groups(&lines, window, loose, since);
+    let (entries, groups, cut) =
+        group::groups_until(&lines, window, loose, since, Some(limits.fold));
+    if let Some(at) = cut {
+        // Read, and not folded in time: told as not read.
+        read.stop = Some(Stop {
+            at,
+            reason: CapReason::Time,
+            error: None,
+        });
+    }
+    let count = lines.iter().filter(|l| cut.is_none_or(|at| l.at >= at));
+    let count = count.count() as u64;
 
     // The version's own first lines, from before it had the routes, are not the log before it.
     let mut earlier = std::mem::take(&mut compared.lines);
     earlier.retain(|l| !ours(l));
     earlier.reverse();
     group::in_order(&mut earlier);
-    let known = compared.version.is_some() && compared.unknown.is_none();
     let whole = compared.window.unwrap_or(window);
-    let (old_entries, old) = if known {
-        group::groups(&earlier, whole, loose, |_| false)
+    let (old_entries, old) = if compared.unknown.is_none() {
+        let (entries, groups, cut) =
+            group::groups_until(&earlier, whole, loose, |_| false, Some(limits.before));
+        if cut.is_some() {
+            compared.unknown = Some(TOO_SLOW.into());
+        }
+        (entries, groups)
     } else {
         (Vec::new(), Vec::new())
     };
+    let known = compared.unknown.is_none();
+    let old = if known { old } else { Vec::new() };
     let mut old: std::collections::HashMap<String, Group> =
         old.into_iter().map(|g| (g.id.clone(), g)).collect();
 
@@ -1108,9 +1360,22 @@ pub async fn lines(ctx: &Arc<Ctx>, request: SaidLinesRequest) -> Res<SaidLines> 
     lines_within(ctx, request, ctx.secs(SECONDS)).await
 }
 
-/// `lines`, reading for at most `limit`.
+/// The lines, and what they say; also since when, if there was no time for all of them.
+type Folded = (Vec<Line>, Vec<Entry>, Option<i64>);
+
+/// Folding is work for a thread of its own.
+async fn folded(lines: Vec<Line>, loose: bool, until: std::time::Instant) -> Res<Folded> {
+    tokio::task::spawn_blocking(move || {
+        let (entries, cut) = entry::entries_until(&lines, loose, Some(until));
+        (lines, entries, cut)
+    })
+    .await
+    .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
+}
+
+/// `lines`, in at most `limit`.
 pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration) -> Res<SaidLines> {
-    let until = Instant::now() + limit;
+    let limits = Limits::new(limit);
     let (window, query) = asked(
         &request.from,
         &request.to,
@@ -1127,15 +1392,8 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         Some(Some((at, told))) if window.from <= at && at <= window.to => (at, told),
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
-    let place = place::find(ctx, &request.environment_id).await?;
-    let folder = place::folder_of(ctx, &place.environment);
-    let reader = Reader {
-        ctx,
-        place: &place,
-        query,
-        secrets: place::secrets(ctx, folder.as_deref()),
-        until,
-    };
+    let (place, secrets) = known(ctx, &request.environment_id, limits.read).await?;
+    let reader = Reader::new(ctx, &place, query, secrets, limits.read);
     let loose = request.search.is_some();
     // Two seconds more: the frames of the first trace come after it.
     let mut left = Window {
@@ -1143,6 +1401,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         to: at.saturating_add(2 * SECOND).min(window.to),
     };
     let mut read: Vec<Line> = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     let mut stop = None;
     // A few lines first: a sentence said often is on the first pages.
     for room in [2_000, 6_000, MAX_LINES - 8_000] {
@@ -1155,6 +1414,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                     reason: CapReason::Failed,
                     error: Some(e),
                 });
+                (read, entries, _) = folded(read, loose, limits.before).await?;
                 break;
             }
         };
@@ -1165,14 +1425,18 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         read = older;
         group::in_order(&mut read);
         stop = part.stop;
-        let enough = {
-            let entries = crate::fold::entry::entries(&read, loose);
-            entries
-                .iter()
-                .filter(|e| read[e.line].at <= at && group::id_of(&read[e.line], e) == wanted)
-                .count()
-                > LINES + told
-        };
+        let cut;
+        (read, entries, cut) = folded(read, loose, limits.before).await?;
+        if let Some(at) = cut {
+            stop = Some(Stop {
+                at,
+                reason: CapReason::Time,
+                error: None,
+            });
+            break;
+        }
+        let said = |e: &&Entry| read[e.line].at <= at && group::id_of(&read[e.line], e) == wanted;
+        let enough = entries.iter().filter(said).count() > LINES + told;
         match &stop {
             Some(s) if !enough && s.reason == CapReason::Lines => {
                 // The oldest moment read may go on: it is read again, whole.
@@ -1181,12 +1445,12 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                     break;
                 }
                 read.retain(|l| l.at > edge);
+                entries.clear();
                 left.to = edge + 1;
             }
             _ => break,
         }
     }
-    let entries = crate::fold::entry::entries(&read, loose);
     let mut skip = told;
     let mut found = Vec::new();
     let mut more = false;

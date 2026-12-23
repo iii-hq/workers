@@ -1,5 +1,6 @@
 //! Who a call is from, as a real engine says it (`III_ENGINE_BIN`; skipped when unset): the queue, an observer, the CLI,
-//! another worker and a screen. With `QUEUE_BIN` (`cargo build` in `../queue`) the queue is the real worker.
+//! another worker and a screen. With `QUEUE_BIN` (`cargo build` in `../queue`) the queue is the real worker, and with
+//! `CRON_BIN` and `STATE_BIN` so are the schedules.
 
 mod support;
 
@@ -29,7 +30,12 @@ impl Drop for Worker {
 }
 
 fn queue(engine: &RealEngine) -> Option<Worker> {
-    let binary = std::env::var_os("QUEUE_BIN")?;
+    worker(engine, "QUEUE_BIN")
+}
+
+/// The real worker whose binary this variable names, in a folder of its own.
+fn worker(engine: &RealEngine, variable: &str) -> Option<Worker> {
+    let binary = std::env::var_os(variable)?;
     let dir = tempfile::tempdir().unwrap();
     let child = Command::new(binary)
         .args(["--url", &engine.url])
@@ -71,6 +77,14 @@ type Seen = Arc<Mutex<Vec<(Caller, String)>>>;
 
 /// `test::who`, in the worker itself: who the call it serves is from, and what `persons_call` says of it.
 async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::TempDir) {
+    who_at(engine, iii, "test::who").await
+}
+
+async fn who_at(
+    engine: &RealEngine,
+    iii: &Arc<IIIClient>,
+    function: &'static str,
+) -> (Seen, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
         data_dir: dir.path().to_string_lossy().into_owned(),
@@ -86,7 +100,7 @@ async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::Temp
     let seen = Seen::default();
     let sink = seen.clone();
     iii.register_function(
-        "test::who",
+        function,
         RegisterFunction::new_async(move |_: Value| {
             let (ctx, sink) = (ctx.clone(), sink.clone());
             async move {
@@ -100,7 +114,7 @@ async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::Temp
             }
         }),
     );
-    engine.function(iii, "test::who").await;
+    engine.function(iii, function).await;
     (seen, dir)
 }
 
@@ -300,6 +314,71 @@ async fn an_observer_is_whoever_made_it_on_a_real_engine() {
         drop(observer);
         maker.shutdown_async().await;
     }
+}
+
+/// C1. The cron worker calls in its own name: a schedule the person made works as before, and one that came another way
+/// reaches nothing of theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_of_the_persons_works_and_no_other_does() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let (Some(_state), Some(_cron)) = (worker(&engine, "STATE_BIN"), worker(&engine, "CRON_BIN"))
+    else {
+        eprintln!("skipped: STATE_BIN or CRON_BIN unset (the real cron did not run)");
+        return;
+    };
+    let iii = engine.client("iii-cloud").await;
+    let (seen, _dir) = who_at(&engine, &iii, "iii-cloud::deploy").await;
+    engine.function(&iii, "cron::schedules::create").await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let list = || call(&iii, "cron::schedules::list", json!({}));
+        while list().await.is_ok_and(|l| l["store"] != "ready") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let schedule = json!({
+        "name": "Deploy at three", "expression": "0 0 3 1 1 *",
+        "target": {"function_id": "iii-cloud::deploy", "input": {}},
+    });
+    let make = async |by: &IIIClient| {
+        let made = call(by, "cron::schedules::create", schedule.clone()).await;
+        made.unwrap()["schedule"]["id"].clone()
+    };
+    let fires = async |id: &Value| {
+        call(&iii, "cron::schedules::run", json!({"id": id}))
+            .await
+            .unwrap();
+        let (caller, says) = next(&seen).await;
+        assert_eq!(caller, Caller::Other(Some("cron".into())));
+        says
+    };
+    let person = engine.client("anas-laptop:4242").await;
+    let of_person = make(&person).await;
+    assert_eq!(fires(&of_person).await, "yes");
+
+    // An agent's, straight: cron keeps none that its harness did not check.
+    let harness = engine.client("harness").await;
+    let made = marked(
+        &harness,
+        "a-chat",
+        "cron::schedules::create",
+        schedule.clone(),
+    )
+    .await;
+    assert_ne!(code(made), "yes");
+    // Through the queue there is no mark, and the schedule says that the queue made it. Which of the two calls can't be
+    // told, so neither reaches it.
+    let queue = engine.client("queue").await;
+    let of_queue = make(&queue).await;
+    assert_eq!(fires(&of_queue).await, "PERSON_ONLY");
+    assert_eq!(fires(&of_person).await, "PERSON_ONLY");
+    call(&iii, "cron::schedules::delete", json!({"id": of_queue}))
+        .await
+        .unwrap();
+    assert_eq!(fires(&of_person).await, "yes");
 }
 
 /// L3, through the functions as they are registered: a check has its hand-off's id.

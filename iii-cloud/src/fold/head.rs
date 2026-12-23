@@ -1,223 +1,395 @@
-//! What one message says: a JSON line's own words, or the message as it is.
+//! What one message says: a JSON line's own words and fields, or the message as it is.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
-/// Fields read from a JSON line that has no message of its own.
-const FIELDS: usize = 24;
+use super::keys::{About, about};
+use super::sentence::{Kind, Said, clean, kind_of};
+use super::words;
 
-/// A message, and the stack it carries inside a field.
+/// Fields read of one line; the codes among what follows still are.
+const FIELDS: usize = 400;
+/// The longest status or code: anything longer is read as a text.
+const CODE: usize = 60;
+
+/// A message, and what it carries inside its fields.
 pub struct Head<'a> {
     pub text: Cow<'a, str>,
+    /// What the fields of a JSON line add to its message.
+    pub fields: Vec<(String, Said)>,
+    /// The stack trace in one of them.
     pub stack: Option<String>,
+    /// A JSON line says itself whether it is about a failure.
+    pub failing: Option<bool>,
 }
 
-/// The words of `message`.
-pub fn head(message: &str) -> Head<'_> {
+/// The words of `message`. `loud`: iii cloud says it is a warning or worse.
+pub fn head(message: &str, loud: bool) -> Head<'_> {
     let plain = message.trim();
     if plain.starts_with('{')
         && plain.ends_with('}')
         && let Ok(Value::Object(line)) = serde_json::from_str::<Value>(plain)
-        && let Some((text, stack)) = spoken(&line)
+        && let Some(head) = Spoken::of(&line, loud)
     {
-        return Head {
-            text: Cow::Owned(text),
-            stack,
-        };
+        return head;
     }
     Head {
         text: Cow::Borrowed(message),
+        fields: Vec::new(),
         stack: None,
+        failing: None,
     }
 }
 
-fn string<'v>(line: &'v Map<String, Value>, names: &[&str]) -> Option<&'v str> {
+/// The first of `names` with a text of its own.
+fn string<'v>(line: &'v Map<String, Value>, names: &[&str]) -> Option<&'v Value> {
     names
         .iter()
-        .filter_map(|n| line.get(*n)?.as_str())
-        .map(str::trim)
-        .find(|s| !s.is_empty())
+        .filter_map(|n| line.get(*n))
+        .find(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
 }
 
 fn object<'v>(line: &'v Map<String, Value>, names: &[&str]) -> Option<&'v Map<String, Value>> {
     names.iter().find_map(|n| line.get(*n)?.as_object())
 }
 
-/// A JSON line as a sentence: its message, the request it is about, the error, and the fields
-/// that say what happened. Fields that only say which one, or when, are left out: their values
-/// are in the line itself.
-fn spoken(line: &Map<String, Value>) -> Option<(String, Option<String>)> {
-    // Rust's `tracing` puts what was said under `fields`.
-    if let Some(inner) = object(line, &["fields"]) {
-        let mut flat = line.clone();
-        flat.remove("fields");
-        for (key, value) in inner {
-            flat.entry(key).or_insert_with(|| value.clone());
-        }
-        return spoken(&flat);
-    }
-    let message = string(line, &["msg", "message", "text", "log", "body", "@m"]);
-    let error = object(line, &["err", "error", "exception", "e"]);
-    let failure = error
-        .and_then(|e| string(e, &["message", "msg", "detail"]))
-        .or_else(|| {
-            string(
-                line,
-                &[
-                    "err",
-                    "error",
-                    "exception",
-                    "error_message",
-                    "errorMessage",
-                    "error.message",
-                ],
-            )
-        });
-    let stack = error
-        .and_then(|e| string(e, &["stack", "stack_trace", "stacktrace", "trace"]))
-        .or_else(|| {
-            string(
-                line,
-                &[
-                    "stack",
-                    "stack_trace",
-                    "stacktrace",
-                    "exc_info",
-                    "error.stack_trace",
-                    "exception",
-                ],
-            )
-        })
-        .filter(|s| s.contains('\n'))
-        .map(str::to_owned);
-    // A whole trace as the error's text: its frames are the body.
-    let failure = failure.map(|f| f.lines().next().unwrap_or(f));
-    let mut out = String::new();
-    if let Some(message) = message {
-        out.push_str(message);
-    }
-    let request = object(line, &["req", "request", "http"]).unwrap_or(line);
-    let answer = object(line, &["res", "response", "http"]).unwrap_or(line);
-    let method = string(request, &["method", "http_method", "httpMethod"]);
-    let path = string(request, &["url", "path", "uri", "route"]);
-    let status = ["statusCode", "status_code", "status", "http_status"]
+/// `404`, or `"404"`.
+fn status(value: &Value) -> Option<u64> {
+    let n = match value {
+        Value::String(s) if s.len() == 3 => s.parse().ok()?,
+        other => other.as_u64()?,
+    };
+    (100..=999).contains(&n).then_some(n)
+}
+
+/// `0A000`: five digits and capitals.
+fn sqlstate(text: &str) -> bool {
+    text.len() == 5
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+}
+
+/// The level a line gives itself: a warning or worse. pino's are numbers.
+fn loud(line: &Map<String, Value>) -> bool {
+    ["level", "severity", "levelname", "lvl", "loglevel", "@l"]
         .iter()
-        .find_map(|n| answer.get(*n)?.as_u64());
-    if let (Some(method), Some(path)) = (method, path) {
-        let status = status.map(|s| format!(" {s}")).unwrap_or_default();
-        let request = format!("{} {path}{status}", method.to_uppercase());
-        if out.is_empty() {
-            out = request;
-        } else {
-            out.push_str(&format!(" ({request})"));
+        .filter_map(|n| line.get(*n))
+        .any(|v| match v {
+            Value::String(s) => {
+                let s = s.to_lowercase();
+                [
+                    "warn", "err", "fatal", "crit", "alert", "emerg", "panic", "severe",
+                ]
+                .iter()
+                .any(|w| s.starts_with(w))
+            }
+            other => other.as_u64().is_some_and(|n| (40..=60).contains(&n)),
+        })
+}
+
+/// A JSON line being read as a sentence: its message, the request it is about, the error, and the
+/// fields that say what happened. A field that only says which one, who, when or how much is left
+/// out: its value is in the line itself. One whose key isn't known is never left out.
+struct Spoken<'v> {
+    failing: bool,
+    /// The line has no message: its fields are all it says.
+    bare: bool,
+    /// What was read already, by where it is.
+    read: Vec<*const Value>,
+    fields: Vec<(String, Said)>,
+    /// The fields told, as they are.
+    told: HashSet<String>,
+    path: Vec<&'v str>,
+}
+
+impl<'v> Spoken<'v> {
+    fn of(line: &'v Map<String, Value>, louder: bool) -> Option<Head<'static>> {
+        // Rust's `tracing` puts what was said under `fields`.
+        if let Some(inner) = object(line, &["fields"]) {
+            let mut flat = line.clone();
+            flat.remove("fields");
+            for (key, value) in inner {
+                flat.entry(key).or_insert_with(|| value.clone());
+            }
+            return Spoken::of(&flat, louder);
         }
-    } else if let Some(status) = status.filter(|_| !out.is_empty()) {
-        out.push_str(&format!(" status={status}"));
-    }
-    if let Some(failure) = failure.filter(|f| !out.contains(f)) {
-        if !out.is_empty() {
-            out.push_str(": ");
+        let message = string(
+            line,
+            &["msg", "message", "text", "log", "body", "@m", "@mt"],
+        );
+        let error = object(line, &["err", "error", "exception", "e"]);
+        let failure = error
+            .and_then(|e| string(e, &["message", "msg", "detail"]))
+            .or_else(|| {
+                string(
+                    line,
+                    &[
+                        "err",
+                        "error",
+                        "exception",
+                        "error_message",
+                        "errorMessage",
+                        "error.message",
+                        "@x",
+                    ],
+                )
+            });
+        let stack = error
+            .and_then(|e| string(e, &["stack", "stack_trace", "stacktrace", "trace"]))
+            .or_else(|| {
+                string(
+                    line,
+                    &[
+                        "stack",
+                        "stack_trace",
+                        "stacktrace",
+                        "exc_info",
+                        "exc_text",
+                        "error.stack_trace",
+                        "error.stack",
+                        "exception",
+                        "@x",
+                    ],
+                )
+            })
+            .filter(|s| s.as_str().is_some_and(|s| s.contains('\n')));
+        let request = object(line, &["req", "request", "http"]).unwrap_or(line);
+        let answer = object(line, &["res", "response", "http"]).unwrap_or(line);
+        let method = string(request, &["method", "http_method", "httpMethod"]);
+        let path = string(request, &["url", "path", "uri", "route"]);
+        let answered = [
+            "statusCode",
+            "status_code",
+            "status",
+            "http_status",
+            "httpStatus",
+        ]
+        .iter()
+        .find_map(|n| answer.get(*n).filter(|v| status(v).is_some()));
+
+        let mut spoken = Spoken {
+            failing: false,
+            bare: false,
+            read: Vec::new(),
+            fields: Vec::new(),
+            told: HashSet::new(),
+            path: Vec::new(),
+        };
+        let mut say = |value: Option<&'v Value>| -> Option<&'v str> {
+            spoken.read.extend(value.map(std::ptr::from_ref));
+            value.and_then(Value::as_str).map(str::trim)
+        };
+        let mut text = say(message).unwrap_or("").to_string();
+        let stack = say(stack);
+        // A whole trace as the error's text is read as one.
+        let failure = say(failure).filter(|f| Some(*f) != stack);
+        let mut code = None;
+        if let (Some(method), Some(path)) = (method, path) {
+            let (method, path) = (say(Some(method))?, say(Some(path))?);
+            code = answered.and_then(status);
+            let code = code.map(|s| format!(" {s}")).unwrap_or_default();
+            let request = format!("{} {path}{code}", method.to_uppercase());
+            text = match text.as_str() {
+                "" => request,
+                said => format!("{said} ({request})"),
+            };
+        } else if let Some(answered) = answered.filter(|_| !text.is_empty()) {
+            code = status(answered);
+            text.push_str(&format!(" status={}", code?));
         }
-        out.push_str(failure);
+        if code.is_some() {
+            say(answered);
+        }
+        if let Some(failure) = failure.filter(|f| !text.contains(f)) {
+            if !text.is_empty() {
+                text.push_str(": ");
+            }
+            text.push_str(failure);
+        }
+        spoken.failing = louder
+            || loud(line)
+            || error.is_some()
+            || failure.is_some()
+            || stack.is_some()
+            || code.is_some_and(|c| c >= 400)
+            || words::errorish(&text);
+        spoken.bare = text.is_empty();
+        spoken.object(line, false);
+        if text.is_empty() && stack.is_none() && spoken.fields.is_empty() {
+            return None;
+        }
+        Some(Head {
+            text: Cow::Owned(text),
+            fields: spoken.fields,
+            stack: stack.map(str::to_owned),
+            failing: Some(spoken.failing),
+        })
     }
-    if out.is_empty() {
-        fields(line, &mut out);
-        return (!out.is_empty()).then_some((out, stack));
+
+    /// The fields of an object. `given`: it is about which one, so only a status or a code in it
+    /// is said.
+    fn object(&mut self, fields: &'v Map<String, Value>, given: bool) {
+        for (key, value) in fields {
+            if self.read.contains(&std::ptr::from_ref(value)) {
+                continue;
+            }
+            let about = about(&self.path, key);
+            if about == About::Nothing {
+                continue;
+            }
+            self.path.push(key);
+            self.value(value, about, given);
+            self.path.pop();
+        }
     }
-    let mut said: Vec<(&str, String)> = Vec::new();
-    for source in [Some(line), error].into_iter().flatten() {
-        for (key, value) in source {
-            if says_what(key) && !said.iter().any(|(k, _)| *k == key) {
-                match value {
-                    Value::String(s) if !s.is_empty() && s.len() <= 60 => {
-                        said.push((key, s.clone()));
+
+    fn value(&mut self, value: &'v Value, about: About, given: bool) {
+        match value {
+            Value::Object(inner) => self.object(inner, given || about == About::Which),
+            Value::Array(items) => {
+                for item in items {
+                    if !self.read.contains(&std::ptr::from_ref(item)) {
+                        self.value(item, about, given);
                     }
-                    Value::Number(n) if key.ends_with("ode") => said.push((key, n.to_string())),
-                    _ => {}
+                }
+            }
+            Value::Null => {}
+            scalar => {
+                if let Some(said) = self.scalar(scalar, about, given) {
+                    self.push(said);
                 }
             }
         }
     }
-    // An error's own class adds nothing to its message.
-    said.retain(|(k, v)| !(*k == "type" && matches!(v.as_str(), "Error" | "error")));
-    said.sort();
-    for (key, value) in said {
-        out.push_str(&format!(" {key}={}", quoted(&value)));
-    }
-    Some((out, stack))
-}
 
-/// A field whose value is a word that says what happened.
-fn says_what(key: &str) -> bool {
-    matches!(
-        key,
-        "action"
-            | "code"
-            | "component"
-            | "errorCode"
-            | "error_code"
-            | "event"
-            | "job"
-            | "module"
-            | "operation"
-            | "queue"
-            | "reason"
-            | "stage"
-            | "state"
-            | "step"
-            | "topic"
-            | "type"
-    )
-}
-
-/// When, where from and how loud: every line has them.
-fn envelope(key: &str) -> bool {
-    matches!(
-        key,
-        "@timestamp"
-            | "caller"
-            | "date"
-            | "datetime"
-            | "hostname"
-            | "level"
-            | "lvl"
-            | "pid"
-            | "request_id"
-            | "requestId"
-            | "severity"
-            | "span_id"
-            | "spanId"
-            | "time"
-            | "timestamp"
-            | "trace_id"
-            | "traceId"
-            | "ts"
-            | "v"
-    )
-}
-
-/// A line of fields alone: all of them, in the order of their names.
-fn fields(line: &Map<String, Value>, out: &mut String) {
-    let mut names: Vec<&String> = line.keys().filter(|k| !envelope(k)).collect();
-    names.sort();
-    for key in names.into_iter().take(FIELDS) {
-        let value = match &line[key] {
-            Value::Null => continue,
-            Value::String(s) => quoted(s),
-            other => other.to_string(),
-        };
-        if !out.is_empty() {
-            out.push(' ');
+    /// One field is told once, whatever stands between it and the line.
+    fn push(&mut self, said: Said) {
+        if self.fields.len() >= FIELDS && !matches!(said, Said::Code(_)) {
+            return;
         }
-        out.push_str(&format!("{key}={value}"));
+        let key = self.key();
+        if self.told.insert(format!("{key}={said:?}")) {
+            self.fields.push((key, said));
+        }
     }
-}
 
-fn quoted(value: &str) -> String {
-    if value.is_empty() || value.contains([' ', '"', '=']) {
-        format!("\"{}\"", value.replace('"', "'"))
-    } else {
-        value.to_string()
+    /// The key as it is told: without the objects that only say it is about the error or the answer.
+    fn key(&self) -> String {
+        let mut path = self.path.as_slice();
+        while let [first, _, ..] = path
+            && matches!(
+                *first,
+                "err" | "error" | "exception" | "e" | "res" | "response" | "http"
+            )
+        {
+            path = &path[1..];
+        }
+        while let [.., _, last] = path
+            && matches!(*last, "message" | "msg")
+        {
+            path = &path[..path.len() - 1];
+        }
+        // At most the last three, each with nothing a sentence couldn't hold.
+        let path = &path[path.len().saturating_sub(3)..];
+        let mut key = String::new();
+        for part in path {
+            if !key.is_empty() {
+                key.push('.');
+            }
+            key.extend(clean(part, 60).chars().map(|c| {
+                if matches!(c, ' ' | '=' | '"' | '{' | '}') {
+                    '_'
+                } else {
+                    c
+                }
+            }));
+        }
+        key
+    }
+
+    fn scalar(&self, value: &'v Value, about: About, given: bool) -> Option<Said> {
+        let hole = |value: String, kind: Kind, n: Option<f64>| Some(Said::Value(kind, value, n));
+        if about != About::Why && given {
+            return None;
+        }
+        // Without a message, which one and how much are what the line says.
+        if about == About::Which && !self.bare {
+            return None;
+        }
+        match value {
+            Value::Bool(is) => match about {
+                About::Why => Some(Said::Code(is.to_string())),
+                _ if self.failing && about != About::Which => Some(Said::Code(is.to_string())),
+                _ => hole(is.to_string(), Kind::Text, None),
+            },
+            Value::Number(n) => {
+                let whole = n.as_i64();
+                let code = match about {
+                    About::Why => whole.is_some_and(|n| n.abs() < 1_000_000_000),
+                    About::Unknown | About::What => whole.is_some_and(|n| {
+                        self.failing && n.abs() < 100_000 || (400..=599).contains(&n)
+                    }),
+                    _ => false,
+                };
+                if code {
+                    Some(Said::Code(n.to_string()))
+                } else {
+                    hole(n.to_string(), Kind::Number, n.as_f64())
+                }
+            }
+            Value::String(text) => self.text(text.trim(), about),
+            _ => None,
+        }
+    }
+
+    fn text(&self, text: &str, about: About) -> Option<Said> {
+        if text.is_empty() || matches!(text, "Error" | "error") && about == About::Why {
+            return None;
+        }
+        let hole = || {
+            let (kind, n) = kind_of(text);
+            Some(Said::Value(kind, text.to_string(), n))
+        };
+        // Several lines under an error are its trace: the first of them is read elsewhere.
+        let word = text.len() <= CODE
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c));
+        let number =
+            word && text.len() <= 9 && text.bytes().all(|c| c.is_ascii_digit() || c == b'-');
+        match about {
+            About::Why if number => Some(Said::Code(text.to_string())),
+            // An id in the place of a code is an id.
+            About::Why if word && !matches!(kind_of(text).0, Kind::Id | Kind::Time) => {
+                Some(Said::Code(text.to_string()))
+            }
+            About::Why if word && (words::says_why(text) || sqlstate(text)) => {
+                Some(Said::Code(text.to_string()))
+            }
+            About::Why | About::What => Some(Said::Text(text.to_string())),
+            About::Unknown => {
+                let says = words::state(text)
+                    || words::loud_code(text)
+                    || words::camel(text)
+                    || words::errorish(text)
+                    || number
+                        && status(&Value::from(text)).is_some_and(|n| (400..=599).contains(&n));
+                if says && word {
+                    Some(Said::Code(text.to_string()))
+                } else if says || self.failing {
+                    match number {
+                        true => Some(Said::Code(text.to_string())),
+                        false => Some(Said::Text(text.to_string())),
+                    }
+                } else {
+                    hole()
+                }
+            }
+            About::Which => hole(),
+            About::Nothing => None,
+        }
     }
 }

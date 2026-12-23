@@ -650,6 +650,32 @@ async fn merged_is_said_when_github_says_so() {
     assert!(note.contains("also after a stop"), "{note}");
 }
 
+/// M3. `gh` can lose its connection after GitHub merged: only a pull request that is still open is a no.
+#[tokio::test]
+async fn a_merge_that_gh_did_not_hear_of_is_not_called_unsent() {
+    let a = trusted().await;
+    let sha = a.fixed();
+    a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
+    a.gh("view.json", &a.pull(&sha, json!([])).to_string());
+    a.gh(
+        "merge.sh",
+        "echo 'error connecting to api.github.com' >&2\nexit 1\n",
+    );
+    a.deploy().await.unwrap_err();
+    assert_eq!(a.last().outcome, ActOutcome::NotSent);
+
+    a.merges(&sha);
+    let merge = a.s.root.path().join("fakegh/merge.sh");
+    let ends = std::fs::read_to_string(&merge).unwrap();
+    std::fs::write(
+        &merge,
+        format!("{ends}echo 'error connecting to api.github.com' >&2\nexit 1\n"),
+    )
+    .unwrap();
+    a.deploy().await.unwrap_err();
+    assert_eq!(a.last().outcome, ActOutcome::Unknown);
+}
+
 /// M5. In production the deployment is of the merge, never of the commit that was checked.
 #[tokio::test]
 async fn a_failed_deployment_of_its_own_merge_is_tried_again() {
@@ -699,6 +725,14 @@ async fn asking_whether_the_checks_are_done_uses_nothing_up() {
     }
     // One line of it on the record, for the person.
     assert_eq!(a.acts().len(), 1);
+    // Between other things that weren't sent each keeps its line, and none of them is counted.
+    for look in 0..25 {
+        a.s.cloud.lock().unwrap().refuse = Some(409);
+        a.rollback(V1).await.unwrap_err();
+        a.s.cloud.lock().unwrap().refuse = None;
+        assert_eq!(code(a.deploy().await), "PR_CHECKS", "look {look}");
+    }
+    assert_eq!(a.acts().len(), 51);
     a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
     a.deploy_and_push("main").await.unwrap();
     assert_eq!(a.last().outcome, ActOutcome::Sent);
