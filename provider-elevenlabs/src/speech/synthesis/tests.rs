@@ -396,3 +396,37 @@ fn the_size_check_uses_the_speed_sent_to_elevenlabs() {
         "mp3_44100_128"
     );
 }
+
+#[test]
+fn invalid_effective_speed_is_refused_before_estimating_length() {
+    for invalid in [-1.0, 0.0, 0.001, 0.699, 1.201] {
+        for (speed, nested) in [(invalid, None), (1.0, Some(invalid))] {
+            let req = request(serde_json::json!({
+                "text": "a".repeat(100), "speed": speed, "voice_settings": {"speed": nested}
+            }));
+            let Err(error) = SpeakPlan::new(req) else {
+                panic!("accepted speed {invalid}")
+            };
+            let message = error.to_string();
+            assert!(
+                message.contains("provider/invalid_input: speed")
+                    && message.contains("0.7")
+                    && message.contains("1.2"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inclusive_speed_limits_apply_only_to_the_winning_setting() {
+    for limit in [0.7, 1.2] {
+        for (speed, nested) in [(limit, None), (0.001, Some(limit))] {
+            let plan = SpeakPlan::new(request(serde_json::json!({
+                "text": "a".repeat(100), "speed": speed, "voice_settings": {"speed": nested}
+            })))
+            .unwrap();
+            assert_eq!(plan.body["voice_settings"]["speed"], limit);
+        }
+    }
+}

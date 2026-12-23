@@ -160,6 +160,14 @@ pub struct VoiceSettings {
 
 impl VoiceSettings {
     fn validate(&self) -> Result<(), Error> {
+        if self
+            .speed
+            .is_some_and(|speed| !(0.7..=1.2).contains(&speed))
+        {
+            return Err(Error::Handler(
+                "provider/invalid_input: speed must be between 0.7 and 1.2 inclusive".into(),
+            ));
+        }
         let Some(key) = self.unknown.keys().next() else {
             return Ok(());
         };
@@ -368,7 +376,7 @@ fn fits(
     output_format: &'static str,
     speed: Option<f64>,
 ) -> Result<&'static str, Error> {
-    let pace = LETTERS_A_SECOND * speed.filter(|s| *s > 0.0).unwrap_or(1.0);
+    let pace = LETTERS_A_SECOND * speed.unwrap_or(1.0);
     let most = |bytes_a_second: f64| MOST_SOUND_BYTES as f64 / bytes_a_second * pace;
     let letters = letters(text);
     let (output_format, most) = match output_format {
