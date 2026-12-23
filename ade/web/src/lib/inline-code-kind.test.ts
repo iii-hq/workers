@@ -23,6 +23,8 @@ describe('inlineCodeKind', () => {
     expect(inlineFileIcon('package.json')).toBe('nodejs')
     expect(inlineFileIcon('Dockerfile')).toBe('docker')
     expect(inlineFileIcon('logs/app.log')).toBe('log')
+    expect(inlineFileIcon('notes.txt')).toBe('document')
+    expect(inlineFileIcon('sales.csv')).toBe('table')
   })
 
   it('leaves code that only looks like a file name alone', () => {
