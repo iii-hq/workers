@@ -296,6 +296,33 @@ describe('put away, one writes over the canvas', () => {
   })
 })
 
+describe('while a place is chosen', () => {
+  const EVERY: [string, Env, object][] = [
+    ...WIDE.flatMap(([on, env]): [string, Env, object][] => [
+      [on, env, {}],
+      [`${on}, alone`, env, AWAY],
+    ]),
+    ['a phone, alone', PHONE, AWAY],
+  ]
+  it.each(EVERY)('nothing of the bar stands over the screens, on %s', async (_, env, storage) => {
+    const bar = () => ['bar-play', 'bar-note', 'bar-copy', 'bar-png', 'bar-html', 'bar-stop'].filter(has)
+    await open(env, at('draft'), { storage })
+    await host.select('surface', 'pay')
+    await settle()
+    expect(bar()).toContain('bar-play')
+    await press('bar-note')
+    expect(bar()).toEqual([])
+    // Nor once there is one, and the next may be placed.
+    await host.press('surface', 'pay', 0.5, 0.9)
+    await host.type('words', 'Smaller')
+    expect(bar()).toEqual([])
+    await press('add')
+    expect(bar()).toEqual([])
+    await press('stop')
+    expect(bar()).toContain('bar-play')
+  })
+})
+
 describe('the room goes to the canvas', () => {
   const VIEWS: [string, Stage, () => Promise<unknown>, boolean][] = [
     ['all of it', 'draft', () => press('zoom-all'), true],

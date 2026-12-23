@@ -15,13 +15,13 @@ export function DeskSurface(props: {
 }) {
   const { desk } = props
   /**
-   * While one writes it would lie over the spot, and a press on a screen only moves the note. On a phone the panel
-   * under the screens has all this, and the bar comes in its place.
+   * While one points or writes it would lie over the spot, and a tap that is meant for the screen would press it. On a
+   * phone the panel under the screens has all this, and the bar comes in its place.
    */
   const hasBar = () => {
     if (!desk.picked() || desk.past() !== null) return false
-    if (isWide()) return !desk.writing() || !!desk.playing()
-    return !!isPutAway() && !desk.aiming() && !desk.writing()
+    if (desk.playing()) return isWide()
+    return (isWide() || !!isPutAway()) && !desk.aiming() && !desk.writing()
   }
   const title = () => desk.drawing()?.head.title ?? ''
   return (
