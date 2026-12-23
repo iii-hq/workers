@@ -13,4 +13,5 @@ Package {
         Grant { via: ["http", "tls"], caps: [.Fs] },
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }
