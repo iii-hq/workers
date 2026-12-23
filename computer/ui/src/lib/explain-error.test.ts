@@ -26,3 +26,11 @@ test('a refused connection names the address and the next step', () => {
   assert.equal(out.headline, "Couldn't reach ws://127.0.0.1:9")
   assert.match(out.detail ?? '', /guest executor is running/)
 })
+
+test('a click while the wheel is taken says so, not what an agent does about it', () => {
+  const out = explainError(
+    'a person has the wheel of this computer; wait until `hold` is gone from computer::sessions::list, then read the screen again: they may have changed it',
+  )
+  assert.equal(out.headline, 'The wheel of this computer is taken')
+  assert.doesNotMatch(out.detail ?? '', /computer::/)
+})

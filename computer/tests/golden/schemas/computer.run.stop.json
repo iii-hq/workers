@@ -1,0 +1,43 @@
+{
+  "description": "End the computer::run of a session before its next step, or stop waiting for the text it asked for. What it did stays done. A conversation ends its own runs only.",
+  "function_id": "computer::run::stop",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "run": {
+        "default": null,
+        "description": "End this run only: when another one is on by now, nothing ends.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "RunStopInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "was_running": {
+        "description": "False when there was no run to end.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok",
+      "was_running"
+    ],
+    "title": "RunStopOutput",
+    "type": "object"
+  }
+}

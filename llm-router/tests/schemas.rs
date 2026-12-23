@@ -50,6 +50,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::embed",
             "router::embed::providers",
             "router::transcribe",
+            "router::transcribe_live",
             "router::speak",
             "router::voices::list",
             "router::count_tokens",

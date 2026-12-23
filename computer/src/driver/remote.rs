@@ -16,7 +16,11 @@
 //! in the screenshot's pixels and go out scaled back to the guest's. An idle
 //! desktop sends the same bytes capture after capture, so the last frame's fit
 //! is kept and reused while the guest's bytes do not change.
+//!
+//! An address can hold credentials. It is dialled whole, and told, kept and
+//! written about without them ([`Endpoint::told`]).
 
+use std::net::SocketAddr;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
@@ -30,13 +34,91 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use url::Url;
 
-use super::{Driver, Screen, Shot, encode_jpeg, target_dims};
+use super::{Driver, Screen, Shot, encode_jpeg, image_size, target_dims};
+use crate::desktop::Address;
+use crate::typed::Press;
+
+/// The largest picture a guest may send, in pixels: two 8K screens. A few
+/// hundred kilobytes can hold one that takes gigabytes to open.
+const MAX_PIXELS: u64 = 2 * 7_680 * 4_320;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Where a guest executor is, as a caller gave it.
+pub(crate) struct Endpoint(Url);
+
+impl Endpoint {
+    /// A full ws/wss url, an http/https one (mapped to ws/wss), or a bare
+    /// `host:port` (ws assumed). `/ws` is added to the path unless it is there.
+    pub fn parse(endpoint: &str) -> Result<Self, String> {
+        let given = endpoint.trim();
+        if given.is_empty() {
+            return Err(
+                "endpoint is empty: pass one to sessions::start or set default_endpoint"
+                    .to_string(),
+            );
+        }
+        let (scheme, rest) = given.split_once("://").unwrap_or(("ws", given));
+        let scheme = match scheme.to_ascii_lowercase().as_str() {
+            "ws" | "http" => "ws",
+            "wss" | "https" => "wss",
+            _ => return Err("endpoint: only ws, wss, http and https addresses work".to_string()),
+        };
+        // Never the address itself: it can hold a password.
+        let mut url = Url::parse(&format!("{scheme}://{rest}"))
+            .map_err(|e| format!("endpoint is not an address ({e})"))?;
+        let mut path: Vec<&str> = url.path().split('/').filter(|p| !p.is_empty()).collect();
+        if path.last() != Some(&"ws") {
+            path.push("ws");
+        }
+        let path = path.join("/");
+        url.set_path(&path);
+        url.set_fragment(None);
+        Ok(Self(url))
+    }
+
+    /// The address without credentials or a query (a token goes in one).
+    pub fn told(&self) -> String {
+        let mut told = self.0.clone();
+        let _ = told.set_username("");
+        let _ = told.set_password(None);
+        told.set_query(None);
+        told.into()
+    }
+
+    pub fn address(&self, peer: Option<SocketAddr>) -> Address {
+        Address {
+            host: self
+                .0
+                .host_str()
+                .unwrap_or_default()
+                .trim_end_matches('.')
+                .to_string(),
+            port: self.0.port_or_known_default().unwrap_or_default(),
+            path: self.0.path().to_string(),
+            peer,
+        }
+    }
+}
+
+/// Who answered. One of this machine's own addresses is this machine.
+fn peer(socket: &Socket) -> Option<SocketAddr> {
+    let MaybeTlsStream::Plain(tcp) = socket.get_ref() else {
+        return None;
+    };
+    let mut peer = tcp.peer_addr().ok()?;
+    if tcp.local_addr().is_ok_and(|here| here.ip() == peer.ip()) {
+        peer.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+    }
+    Some(peer)
+}
+
 pub struct RemoteClient {
+    /// The address, without what must not be told.
     endpoint: String,
+    address: Address,
     socket: Mutex<Option<Socket>>,
     command_timeout: Duration,
     max_dimension: u32,
@@ -49,9 +131,7 @@ pub struct RemoteClient {
 }
 
 impl RemoteClient {
-    /// Connect to a guest executor endpoint. `endpoint` may be a full ws/wss
-    /// url, an http/https url (mapped to ws/wss), or a bare `host:port` (ws
-    /// assumed). A `/ws` path is appended unless already present.
+    /// Connect to a guest executor endpoint (see [`Endpoint::parse`]).
     pub async fn connect(
         endpoint: &str,
         connect_timeout_ms: u64,
@@ -59,16 +139,18 @@ impl RemoteClient {
         max_dimension: u32,
         jpeg_quality: u8,
     ) -> Result<Self, String> {
-        let url = ws_url(endpoint)?;
+        let endpoint = Endpoint::parse(endpoint)?;
+        let told = endpoint.told();
         let (socket, _resp) = timeout(
             Duration::from_millis(connect_timeout_ms),
-            connect_async(&url),
+            connect_async(endpoint.0.as_str()),
         )
         .await
-        .map_err(|_| format!("timed out connecting to {url} after {connect_timeout_ms}ms"))?
-        .map_err(|e| format!("failed to connect to {url}: {e}"))?;
+        .map_err(|_| format!("timed out connecting to {told} after {connect_timeout_ms}ms"))?
+        .map_err(|e| format!("failed to connect to {told}: {e}"))?;
         Ok(Self {
-            endpoint: url,
+            address: endpoint.address(peer(&socket)),
+            endpoint: told,
             socket: Mutex::new(Some(socket)),
             command_timeout: Duration::from_millis(command_timeout_ms),
             // The native driver's floors: a smaller frame is unreadable.
@@ -95,18 +177,29 @@ impl RemoteClient {
         )
     }
 
+    /// The address, as it may be told.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    pub(crate) fn address(&self) -> &Address {
+        &self.address
     }
 
     /// Send one command, read its reply. Serializes on the socket mutex; skips
     /// server-initiated ping/pong; distinguishes transport failures (drop the
     /// socket) from logical `success:false` failures (keep it).
     async fn command(&self, command: &str, params: Value) -> Result<Value, String> {
+        self.send(command, params).await.map_err(|e| match e {
+            CommandError::Transport(msg) | CommandError::Logical(msg) => msg,
+        })
+    }
+
+    async fn send(&self, command: &str, params: Value) -> Result<Value, CommandError> {
         let mut guard = self.socket.lock().await;
-        let socket = guard
-            .as_mut()
-            .ok_or_else(|| format!("{command}: driver connection is closed"))?;
+        let socket = guard.as_mut().ok_or_else(|| {
+            CommandError::Transport(format!("{command}: driver connection is closed"))
+        })?;
         let frame = json!({ "command": command, "params": params }).to_string();
 
         let outcome: Result<Value, CommandError> = timeout(self.command_timeout, async {
@@ -151,22 +244,31 @@ impl RemoteClient {
             )))
         });
 
-        match outcome {
-            Ok(v) => Ok(v),
-            // A transport failure may leave the socket desynced; drop it so the
-            // next call fails fast instead of hanging on a stale connection.
-            Err(CommandError::Transport(msg)) => {
-                *guard = None;
-                Err(msg)
-            }
-            Err(CommandError::Logical(msg)) => Err(msg),
+        // A transport failure may leave the socket desynced; drop it so the
+        // next call fails fast instead of hanging on a stale connection.
+        if matches!(outcome, Err(CommandError::Transport(_))) {
+            *guard = None;
         }
+        outcome
     }
 
     /// A command whose reply carries nothing beyond success (pointer, keyboard,
     /// and file-write actions). Collapses the `.await?; Ok(())` boilerplate.
     async fn command_ok(&self, command: &str, params: Value) -> Result<(), String> {
         self.command(command, params).await.map(|_| ())
+    }
+
+    /// A command that types. A guest that refuses it can say what it could not
+    /// type, so its words stop here: see [`crate::typed`].
+    async fn typed(&self, command: &str, params: Value) -> Result<(), String> {
+        match self.send(command, params).await {
+            Ok(_) => Ok(()),
+            Err(CommandError::Transport(msg)) => Err(msg),
+            Err(CommandError::Logical(_)) => Err(format!(
+                "{command}: the desktop refused it (what it said is not repeated: it can hold \
+                 the text)"
+            )),
+        }
     }
 }
 
@@ -180,6 +282,13 @@ struct Fitted {
 }
 
 fn fit(bytes: &[u8], max_dim: u32, quality: u8) -> Result<Fitted, String> {
+    let size = image_size(bytes).ok_or("screenshot: undecodable image")?;
+    if u64::from(size.width) * u64::from(size.height) > MAX_PIXELS {
+        return Err(format!(
+            "screenshot: a picture of {} × {} is larger than any screen",
+            size.width, size.height
+        ));
+    }
     let img = image::load_from_memory(bytes)
         .map_err(|e| format!("screenshot: undecodable image: {e}"))?;
     let guest = (img.width(), img.height());
@@ -312,11 +421,15 @@ impl Driver for RemoteClient {
     }
 
     async fn type_text(&self, text: &str) -> Result<(), String> {
-        self.command_ok("type_text", json!({ "text": text })).await
+        self.typed("type_text", json!({ "text": text })).await
     }
 
     async fn keypress(&self, keys: &[String]) -> Result<(), String> {
-        self.command_ok("hotkey", json!({ "keys": keys })).await
+        let params = json!({ "keys": keys });
+        match Press::of(keys) {
+            Press::Keys(_) => self.command_ok("hotkey", params).await,
+            Press::Characters(_) => self.typed("hotkey", params).await,
+        }
     }
 
     async fn close(&self) -> Result<(), String> {
@@ -328,37 +441,76 @@ impl Driver for RemoteClient {
     }
 }
 
-/// Normalize a caller endpoint into a `ws://.../ws` (or `wss`) url.
-fn ws_url(endpoint: &str) -> Result<String, String> {
-    let e = endpoint.trim();
-    if e.is_empty() {
-        return Err(
-            "endpoint is empty: pass one to sessions::start or set default_endpoint".to_string(),
-        );
-    }
-    let base = if let Some(rest) = e.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = e.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else if e.starts_with("ws://") || e.starts_with("wss://") {
-        e.to_string()
-    } else {
-        format!("ws://{e}")
-    };
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with("/ws") {
-        Ok(trimmed.to_string())
-    } else {
-        Ok(format!("{trimmed}/ws"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn an_address_is_dialled_whole_and_told_without_its_secrets() {
+        let given = "http://mira:pa55word@Desk.acme.test:8901/?token=k3y#part";
+        let endpoint = Endpoint::parse(given).unwrap();
+        // `/ws` goes on the path, not on the query.
+        assert_eq!(
+            endpoint.0.as_str(),
+            "ws://mira:pa55word@desk.acme.test:8901/ws?token=k3y"
+        );
+        assert_eq!(endpoint.told(), "ws://desk.acme.test:8901/ws");
+        for bad in ["ftp://mira:pa55word@desk", "ws://mira:pa55word@:99999"] {
+            let error = Endpoint::parse(bad).err().unwrap();
+            assert!(!error.contains("pa55word"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_tells_no_secret() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let secret = format!("ws://mira:pa55word@127.0.0.1:{port}/ws?token=k3y");
+        let error = RemoteClient::connect(&secret, 1_000, 1_000, 1_280, 80)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            !error.contains("pa55word") && !error.contains("k3y"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("ws://127.0.0.1:{port}/ws")),
+            "{error}"
+        );
+    }
+
+    /// A PNG's header alone says it is `width` × `height`.
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageLuma8(image::GrayImage::new(1, 1))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        // The header's own checksum.
+        let crc = png[12..29].iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (!(crc & 1)).wrapping_add(1))
+            })
+        });
+        png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn a_picture_larger_than_any_screen_is_never_opened() {
+        let error = fit(&png_of(22_000, 22_000), 1_280, 80).err().unwrap();
+        assert!(error.contains("22000 × 22000"), "{error}");
+        // One of a real size gets past that (and fails: it has no pixels).
+        let error = fit(&png_of(7_680, 4_320), 1_280, 80).err().unwrap();
+        assert!(error.contains("undecodable"), "{error}");
+    }
+
+    #[test]
     fn ws_url_normalizes_schemes_and_path() {
+        let ws_url = |given: &str| Endpoint::parse(given).map(|e| String::from(e.0));
         assert_eq!(ws_url("127.0.0.1:8000").unwrap(), "ws://127.0.0.1:8000/ws");
         assert_eq!(ws_url("http://host:8000").unwrap(), "ws://host:8000/ws");
         assert_eq!(ws_url("https://host:8443").unwrap(), "wss://host:8443/ws");
