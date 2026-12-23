@@ -286,13 +286,7 @@ async fn an_answered_approval_ends_resolved() {
             })
             .collect::<Vec<_>>()
     };
-    // The events of a hold are not in order: the end of the last one is heard before the next begins.
-    until(20, || async {
-        let index = ok(&caller, "harness::needs-you::list", json!({})).await;
-        index["items"].as_array().unwrap().is_empty().then_some(())
-    })
-    .await
-    .expect("the machine hears that the last hold ended");
+    // Held again at once: the end of the last hold, heard after, does not take it away (D-115).
     let in_chat = hold("Delete loja-api/dist").await;
     let refuse = json!({
         "session_id": "session-w2", "function_call_id": "call-again", "decision": "deny",

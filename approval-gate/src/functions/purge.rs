@@ -31,6 +31,7 @@ where
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
+                        pending_at: deleted.pending_at,
                         outcome: ResolvedOutcome::Aborted,
                         reason: None,
                         session_metadata: deleted.session_metadata,

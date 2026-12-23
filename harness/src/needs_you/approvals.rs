@@ -12,7 +12,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{Capture, RegisterFunction, Source};
 use serde_json::{Value, json};
 
-use super::{Item, approval_draft, approval_item_id, place};
+use super::{Ended, Item, approval_draft, approval_item_id, place};
 use crate::deps::Deps;
 use crate::observed::Delivered;
 use crate::types::message::AgentMessage;
@@ -33,8 +33,9 @@ const MAX_PAGES: usize = 20;
 pub const RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Apply one approval event the gate called: `created` sets the held
-/// call's item, `resolved` clears it, and `answered` says what the person
-/// decided (for the activity's history; the index keeps none).
+/// call's item, `resolved` clears the item of the hold it names, and
+/// `answered` says what the person decided (for the activity's history; the
+/// index keeps none).
 pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
     match function_id {
         CREATED_FN => {
@@ -56,11 +57,13 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
             };
             let id = approval_item_id(session_id, function_call_id);
             let now_ms = AgentMessage::now_ms();
-            // By the gate's clock, as the `pending_at` it is compared with.
-            let resolved_at = event.get("resolved_at").and_then(Value::as_i64);
-            let change =
-                deps.needs_you
-                    .approval_resolved(&id, resolved_at.unwrap_or(now_ms), now_ms);
+            // Both by the gate's clock.
+            let ms = |key: &str| event.get(key).and_then(Value::as_i64);
+            let ended = Ended {
+                pending_at: ms("pending_at"),
+                at: ms("resolved_at").unwrap_or(now_ms),
+            };
+            let change = deps.needs_you.approval_resolved(&id, &ended, now_ms);
             super::announce(deps, change).await;
         }
         ANSWERED_FN => deps.activity.hold_answered(deps, event).await,

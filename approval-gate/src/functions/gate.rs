@@ -251,6 +251,7 @@ async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reas
                     turn_id: deleted.turn_id,
                     function_call_id: deleted.function_call_id,
                     function_id: deleted.function_id,
+                    pending_at: deleted.pending_at,
                     outcome: ResolvedOutcome::Deny,
                     reason: Some(reason.to_string()),
                     session_metadata: deleted.session_metadata,

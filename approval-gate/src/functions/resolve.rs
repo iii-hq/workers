@@ -285,6 +285,7 @@ async fn resolve_record(
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
+                        pending_at: deleted.pending_at,
                         outcome: match (req.decision, &floor) {
                             (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
                             _ => ResolvedOutcome::Deny,
@@ -372,6 +373,7 @@ async fn settle_leftover(deps: &Deps, req: &ResolveRequest, record: &PendingAppr
                     turn_id: current.turn_id,
                     function_call_id: current.function_call_id,
                     function_id: current.function_id,
+                    pending_at: current.pending_at,
                     outcome: ResolvedOutcome::Aborted,
                     reason: None,
                     session_metadata: current.session_metadata,

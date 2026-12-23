@@ -274,6 +274,9 @@ pub struct PendingResolvedEvent {
     pub turn_id: String,
     pub function_call_id: String,
     pub function_id: String,
+    /// The `pending_at` of the hold that ended: the same call can be held
+    /// again under the same ids, and this says nothing of the new hold.
+    pub pending_at: i64,
     pub outcome: ResolvedOutcome,
     /// Operator-supplied on deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]

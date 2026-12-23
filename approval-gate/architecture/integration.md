@@ -66,7 +66,10 @@ a command or a path, and is for the person who decides, on this machine or seale
 A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
 `outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
-only), `session_metadata`, `resolved_at`.
+only), `session_metadata`, `resolved_at`. `pending_at` tells which hold
+ended: the same call can be held again under the same ids, and since events
+are unordered, the end of the first can be heard after the second began.
+Clear only what you show for that `pending_at`.
 
 ### `approval::on-answered`
 

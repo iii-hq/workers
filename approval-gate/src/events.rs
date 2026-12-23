@@ -164,6 +164,7 @@ mod tests {
                 turn_id: "t_1".into(),
                 function_call_id: "c_1".into(),
                 function_id: "shell::run".into(),
+                pending_at: 1,
                 outcome: crate::types::ResolvedOutcome::Allow,
                 reason: None,
                 session_metadata: None,
@@ -240,6 +241,7 @@ mod tests {
                 );
                 let resolved = crate::testkit::log_snapshot(&stack.resolved);
                 assert_eq!(resolved[0]["outcome"], json!("allow"));
+                assert_eq!(resolved[0]["pending_at"], 100, "the hold that ended");
             },
         )
         .await;

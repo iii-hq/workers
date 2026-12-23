@@ -638,10 +638,26 @@ struct Index {
     written: u64,
 }
 
-/// When an approval was resolved, by the gate's clock, and when its event was
-/// heard.
+/// A hold that ended, as its event says.
+pub(crate) struct Ended {
+    /// The `pending_at` of the hold; `None` from an older gate.
+    pub pending_at: Option<i64>,
+    /// When it ended, by the gate's clock.
+    pub at: i64,
+}
+
+impl Ended {
+    /// The last moment a hold of the call that is over by now can have begun.
+    fn until(&self) -> i64 {
+        self.pending_at.unwrap_or(self.at - 1)
+    }
+}
+
+/// The holds of a call that are over.
 struct Resolved {
-    at: i64,
+    /// Those that began at this time or before, by the gate's clock.
+    until: i64,
+    /// When the last of their ends was heard.
     heard: i64,
 }
 
@@ -805,26 +821,36 @@ impl NeedsYou {
         apply_locked(&mut index, &id, Some(item))
     }
 
-    /// A live `on-pending-resolved` of `resolved_at`: clear the item, and
-    /// remember it.
+    /// A live `on-pending-resolved`: clear the item of the hold it is about,
+    /// and remember it. The call can be held again already (events come in any
+    /// order): that is another request, which still waits.
     pub(crate) fn approval_resolved(
         &self,
         id: &str,
-        resolved_at: i64,
+        ended: &Ended,
         now_ms: i64,
     ) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
+        index.forget_resolved(now_ms);
+        let resolved = index.resolved.entry(id.to_owned()).or_insert(Resolved {
+            until: i64::MIN,
+            heard: now_ms,
+        });
+        resolved.until = resolved.until.max(ended.until());
+        resolved.heard = now_ms;
+        let another = index
+            .items
+            .get(id)
+            .is_some_and(|item| match ended.pending_at {
+                Some(pending_at) => item.since_ms != pending_at,
+                None => item.since_ms > ended.until(),
+            });
+        if another {
+            return Vec::new();
+        }
         index.generation += 1;
         let generation = index.generation;
         index.touched.insert(id.to_owned(), generation);
-        index.forget_resolved(now_ms);
-        index.resolved.insert(
-            id.to_owned(),
-            Resolved {
-                at: resolved_at,
-                heard: now_ms,
-            },
-        );
         apply_locked(&mut index, id, None)
     }
 
@@ -872,11 +898,11 @@ impl NeedsYou {
 
 impl Index {
     /// Whether `item` is a hold already resolved, heard of late: one that
-    /// began waiting after the resolution is a new hold of the same call.
+    /// began after the one that ended is a new hold of the same call.
     fn is_late(&self, item: &Item) -> bool {
         self.resolved
             .get(&item.id)
-            .is_some_and(|resolved| item.since_ms < resolved.at)
+            .is_some_and(|resolved| item.since_ms <= resolved.until)
     }
 
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
