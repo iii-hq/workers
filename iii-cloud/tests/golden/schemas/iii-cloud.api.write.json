@@ -58,6 +58,15 @@
     "description": "`iii-cloud::api` output: the cloud's answer, passed through.",
     "properties": {
       "body": true,
+      "hidden": {
+        "description": "Of an environment's variables or configuration, read by an agent: how many of the values are hidden, whole or in part. Each says `[redacted]` where the secret was, and is not to be saved like that.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "status": {
         "format": "uint16",
         "minimum": 0.0,

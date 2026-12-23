@@ -47,6 +47,7 @@ pub mod run;
 pub mod said;
 pub mod screen;
 pub mod secret;
+pub mod settings;
 pub mod snapshot;
 pub mod sse;
 pub mod status;

@@ -355,6 +355,15 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
     if request.value.is_empty() || request.value.contains(['\0', '\n', '\r']) {
         return Err(CloudError::invalid("value is one line, and not empty"));
     }
+    // It was read with its secret hidden: saved like that, the app would lose it.
+    if request.value.contains(crate::redact::HIDDEN) {
+        return Err(refuse(
+            "SECRET_IS_THE_PERSONS",
+            &format!(
+                "A part of {name} is hidden from you: only the person changes it. Ask with `iii-cloud::secret`."
+            ),
+        ));
+    }
     let Standing { handoff, sel } = power::stands(
         ctx,
         &request.handoff_id,
@@ -442,7 +451,7 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
     )
     .await?;
     // What to put back. A value that reads like a secret is not written down.
-    permit.was(was.filter(|v| !tells(v)));
+    permit.was(was.filter(|v| !tells(v) && crate::settings::shown(name, v).is_none()));
     let req = Req {
         verb: Some(Verb::PUT),
         ..Req::post(

@@ -9,6 +9,7 @@ use iii_cloud::connect::{connect, device_name};
 use iii_cloud::error::CloudError;
 use iii_cloud::types::*;
 use serde_json::json;
+use support::live::{as_agent, as_person};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -791,6 +792,84 @@ async fn a_signed_link_in_any_answer_reaches_no_agent() {
             "said": "saved to https://b.example.test/a?Signature=[redacted]\\u0026Expires=1 and https://c.example.test/a?se=1&sig=[redacted] SignatureVersion=2"})
     );
     assert_eq!(read(&h, &route, true).await.unwrap().body, told);
+}
+
+/// What somebody saved as an ordinary variable may be a secret all the same. An agent reads the rest of it; the person's
+/// screens, which save what they read, get it whole.
+#[tokio::test]
+async fn an_agent_reads_the_variables_and_the_configuration_without_their_secrets() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let env = format!("/teams/{TEAM}/environments/{ENV}");
+    let commit = "f0c2b9a1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8";
+    let variables = json!({"planned": true, "variables": [
+        {"name": "PAY_KEY", "type": "secret", "value": null, "status": "set"},
+        {"name": "DATABASE_URL", "type": "variable", "value": "postgres://ana:natal@db.example.test/shop", "status": "set"},
+        {"name": "MAIL_KEY", "type": "variable", "value": "natal", "default": "none", "status": "set"},
+        {"name": "POOL_SIZE", "type": "variable", "value": "10", "status": "set"},
+    ]});
+    let config = json!({"version": 12, "source_commit": commit, "workers": [{"name": "mail", "fields": [
+        {"key": "smtp.password", "value": "natal", "draft": 20261224, "source": "ui"},
+        {"key": "servers", "value": [{"host": "a.example.test", "token": "natal"}], "draft": null, "source": "ui"},
+        {"key": "port", "value": 3111, "draft": 3111, "source": "managed"},
+    ]}]});
+    let diff = json!({"from": 11, "to": 12, "changes": [
+        {"worker": "mail", "key": "relay", "before": "smtp://ana:natal@old.example.test", "after": "smtp://ana:natal@new.example.test"},
+    ]});
+    let mut all = vec![];
+    for (route, told, hidden) in [
+        ("variables", &variables, 2),
+        ("config", &config, 3),
+        ("config/versions/12/diff", &diff, 2),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{env}/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(told))
+            .mount(&server)
+            .await;
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        assert_eq!(agents.hidden, Some(hidden), "{route}: {}", agents.body);
+        let text = agents.body.to_string();
+        assert!(
+            !text.contains("natal") && !text.contains("20261224"),
+            "{text}"
+        );
+        all.push(agents.body);
+        for persons in [false, true] {
+            let whole = as_person(read(&h, &route, persons)).await.unwrap();
+            assert_eq!((&whole.body, whole.hidden), (told, None), "{route}");
+        }
+    }
+    let [variables, config, diff] = &all[..] else {
+        panic!("three")
+    };
+    assert_eq!(
+        variables["variables"][1]["value"],
+        "postgres://ana:[redacted]@db.example.test/shop"
+    );
+    assert_eq!(variables["variables"][3]["value"], "10");
+    assert_eq!(config["source_commit"], commit);
+    let fields = &config["workers"][0]["fields"];
+    assert_eq!(fields[1]["value"][0]["host"], "a.example.test");
+    assert_eq!(fields[2]["value"], 3111);
+    assert_eq!(
+        diff["changes"][0]["after"],
+        "smtp://ana:[redacted]@new.example.test"
+    );
+    // However the path is written, as long as iii cloud reads it so.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&all[0]))
+        .mount(&server)
+        .await;
+    for route in ["Variables", "%76ariables", "./variables", "variables/"] {
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        assert!(agents.hidden.is_some(), "{route}");
+    }
+    // Any other route says nothing of it.
+    let agents = as_agent("a-chat", read(&h, &format!("{env}/health"), false)).await;
+    assert_eq!(agents.unwrap().hidden, None);
 }
 
 /// A variable the page sets or deletes through `api::write` changes iii cloud's plan: the environment's checks before
