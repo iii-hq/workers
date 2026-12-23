@@ -159,6 +159,18 @@ describe('a lot of it', () => {
     expect(read(host, 'line:shop-stg')).toContain('It doesn’t answer')
     expect(drawn()).toEqual(before)
   })
+  it('reads them again without holding the page', async () => {
+    const w = thirty()
+    await open(w, { env: DESK })
+    await host.tick(1000)
+    // What is drawn is there: from here on only what changed is looked at.
+    ;(host as unknown as { stepBudgetMs: number }).stepBudgetMs =
+      100 * (Number(process.env.III_NATIVE_UI_BUDGET_SCALE) || 1)
+    w.cloud.projects[2].envs[1].health = 'down'
+    await host.tick(31_000)
+    expect(host.failed).toBeNull()
+    expect(read(host, 'line:shop-stg')).toContain('It doesn’t answer')
+  })
   it('asks little while it stays open', async () => {
     await open(thirty())
     await host.tick(MINUTE)

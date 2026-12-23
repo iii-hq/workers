@@ -10,6 +10,7 @@
 
 import {
   type Accessor,
+  batch,
   createContext,
   createEffect,
   createMemo,
@@ -17,7 +18,6 @@ import {
   iii,
   type JsonObject,
   onCleanup,
-  type Setter,
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
@@ -132,8 +132,10 @@ const NOTHING: Kept<never> = { value: null, at: null, error: null }
 
 interface Entry {
   ask: Ask<unknown>
-  kept: Accessor<Kept<unknown>>
-  set: Setter<Kept<unknown>>
+  /** Each of its parts is followed by itself: a reading that says the same moves only how old it is. */
+  kept: Kept<unknown>
+  answered: (value: unknown) => void
+  refused: (error: Error) => void
   /** Who looks at it now. */
   watchers: number
   /** Asked and not back yet. */
@@ -155,8 +157,34 @@ const queue: Entry[] = []
 function entryOf<T>(ask: Ask<T>): Entry {
   let e = entries.get(ask.key)
   if (!e) {
-    const [kept, set] = createSignal<Kept<unknown>>(NOTHING)
-    e = { ask, kept, set, watchers: 0, busy: false, tried: 0, failed: 0 }
+    const [value, setValue] = createSignal<unknown>(null)
+    const [at, setAt] = createSignal<number | null>(null)
+    const [error, setError] = createSignal<Error | null>(null)
+    e = {
+      ask,
+      kept: {
+        get value() {
+          return value()
+        },
+        get at() {
+          return at()
+        },
+        get error() {
+          return error()
+        },
+      },
+      answered: (next) =>
+        batch(() => {
+          setValue((old: unknown) => reuse(old, next))
+          setAt(Date.now())
+          setError(null)
+        }),
+      refused: setError,
+      watchers: 0,
+      busy: false,
+      tried: 0,
+      failed: 0,
+    }
     entries.set(ask.key, e)
     if (entries.size > KEPT)
       for (const [k, old] of entries) if (!old.watchers && !old.busy && old !== e) entries.delete(k)
@@ -183,12 +211,12 @@ function fly(): void {
       .then(
         (value) => {
           e.failed = 0
-          e.set((k) => ({ value: reuse(k.value, value), at: Date.now(), error: null }))
+          e.answered(value)
         },
         (error: unknown) => {
           // A function that isn't there comes back only with another worker.
           e.failed = isMissing(error) ? 7 : e.failed + 1
-          e.set((k) => ({ ...k, error: error instanceof Error ? error : new Error(String(error)) }))
+          e.refused(error instanceof Error ? error : new Error(String(error)))
         },
       )
       .finally(() => {
@@ -265,8 +293,8 @@ export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Answers
   return createMemo(() => {
     const mine = new Map(keys().map((ask) => [ask.key, entryOf(ask)]))
     return {
-      get: (key) => mine.get(key)?.kept() as Kept<T> | undefined,
-      values: () => [...mine.values()].map((e) => e.kept() as Kept<T>),
+      get: (key) => mine.get(key)?.kept as Kept<T> | undefined,
+      values: () => [...mine.values()].map((e) => e.kept as Kept<T>),
     }
   })
 }
