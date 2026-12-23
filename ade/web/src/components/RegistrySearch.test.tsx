@@ -62,8 +62,11 @@ describe('provider registry searches', () => {
     expect(fetchProviders).toHaveBeenCalledTimes(1)
   })
   it.each([
-    ['missing', 'No Directory settings found', 'running'],
-    ['ambiguous', 'Multiple Directory configurations', 'duplicates'],
+    [
+      'missing',
+      'No Directory settings found for this project',
+      'Start or update',
+    ],
     ['unreadable', 'Could not read Directory settings', 'connection'],
     ['timeout', 'Directory settings timed out', 'reopen'],
     ['invalid', 'Invalid Directory setting', 'Include installable workers'],

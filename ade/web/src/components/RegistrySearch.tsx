@@ -143,9 +143,8 @@ function RegistryResult({ empty }: { empty: boolean }) {
 
 const messages: Record<ManualSearchReason, string> = {
   disabled: 'Registry search is off.',
-  missing: 'No Directory settings found. Check that III Directory is running.',
-  ambiguous:
-    'Multiple Directory configurations found. Check for duplicates in Settings.',
+  missing:
+    'No Directory settings found for this project. Start or update III Directory.',
   invalid:
     'Invalid Directory setting. Turn “Include installable workers” on or off in Settings.',
   timeout:

@@ -1,10 +1,11 @@
-import { resolveConfigurationFamily } from '@/lib/configuration-family'
+import { resolveConfigurationId } from '@iii-dev/console-ui/configuration'
+import { errorCode } from '@iii-dev/console-ui/format'
+import { isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type ManualSearchReason =
   | 'disabled'
   | 'missing'
-  | 'ambiguous'
   | 'invalid'
   | 'timeout'
   | 'unreadable'
@@ -16,14 +17,17 @@ export async function readRegistrySearch(): Promise<
 > {
   try {
     const client = await getIiiClient()
-    const { configurations } = await client.call<{
-      configurations: { id: string; metadata?: unknown }[]
-    }>('configuration::list', {}, { timeoutMs: 3000 })
-    const entry = resolveConfigurationFamily('iii-directory', configurations)
-    if (entry.kind !== 'resolved') return entry.kind
+    // Even a single global match can belong to another project.
+    const id = await resolveConfigurationId(client, 'directory').catch(
+      (error) => {
+        if (isFunctionNotFound(error)) return null
+        throw error
+      },
+    )
+    if (id === null) return 'missing'
     const { value } = await client.call<{ value: unknown }>(
       'configuration::get',
-      { id: entry.id },
+      { id },
       { timeoutMs: 3000 },
     )
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -33,7 +37,7 @@ export async function readRegistrySearch(): Promise<
     if (enabled === undefined || enabled === true) return 'automatic'
     return enabled === false ? 'disabled' : 'invalid'
   } catch (error) {
-    return (error as { code?: unknown } | null)?.code === 'TIMEOUT'
+    return errorCode(error)?.toLowerCase() === 'timeout'
       ? 'timeout'
       : 'unreadable'
   }

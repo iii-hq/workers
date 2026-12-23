@@ -3,10 +3,7 @@ import { readRegistrySearch } from './registry-search'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
-const renamed = {
-  id: 'development-directory',
-  metadata: { ui_form: 'iii-directory' },
-}
+const renamed = { id: 'development-directory' }
 beforeEach(() => {
   call.mockReset()
 })
@@ -20,34 +17,46 @@ describe('automatic provider lookup', () => {
     [null, 'unreadable'],
     [[], 'unreadable'],
   ] as const)(
-    'reads the Directory setting from %j',
+    'reads the current project’s Directory setting from %j',
     async (value, expected) => {
-      call
-        .mockResolvedValueOnce({ configurations: [renamed] })
-        .mockResolvedValueOnce({ value })
+      call.mockResolvedValueOnce(renamed).mockResolvedValueOnce({ value })
       expect(await readRegistrySearch()).toBe(expected)
-      expect(call).toHaveBeenNthCalledWith(
-        2,
-        'configuration::get',
-        { id: renamed.id },
-        expect.anything(),
-      )
+      expect(call.mock.calls).toEqual([
+        ['directory::configuration-id', {}, expect.anything()],
+        ['configuration::get', { id: renamed.id }, expect.anything()],
+      ])
     },
   )
-  it('distinguishes a missing Directory from multiple matches without picking one', async () => {
-    call.mockResolvedValueOnce({ configurations: [] })
-    expect(await readRegistrySearch()).toBe('missing')
-    call.mockResolvedValueOnce({
-      configurations: [renamed, { id: 'iii-directory' }],
+  it('never uses the only global match when the local Directory is absent or too old', async () => {
+    call.mockImplementation(async (fn: string) => {
+      if (fn === 'configuration::list')
+        return {
+          configurations: [
+            { id: 'other-project', metadata: { ui_form: 'iii-directory' } },
+          ],
+        }
+      if (fn === 'configuration::get')
+        return { value: { registry_search: true } }
+      throw { code: 'function_not_found' }
     })
-    expect(await readRegistrySearch()).toBe('ambiguous')
-    expect(call).toHaveBeenCalledTimes(2)
+    expect(await readRegistrySearch()).toBe('missing')
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([
+      'directory::configuration-id',
+    ])
   })
+  it.each([null, {}, { id: ' ' }])(
+    'rejects invalid identity %j without reading any settings',
+    async (identity) => {
+      call.mockResolvedValueOnce(identity)
+      expect(await readRegistrySearch()).toBe('unreadable')
+      expect(call).toHaveBeenCalledTimes(1)
+    },
+  )
   it('distinguishes a timeout from an unreadable setting without exposing error details', async () => {
     call.mockRejectedValueOnce({ code: 'TIMEOUT' })
     expect(await readRegistrySearch()).toBe('timeout')
     call
-      .mockResolvedValueOnce({ configurations: [renamed] })
+      .mockResolvedValueOnce(renamed)
       .mockRejectedValueOnce(new Error('private details'))
     expect(await readRegistrySearch()).toBe('unreadable')
   })
