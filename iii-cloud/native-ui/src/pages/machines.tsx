@@ -22,7 +22,6 @@ import {
 import type { Env } from '../model/api'
 import type { LogLine } from '../model/logs-lines'
 import { talksOf } from '../model/machines'
-import { shortName } from '../model/text'
 import { why } from '../model/words'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
