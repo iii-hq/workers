@@ -1,7 +1,21 @@
 /** The way up: what waits, where a person stops, what is missing there, and what the one press does. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, PHONE, paths, read, tagged, throughEvery, type Worker, worker } from './fake'
+import {
+  app,
+  called,
+  DESK,
+  FOLD,
+  greedy,
+  hold,
+  PHONE,
+  paths,
+  read,
+  tagged,
+  throughEvery,
+  type Worker,
+  worker,
+} from './fake'
 import { type Inside, inside, SECRET } from './inside'
 import { giveUp, MARK, rising, WAIT } from './up'
 import { type Json, status, TEAM } from './world'
@@ -43,6 +57,8 @@ async function open({
   host = await app(w, { env })
   await host.mount('up', { project: 'shop', from, to })
   await host.tick(600)
+  // Its foot is under it, and not beside it.
+  expect(greedy(host)).toEqual([])
   return w
 }
 const there = (tag: string) => host.findAll(tag).length > 0
@@ -147,6 +163,12 @@ describe('what is missing there', () => {
     await host.tick(600)
     expect(called(host, 'iii-cloud::secret::generate')).toEqual([{ environment_id: 'shop-prod', name: NAME }])
     expect([there('first'), there(`lack:${NAME}`)]).toEqual([false, false])
+    expect(host.prop('open-pull', 'text')).toBe('Open a pull request')
+    expect(read(host, 'send-says')).toEqual([
+      'It takes 5 commits. Nothing changes in production until it is merged, on GitHub.',
+    ])
+    // With room for it, the button says it.
+    await host.env(FOLD)
     expect(host.prop('open-pull', 'text')).toBe('Open a pull request with 5 commits')
     expect(read(host, 'send-says')).toEqual(['Nothing changes in production until it is merged, on GitHub.'])
   })
@@ -267,8 +289,10 @@ describe('the press', () => {
 
   it('is a hold where both follow one branch, and sends only what was reviewed', async () => {
     const w = await open({ of: WITH(inside()), edit: oneLine })
-    expect([there('open-pull'), host.prop('send-up', 'text')]).toEqual([false, 'Hold to send 5 commits to production'])
-    expect(read(host, 'send-says')).toEqual(['You say yes to this: the file changes its health check.'])
+    expect([there('open-pull'), host.prop('send-up', 'text')]).toEqual([false, 'Hold to send to prod'])
+    expect(read(host, 'send-says')).toEqual([
+      'It takes 5 commits. You say yes to this: the file changes its health check.',
+    ])
     await host.press('send-up')
     expect(w.cloud.writes).toEqual([])
     await hold(host, 'send-up')
