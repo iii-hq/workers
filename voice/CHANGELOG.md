@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
+  and `stop`, `voice::transcribe`, `voice::speak` and `voice::call::start` take
+  the ids of the services the person said yes to. Any other is refused with
+  `not_agreed` before anything is sent, and in `stop` the words come as they were
+  said, with `cleanup_problem`. Without the field all is as before.
+
 ### Changed
 
+- **The text of a dictation that a step of `fp::pipe` or `fp::batch` opened or
+  ends is not sent to a chat model outside the engine.** It stays as it was said,
+  and `cleanup_error` says why. A model on the engine's own machine tidies it as
+  before.
 - **A dictation in which no word was understood says so.** `text` is empty as
   before, and `voice::dictation::stop` now answers `problem` with the code
   `no_words`. A quick tap without speech stays silent.

@@ -1242,6 +1242,7 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
     if !coming.is_empty() {
         needs.push(download(coming));
     }
+    let memory_bytes = voice.and_then(|spec| memory::taken_by(spec.id));
     Choice {
         id: Pick::Engine(PIPER.to_string()).id(),
         kind: Kind::Engine,
@@ -1252,7 +1253,10 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
         goes_to: Some(stays(Side::Reading)),
         download_bytes,
         disk_bytes: voice.map(ModelSpec::size_bytes),
-        memory_bytes: voice.and_then(|spec| memory::taken_by(spec.id)),
+        memory_bytes,
+        memory_note: memory_bytes
+            .zip(facts.free_memory)
+            .and_then(|(takes, free)| memory::note(takes, free)),
         speaks_language: speaks(&tags, language),
         languages: strings(&tags),
         voice: voice.map(|spec| Named {
