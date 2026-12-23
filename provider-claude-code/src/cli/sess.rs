@@ -233,6 +233,14 @@ pub struct Asked {
     pub answer: Option<(crate::cli::permission::Decision, u64)>,
 }
 
+/// An MCP call Claude Code made, and which has not ended.
+#[derive(Debug, Clone)]
+pub struct OpenCall {
+    pub id: String,
+    pub tool: String,
+    pub input: Value,
+}
+
 pub struct Pending {
     pub request: Value,
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
@@ -390,6 +398,11 @@ pub struct Sess {
     pub failed_relays: Vec<FailedRelay>,
     /// The permissions asked for whose dialog may still show, oldest first.
     pub asked: Vec<Asked>,
+    /// The MCP calls that have not ended, its sub-agents' included, as the
+    /// transcripts tell them.
+    pub open_calls: Vec<OpenCall>,
+    /// The open calls (tool and input) whose dialog got its answer here.
+    pub given: Vec<(String, Value)>,
     /// PermissionRequest hooks waiting for an answer (no terminal card meanwhile).
     pub hooks_in_flight: u32,
     /// The open terminal card (`cc_term_…`) and the dialog it is about.
@@ -509,6 +522,8 @@ impl Sess {
             background: Default::default(),
             failed_relays: Vec::new(),
             asked: Vec::new(),
+            open_calls: Vec::new(),
+            given: Vec::new(),
             hooks_in_flight: 0,
             stopped_ms: 0,
             prompt_owed: None,
