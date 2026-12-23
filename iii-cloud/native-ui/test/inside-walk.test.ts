@@ -6,6 +6,8 @@
  */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { recorded, wrote } from './acts'
+import { computer, farm, giveComputers } from './computers'
 import { app, called, DESK, FOLD, type Worker, worker } from './fake'
 import { giveInside, inside, SECRET } from './inside'
 import { bucket, postgres, queue, store } from './machines'
@@ -75,7 +77,28 @@ function everyStore() {
   ]
   return of
 }
-const whole = (more: Partial<Worker> = {}) => giveInside(worker(world(), { without: new Set(), ...more }), everyStore())
+/** One of each state a computer can be in. */
+const everyComputer = () =>
+  farm({
+    computers: [
+      computer('studio'),
+      computer(LONG.slice(0, 32), { by: 'Leo', state: 'stopped' }),
+      computer('c', { state: 'starting' }),
+      computer('d', {
+        state: 'failed',
+        failure: { code: 'PLAN_LIMIT_REACHED', message: 'Upgrade: https://cloud.example/plan' },
+      }),
+      computer('e', { state: 'stopping', by: null }),
+    ],
+  })
+const whole = (more: Partial<Worker> = {}) => {
+  const of = everyStore()
+  of.record = [
+    ...recorded(),
+    wrote(NOW, 'Ana', null, 'team.plan_changed', 'Moved to the Pro plan: https://cloud.example/plan'),
+  ]
+  return giveComputers(giveInside(worker(world(), { without: new Set(), ...more }), of), everyComputer())
+}
 const refusing = (code: number, ends: string[]) => {
   const w = whole()
   for (const end of ends)
@@ -128,6 +151,10 @@ const pagesOf = (envs: string[]): [string, Json][] => [
   ['store', { id: 'shop-prod', store: 'gone' }],
   ['domains', { id: 'shop-prod' }],
   ['domains', { id: 'cour-stg' }],
+  ['activity', { project: 'courier' }],
+  ['activity', { project: 'gone' }],
+  ['computers', {}],
+  ['computer-new', { team: 'team-acme' }],
 ]
 /** Every environment where something differs, and the three that differ the most. */
 const ALL = pagesOf(['cour-prod', 'cour-stg', 'shop-prod', 'supp-prod', 'docs-prod', 'nope'])

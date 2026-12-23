@@ -34,8 +34,8 @@ const old = (env: string, rows: Old[]): Ship[] =>
 
 export const older = (): Ship[] => [
   ...old('shop-prod', [
-    [178, -23, 10, 12, 92, 'Leo', 'b10c2d1', 'Sort by price', 'failed'],
-    [179, -23, 13, 40, 268, 'Leo', 'b10c2d2', 'Sort by price'],
+    [178, -23, 10, 12, 92, 'Leo', 'b10c2d1', 'Sort by name', 'failed'],
+    [179, -23, 13, 40, 268, 'Leo', 'b10c2d2', 'Sort by name'],
     [183, -19, 11, 5, 252, 'Mira', 'c20d3e1', 'Warehouse names in the cart'],
     [188, -15, 16, 30, 246, 'Ana', 'd30e4f1', 'Send receipts again'],
     [192, -11, 9, 50, 184, 'Leo', 'e40f501', 'New checkout steps', 'failed'],

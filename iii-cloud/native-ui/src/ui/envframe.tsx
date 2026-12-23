@@ -80,7 +80,8 @@ export function EnvFrame(props: {
     if (props.onTab && tab.page === TABS[at()]?.page) props.onTab(tab.id)
     else iii.nav.replace(me, tab.page, { id: props.id, tab: tab.id })
   }
-  const wide = () => room() !== 'phone'
+  /** The bar has room for the tabs: a phone on its side too, where nothing else stands still. */
+  const wide = () => iii.env.windowClass === 'wide'
   const Tabs = (tabs: { width?: number }) => (
     <Segmented
       testTag="tabs"

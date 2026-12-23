@@ -12,6 +12,8 @@ export function Gate(props: {
   world: World
   /** The page is of use without any project. */
   empty?: boolean
+  /** Nor does it wait for them: it asks iii cloud for something else. */
+  bare?: boolean
   children: JSX.Element
 }) {
   const look = () => props.world.look()
@@ -50,6 +52,7 @@ export function Gate(props: {
           }
         />
       </Match>
+      <Match when={props.bare && look().value}>{props.children}</Match>
       <Match when={props.world.ready() && unread()}>
         <EmptyState
           testTag="error"

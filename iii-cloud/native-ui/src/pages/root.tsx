@@ -60,6 +60,9 @@ export function RootPage() {
       ...(world.projects().length
         ? [['Who changed what', 'history', () => iii.nav.push('activity')] satisfies Item]
         : []),
+      ...(world.look().value?.sign === 'in' && !world.look().value?.key
+        ? [['Computers', 'monitor', () => iii.nav.push('computers')] satisfies Item]
+        : []),
       ['Read it again', 'refresh-cw', () => again()],
     ]
     const i = await iii.ui.actionMenu(more, {
