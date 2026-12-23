@@ -1,6 +1,6 @@
 /** Handing a problem to an agent: what it gets, and three buttons as long as what each allows. */
 
-import { Button, Column, createSignal, Row, Sheet, Show, Spacer, Text } from '@iii-dev/native-ui'
+import { Button, Column, createSignal, Row, Sheet, Show, Text } from '@iii-dev/native-ui'
 import { hand, handKey, isBusy, type Problem, type Reach } from '../actions'
 import type { Env } from '../model/api'
 import { and } from '../model/words'
@@ -61,7 +61,7 @@ export function HandButton(props: {
           {props.label ?? 'Hand to an agent'}
         </Button>
         <Sheet open={open()} title="Hand it to an agent" onDismiss={() => setOpen(false)}>
-          <Column gap={12} padding={[0, 0, 16, 0]} testTag="hand-sheet">
+          <Column gap={12} testTag="hand-sheet">
             <Text tone="secondary" visible={props.gets().length > 0} testTag="hand-gets">
               {`It gets ${and(props.gets(), 6)}.`}
             </Text>
@@ -86,7 +86,6 @@ export function HandButton(props: {
             <Text role="small" tone="muted">
               {`Only this environment. It never reads a secret and deletes nothing${props.env.production ? '. It asks you after 3 deploys to production.' : '.'}`}
             </Text>
-            <Spacer size={4} />
           </Column>
         </Sheet>
       </Row>

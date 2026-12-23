@@ -27,20 +27,20 @@ import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
 import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { changesAsk, FN, now, previewAsk, useRead, useWorld, type World } from '../store'
 import { DayBars } from '../ui/clock'
-import { Heading, HoldButton, room, Whose } from '../ui/parts'
+import { EnvFrame } from '../ui/envframe'
+import { Heading, HoldButton, How, room } from '../ui/parts'
 import { Release } from '../ui/release'
 import { ChangeList, FileChange, type History, Sent, useHistory } from '../ui/version'
-import { EnvScreen } from './deploy'
 
 export function BackPage(props: { params: JsonObject }) {
   const env = String(props.params.env ?? '')
   const world = useWorld(() => [env])
   return (
-    <EnvScreen world={world} id={env} testTag="back">
+    <EnvFrame world={world} id={env} testTag="back">
       {(e, hue) => (
         <Going world={world} env={e} hue={hue} to={typeof props.params.to === 'string' ? props.params.to : null} />
       )}
-    </EnvScreen>
+    </EnvFrame>
   )
 }
 
@@ -65,7 +65,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
     <Column weight={1}>
       <Scroll weight={1}>
         <Column gap={20} padding={wide() ? [20, 24, 28, 24] : [16, 16, 24, 16]}>
-          <Whose env={props.env()} hue={props.hue()} strong />
+          <How env={props.env()} hue={props.hue()} world={props.world} />
           <Show when={back()} fallback={<Nowhere history={h} />}>
             {(b) => (
               <>
@@ -142,7 +142,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                 </HoldButton>
               </Row>
               <Text role="small" tone="muted" align="center" maxLines={3} testTag="then">
-                {`#${b().serving.number} serves until it is live.${props.env().branch ? ` The next push to ${props.env().branch} goes live over it.` : ''}`}
+                {`#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
               </Text>
             </Column>
           </>

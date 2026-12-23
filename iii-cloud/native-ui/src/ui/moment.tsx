@@ -21,7 +21,7 @@ import {
 import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
-import { beganAt, isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
+import { beganAt, isCounted, lastHours, type State, startOf, sum } from '../model/day'
 import { usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
 import {
@@ -61,7 +61,6 @@ import {
   type Kept,
   type LogThen,
   logAsk,
-  now,
   problemsAsk,
   trafficAsk,
   usageAsk,
@@ -75,7 +74,7 @@ import { HandButton } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
-import { Figure, Heading, HoldButton, room, StateMark, TONE, toneOf, Whose } from './parts'
+import { Figure, Heading, HoldButton, How, room, StateMark, TONE } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -184,7 +183,6 @@ export function StateLine(props: {
   beside?: boolean
 }) {
   const p = () => props.place
-  const failing = () => p().state() === 'failing'
   const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: p().deployments().value })
   const title = (): string => {
     const env = p().env()
@@ -216,7 +214,7 @@ export function StateLine(props: {
     <Column gap={8} testTag="state">
       <Row gap={8} align="center">
         <Column weight={1}>
-          <Whose env={p().env()} hue={p().hue()} strong />
+          <How env={p().env()} hue={p().hue()} world={p().world} since={p().since()} named={props.beside} />
         </Column>
         <Show when={props.beside}>
           <Button
@@ -228,22 +226,6 @@ export function StateLine(props: {
           >
             Deploys
           </Button>
-        </Show>
-      </Row>
-      <Row gap={6} align="center" wrap>
-        <StateMark state={p().state()} />
-        <Text role="smallStrong" tone={toneOf(p().state())}>
-          {failing() && p().since() !== null ? 'Failing since' : WORD[p().state()]}
-        </Text>
-        <Show when={failing() && p().since()}>
-          {(since) => (
-            <>
-              <Timestamp at={since()} style="time" role="code" tone="danger" />
-              <Text role="small" tone="muted" testTag="for">
-                {`for ${lasting(now() - since())}`}
-              </Text>
-            </>
-          )}
         </Show>
       </Row>
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="trouble">

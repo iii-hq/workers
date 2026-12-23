@@ -8,14 +8,10 @@ import {
   createMemo,
   createSignal,
   Divider,
-  EmptyState,
   type Hue,
-  IconButton,
-  iii,
   type JSX,
   type JsonObject,
   Match,
-  Page,
   Row,
   Scroll,
   Segmented,
@@ -31,73 +27,20 @@ import { around, clock, type Spot, spotIn, stepsOf, turnsOf } from '../model/dep
 import { beforeIt, isGoing } from '../model/versions'
 import { failedTitle, needsOf, reasonOf, stageName, titleOf } from '../model/words'
 import { changesAsk, deploymentAsk, FN, fileAsk, useRead, useStream, useWorld, type World, wordsAsk } from '../store'
-import { Gate } from '../ui/gate'
+import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
 import { Held } from '../ui/held'
-import { Heading, HoldButton, huesOf, room, Silence, StateMark, Whose } from '../ui/parts'
+import { Heading, HoldButton, How, room, StateMark } from '../ui/parts'
 import { ChangeList, type History, logOf, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
-import { Tree } from './env'
-
-/** A page of one environment that isn't its first: the environments stay beside it on a desk. */
-export function EnvScreen(props: {
-  world: World
-  id: string
-  testTag: string
-  children: (env: Accessor<Env>, hue: Accessor<Hue>) => JSX.Element
-}) {
-  const hue = createMemo(() => huesOf(props.world.projects()))
-  const env = createMemo(() => props.world.env(props.id))
-  return (
-    <Page
-      testTag={props.testTag}
-      title={env()?.project ?? 'iii cloud'}
-      top={<Silence world={props.world} />}
-      actions={
-        <Show when={env()}>
-          <IconButton
-            testTag="all-deploys"
-            icon="list"
-            label="All deploys"
-            onPress={() => void iii.nav.push('env', { id: props.id, tab: 'deploys' })}
-          />
-        </Show>
-      }
-    >
-      <Gate world={props.world}>
-        <Show
-          when={env()}
-          fallback={
-            <EmptyState
-              testTag="gone"
-              icon="box"
-              title="It isn’t here any more"
-              description="This environment was deleted, or you can’t open it."
-            />
-          }
-        >
-          {(e: Accessor<Env>) => (
-            <Row weight={1} align="stretch">
-              <Show when={room() === 'desk'}>
-                <Tree world={props.world} hue={hue()} selected={props.id} />
-                <Divider vertical />
-              </Show>
-              {props.children(e, () => hue()(e().projectId))}
-            </Row>
-          )}
-        </Show>
-      </Gate>
-    </Page>
-  )
-}
 
 export function DeployPage(props: { params: JsonObject }) {
   const [env, id] = [String(props.params.env ?? ''), String(props.params.id ?? '')]
   const world = useWorld(() => [env])
   return (
-    <EnvScreen world={world} id={env} testTag="deploy">
+    <EnvFrame world={world} id={env} testTag="deploy">
       {(e, hue) => <Version world={world} env={e} hue={hue} id={id} />}
-    </EnvScreen>
+    </EnvFrame>
   )
 }
 
@@ -149,7 +92,7 @@ function Version(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
 function Frame(props: { children: JSX.Element; foot?: JSX.Element; footed: boolean; aside?: JSX.Element }) {
   return (
     <Row weight={1} align="stretch">
-      <Column weight={1}>
+      <Column weight={6}>
         <Scroll weight={1}>
           <Column gap={20} padding={room() === 'phone' ? [16, 16, 24, 16] : [20, 24, 28, 24]}>
             {props.children}
@@ -164,9 +107,10 @@ function Frame(props: { children: JSX.Element; foot?: JSX.Element; footed: boole
       </Column>
       <Show when={props.aside && room() === 'desk'}>
         <Divider vertical />
-        <Column width={348} testTag="aside">
+        {/* Lines of a log are long: it has as much of the page as the steps, or near it. */}
+        <Column weight={5} testTag="aside">
           <Scroll weight={1}>
-            <Column gap={20} padding={20}>
+            <Column gap={20} padding={[20, 24]}>
               {props.aside}
             </Column>
           </Scroll>
@@ -194,7 +138,7 @@ function Going(props: { history: History; d: Deployment; hue: Hue }) {
   return (
     <Frame
       footed
-      aside={words(24)}
+      aside={words(40)}
       foot={
         <>
           <LogButton env={env()} d={props.d} />
@@ -202,7 +146,7 @@ function Going(props: { history: History; d: Deployment; hue: Hue }) {
         </>
       }
     >
-      <Whose env={env()} hue={props.hue} strong />
+      <How env={env()} hue={props.hue} world={props.history.world} />
       <GoingTitle history={props.history} d={props.d} />
       <Tower history={props.history} d={props.d} />
       <Show when={room() !== 'desk'}>{words(6)}</Show>
@@ -214,7 +158,7 @@ function Going(props: { history: History; d: Deployment; hue: Hue }) {
             title={`WHAT IT CHANGES IN #${serving().number}`}
             from={serving().id}
             to={props.d.id}
-            most={6}
+            most={room() === 'desk' ? 12 : 6}
           />
         )}
       </Show>
@@ -244,7 +188,7 @@ function Over(props: { history: History; d: Deployment; hue: Hue }) {
   }
   return (
     <Frame footed={false}>
-      <Whose env={env()} hue={props.hue} strong />
+      <How env={env()} hue={props.hue} world={h().world} />
       <Column gap={4}>
         <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="version-title">
           {title()}
@@ -387,15 +331,14 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
         </>
       }
     >
-      <Whose env={env()} hue={props.hue} strong />
+      <How env={env()} hue={props.hue} world={h().world}>
+        <StateMark state="failing" />
+        <Text role="smallStrong" tone="danger">
+          {`#${d().number} failed at ${stageName(d().failure?.stage ?? stopped()?.name ?? 'its way')},`}
+        </Text>
+        <Timestamp at={d().finishedAt ?? d().createdAt} style="dateTime" role="small" tone="muted" />
+      </How>
       <Column gap={6}>
-        <Row gap={6} align="center" wrap>
-          <StateMark state="failing" />
-          <Text role="smallStrong" tone="danger">
-            {`#${d().number} failed at ${stageName(d().failure?.stage ?? stopped()?.name ?? 'its way')},`}
-          </Text>
-          <Timestamp at={d().finishedAt ?? d().createdAt} style="dateTime" role="small" tone="muted" />
-        </Row>
         <Text role="title" size={wide() ? 26 : 28} maxLines={4} testTag="failed-title">
           {failedTitle(d())}
         </Text>

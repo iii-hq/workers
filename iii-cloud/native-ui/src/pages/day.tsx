@@ -37,10 +37,10 @@ import { servedAt } from '../model/versions'
 import { grouped } from '../model/words'
 import { deploymentsAsk, useRead, useWorld, type World } from '../store'
 import { Axis, DayBars, MomentLine } from '../ui/clock'
+import { briefly } from '../ui/envrow'
 import { Gate } from '../ui/gate'
 import { openEnv } from '../ui/need'
 import { Each, EnvTag, huesOf, isLong, Silence, StateMark, toneOf } from '../ui/parts'
-import { briefly } from './home'
 
 /** The environments in the order a person asks about them: the worst first, then the busiest. */
 export function worstFirst(envs: readonly Env[], world: World): Env[] {

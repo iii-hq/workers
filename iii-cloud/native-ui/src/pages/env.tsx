@@ -8,29 +8,22 @@ import {
   createMemo,
   createSignal,
   Divider,
-  EmptyState,
   For,
   type Hue,
-  IconButton,
   type JSX,
   type JsonObject,
-  Page,
   Row,
   Scroll,
   Segmented,
   Show,
-  StatusDot,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { copy } from '../actions'
-import { openLog } from '../doors'
 import type { Env } from '../model/api'
-import { inOrder } from '../model/versions'
 import { bytes, lasting } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { MomentLine } from '../ui/clock'
-import { Gate } from '../ui/gate'
+import { EnvFrame, type Tab } from '../ui/envframe'
 import {
   ChangeCard,
   DayAxis,
@@ -55,108 +48,32 @@ import {
   Walk,
   WorkersNow,
 } from '../ui/moment'
-import { openEnv } from '../ui/need'
-import { Each, huesOf, room, Silence } from '../ui/parts'
+import { room } from '../ui/parts'
 import { Deploys } from './deploys'
-import { EnvRow } from './home'
 
 export function EnvPage(props: { params: JsonObject }) {
   const [id, setId] = createSignal(String(props.params.id ?? ''))
   const world = useWorld(() => [id()])
-  const hue = createMemo(() => huesOf(world.projects()))
-  const env = createMemo(() => world.env(id()))
   const first = typeof props.params.at === 'number' ? props.params.at : null
   const deploy = typeof props.params.deploy === 'string' ? props.params.deploy : null
-  const [tab, setTab] = createSignal(props.params.tab === 'deploys' ? 1 : 0)
-  const tabs = () => ['Now', 'Deploys', ...(openLog ? ['Logs'] : [])]
-  const pick = (i: number) => {
-    const e = env()
-    // The log is a page of its own, whoever draws it.
-    if (i === 2) return void (e && openLog?.(e))
-    setTab(i)
-  }
-  const wide = () => room() !== 'phone'
-  const Tabs = () => (
-    <Segmented
-      testTag="tabs"
-      compact={wide()}
-      width={wide() ? 92 * tabs().length : -1}
-      options={tabs()}
-      selected={tab()}
-      onSelect={pick}
-    />
-  )
-  const actions = (): JSX.Element => (
-    <>
-      <Show when={wide() && env()}>
-        <Tabs />
-      </Show>
-      <Show when={env()?.url}>
-        {(url) => (
-          <IconButton
-            testTag="copy"
-            icon="link"
-            label="Copy its address"
-            onPress={() => void copy(url(), 'Copied its address')}
-          />
-        )}
-      </Show>
-    </>
-  )
-  const top = () => (
-    <Column>
-      <Silence world={world} />
-      <Show when={!wide() && env()}>
-        <Column padding={[4, 16, 8, 16]}>
-          <Tabs />
-        </Column>
-      </Show>
-    </Column>
-  )
-  const view = (e: Accessor<Env>) => {
-    const color = () => hue()(e().projectId)
-    return (
-      <Show
-        when={tab() === 0}
-        fallback={
-          <Show when={e().id} keyed>
-            {(_id: string) => <Deploys world={world} env={e} hue={color} selected={deploy} />}
-          </Show>
-        }
-      >
-        <Show when={room() === 'desk'} fallback={<MomentView world={world} env={e} hue={color} at={first} />}>
-          <DeskView world={world} env={e} hue={color} at={first} />
-        </Show>
-      </Show>
-    )
-  }
+  const [tab, setTab] = createSignal<Tab>(props.params.tab === 'deploys' ? 'deploys' : 'now')
   return (
-    <Page testTag="env" title={env()?.project ?? 'iii cloud'} actions={actions()} top={top()}>
-      <Gate world={world}>
+    <EnvFrame testTag="env" world={world} id={id()} tab={tab()} onTab={setTab} onSelect={setId}>
+      {(e, hue) => (
         <Show
-          when={env()}
-          keyed={false}
+          when={tab() === 'now'}
           fallback={
-            <EmptyState
-              testTag="gone"
-              icon="box"
-              title="It isn’t here any more"
-              description="This environment was deleted, or you can’t open it."
-            />
+            <Show when={e().id} keyed>
+              {(_id: string) => <Deploys world={world} env={e} hue={hue} selected={deploy} />}
+            </Show>
           }
         >
-          {(e: Accessor<Env>) => (
-            <Show when={room() === 'desk'} fallback={view(e)}>
-              <Row weight={1} align="stretch">
-                <Tree world={world} hue={hue()} selected={id()} onSelect={setId} />
-                <Divider vertical />
-                {view(e)}
-              </Row>
-            </Show>
-          )}
+          <Show when={room() === 'desk'} fallback={<MomentView world={world} env={e} hue={hue} at={first} />}>
+            <DeskView world={world} env={e} hue={hue} at={first} />
+          </Show>
         </Show>
-      </Gate>
-    </Page>
+      )}
+    </EnvFrame>
   )
 }
 
@@ -282,44 +199,6 @@ export function MomentView(props: {
         </Column>
       </Show>
     </Column>
-  )
-}
-
-/** Every project and environment down the side: the next one is a tap away. */
-export function Tree(props: {
-  world: World
-  hue: (id: string) => Hue
-  selected: string
-  /** Missing: the environment's own page opens. */
-  onSelect?: (id: string) => void
-}) {
-  return (
-    <Scroll width={248} testTag="tree">
-      <Column gap={14} padding={[16, 8]}>
-        <Each of={props.world.projects()} id={(p) => p.id} first={5} step={3}>
-          {(project) => (
-            <Column>
-              <Row gap={8} align="center" padding={[4, 12]}>
-                <StatusDot hue={props.hue(project().id)} />
-                <Text role="smallStrong" maxLines={1}>
-                  {project().name}
-                </Text>
-              </Row>
-              <Each of={inOrder(project().envs)} id={(e) => e.id}>
-                {(e) => (
-                  <EnvRow
-                    env={e()}
-                    world={props.world}
-                    selected={e().id === props.selected}
-                    onPress={() => (props.onSelect ? props.onSelect(e().id) : openEnv(e()))}
-                  />
-                )}
-              </Each>
-            </Column>
-          )}
-        </Each>
-      </Column>
-    </Scroll>
   )
 }
 
