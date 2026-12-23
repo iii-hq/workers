@@ -438,6 +438,17 @@ fn forbidden_unprefixed_step(
              yes it needs",
         );
     }
+    // A model is hundreds of megabytes, and a deleted one is brought again:
+    // each is a question of its own to the person.
+    if matches!(
+        function_id,
+        "voice::models::download" | "voice::models::remove"
+    ) {
+        return Some(
+            "bringing or deleting a speech model is not supported in a pipe — steps run with \
+             worker authority, which would bypass the yes it needs",
+        );
+    }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
@@ -1792,6 +1803,8 @@ mod tests {
             ("voice::choices::remove", "hears the person"),
             ("voice::choices::check", "hears the person"),
             ("voice::voices::sample", "hears the person"),
+            ("voice::models::download", "a speech model"),
+            ("voice::models::remove", "a speech model"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");

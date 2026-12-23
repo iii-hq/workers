@@ -181,7 +181,8 @@ fp::batch { calls: [
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks
   (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check` and
-  `voice::voices::sample` (who hears the person, and what may spend from their account), terminals and console UI
+  `voice::voices::sample` (who hears the person, and what may spend from their account),
+  `voice::models::download`/`remove`, terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and
