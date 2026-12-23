@@ -263,7 +263,7 @@ describe("a failed deployment's record (Env3)", () => {
     // The three cells are one line under the title.
     expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
     expect(t).toMatch(/86c49e1 · started .* · a push to GitHub by a teammate · deployed without a check/)
-    expect(t).toContain('dev still serves #6. Nothing changed for your users.')
+    expect(t).toContain('dev still serves #1. Nothing changed for your users.')
     expect(t).toContain('Where it stopped')
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]
     expect(lines.map((l) => l.querySelector('.iii-cloud-cs-lname span')?.textContent)).toEqual([
@@ -307,6 +307,7 @@ describe("a failed deployment's record (Env3)", () => {
     } as never
     const status = {
       ...envPageStatus,
+      deploys: envPageStatus.deploys.filter((d) => d.number <= 2),
       agent: { ...agent('working'), kind: 'deploy_fix' as const },
       handoff_brief: brief,
     }
@@ -376,7 +377,8 @@ describe("a failed deployment's record (Env3)", () => {
 
   it('with the agent on it, its bar replaces the button: what it does, its chat and Stop, and what comes next', async () => {
     windowOpen('ho-1')
-    const status = { ...envPageStatus, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
+    const deploys = envPageStatus.deploys.filter((d) => d.number <= 2)
+    const status = { ...envPageStatus, deploys, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
     await settle()
     expect(btn('Fix with your agent')).toBeNull()

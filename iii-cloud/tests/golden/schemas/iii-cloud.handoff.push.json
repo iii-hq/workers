@@ -136,6 +136,10 @@
                 "type": "null"
               }
             ]
+          },
+          "went_up": {
+            "description": "This commit was deployed: it is not a next step any more.",
+            "type": "boolean"
           }
         },
         "required": [

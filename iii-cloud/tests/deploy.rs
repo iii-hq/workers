@@ -176,6 +176,7 @@ async fn setup(plan_value: Value) -> Setup {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        went_up: false,
     };
     h.ctx.store.update(|s| s.put_check_for(check.clone(), true));
     iii_cloud::deploy::save_plan(&h.ctx, "chk", &plan_value);

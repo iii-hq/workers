@@ -156,6 +156,7 @@ pub fn to_deploy(
         console_url: console_url(cloud_url, names.0, names.1, names.2, number),
         from_console: false,
         check_id: prev.and_then(|p| p.check_id.clone()),
+        fixes: prev.map(|p| p.fixes.clone()).unwrap_or_default(),
         stages,
         status,
     })

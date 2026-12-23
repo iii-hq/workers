@@ -256,6 +256,13 @@
           "null"
         ]
       },
+      "fixes": {
+        "description": "The failed deployments whose fix this one has, by id. Only what this worker deployed is known.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "from_console": {
         "default": false,
         "description": "This worker did not create it: made in the console (the cloud's `type` is `manual` for both).",

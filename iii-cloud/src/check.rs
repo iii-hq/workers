@@ -1890,6 +1890,10 @@ pub(crate) async fn check_and(
     problems.extend(here_problems);
     let base = base_head;
     let commits = commits_between(&sel.workspace, &base, &commit).await;
+    let went_up = ctx.store.read(|s| {
+        let mut before = s.check.iter().chain(&s.checks);
+        before.any(|c| c.went_up && c.commit == commit && c.environment_id == sel.env.id)
+    });
     let mut check = Check {
         id: new_id(),
         environment_id: sel.env.id.clone(),
@@ -1915,6 +1919,7 @@ pub(crate) async fn check_and(
             })
         }),
         commits,
+        went_up,
     };
     // A call the running run would refuse is refused before anything is stored: a refused check
     // is not the environment's latest, and it takes no slot of the history.

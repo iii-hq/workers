@@ -171,9 +171,9 @@ export function WithMiniChat({
     setFocus((n) => n + 1)
   }, [setOpen])
   const asks = agentAsks(status)
-  // Done stays until the pull request this hand-off made merges or the person closes it.
+  // Done stays until what this hand-off made is live, or the person closes it.
   const [closeds, setCloseds] = usePaneState<Record<string, boolean>>('iii-cloud:mini:closed', {})
-  const closed = closeds[id] ?? false
+  const closed = a?.went_up || (closeds[id] ?? false)
   const setClosed = (v: boolean) => setCloseds((m) => ({ ...m, [id]: v }))
   const pr = handoffPr(status)
   const done = available && a?.state === 'done' && !closed && pr?.state !== 'MERGED'

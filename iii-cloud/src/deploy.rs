@@ -1479,6 +1479,7 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
     record_.approved_by_worker = approved;
     record_.checked_ready = check.ready;
     record_.check_id = Some(check.id.clone());
+    record_.fixes = crate::kept::mends(ctx, &sel.env.id, &check).await;
     if record_.environment_id.is_empty() {
         record_.environment_id = sel.env.id.clone();
     }

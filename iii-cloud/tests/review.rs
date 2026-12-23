@@ -43,6 +43,7 @@ fn a_check(id: &str, commit: &str, run: Option<Run>) -> Check {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        went_up: false,
     }
 }
 

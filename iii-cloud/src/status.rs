@@ -294,6 +294,7 @@ fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
     let mut a = h.agent.clone();
     a.environment_id = Some(h.environment_id.clone());
     a.studying = crate::fix::studying(h);
+    a.went_up = h.went_up.is_some();
     // The flag matters only for a live chat.
     a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
     // Nothing is being worked on once it ended.

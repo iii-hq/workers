@@ -159,18 +159,21 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
     let Some((landed, checked, kept, of_kept, with)) = found else {
         return;
     };
-    let mut up = vec![];
-    for h in kept {
-        let theirs = ctx.store.read(|s| check(s, &h).map(|c| c.commit.clone()));
-        if let Some(theirs) = theirs
-            && is_ancestor(&folder(&h), &theirs, &checked.commit)
-                .await
-                .unwrap_or(false)
-        {
-            up.push(h.id);
-        }
-    }
+    let up: Vec<String> = carried(ctx, kept, &checked)
+        .await
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
     let agent = ctx.store.update(|s| {
+        // Only merged, with no deployment yet, the same press goes on from there.
+        if s.deploys
+            .iter()
+            .any(|d| d.check_id.as_deref() == Some(check_id))
+        {
+            for c in s.check.iter_mut().chain(&mut s.checks) {
+                c.went_up |= c.commit == checked.commit && c.environment_id == env;
+            }
+        }
         for h in s.ready_fixes.iter_mut().filter(|h| up.contains(&h.id)) {
             let with = with.clone().unwrap_or_else(|| h.id.clone());
             if let Some(fix) = &mut h.fix {
@@ -187,6 +190,40 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
     if let Some(agent) = agent {
         crate::handoff::emit(ctx, &agent);
     }
+}
+
+/// Of these kept fixes, the ones whose commits a check has.
+async fn carried(ctx: &Ctx, kept: Vec<Handoff>, checked: &Check) -> Vec<Handoff> {
+    let mut out = vec![];
+    for h in kept {
+        let theirs = ctx.store.read(|s| check(s, &h).map(|c| c.commit.clone()));
+        if let Some(theirs) = theirs
+            && is_ancestor(&folder(&h), &theirs, &checked.commit)
+                .await
+                .unwrap_or(false)
+        {
+            out.push(h);
+        }
+    }
+    out
+}
+
+/// The failed deployments a check has the fix of: the one its hand-off was for, and those of the kept
+/// fixes that go with it.
+pub(crate) async fn mends(ctx: &Ctx, env: &str, check: &Check) -> Vec<String> {
+    let (kept, own) = ctx.store.read(|s| {
+        let of = s.ready_fixes.iter().filter(|h| h.environment_id == env);
+        let kept: Vec<Handoff> = of.cloned().collect();
+        let own = s.handoffs.iter().find(|h| made(h, s, check));
+        (kept, own.and_then(|h| h.deployment_id.clone()))
+    });
+    let mut out: Vec<String> = carried(ctx, kept, check)
+        .await
+        .into_iter()
+        .filter_map(|h| h.deployment_id)
+        .collect();
+    out.extend(own);
+    out
 }
 
 /// The hand-off whose work this check is of. One that changed nothing has none.

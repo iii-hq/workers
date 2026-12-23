@@ -1248,6 +1248,9 @@ pub struct AgentState {
     /// fix it by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub studying: bool,
+    /// What it made is live: it leaves the person nothing to do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_up: bool,
     /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
     #[serde(default)]
     pub problem_ids: Vec<String>,
@@ -2478,6 +2481,9 @@ pub struct Check {
     /// base was not read or the commit is not on this machine.
     #[serde(default)]
     pub commits: Vec<CommitLine>,
+    /// This commit was deployed: it is not a next step any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_up: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2723,6 +2729,9 @@ pub struct Deploy {
     /// deployment made elsewhere.
     #[serde(default)]
     pub check_id: Option<String>,
+    /// The failed deployments whose fix this one has, by id. Only what this worker deployed is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<String>,
 }
 
 impl Deploy {

@@ -151,6 +151,7 @@ async fn setup() -> (Harness, MockServer, Repo, std::path::PathBuf) {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                went_up: false,
             },
             true,
         )
@@ -312,6 +313,7 @@ fn seed_passed_run(h: &Harness, ws: &std::path::Path) {
                 manifest: None,
                 handoff_id,
                 commits: vec![],
+                went_up: false,
             },
             false,
         )

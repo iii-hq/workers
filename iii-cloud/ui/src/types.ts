@@ -301,6 +301,8 @@ export type Check = {
   problems: Problem[] // cloud plan first, then the checks here
   run: Run | null
   ready: boolean
+  /** It was deployed: nothing of it is left to put live. */
+  went_up?: boolean
   /** The worker's `is_deployable`: the plan accepts it and nothing here blocks it, the run-only checks aside. */
   deployable?: boolean
   report: string
@@ -449,6 +451,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** The failed deployments whose fix it has, by id. */
+  fixes?: string[]
 }
 
 export type DeployFailure = {
@@ -568,6 +572,8 @@ export type AgentRun = {
   studying?: boolean
   /** Where the person was when they last talked to it (never the log lines). */
   context?: ChatContext | null
+  /** What it made is live: it leaves nothing to do. */
+  went_up?: boolean
 }
 
 /** `ask` explains from what is known, `investigate` reads code and logs too, `fix` changes the chosen scope. The worker

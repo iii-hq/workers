@@ -377,6 +377,15 @@ describe('the page buttons follow the agent: on it, asks you, then the next acti
     expect(labels()).toContain('Do it for me')
     expect(labels()).not.toContain('Open the check')
   })
+
+  it('done with its work live: nothing of it is a next step, and the pill is ready for the next one (D-130)', async () => {
+    ui.panes = {}
+    const live = withAgent('done')
+    await mount({ ...live, agent: { ...live.agent!, went_up: true } }, place, answers(feedOf()))
+    await settle()
+    expect(labels()).not.toContain('Open the check')
+    expect(pillWords()).toBe('Ask your agent…')
+  })
 })
 
 describe('the pull request that closes Done is the one this hand-off made', () => {

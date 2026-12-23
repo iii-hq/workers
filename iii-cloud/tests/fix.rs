@@ -471,6 +471,7 @@ fn checked(h: &Handoff, commit: String, base: String, of: Option<String>) -> Che
         manifest: None,
         handoff_id: of,
         commits: vec![],
+        went_up: false,
     }
 }
 
@@ -3799,6 +3800,47 @@ async fn fixes_that_go_live_together_ask_nothing_more() {
     w.no_more_than(4).await;
     assert_eq!(w.fix(&second).await.state, FixState::Ready);
     assert_eq!(w.fix(&first).await.goes_with, Some(second));
+}
+
+/// D-130: what went up is a next step of nothing on the page, and a deployment says which failed ones
+/// it has the fix of.
+#[tokio::test]
+async fn what_went_live_says_so_and_what_it_fixed() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.shows();
+    let shown = async |w: &World| {
+        let request = StatusRequest::default();
+        iii_cloud::status::status(&w.h.ctx, request).await.unwrap()
+    };
+    w.write("two", "Fix the second");
+    w.sends_as("Fix the second").await;
+    w.until("ready", |f| {
+        f.handoff_id == second && f.carries == [first.clone()]
+    })
+    .await;
+    let before = shown(&w).await;
+    assert!(!before.check.unwrap().went_up && !before.agent.unwrap().went_up);
+
+    let up = w.puts_up(&second).await.unwrap();
+    assert_eq!(up.fixes, [FAILED, OTHER_FAILED]);
+    let after = shown(&w).await;
+    assert!(after.check.unwrap().went_up && after.agent.unwrap().went_up);
+    let listed = after.deploys.iter().find(|d| d.id == up.id).unwrap();
+    assert_eq!(listed.fixes, up.fixes, "followed, it keeps them");
+
+    // The same commit checked again is no news.
+    w.rests().await;
+    let again = iii_cloud::check::check(&w.h.ctx, Default::default()).await;
+    assert!(again.unwrap().went_up);
+}
+
+/// A fix that is put up while the next one works names only what it is the fix of.
+#[tokio::test]
+async fn the_kept_fix_alone_names_its_own_failure() {
+    let (w, first, _) = one_ready_and_the_next_at_work().await;
+    let up = w.puts_up(&first).await.unwrap();
+    assert_eq!(up.fixes, [FAILED]);
+    assert!(!w.handoff().agent.went_up, "the next one still works");
 }
 
 /// Words of the person's are work again, once the agent did something about them.

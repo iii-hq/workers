@@ -105,7 +105,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
             here: HerePart { problems: 0, iii_version: Some(version.clone()), accepts_cloud_block: true },
             // The fixture's cloud runs 0.27.0: a newer engine here runs the project all the same.
-            problems: iii_cloud::local::engine_version(Some(&version), "0.27.0").into_iter().collect(), run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+            problems: iii_cloud::local::engine_version(Some(&version), "0.27.0").into_iter().collect(), run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![], went_up: false,
         }, true);
     });
     start(&h.ctx, "chk".into()).await.unwrap();

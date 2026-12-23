@@ -1,6 +1,10 @@
 // Next5: a failed deployment's page, from what iii cloud answers of it.
 import { describe, expect, it } from 'vitest'
-import { board, btn, byText, el, flush, text, usePage } from './util'
+import { clock } from '../asked'
+import { agent, ready } from '../fixtures/base'
+import { boards } from '../fixtures/failed'
+import type { Deploy, Status } from '../types'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage, where } from './util'
 
 usePage()
 
@@ -38,6 +42,63 @@ describe('a failed deployment (Next5)', () => {
     expect(h.calls.filter((c) => String(c.payload?.path).includes('/diagnoses'))).toEqual([])
     expect(text()).not.toContain("iii cloud can't find that")
     expect(btn('Try again')).toBeNull()
+  })
+})
+
+describe('a failed deployment and what came after it (D-130)', () => {
+  const { status, context, cloud } = boards['next-failed']
+  const [failed, serving] = status.deploys
+  const T9 = new Date(Date.parse(failed.created_at) + 600_000).toISOString()
+  const dep9: Deploy = { ...serving, id: 'dep-9', number: 9, created_at: T9, finished_at: T9, check_id: 'chk-fix' }
+  /** The page of #8, with `after` in the environment and the agent of its fix done with it. */
+  const open = async (after: Deploy[], over: Partial<Status> = {}) => {
+    const check = { ...ready, id: 'chk-fix', environment_id: failed.environment_id, commit: 'f1x', checked_at: T9 }
+    const done = { ...agent('done'), kind: 'deploy_fix' as const, environment_id: failed.environment_id }
+    const s = { ...status, check, agent: done, deploys: [...after, ...status.deploys], ...over }
+    await mount(s, ctx(context), cloudAnswers(cloud ?? {}))
+    await settle()
+  }
+  const buttons = () => [...el.querySelectorAll('.iii-cloud-fail-actions button')].map((b) => b.textContent)
+
+  it('fixed: says by which deployment and leads there, with no fix to ask for and no check to open', async () => {
+    const check = { ...ready, environment_id: failed.environment_id, checked_at: T9, went_up: true }
+    await open([{ ...dep9, fixes: [failed.id] }], { check, agent: { ...agent('done'), went_up: true } })
+    expect(text()).toContain(`Fixed by #9. Live since ${clock(T9)}.`)
+    expect(text()).not.toContain('still serves')
+    expect(text()).not.toContain('Your agent gets these log lines')
+    expect(buttons()).toEqual(["Read #8's logs", 'Retry #8'])
+    expect(btn('Open the check')).toBeNull()
+    await click(btn('#9'))
+    expect(where()).toContain('#9')
+  })
+
+  it('live again, with no word that the fix did it: says since when, and offers no fix', async () => {
+    await open([dep9], { agent: null, check: null })
+    expect(text()).toContain('Live again since #9.')
+    expect(text()).not.toContain('Fixed by')
+    expect(buttons()).toEqual(["Read #8's logs", 'Retry #8'])
+  })
+
+  it('while its fix is deploying: the way to that deployment, and nothing to ask of the agent', async () => {
+    const running = { ...dep9, status: 'in_progress' as const, outcome: 'running' as const, finished_at: null }
+    await open([{ ...running, fixes: [failed.id] }], { agent: { ...agent('done'), went_up: true } })
+    expect(text()).toContain('Its fix is deploying. Watch deployment #9')
+    expect(btn('Fix with your agent')).toBeNull()
+  })
+
+  it('a new failure after a fix that is live offers the fix, not the check of the last one', async () => {
+    const check = { ...ready, environment_id: failed.environment_id, commit: 'f1x', checked_at: T9, went_up: true }
+    const went = { ...agent('done'), kind: 'deploy_fix' as const, went_up: true }
+    await open([], { check, agent: went, handoff_brief: null })
+    expect(buttons()).toEqual(['Fix with your agent', "Read #8's logs", 'Retry #8'])
+    expect(btn('Open the check')).toBeNull()
+  })
+
+  it('a rollback fixes nothing, and neither does a fix that failed', async () => {
+    const failedToo = { ...dep9, outcome: 'failed' as const, status: 'failed' as const, fixes: [failed.id] }
+    await open([failedToo, { ...dep9, id: 'dep-10', number: 10, type: 'rollback' }], { agent: null, check: null })
+    expect(btn('Fix with your agent')).not.toBeNull()
+    expect(text()).toContain('dev still serves #7.')
   })
 })
 

@@ -959,6 +959,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
             question_source: None,
             approval: None,
             studying: false,
+            went_up: false,
             problem_ids: vec![],
             draft: false,
             unreachable: false,
@@ -1731,6 +1732,7 @@ pub(crate) fn emit(ctx: &Ctx, agent: &AgentState) {
         let h = s.handoffs.iter().find(|h| h.id == agent.handoff_id);
         tagged.environment_id = h.map(|h| h.environment_id.clone());
         tagged.studying = h.is_some_and(crate::fix::studying);
+        tagged.went_up = h.is_some_and(|h| h.went_up.is_some());
     });
     let agent = &tagged;
     let terminal = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);
