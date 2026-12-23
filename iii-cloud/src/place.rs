@@ -48,15 +48,56 @@ pub fn id<'a>(field: &str, id: &'a str) -> Res<&'a str> {
     }
 }
 
+fn connected(s: &crate::store::State) -> Option<&crate::types::Connection> {
+    (s.connection.as_ref()).filter(|c| c.status == ConnStatus::Connected)
+}
+
+/// The teams to ask for something: the person's, then the ones of what they used here.
+fn teams(s: &crate::store::State) -> Vec<String> {
+    let mut teams: Vec<String> = Vec::new();
+    let conn = connected(s);
+    let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
+    let key = conn.and_then(|c| c.api_key.as_ref()).map(|k| &k.team_id);
+    let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
+    for team in mine.chain(key).chain(recent) {
+        if plain(team) && !teams.contains(team) {
+            teams.push(team.clone());
+        }
+    }
+    teams
+}
+
+/// A cloud project the person can open, as iii cloud has it now, and its team.
+pub async fn project(ctx: &Ctx, project_id: &str) -> Res<(String, Value)> {
+    let project = id("cloud_project_id", project_id)?;
+    for team in ctx.store.read(teams) {
+        let asked = Req::get(format!("/teams/{team}/projects/{project}"));
+        match ctx.call(&asked).await {
+            Ok(body) if crate::project::is_removed(&body) => {
+                return Err(CloudError::new(
+                    "PROJECT_DELETED",
+                    "That project no longer exists in iii cloud.",
+                ));
+            }
+            Ok(body) => return Ok((team, body)),
+            // Another team's, or none of the person's: ask the next.
+            Err(e) if matches!(e.status, Some(403 | 404)) => {}
+            Err(e) => return Err(owner(e)),
+        }
+    }
+    // Signed out, no team was asked: say that, not that the project isn't there.
+    ctx.credential().await?;
+    Err(CloudError::new(
+        "NO_ACCESS",
+        "You can't open that project in iii cloud.",
+    ))
+}
+
 /// Where `environment_id` is: among what this machine knows, else in the person's teams.
 pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
     let environment = id("environment_id", environment_id)?;
     let (known, teams) = ctx.store.read(|s| {
-        let conn = s
-            .connection
-            .as_ref()
-            .filter(|c| c.status == ConnStatus::Connected);
-        let key = conn.and_then(|c| c.api_key.as_ref());
+        let key = connected(s).and_then(|c| c.api_key.as_ref());
         let here = s.project.as_ref().filter(|p| {
             p.environments.iter().any(|e| e.id == environment)
                 || p.environment.as_ref().is_some_and(|e| e.id == environment)
@@ -80,15 +121,7 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
                     .map(|h| h.team_id.clone())
             })
             .filter(|team| plain(team));
-        let mut teams: Vec<String> = Vec::new();
-        let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
-        let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
-        for team in mine.chain(key.map(|k| &k.team_id)).chain(recent) {
-            if plain(team) && !teams.contains(team) {
-                teams.push(team.clone());
-            }
-        }
-        (known, teams)
+        (known, teams(s))
     });
     let at = |team: String| Place {
         team,
@@ -350,9 +383,12 @@ pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf>
     }
 }
 
-/// Bytes read of all the `.env` files of a project, and the folders in it that are looked in.
+/// Bytes read of all the `.env` files of a project, how many of them, the folders in it that are looked in, and
+/// the names looked at in each.
 const ENV_BYTES: u64 = 2 << 20;
+const ENV_FILES: usize = 200;
 const FOLDERS: usize = 100;
+const NAMES: usize = 5_000;
 
 /// What is hidden in the lines and the files of an environment.
 #[derive(Default)]
@@ -364,7 +400,7 @@ pub struct Hidden {
 }
 
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
-/// those of the project's `.env` files, but for the ordinary ones (`LOG_LEVEL=info`), which would
+/// those of the project's `.env` files (`.env.local`, `.env.production`), but for the ordinary ones (`LOG_LEVEL=info`), which would
 /// hide the words of half the lines.
 pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
     hidden(ctx, folder).values
@@ -376,16 +412,21 @@ pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
-    for dir in env_dirs(ctx, folder) {
+    let mut files = 0;
+    for file in env_dirs(ctx, folder).iter().flat_map(|dir| env_files(dir)) {
         let max = room.min(crate::values::MAX_ENV_FILE);
-        let file = dir.join(".env");
-        let (text, more) = match own(&file, max) {
-            Own::Absent => continue,
-            Own::Bytes(text, more) => (text, more),
-            Own::Unread => (Vec::new(), true),
+        let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
+            true => (Vec::new(), true),
+            false => match own(&file, max) {
+                Own::Absent => continue,
+                Own::Bytes(text, more) => (text, more),
+                Own::Unread => (Vec::new(), true),
+            },
         };
+        files += 1;
         if more {
             let name = folder.and_then(|f| file.strip_prefix(f).ok());
+            let name = name.or(file.file_name().map(Path::new));
             let name = name.unwrap_or(Path::new(".env")).to_string_lossy();
             unread.push(crate::error::cut(&format!("`{name}`"), 100));
         }
@@ -409,6 +450,33 @@ pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
         values: out,
         unread,
     }
+}
+
+/// Stands for the files of a folder with more names than are looked at.
+const EVERY: &str = ".env.*";
+
+/// The `.env` files of a folder: that one, and those for one environment or one machine beside it. Not a
+/// sample, which holds nothing.
+fn env_files(dir: &Path) -> Vec<PathBuf> {
+    let mut names = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut found: Vec<PathBuf> = names
+        .by_ref()
+        .take(NAMES)
+        .map(|e| e.file_name())
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            name.to_ascii_lowercase().contains(".env")
+                && name != ".env"
+                && crate::version::holds_secrets(&name)
+        })
+        .map(|name| dir.join(name))
+        .collect();
+    found.sort();
+    if names.next().is_some() {
+        found.push(dir.join(EVERY));
+    }
+    found.insert(0, dir.join(".env"));
+    found
 }
 
 /// The folders whose `.env` is the project's: its own, those in it, and where the environment in use

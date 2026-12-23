@@ -207,11 +207,7 @@ fn unread(e: &Value) -> Vec<(&str, &str)> {
 async fn a_log_that_was_not_all_read_says_so() {
     for (level, problems, why) in [
         ("warn", false, "There is more here than is read at once."),
-        (
-            "info",
-            true,
-            "Every line marked as a warning or an error was read",
-        ),
+        ("info", true, "Every warning and error was read"),
     ] {
         let s = setup().await;
         {

@@ -721,7 +721,7 @@
           },
           "problems": {
             "default": false,
-            "description": "Every line marked as a warning or an error was read. When not, a `count` of one is at least that many, and one that isn't here may have been said. With `capped` the same holds for the others, and an error that iii cloud keeps as `info` is one of them.",
+            "description": "Every warning and error was read. When not, a `count` of one is at least that many, and one that isn't here may have been said.",
             "type": "boolean"
           },
           "read": {

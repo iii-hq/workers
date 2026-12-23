@@ -38,6 +38,7 @@ pub fn file(path: &Path, max: u64) -> Option<Vec<u8>> {
 
 /// A file of the person's own that is looked in for what must be hidden.
 pub enum Own {
+    /// Nothing is there, or a folder.
     Absent,
     /// Its first bytes, and whether there are more.
     Bytes(Vec<u8>, bool),
@@ -61,8 +62,10 @@ pub fn own(path: &Path, max: u64) -> Own {
             options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
         }
         #[cfg(not(unix))]
-        if !std::fs::metadata(path).ok()?.is_file() {
-            return None;
+        match std::fs::metadata(path).ok()? {
+            meta if meta.is_dir() => return Some(Own::Absent),
+            meta if !meta.is_file() => return None,
+            _ => {}
         }
         let file = options.open(path).ok()?;
         let meta = file.metadata().ok()?;
@@ -74,6 +77,10 @@ pub fn own(path: &Path, max: u64) -> Own {
                 return None;
             }
         }
+        // Python keeps an environment of its own in a folder of that name.
+        if meta.is_dir() {
+            return Some(Own::Absent);
+        }
         if !meta.is_file() {
             return None;
         }
@@ -81,9 +88,9 @@ pub fn own(path: &Path, max: u64) -> Own {
         file.take(max + 1).read_to_end(&mut out).ok()?;
         let more = out.len() as u64 > max;
         out.truncate(usize::try_from(max).unwrap_or(usize::MAX));
-        Some((out, more))
+        Some(Own::Bytes(out, more))
     };
-    read().map_or(Own::Unread, |(out, more)| Own::Bytes(out, more))
+    read().unwrap_or(Own::Unread)
 }
 
 /// What a tool may take and print.
@@ -519,7 +526,6 @@ mod tests {
             ("self", 5, None),
             ("pipe", 5, None),
             ("to-pipe", 5, None),
-            (".", 5, None),
         ] {
             let got = match own(&at(name), max) {
                 Own::Bytes(b, more) => Some((String::from_utf8(b).unwrap(), more)),
@@ -532,7 +538,11 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(matches!(own(&at("nothing"), 5), Own::Absent));
+        // A folder is no file that can't be read.
+        link(".", "folder");
+        for name in ["nothing", ".", "folder"] {
+            assert!(matches!(own(&at(name), 5), Own::Absent), "{name}");
+        }
         // Another user's, by a link: root's.
         link("/etc/hostname", "theirs");
         // SAFETY: asks who runs this.

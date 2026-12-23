@@ -156,6 +156,7 @@ impl Cloud {
                     .filter(|l| from.is_none_or(|f| told(l) >= f))
                     .filter(|l| to.is_none_or(|t| told(l) < t))
                     .filter(|l| query("worker").is_none_or(|w| w == l.worker))
+                    .filter(|l| query("q").is_none_or(|t| l.message.contains(&t)))
                     .filter(|l| {
                         query("level").as_deref() != Some("warn")
                             || matches!(l.level, "warn" | "error")
