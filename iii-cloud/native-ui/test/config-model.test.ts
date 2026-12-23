@@ -5,7 +5,6 @@ import {
   draftMark,
   dropOf,
   idOf,
-  isHidden,
   pastOf,
   readChanges,
   readConfig,
@@ -59,15 +58,6 @@ describe('the fields', () => {
 })
 
 describe('a secret in a worker’s configuration', () => {
-  it('is known by its name and by what is inside, and a name that stands for one isn’t it', () => {
-    expect(isHidden('push.api_key', 'abc')).toBe(true)
-    expect(isHidden('url', 'postgres://ana:pw@db.acme.example/x')).toBe(true)
-    expect(isHidden('adapter', { config: { password: 'pw' } })).toBe(true)
-    expect(isHidden('keys', ['sk_live_0f9d0f9d0f9d'])).toBe(true)
-    expect(isHidden('push.api_key', ['$', '{PUSH_KEY}'].join(''))).toBe(false)
-    expect(isHidden('url', 'https://acme.example')).toBe(false)
-    expect(isHidden('max_tokens', 200)).toBe(false)
-  })
   it('is never said, changed or sent', () => {
     const c = configured()
     c.workers[2].fields[3].source = 'default'

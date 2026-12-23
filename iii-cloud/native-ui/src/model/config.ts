@@ -8,6 +8,7 @@
 import type { JsonValue } from '@iii-dev/native-ui'
 import { among, list, num, obj, str, time } from './api'
 import { clean } from './logs'
+import { isHidden } from './secret'
 
 export interface Field {
   worker: string
@@ -43,17 +44,6 @@ export interface Change {
   after: JsonValue
 }
 
-const SECRET = /pass(word|wd|phrase)?$|secret|token$|api_?key|private_?key|credential|(^|[._-])(key|dsn)$/i
-const INSIDE = /:\/\/[^/\s:@]*:[^/\s@]+@|-----BEGIN |\b(sk|rk|ghp|gho|xox[abp]|whsec)[_-][A-Za-z0-9_-]{8,}/
-/** A name that stands for a value kept elsewhere: `${API_KEY}`. */
-const POINTER = /^\$\{[A-Za-z_][\w.:-]*\}$|^(secret|env):\/\//
-/** Whether showing it may show a secret: by its name, or by what is inside. */
-export function isHidden(key: string, value: JsonValue): boolean {
-  if (typeof value === 'string') return !POINTER.test(value) && value !== '' && (SECRET.test(key) || INSIDE.test(value))
-  if (Array.isArray(value)) return value.some((v) => isHidden(key, v))
-  if (value && typeof value === 'object') return Object.entries(value).some(([k, v]) => isHidden(k, v))
-  return false
-}
 export const same = (a: JsonValue, b: JsonValue): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 const SOURCE = ['default', 'manifest', 'managed', 'ui'] as const
 

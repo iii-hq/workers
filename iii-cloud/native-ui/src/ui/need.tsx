@@ -39,6 +39,8 @@ export const openEnv = (env: Env, at?: number | null): void =>
 
 const KIND: Record<Need['kind'], { word: string; icon: IconName; tone: Tone; card: Tone }> = {
   failing: { word: 'Failing', icon: 'square', tone: 'danger', card: 'danger' },
+  off: { word: 'Stopped', icon: 'square', tone: 'attention', card: 'attention' },
+  part: { word: 'Partly up', icon: 'square', tone: 'attention', card: 'attention' },
   held: { word: 'Waits for you', icon: 'circle-dashed', tone: 'attention', card: 'attention' },
   question: { word: 'An agent asks', icon: 'message-circle-question-mark', tone: 'attention', card: 'attention' },
   failed: { word: 'Didn’t go live', icon: 'square', tone: 'danger', card: 'default' },
@@ -133,6 +135,8 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
   )
   return (
     <Choose>
+      {/* What is off is turned on from its own page: another version doesn't start it. */}
+      <Match when={['off', 'part'].includes(n().kind) || env().status === 'stopped'}>{closer()}</Match>
       <Match when={n().kind === 'failing'}>
         <BackButton env={env()} deployments={props.world.known(env().id).deployments} small={props.small} />
         {closer()}

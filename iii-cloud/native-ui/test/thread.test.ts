@@ -203,7 +203,7 @@ describe('what broke', () => {
     const s = failing(at(0, 14, 15))
     const e = threadOf({
       ...s,
-      envs: [env('cour-prod', { health: { status: 'degraded', at: NOW, looping: ['tracker'] } }), STG],
+      envs: [env('cour-prod', { health: { status: 'degraded', at: NOW, looping: ['tracker'], old: false } }), STG],
       known: (id) => ({ ...s.known(id), ...(id === 'cour-prod' ? { vitals } : {}) }),
     })[0]
     expect([e.title, e.text, e.times.length]).toEqual([
@@ -245,7 +245,7 @@ describe('what broke', () => {
     })
   })
   it('is the title without a time where nobody knows since when', () => {
-    const down = env('cour-prod', { health: { status: 'down', at: NOW, looping: [] } })
+    const down = env('cour-prod', { health: { status: 'down', at: NOW, looping: [], old: false } })
     const s = seen({ envs: [down], state: () => 'failing' })
     const [e] = threadOf(s)
     expect([e.at, e.title]).toEqual([null, 'It doesn’t answer'])

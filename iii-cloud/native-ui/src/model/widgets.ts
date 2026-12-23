@@ -40,6 +40,9 @@ export function doorOf(n: Need, back: Deployment | null): Door {
   const env = n.env.id
   const version = { env, id: n.deployment?.id ?? '' }
   switch (n.kind) {
+    case 'off':
+    case 'part':
+      return { text: 'Look closer', page: 'env', params: { id: env } }
     case 'failing':
       return back
         ? { text: `Back to #${back.number}…`, page: 'back', params: { env } }

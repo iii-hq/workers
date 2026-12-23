@@ -23,9 +23,9 @@ import {
 import { Switch as Choose } from 'solid-js'
 import type { Env } from '../model/api'
 import { isCounted, lastHours } from '../model/day'
-import { headline, needsOfAll } from '../model/needs'
+import { needsOfAll } from '../model/needs'
 import { many } from '../model/words'
-import { again, useWaiting, useWorld, type World } from '../store'
+import { again, headOf, useWaiting, useWorld, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
 import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
@@ -146,9 +146,7 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
     if (chosen() === null && envs().length) setChosen(envs()[0].id)
   })
   const env = createMemo(() => envs().find((e) => e.id === chosen()) ?? envs()[0])
-  const head = createMemo(() =>
-    headline(needsOfAll(w().projects(), w().agents(), w().known), w().projects(), w().state),
-  )
+  const head = createMemo(() => headOf(w(), needsOfAll(w().projects(), w().agents(), w().known)))
   return (
     <ListDetail
       testTag="fold"

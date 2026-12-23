@@ -3,8 +3,8 @@
 import { Column, type Hue, ListRow, Row, Scroll, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
 import { type State, WORD } from '../model/day'
-import { troubleOf } from '../model/needs'
-import { inOrder } from '../model/versions'
+import { partOf, troubleOf } from '../model/needs'
+import { inOrder, isGoing } from '../model/versions'
 import { needsOf } from '../model/words'
 import type { World } from '../store'
 import { openEnv } from './need'
@@ -19,7 +19,7 @@ export function briefly(env: Env, state: State, world: World): string {
     case 'waits':
       return latest ? `#${latest.number} ${needsOf(latest)}` : WORD.waits
     case 'going':
-      return latest ? `#${latest.number} is going live` : WORD.going
+      return isGoing(latest) ? `#${latest?.number} is going live` : 'Starting'
     case 'stopped':
       return env.status === 'deleting'
         ? 'Being deleted'
@@ -27,7 +27,7 @@ export function briefly(env: Env, state: State, world: World): string {
           ? 'Stopped. Ask an owner of the team'
           : 'Stopped'
     case 'part':
-      return 'Not every worker is ready'
+      return partOf(world.known(env.id))
     default:
       return WORD[state]
   }

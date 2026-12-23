@@ -20,12 +20,12 @@ import {
 import { isBusy, start, startKey } from '../actions'
 import type { Act, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
-import { failedText, headline, type Need, needsOfAll } from '../model/needs'
+import { failedText, type Need, needsOfAll } from '../model/needs'
 import { lineOf } from '../model/thread'
 import type { Crossing } from '../model/up'
 import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
-import { activityAsk, groupsAsk, usageAsk, useCanWrite, useRead, useReads, type World } from '../store'
+import { activityAsk, groupsAsk, headOf, usageAsk, useCanWrite, useRead, useReads, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
@@ -56,7 +56,7 @@ export function Today(props: {
   const [hours, setHours] = useKept<number>('today hours', 6)
   const [at, setAt] = useKept<number | null>('today at', null)
   const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
-  const head = createMemo(() => headline(needs(), w().projects(), w().state))
+  const head = createMemo(() => headOf(w(), needs()))
   const needOf = (e: Env) => needs().find((n) => n.env.id === e.id) ?? null
   const groups = createMemo<Group[]>(() => {
     if (order() === 1)

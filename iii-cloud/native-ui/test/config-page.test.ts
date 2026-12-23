@@ -33,6 +33,25 @@ const version = async (n: number) => {
   await host.tick(200)
 }
 
+describe('a secret that nobody marked as one', () => {
+  it('isn’t on the page, whatever way its name is written', async () => {
+    const of = inside()
+    const names = ['signingKey', 'encryptionKey', 'accessKey', 'masterKey', 'webhookUrl', 'pwd']
+    for (const name of names)
+      of.config['cour-prod'].workers[2].fields.push({
+        key: `push.${name}`,
+        from: 'made-up-words-0f9d',
+        source: 'manifest',
+        applies: 'live',
+      })
+    await open(of, DESK)
+    await host.press('all-fields')
+    await host.tick(300)
+    for (const name of names) expect(read(host).join(' ')).toContain(name)
+    expect(JSON.stringify(host.tree())).not.toContain('made-up-words-0f9d')
+  })
+})
+
 describe('the versions', () => {
   it('begin at the one in use, with who applied it and what it changed', async () => {
     await open()

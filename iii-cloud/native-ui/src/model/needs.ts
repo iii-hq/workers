@@ -2,11 +2,11 @@
 
 import { type Hand, stageOf } from './agents'
 import type { Bars, Deployment, Env, Project, Vitals } from './api'
-import { beganAt, failingNow, isBad, type State, stateOf, sum } from './day'
+import { beganAt, failingNow, isBad, isCounted, type Serves, type State, servesOf, stateOf, sum } from './day'
 import { changeBefore, type Ready, readyOf } from './versions'
 import { and, called, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
 
-export type NeedKind = 'failing' | 'held' | 'question' | 'failed' | 'ready'
+export type NeedKind = 'failing' | 'off' | 'part' | 'held' | 'question' | 'failed' | 'ready'
 
 export interface Need {
   key: string
@@ -33,10 +33,12 @@ export const missingOf = (d: Deployment): string[] => [
   ...new Set(d.asks.flatMap((a) => (a.code === 'SECRET_MISSING' && a.name ? [a.name] : []))),
 ]
 
-/** Production broken, production waiting, a question, another one broken, a version that didn't go up, one ready to. */
+/** Production broken, off or partly up, production waiting, a question, another one broken, a version that didn't go up, one ready to. */
 const RANK = (n: Need): number => {
   const prod = n.env.production
   if (n.kind === 'failing') return prod ? 0 : 3
+  if (n.kind === 'off') return 0.4
+  if (n.kind === 'part') return 0.6
   if (n.kind === 'held') return prod ? 1 : 4
   if (n.kind === 'question') return 2
   if (n.kind === 'failed') return prod ? 3.5 : 4.5
@@ -52,9 +54,15 @@ export function troubleOf(e: Env, known: Known = {}): string {
     const memory = details.some((v) => /oom|out of memory|exit(ed)?( code)? 13[47]/i.test(v.detail))
     return `${and(looping)} ${looping.length > 1 ? 'keep' : 'keeps'} ${memory ? 'running out of memory' : 'restarting'}`
   }
-  if (e.health?.status === 'down') return 'It doesn’t answer'
+  if (e.health?.status === 'down' || e.health?.status === 'stopped') return 'It doesn’t answer'
   const bad = failingNow(known.bars ?? e.bars)
   return bad ? shareText(bad.errors, bad.requests) : 'It isn’t well'
+}
+
+/** What isn't up of one that is partly up, by name where it was read. */
+export function partOf(known: Known = {}): string {
+  const out = (known.vitals?.workers ?? []).filter((w) => !w.ready).map((w) => w.worker)
+  return out.length ? `${and(out)} ${out.length > 1 ? 'aren’t' : 'isn’t'} ready` : 'Not every worker is ready'
 }
 
 /** The version it began with, and how much of it fails. */
@@ -96,6 +104,33 @@ export function needsOfAll(
           since,
           title: troubleOf(env, k),
           detail: troubleDetail(env, k, since),
+          deployment: env.current,
+        })
+      } else if (env.production && env.status === 'stopped' && env.ownerOnly) {
+        // Nobody of the team turned it off: iii cloud's own list of what needs a person has it too.
+        out.push({
+          ...blank,
+          key: `off:${env.id}`,
+          kind: 'off',
+          env,
+          since: null,
+          title: 'It is stopped',
+          detail: 'Ask an owner of the team.',
+        })
+      } else if (
+        env.production &&
+        env.status === 'active' &&
+        env.current &&
+        servesOf(env, k.bars ?? env.bars) === 'part'
+      ) {
+        out.push({
+          ...blank,
+          key: `part:${env.id}`,
+          kind: 'part',
+          env,
+          since: null,
+          title: partOf(k),
+          detail: `#${env.current.number} serves without ${k.vitals ? 'it' : 'all of it'}.`,
           deployment: env.current,
         })
       }
@@ -164,42 +199,114 @@ export const goingOf = (projects: readonly Project[]): { env: Env; deployment: D
     ),
   )
 
-/** `One is failing, one waits. The rest is well.` */
-export function headline(
-  needs: readonly Need[],
-  projects: readonly Project[],
-  state: (e: Env) => State = stateOf,
-): { title: string; detail: string } {
+/** What there is to go by: who needs a person, and what of it all was read. */
+export interface Heard {
+  needs: readonly Need[]
+  projects: readonly Project[]
+  state?: (e: Env) => State
+  serves?: (e: Env) => Serves
+  /** What isn't among the projects, or is old: a team by its name. `at`: when it was last read; null: never. */
+  unread?: readonly { name: string; at: number | null }[]
+  now?: number
+}
+export interface Head {
+  title: string
+  detail: string
+  /** The mark beside it: `well` only where all of it was read, and all of it is. */
+  mark: 'well' | 'part' | 'unread'
+}
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+const number = (k: number) => ['none', 'one', 'two', 'three', 'four', 'five', 'six'][k] ?? String(k)
+const areIs = (names: readonly string[], what: string): string | null =>
+  names.length ? `${and(names)} ${names.length > 1 ? 'are' : 'is'} ${what}.` : null
+
+/**
+ * The one sentence that says how everybody is, on every first page and on Home: `2 need you`, `Nothing needs you`.
+ * A person reads it and puts the phone away: what wasn't read is in it by its name, and `everything` is said only
+ * where all of it was read and is well.
+ */
+export function headline(of: Heard): Head {
+  const { needs, projects, state = stateOf, serves = servesOf, unread = [], now = 0 } = of
   const envs = projects.flatMap((p) => p.envs)
   const urgent = needs.filter((n) => n.kind !== 'ready')
-  const ready = needs.length - urgent.length
+  const rest = envs.filter((e) => !urgent.some((u) => u.env.id === e.id))
+  const live = rest.filter((e) => e.current && e.status === 'active')
+  const are = (how: Serves) => live.filter((e) => serves(e) === how).map(called)
+  const dark = [...unread.filter((u) => u.at === null).map((u) => u.name), ...are('unread')]
+  const old = unread.filter((u) => u.at !== null)
+  const since = old.length
+    ? `${and(old.map((u) => u.name))} ${old.length > 1 ? 'were' : 'was'} last read ${lasting(now - Math.min(...old.map((u) => u.at ?? 0)))} ago`
+    : ''
+  const some = [
+    areIs(are('part'), 'partly up'),
+    areIs(are('starting'), 'starting'),
+    areIs(rest.filter((e) => e.production && state(e) === 'stopped').map(called), 'stopped'),
+  ].filter((x): x is string => !!x)
+  // A project keeps the name it has: only what isn't one begins with a capital.
+  const cant = dark.length
+    ? `${dark[0] === unread.find((u) => u.at === null)?.name ? cap(and(dark, 2)) : and(dark, 2)} can’t be read`
+    : ''
+  if (!urgent.length) {
+    const all = are('well').length === live.length
+    const mark = cant || since ? 'unread' : all ? 'well' : 'part'
+    const calm = !needs.length ? 'Nothing needs you' : all ? 'Nothing is wrong' : 'Nothing is urgent'
+    const how = !live.length
+      ? envs.some((e) => e.status === 'stopped')
+        ? 'Nothing is live.'
+        : 'Nothing is live yet.'
+      : all
+        ? 'Everything that is live answers.'
+        : are('well').length
+          ? 'The rest answers.'
+          : ''
+    const detail =
+      cant || since
+        ? [
+            cant && since && `${since}.`,
+            since ? 'Nothing needed you then.' : live.length > are('unread').length && 'Nothing else needs you.',
+            ...some,
+          ]
+        : all
+          ? [how, ...some]
+          : [...some, how]
+    return { title: cant || since || calm, detail: detail.filter((x) => x).join(' '), mark }
+  }
   const n = (kind: NeedKind) => urgent.filter((x) => x.kind === kind).length
-  const number = (k: number) => ['none', 'one', 'two', 'three', 'four', 'five', 'six'][k] ?? String(k)
   const parts = [
     n('failing') && `${number(n('failing'))} ${n('failing') === 1 ? 'is' : 'are'} failing`,
+    n('off') && `${number(n('off'))} ${n('off') === 1 ? 'is' : 'are'} stopped`,
+    n('part') && `${number(n('part'))} ${n('part') === 1 ? 'is' : 'are'} partly up`,
     n('held') && `${number(n('held'))} ${n('held') === 1 ? 'waits' : 'wait'}`,
     n('question') && (n('question') === 1 ? 'an agent asks' : `${number(n('question'))} agents ask`),
     n('failed') && `${number(n('failed'))} didn’t go live`,
   ].filter((x): x is string => !!x)
-  const rest = envs.filter((e) => !urgent.some((u) => u.env.id === e.id))
-  const well = rest.filter((e) => ['well', 'going'].includes(state(e))).length
-  const unread = rest.filter((e) => state(e) === 'unread').length
+  const well = are('well').length
   const tail = [
-    well && (well === rest.length ? 'The rest is well.' : `${number(well)} ${well === 1 ? 'is' : 'are'} well.`),
-    unread && `${number(unread)} can’t be read.`,
-  ].filter((x): x is string => !!x)
-  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
-  if (!urgent.length) {
-    const live = envs.filter((e) => e.current && e.status === 'active').length
-    return {
-      title: ready ? 'Nothing is wrong' : 'Nothing needs you',
-      detail: !live ? 'Nothing is live yet.' : unread ? cap(tail.join(' ')) : 'Everything that is live answers.',
-    }
-  }
+    ...some,
+    well &&
+      (well === rest.length && !dark.length && !old.length
+        ? 'The rest is well.'
+        : `${cap(number(well))} ${well === 1 ? 'is' : 'are'} well.`),
+    cant && `${cant}.`,
+    since && `${since}.`,
+  ]
   return {
-    title: `${urgent.length} ${urgent.length === 1 ? 'needs' : 'need'} you`,
-    detail: `${cap(parts.join(', '))}. ${tail.map(cap).join(' ')}`.trim(),
+    title: `${dark.length || old.length ? 'At least ' : ''}${urgent.length} ${urgent.length === 1 ? 'needs' : 'need'} you`,
+    detail: [`${cap(parts.join(', '))}.`, ...tail].filter((x) => x).join(' '),
+    mark: cant || since ? 'unread' : 'part',
   }
+}
+
+/** What a day without a story is called: quiet only where all of it was read, and nothing failed. */
+export function quietText(of: Heard & { bars: (e: Env) => Bars }): string {
+  const { projects, state = stateOf, unread = [], bars } = of
+  const envs = projects.flatMap((p) => p.envs)
+  const failing = envs.filter((e) => state(e) === 'failing').map(called)
+  if (failing.length) return `${and(failing)} ${failing.length > 1 ? 'are' : 'is'} failing.`
+  const live = envs.filter((e) => e.current && e.status === 'active')
+  if (unread.length || live.some((e) => state(e) === 'unread')) return 'Nothing stands out in what was read.'
+  if (live.some((e) => state(e) === 'part' || sum(bars(e).errors) > 0)) return 'Nothing stands out.'
+  return envs.some((e) => isCounted(bars(e))) ? 'A quiet day: nothing failed.' : 'No visits were counted.'
 }
 
 /** How many of a day's requests failed, when it is worth a word: `79 of 836 failed`. */
