@@ -4,15 +4,23 @@ Experiment: the iii `state` worker written in [Blood](https://blood-lang.org/) 0
 language does on a real worker. **Not for production.** Point it at test data or at a copy of a real
 data directory, never at the original.
 
-It serves the same eight functions as `state`, with the same replies, and it reads and writes the
-same files:
+It is a copy of `state` without the Redis adapter and without telemetry. It has the same:
 
-`state::set`, `state::get`, `state::delete`, `state::update`, `state::list`, `state::list_keys`,
-`state::list_groups`, `state::compare-and-set`
+- functions: `state::set`, `state::get`, `state::delete`, `state::update`, `state::list`,
+  `state::list_keys`, `state::list_groups`, `state::compare-and-set`, `state::barrier` and
+  `state::claim-namespace`
+- private namespaces, with their `<name>::state::get`, `list` and `compare-and-set`
+- events: observers watch `state::on-changed`
+- configuration entry, and live changes of it
+- page in the iii console
+- files on disk
+
+**Never run `state` and `state-blood` at the same time on one data folder.** Each one writes whole
+scopes, and removes what the other one wrote. One can replace the other on the same folder.
 
 ## Build
 
-Needs Clang 16 or later on Linux.
+Needs Linux, Clang 16 or later, Node and pnpm.
 
 ```bash
 curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.19/tools/install/install.sh
@@ -20,99 +28,203 @@ sh install.sh --version 0.0.19 --no-default   # installs to ~/.blood only
 export BLOOD=~/.blood/toolchains/v0.0.19/blood
 
 cd state-blood
+node tools/build-ui.mjs                       # builds the console page from ../state/ui
 mkdir -p dist
 $BLOOD build --release state_blood.main -o dist/state-blood
 ```
 
+`tools/build-ui.mjs` writes `src/ui_assets.blood`, which git ignores. Without this file, no Blood
+command compiles. Run the script in each new checkout, before the first Blood command. Run it again
+after each change in `state/ui`: the build does not see that the file is old.
+
 ## Run
 
 ```bash
-dist/state-blood --url ws://127.0.0.1:49134 --namespace blood
+dist/state-blood --url ws://127.0.0.1:49134
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--url` | `III_URL`, then `ws://127.0.0.1:49134` | Engine address |
-| `--namespace` | `III_NAMESPACE`, then none | Where the functions are registered. Use one if `state` runs on the same engine |
-| `--data-dir` | `data/state-blood` | One `.bin` file per scope |
-| `--save-interval-ms` | `5000` | Time between saves, at least 100. It also saves on Ctrl+C and SIGTERM |
+| `--url` | `III_URL`, then `ws://127.0.0.1:49134` | Engine address, `ws://` or `wss://` |
+| `--config` | none | YAML file with settings. The engine stores them only when it has none for this worker |
+| `--manifest` | | Print what this worker is, as JSON, and exit |
 
-A crash or `kill -9` loses the changes since the last save, as in `state`.
+| Variable | Default | Meaning |
+|---|---|---|
+| `III_NAMESPACE` | none | Namespace of the functions |
+| `III_WORKER_NAME` | `state` | Name of the worker |
+| `III_TOKEN` | none | Sent to the engine as a bearer token |
+| `III_ISOLATION` | none | Kind of isolation, told to the engine |
+| `III_CONFIG_NAME` | `state` | Name of the configuration entry |
+| `III_COMPOSE_DIR` | current folder | Base of a relative data folder |
+| `III_STATE_UI_WATCH` | off | Reload the console page from a build folder. `1` or `true` means `ui/dist` |
+
+The settings are in the configuration entry, as for `state`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `adapter.name` | `kv` | `redis` stops the start |
+| `adapter.config.store_method` | `file_based` | `in_memory` keeps nothing on disk |
+| `adapter.config.file_path` | `data/state` | One `.bin` file per scope |
+| `save_interval_ms` | `5000` | Time between saves, 100 to 3600000. Also `adapter.config.save_interval_ms` |
+| `events_enabled` | `true` | Call `state::on-changed` after each write |
+| `max_value_bytes` | no limit | Largest value that `state::set` takes |
+
+The worker also saves on Ctrl+C and SIGTERM. A crash or `kill -9` loses the changes since the last
+save, as in `state`. A private `compare-and-set` with `durable: true` gets its
+reply only after the save.
+
+### Replace `state`
+
+1. Stop `state`. The engine must not run its built-in `iii-state` worker: `state-blood` then does not
+   start.
+2. Start `state-blood` with the same `III_*` variables, from the same folder.
+
+It then reads the same configuration entry and the same files. To go back, do the same in reverse.
+
+### Run beside `state`
+
+Give it its own namespace, configuration entry and data folder:
+
+```bash
+cat > dist/state-blood.yaml <<'EOF'
+adapter:
+  name: kv
+  config:
+    file_path: ./data/state-blood
+EOF
+III_NAMESPACE=blood III_CONFIG_NAME=state-blood dist/state-blood --config dist/state-blood.yaml
+```
+
+Call the functions with the namespace `blood`. If the entry `state-blood` already has settings, the
+engine keeps them and does not use the file.
 
 ## Test
 
 ```bash
+node tools/build-ui.mjs                       # once, see Build
 $BLOOD test                                   # unit tests
+
+# tests against a real engine and the Rust worker
+mkdir -p dist && $BLOOD build --release state_blood.main -o dist/state-blood
 cargo build --release --manifest-path ../state/Cargo.toml   # needs pnpm: it also builds state/ui
-cd parity && npm install && npm test          # against a real engine and the Rust worker
+cd parity && npm install && npm test
+node --test --test-name-pattern='serves set and get' live.test.mjs   # one test
 ```
 
-The second suite starts its own engine (`iii` on the `PATH`, or `III_BIN`) on a free port with
-temporary directories. `STATE_BLOOD_BIN` and `STATE_RUST_BIN` replace the two worker binaries.
+The tests start their own engine (`iii` on the `PATH`, or `III_BIN`) on a free port, with temporary
+directories. They do not use port 49134. `STATE_BLOOD_BIN` and `STATE_RUST_BIN` replace the two
+worker binaries. We ran them with Node 24.
 
 ## Layout
 
 | File | Role |
 |---|---|
-| `src/main.blood` | Options, signals and the one loop: answer, save, reconnect |
-| `src/session.blood` | One engine connection. Knows the protocol, nothing about state |
+| `src/main.blood` | Options, signals and the main loop: answer, save, reconnect |
+| `src/boot.blood` | The start: configuration, data folder, manifest |
+| `src/reload.blood`, `src/config.blood` | Live changes of the settings; the settings and their schema |
+| `src/session.blood` | The engine connection. Knows the protocol, nothing about state |
+| `src/conn.blood` | One WebSocket, which can send a message in parts |
 | `src/wire.blood` | Protocol messages as text |
-| `src/handlers.blood` | The eight functions |
+| `src/calls.blood` | Calls to the engine that wait for an answer |
+| `src/specs.blood` | What the engine shows about each function |
+| `src/input.blood` | Reads function input, with the error texts of the Rust worker |
+| `src/handlers.blood` | What each function does |
 | `src/store.blood` | Scopes in memory |
 | `src/update_ops.blood` | The operations of `state::update` |
+| `src/barrier.blood` | `state::barrier` |
+| `src/claims.blood` | Private namespaces |
+| `src/observers.blood` | Who watches `state::on-changed` |
+| `src/saver.blood` | What to save and when; the second thread writes the files |
 | `src/disk.blood`, `src/rkyv.blood` | File names and file format |
 | `src/canon.blood` | JSON in the form serde_json gives it |
+| `src/ui.blood`, `src/page.blood` | The console page |
+| `src/marker.blood` | The file that `iii ps` reads |
+| `tools/build-ui.mjs` | Builds the console page into `src/ui_assets.blood` |
 
 ## What differs from `state`
 
-- Not here: `state::on-changed`, `state::barrier`, `state::claim-namespace`, the console page, the
-  `configuration` worker and the Redis adapter. Scopes that `state` keeps private are visible.
-- A reply over 16 MiB fails, because this worker cannot split a message as the Rust SDK does.
-  `set`, `update` and `delete` answer with the old value, so with values that large they fail too,
-  and change nothing. That includes a call that wants no reply, and then nobody sees the error: the
-  engine does not tell the worker which calls those are.
-- One thread does everything, so nobody gets a reply during a save. That is some milliseconds, but we
-  saw 2 to 5 seconds with a scope of many MB on a slow disk. `state` saves in the background.
-- A float with an extreme exponent can differ in its last digit.
-- Bad input fails with the same code, but the message text is different.
-- `state` also accepts the fields by position (`["scope", "key"]`), a side effect of serde. This
-  worker accepts only objects.
-- `state` writes the scope with the empty name to `.bin` and skips it on the next start. This
-  worker loads it.
+### Safer on purpose
+
+- If the data folder exists but cannot be read, the start fails. `state` starts empty.
+- If the file of the private namespaces (`__state_private_namespaces.bin`) is damaged, the start
+  fails. `state` starts, and all private scopes are public.
+- If one stored claim is damaged, or conflicts with another, its scopes stay closed and the log names
+  them. `state` opens them to everybody.
+- The scope with the empty name comes back after a restart. `state` writes it to `.bin` and does not
+  load it.
+
+### Not here
+
+- The Redis adapter.
+- Telemetry: no spans, metrics or logs go to the engine. A reply carries no trace context. Calls that
+  the worker makes still pass `traceparent` on.
+- Connections over IPv6, and TLS older than 1.3.
+- `SSL_CERT_FILE`. For `wss://`, the worker reads only the system certificates.
+
+### Limits
+
+- To save a scope, the main loop first copies all of it, and answers nobody during the copy. With a
+  large scope you can see this pause.
+- No new connection attempt starts while a save runs. A save that is due can wait up to 10 s for an
+  attempt to end. So after a lost connection, the worker can come back later, or lose more in a crash.
+  `state` does both at once.
+
+### Small differences
+
+- The list of workers shows the runtime `blood`.
+- The worker sends the header `x-iii-worker-namespace` when it has a namespace.
+- Events arrive in the order of the writes. `state` can deliver them in another order.
+- An event arrives with values up to about 33 MB together. With `state`, the limit is about 8 MB.
+- Errors have no `stacktrace`.
+- In a wrong-type error, a quoted string keeps combining marks as they are (Hindi, Thai, vowel marks).
+  `state` escapes them.
+- A very large integer (more than 64 bits) or a float with an extreme exponent can differ in its last
+  digit.
+- A `--config` file: the YAML error texts differ. The worker also refuses the number `0b11` and settings
+  written as a list, which `state` accepts.
+- Log lines and `--help` have their own text. `RUST_LOG` does nothing.
 
 ## Notes on Blood
 
 What helped:
 
-- No compiler or standard library bug got in the way.
+- No compiler or standard library bug stopped the work.
 - Most compiler errors name the fix, and `blood map` and `blood guide` work offline.
 - Effects in the signature (`needs { std.sys.Fs }`) let a test swap the real disk for one in memory,
   or for one that always fails, with no mocks in the code.
 - `requires` and `ensures` turn a silent bug into a stop that names the file and the line, also in a
-  release build, at no cost that we could measure. They are here only for what our own code must
-  guarantee: a broken one ends the process and loses the unsaved changes. Writing the one for
-  `rkyv.encode` showed that a scope over 1 GiB would have ended the worker.
-- `pkg/http` has a complete WebSocket client.
+  release build. They are here only for what our own code must guarantee: a broken one ends the
+  process and loses the unsaved changes.
+- `pkg/http` has the WebSocket protocol apart from the socket, so the worker could add sending in
+  parts. `pkg/tls` can make test certificates.
+- `blood build` has `--tsan` and `--asan`, which work for the whole worker.
 
 What cost time:
 
 - There are no imports. A module calls its sibling by the full name, and a local variable with the
-  name of a module hides it.
-- A value inside an enum cannot be changed in place. The code takes it out, changes it and puts it
-  back.
-- `.clone()` of a view is still a view; `.to_owned()` makes the copy.
-- `WsConn.next_event` reports the end of the wait as a `Timeout` failure, and `None` means that the
-  connection is closed. Reading that the other way made the worker drop its own idle connection.
-- A contract clause must be total, and the compiler does not accept `contains` or
-  `std.bytes.of_str` as such. So "no slash in a file name" is a unit test, not a contract.
+  name of a module hides it. Private names are shared by all files of a namespace, tests included.
+- Moves and views: a value inside an enum cannot be changed in place, `.clone()` of a view is still a
+  view, and the order of two lines can decide whether a program compiles.
+- A contract clause must be total. A lookup in a `Map`, `<` on texts or `push` is refused, and the
+  error does not name the cause. So the claims use their own binary search.
 - `blood test` repeats a compile error once per test. Run `blood check` first.
+- `std.json.Value.parse_bytes` stops at 128 levels, but `encode` writes deeper values.
 - `Fs.write` is atomic and waits for the disk twice per file. With one file per scope, a save stopped
   the replies for seconds. `MemFs` cannot show this; only a test with the real binary did.
+- A `fork` cannot borrow a `Channel` that is a field of a struct.
+- A thread that blocks in a file read cannot be cancelled, and the `scope` waits for it.
+- `WsConn.next_event` reports the end of the wait as a `Timeout` failure, and `None` means that the
+  connection is closed.
 - A write to a closed stderr ends the process, unless it calls `Process.ignore_sigpipe()`.
 - `Signals.close` gives the signals back, so a second Ctrl+C ends the process at once. Close it last.
-- `WsConn` receives a message in parts, but cannot send one in parts.
 - The build entry names a function, so `state_blood.main` is `fn main` in `namespace state_blood`.
 - `namespace` is a reserved word, which this protocol uses often.
+
+## Measurements
+
+Both workers run on the same machine against a private engine, the Rust worker with
+`OTEL_ENABLED=false` and the real console page.
 
 ## Fire, set aside
 
