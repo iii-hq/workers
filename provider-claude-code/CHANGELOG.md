@@ -64,8 +64,9 @@
   shell or your Claude Code settings, and a short note in its system prompt on
   using `iii call` when the `iii` tool is on the PATH. The note is added to
   your own `--append-system-prompt` text in `claude_args`, if there is one.
-  An engine URL with a user name, a password or a query string is never
-  passed on. `harness.iii_cli: false` turns both off.
+  An engine URL with a user name, a password, a path, a query string or a
+  fragment is never passed on: the session's `iii` tool then uses the
+  project's compose file, or the local default engine. `harness.iii_cli: false` turns both off.
 
 ### Fixed
 
