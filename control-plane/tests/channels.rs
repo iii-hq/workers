@@ -18,7 +18,8 @@ use iii_activity::{
     AttentionState, ExecutionContext, Handlers, KindManifest, ProviderManifest, ProviderRuntime,
     RespondRequest, RespondResponse, SnapshotPage, with_context,
 };
-use iii_sdk::{Error, IIIClient, RegisterFunction};
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{Error, IIIClient, InitOptions, RegisterFunction, register_worker};
 use serde_json::{Value, json};
 
 const SENTINEL: &str = "SENTINEL-do-not-leak";
@@ -186,6 +187,11 @@ async fn say_where(worker: &IIIClient, channel: &str, who: &str, by: Option<Pair
 }
 
 async fn world() -> Option<World> {
+    world_behind(None).await
+}
+
+/// The world, where the control plane reaches the engine through `fault`.
+async fn world_behind(fault: Option<Fault>) -> Option<World> {
     let engine = Engine::start_configured()?;
     let harness = connect(&engine.url, "harness-fake").await;
     harness.register_function(
@@ -232,7 +238,11 @@ async fn world() -> Option<World> {
     let (slack, slack_seen) = channel_worker(&engine, "slack", "dm", true).await;
     let (email, email_seen) = channel_worker(&engine, "email", "config", false).await;
     let data = tempfile::tempdir().unwrap();
-    let plane = ControlPlane::start(&engine.url, data.path());
+    let url = match fault {
+        Some(fault) => faulty(engine.url.clone(), fault).await,
+        None => engine.url.clone(),
+    };
+    let plane = ControlPlane::start(&url, data.path());
     let person = connect(&engine.url, "person").await;
     let intruder = connect(&engine.url, "intruder").await;
     wait_ready(&person).await;
@@ -470,6 +480,61 @@ impl World {
         )
         .unwrap()
     }
+}
+
+/// The engine's function that fails for the control plane, and how.
+type Fault = Arc<Mutex<Option<(&'static str, Fails)>>>;
+
+#[derive(Clone, Copy, Debug)]
+enum Fails {
+    /// It never answers.
+    Silent,
+    /// The engine answers with an error.
+    Error,
+}
+
+/// An engine for the control plane alone, where one function may fail.
+async fn faulty(engine: String, fault: Fault) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (engine, fault) = (engine.clone(), fault.clone());
+            tokio::spawn(async move {
+                let plane = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let (engine, _) = tokio_tungstenite::connect_async(engine).await.unwrap();
+                let (mut to_plane, mut from_plane) = plane.split();
+                let (mut to_engine, from_engine) = engine.split();
+                let asks = async {
+                    while let Some(Ok(frame)) = from_plane.next().await {
+                        let fails = *fault.lock().unwrap();
+                        let text = frame.to_text().unwrap_or_default();
+                        let hit = fails.filter(|(function, _)| {
+                            let asked: Value = serde_json::from_str(text).unwrap_or_default();
+                            asked["type"] == "invokefunction" && asked["function_id"] == *function
+                        });
+                        let frame = match hit {
+                            Some((_, Fails::Silent)) => continue,
+                            Some((function, Fails::Error)) => {
+                                Message::text(text.replace(function, "engine::no::such"))
+                            }
+                            None => frame,
+                        };
+                        if to_engine.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = asks => {}
+                    _ = from_engine.forward(&mut to_plane) => {}
+                }
+            });
+        }
+    });
+    url
 }
 
 fn forbidden(error: &Error) -> bool {
@@ -926,6 +991,96 @@ async fn only_the_person_in_the_console_decides_who_receives() {
     call(&w.person, "control-plane::attention::respond", accept)
         .await
         .unwrap();
+    assert_eq!(w.row("slack").await["sends_to"]["label"], "@bob");
+}
+
+/// D-81: while the engine does not say who calls, nobody is the person: neither
+/// a channel's worker nor iii cloud passes for them, and they try again.
+#[tokio::test]
+async fn nobody_is_the_person_while_the_engine_does_not_say_who_calls() {
+    let fault = Fault::default();
+    let Some(w) = world_behind(Some(fault.clone())).await else {
+        return;
+    };
+    let cloud = connect(&w._engine.url, "iii-cloud-fake").await;
+    cloud.register_function(
+        "iii-cloud::machine::status",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "state": "linked" }))),
+    );
+    w.pair("slack", "ada").await;
+    assert!(!say_where(&w.slack, "slack", "bob", Some(PairedBy::Request)).await);
+    let before = w.row("slack").await;
+    let slack = json!({ "channel": "slack" });
+    let accept = json!({ "request_id": before["change_requests"][0]["id"] });
+    let allow = json!({ "chat_key": { "id": "k1", "blocked": false } });
+    let calls = [
+        ("channels::accept", accept.clone()),
+        (
+            "channels::change",
+            json!({ "channel": "slack", "to": "eve" }),
+        ),
+        ("channels::unpair", slack.clone()),
+        ("channels::connect", slack.clone()),
+        ("federation::set", allow),
+    ];
+    let unknown = |error: &Error| error.to_string().contains("caller_unknown");
+    for fails in [
+        ("engine::workers::info", Fails::Error),
+        ("engine::workers::info", Fails::Silent),
+        ("engine::functions::list", Fails::Error),
+        ("engine::workers::list", Fails::Error),
+        ("engine::workers::list", Fails::Silent),
+    ] {
+        *fault.lock().unwrap() = Some(fails);
+        let asked = calls.iter().flat_map(|(function, payload)| {
+            [
+                ("slack's worker", &w.slack),
+                ("e-mail's worker", &w.email),
+                ("iii cloud", &cloud),
+            ]
+            .map(|(who, by)| async move {
+                let function = format!("control-plane::{function}");
+                let error = call(by, &function, payload.clone()).await;
+                (who, function, error)
+            })
+        });
+        for (who, function, answer) in futures_util::future::join_all(asked).await {
+            let error = answer.expect_err(who);
+            let refused = forbidden(&error) || unknown(&error);
+            assert!(refused, "{fails:?}: {who}, {function}: {error}");
+        }
+        if fails.0 == "engine::workers::list" {
+            let mine = w.ask(&w.person, "accept", accept.clone()).await;
+            let error = mine.unwrap_err();
+            assert!(unknown(&error), "{error}");
+            assert!(error.to_string().contains("Try again"), "{error}");
+        }
+    }
+    *fault.lock().unwrap() = None;
+    let after = w.row("slack").await;
+    assert_eq!(after["sends_to"], before["sends_to"]);
+    assert_eq!(after["change_requests"], before["change_requests"]);
+    // The person's too: two commands of the CLI at once have one name, and the
+    // Console's browser has no pid, so the engine leaves it out of its list.
+    let first = connect(&w._engine.url, "iii-cli:call").await;
+    let second = connect(&w._engine.url, "iii-cli:call").await;
+    let browser = Arc::new(register_worker(
+        &w._engine.url,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: "browser:5d1f".into(),
+                pid: None,
+                ..WorkerMetadata::default()
+            }),
+            ..InitOptions::default()
+        },
+    ));
+    for theirs in [&first, &second, &browser] {
+        // One that has just connected may have no name yet, and tries again.
+        let refuses = || async { w.ask(theirs, "refuse", accept.clone()).await.ok() };
+        until(10, refuses).await.expect("it is the person");
+    }
+    w.ask(&w.person, "accept", accept).await.unwrap();
     assert_eq!(w.row("slack").await["sends_to"]["label"], "@bob");
 }
 

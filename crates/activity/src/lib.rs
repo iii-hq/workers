@@ -17,7 +17,7 @@ pub mod types;
 pub use admission::{
     AdmissionActivity, AdmissionDecision, AdmissionRequest, Decision, command_parts,
 };
-pub use caller::{CONTROL_PLANE_REFERENCE, CallerCheck, IIICLOUD_REFERENCE};
+pub use caller::{CONTROL_PLANE_REFERENCE, CallerCheck, IIICLOUD_REFERENCE, caller_functions};
 pub use context::{ExecutionContext, spawn, with_context};
 pub use ids::activity_id;
 pub use iii_sdk::Error;

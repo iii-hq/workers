@@ -115,6 +115,56 @@ impl CallerCheck {
     }
 }
 
+/// What the connection that makes the current call registers: the function rows
+/// of `engine::workers::info`. For who must tell a worker from the person, and
+/// not only whether it is one worker, as [`CallerCheck`] does: an error is "the
+/// engine did not say", never "it is not".
+///
+/// The engine stamps the id and the name of every connection, the Console's and
+/// the CLI's too. A call without them came out of a queue, and a connection that
+/// is gone cannot be asked about: neither says who made it.
+pub async fn caller_functions(iii: &IIIClient) -> Result<Vec<Value>, Error> {
+    let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
+    let Some((Some(id), Some(name))) = caller.map(|c| (c.worker_id, c.worker_name)) else {
+        return Err(unknown("the engine named no connection"));
+    };
+    let ask = async |function: &str, payload: Value| {
+        let request = CallRequest {
+            function_id: function.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(LOOKUP_TIMEOUT.as_millis() as u64),
+        };
+        tokio::time::timeout(LOOKUP_TIMEOUT, iii.call(request))
+            .await
+            .map_err(|_| Error::Timeout)?
+    };
+    // The list has the id, which the CLI's one name for many connections does
+    // not tell; it leaves a browser out, whose name is its own.
+    let listed = ask("engine::workers::list", json!({})).await?;
+    let row = listed["workers"]
+        .as_array()
+        .ok_or_else(|| unknown("the engine listed no workers"))?
+        .iter()
+        .find(|worker| worker["id"] == *id);
+    if row.is_some_and(|row| row["function_count"] == 0) {
+        return Ok(Vec::new());
+    }
+    let mut payload = json!({ "name": name });
+    if let Some(row) = row {
+        payload["namespace"] = row["namespace"].clone();
+    }
+    let info = ask("engine::workers::info", payload).await?;
+    match info["functions"].as_array() {
+        Some(functions) if info["worker"]["id"] == *id => Ok(functions.clone()),
+        _ => Err(unknown("another connection has its name")),
+    }
+}
+
+fn unknown(why: &str) -> Error {
+    Error::Handler(format!("who makes this call is not known: {why}"))
+}
+
 /// Whether an `engine::workers::info` answer is the connection `worker_id`
 /// and it registers `reference` in `namespace`.
 fn registers(info: &Value, worker_id: &str, namespace: &str, reference: &str) -> bool {

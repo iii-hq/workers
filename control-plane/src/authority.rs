@@ -10,8 +10,9 @@
 //! `cloud` exists only on `remote::execute`, and only after the caller check
 //! of §5.3 (phase 7), so it is never produced here.
 
+use iii_activity::channel::CHANNEL_METADATA_KEY;
 use iii_activity::{
-    Actor, Authority, CallerCheck, ExecutionContext, IIICLOUD_REFERENCE, Origin, Via,
+    Actor, Authority, ExecutionContext, IIICLOUD_REFERENCE, Origin, Via, caller_functions,
 };
 use iii_sdk::Error;
 use serde_json::Value;
@@ -121,19 +122,28 @@ pub fn current_in(ctx: &Ctx) -> Authority {
 /// The person, at this machine, for what nothing may do in their name: neither
 /// an agent (a conversation of theirs, which [`current_in`] takes for them,
 /// included), nor iii cloud, nor a channel's worker, nor what an observer set
-/// off. `why` says so to whoever is refused.
+/// off. `why` says so to whoever is refused. While the engine does not say who
+/// calls, nobody is the person, and they hear to try again.
 pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
     let observed = iii_sdk::current_invocation().is_some_and(|i| i.activation.is_some());
-    if current().origin == Origin::Local
-        && !observed
-        && !CallerCheck::new(IIICLOUD_REFERENCE)
-            .is_allowed(&ctx.iii)
-            .await
-        && !crate::channels::calls(ctx).await
-    {
-        return Ok(());
+    if current().origin != Origin::Local || observed {
+        return Err(remote("forbidden", why));
     }
-    Err(remote("forbidden", why))
+    let registers = caller_functions(&ctx.iii).await.map_err(|error| {
+        tracing::warn!(%error, "could not tell who asks for what only the person does");
+        remote(
+            "caller_unknown",
+            "Could not check who is asking, so nothing changed. Try again in a minute.",
+        )
+    })?;
+    let not_the_person = registers.iter().any(|function| {
+        function["function_id"] == IIICLOUD_REFERENCE
+            || !function["metadata"][CHANNEL_METADATA_KEY].is_null()
+    });
+    if not_the_person {
+        return Err(remote("forbidden", why));
+    }
+    Ok(())
 }
 
 /// `control-plane::authority::of` (ARCHITECTURE-empresa A22 a).

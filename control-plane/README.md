@@ -358,7 +358,8 @@ channel, in `channels::list` (`change_requests`) and in Needs you, with "Accept"
 `::refuse`); repeating it makes no other notice, and the chat hears only that the owner of the machine has to accept.
 `channels::change {channel, to}` does it by hand. Until then everything goes where it went. From then on the old place
 gets nothing, and what still waited there goes to the new one. These functions, `connect` and `unpair` answer
-`forbidden` to an agent, a conversation, a channel's worker and iii cloud.
+`forbidden` to an agent, a conversation, a channel's worker and iii cloud. While the engine does not say who calls,
+they answer `caller_unknown` to everybody and nothing changes. So does allowing a blocked browser again.
 When what is kept of the channels cannot be read, they answer `database_error` and nothing changes.
 Only the place a channel sends to answers (`given_in` in `channels::reply`; an answer from anywhere else is refused as
 `not_destination`), an old message too; the record names who answered. In a group or a Slack channel that is anybody

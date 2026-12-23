@@ -158,16 +158,6 @@ async fn worker_only(ctx: &Ctx, found: &Found) -> Result<(), Error> {
         .await
 }
 
-/// Whether a channel's worker makes the current call.
-pub(crate) async fn calls(ctx: &Ctx) -> bool {
-    for found in discover(&ctx.iii).await {
-        if worker_only(ctx, &found).await.is_ok() {
-            return true;
-        }
-    }
-    false
-}
-
 fn person_only(ctx: &Ctx) -> Result<(), Error> {
     if crate::authority::current_in(ctx).origin == Origin::Local {
         Ok(())

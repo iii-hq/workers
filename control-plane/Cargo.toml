@@ -42,6 +42,9 @@ tempfile = "3"
 # The e2e suite drives the fake provider process (tests/e2e/support/fake.rs).
 tokio = { version = "1", features = ["process", "io-util"] }
 iii-activity = { path = "../crates/activity", features = ["testing"] }
+# An engine that does not answer (tests/channels.rs); the iii-sdk major.
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller
