@@ -7,6 +7,14 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "viewer_id": {
+        "default": null,
+        "description": "The viewer that leaves, when it started with one.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
