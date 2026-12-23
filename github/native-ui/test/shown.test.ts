@@ -842,6 +842,48 @@ describe('of all that was read', () => {
     expect(reads477()).toBe(2)
   })
 
+  it('what a page takes as others are given up hears who is signed in, however much was read before', async () => {
+    // The page takes what was read of #482 long ago, and more: at one of these it is the next one to be given up.
+    for (let others = 40; others < 47; others++) {
+      const w = world()
+      const { title } = itemOf(w, 482).card
+      await many(w)
+      await pick(482)
+      for (let n = 1000; n < 1000 + others; n++) await pick(n)
+      await host.mount('artifact', { repo: SHOP, number: 482, artifact: 1 })
+      await host.settle()
+      expect(all(), `${others}`).toContain(title)
+      const bea = { login: 'bea', name: 'Bea', bot: false }
+      for (const a of Object.values(w.day) as Json[]) if (a.viewer) a.viewer = bea
+      w.broken[ITEM] = new HostError('not_found', 'no')
+      await later()
+      expect(all(), `${others}`).not.toContain(title)
+      if (others < 46) host.dispose()
+    }
+  })
+
+  it('what somebody waits for is not, with every other one on a page', async () => {
+    const w = only(482, 95)
+    itemOf(w, 482).pull.merge_state = 'CLEAN'
+    for (const r of w.day['github::pending {}'].repos)
+      for (const c of r.items) if (c.number === 482) c.waits = { ...c.waits, reason: 'ready' }
+    const merge = slowly(MERGE)
+    const calls = merge.calls(() => {
+      itemOf(w, 482).card.state = 'MERGED'
+      return { output: '' }
+    })
+    await open('next', {}, w, { calls })
+    merge.hold()
+    await press('now-merge')
+    await press('merge-go')
+    await host.emit('merge-sheet', 'dismiss')
+    await press('later')
+    for (let n = 1000; n < 1060; n++) await host.mount('item', { repo: SHOP, number: n })
+    await host.settle()
+    await merge.go()
+    expect(host.toasts.at(-1)?.text).toBe('#482 is in')
+  })
+
   it('what a list goes by is not', async () => {
     const w = world()
     const { issues } = w.day['github::repo::overview {"repo":"acme/shop"}']

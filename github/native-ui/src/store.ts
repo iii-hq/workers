@@ -132,10 +132,23 @@ export const failOf = (e: unknown): api.Problem => ({
   message: String((e as Error)?.message ?? e),
 })
 
+/** Gives up what was used longest ago of what no view has and nobody waits for. */
+function trim(): void {
+  const idle = [...slots].filter(([, s]) => !s.held && !s.busy()).sort(([, a], [, b]) => a.used - b.used)
+  for (const [key, s] of idle) {
+    if (slots.size <= MAX_SLOTS) return
+    s.empty()
+    slots.delete(key)
+  }
+}
+
 function slot<T>(ask: Ask<T>): Slot<T> {
   const key = `${ask.fn} ${JSON.stringify(ask.payload)}`
   const known = slots.get(key)
-  if (known) return known as Slot<unknown> as Slot<T>
+  if (known) {
+    known.used = ++order
+    return known as Slot<unknown> as Slot<T>
+  }
   const [value, setValue] = createSignal<T | null>(null)
   const [error, setError] = createSignal<api.Problem | null>(null)
   const [busy, setBusy] = createSignal(false)
@@ -254,13 +267,8 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     },
   }
   slots.set(key, mine)
-  if (slots.size > MAX_SLOTS) {
-    const idle = [...slots].filter(([, s]) => !s.held && s !== mine).sort(([, a], [, b]) => a.used - b.used)
-    for (const [k, s] of idle.slice(0, slots.size - MAX_SLOTS)) {
-      s.empty()
-      slots.delete(k)
-    }
-  }
+  // Once the view that asks for it holds what it took.
+  if (slots.size > MAX_SLOTS) queueMicrotask(trim)
   return mine as Slot<unknown> as Slot<T>
 }
 
