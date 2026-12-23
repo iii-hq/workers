@@ -454,6 +454,17 @@ describe('sending them', () => {
     expect(called(host, 'canvas::notes::send')).toEqual([{ canvas_id: 'checkout', round: 4 }])
     expect(lastToast()).toBe('Told Checkout redesign again')
   })
+  it('says since when the agent is busy with something else: then telling it again is no use', async () => {
+    const w = only(checkout('waiting'))
+    Object.assign(theOne(w).rounds[3], { stuck: true, busySince: NOW - 40 * 60_000 })
+    await canvas(w)
+    expect(host.prop('stuck', 'detail')).toBe(
+      'Checkout redesign has been busy with something else since 13:52. It reads your notes when that ends.',
+    )
+    expect(words(host)).not.toContain('Tell it again')
+    await host.press('tell-again')
+    expect(host.chats).toEqual([{ session: theOne(w).agent?.session_id }])
+  })
   it('has the way to choose an agent when the canvas has none', async () => {
     const w = only(checkout('waiting'))
     theOne(w).agent = undefined

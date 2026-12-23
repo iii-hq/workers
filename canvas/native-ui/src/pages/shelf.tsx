@@ -17,7 +17,7 @@ import type { Listing } from '../model/api'
 import { NO_PROJECT } from '../model/library'
 import { canvases, count, why } from '../model/words'
 import { CanvasList, useCanvasRows } from '../rows'
-import { listing, load, loadError, readWhole, useListing } from '../store'
+import { libraryStale, listing, load, readWhole, useListing } from '../store'
 import { Notices, Waiting } from '../ui'
 
 export function ShelfPage(props: { params: JsonObject }) {
@@ -48,7 +48,7 @@ export function ShelfPage(props: { params: JsonObject }) {
     if (own()) void untrack(again)
   })
   const from = () => (own() ? put() : listing())
-  const wrong = () => (own() ? error() : loadError())
+  const wrong = () => (own() ? error() || (put()?.diskTrouble ? why({ code: 'disk' }) : '') : libraryStale())
   const retry = () => void (own() ? again() : load())
   const mine = createMemo(() =>
     (from()?.canvases ?? []).filter((c) => (away || c.project === project) && (tag === null || c.tags.includes(tag))),

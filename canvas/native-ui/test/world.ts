@@ -71,6 +71,7 @@ export interface Round {
   created_at: number
   done_at?: number
   stuck?: boolean
+  busySince?: number
   dropped?: boolean
   before: Scene
   after: Scene | null
@@ -118,6 +119,8 @@ export interface World {
   lost: Set<string>
   noPictures?: Json
   unreadable?: Json[]
+  /** Why nothing can be written to the engine's disk. */
+  disk?: string
   /** Nobody hears the notes, and why. */
   deaf?: string
   talks: Talk[]
@@ -661,6 +664,7 @@ const roundHead = (r: Round): Json => {
     created_at: r.created_at,
     ...(r.done_at ? { done_at: r.done_at } : {}),
     ...(r.stuck ? { stuck: true } : {}),
+    ...(r.busySince ? { busy_since: r.busySince } : {}),
   }
 }
 
@@ -755,6 +759,7 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
               }
             }),
             drafts: c.drafts.length,
+            ...(w.disk ? { disk_trouble: w.disk } : {}),
             ...(open ? { open: roundHead(open) } : {}),
             ...(last ? { last: roundHead(last) } : {}),
             ...(news ? { news } : {}),
@@ -799,6 +804,7 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         ...(news ? { news } : {}),
         agreed: c.agreed?.length ?? 0,
         ...(w.noPictures ? { no_pictures: w.noPictures } : {}),
+        ...(w.disk ? { disk_trouble: w.disk } : {}),
       }
     },
     'canvas::rounds::list': () => {

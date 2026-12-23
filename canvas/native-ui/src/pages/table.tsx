@@ -30,18 +30,20 @@ import {
   Canvas as Surface,
   Text,
   TextField,
+  untrack,
 } from '@iii-dev/native-ui'
 import { ask, canvasMenu, open } from '../actions'
 import { foundLine, useFind } from '../find'
 import { type BoardView, type Canvas, type Listing, type News, readDrawing } from '../model/api'
 import { BYS, type By, fileFor, groupsOf } from '../model/library'
-import { boardId, canvasOf, planOf, tableOf } from '../model/table'
+import { boardId, canvasOf, type Plan, planOf, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, newsTitle, openBlocks, openLine, screens } from '../model/words'
-import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read } from '../store'
+import { canvas, clock, FN, hues, keep, kept, libraryStale, load, now, read } from '../store'
 import { NoPicturesNotice, Notices } from '../ui'
 import { Away, libraryLine, NotAll, Unreadable } from './library'
 
 const LAID = 'laid'
+const MANY = 200
 
 export function TablePage(props: { listing: Listing }) {
   const [by, setBy] = createSignal<By>('project')
@@ -97,9 +99,14 @@ export function TablePage(props: { listing: Listing }) {
     return { w, h }
   }
   /** Where each is: words looked for and a canvas gone to don't move them. */
-  const plan = createMemo(() => planOf(groups(), box(), now()))
+  const [plan, setPlan] = createSignal<Plan | null>(null)
+  // The times under the names come with a plan of their own: they don't draw the table twice.
   const table = createMemo(() =>
-    tableOf(plan(), { line, lit: lit(), picked: picked() ? { id: picked() as string, files: sharp() } : null }),
+    tableOf(plan(), {
+      line: (c) => untrack(() => line(c)),
+      lit: lit(),
+      picked: picked() ? { id: picked() as string, files: sharp() } : null,
+    }),
   )
   const all = () => {
     setPicked(null)
@@ -111,8 +118,26 @@ export function TablePage(props: { listing: Listing }) {
     setPicked(id)
     setView({ boards: boards.map((b) => b.id), pad: 72 })
   }
-  // Laid another way, the table is seen whole again.
-  createEffect(on([by, () => shape()], () => setView({ ...table().whole })))
+  let laid = ''
+  const put = (next: Plan | null) => {
+    setPlan(next)
+    // Laid another way, the table is seen whole again.
+    const way = `${by()} ${shape()}`
+    if (way !== laid) setView({ ...table().whole })
+    laid = way
+  }
+  createEffect(
+    on([groups, shape], ([mine]) => {
+      const lay = () => planOf(mine, box(), now())
+      if (props.listing.canvases.length <= MANY) return put(lay())
+      // Reading them, working out where they go and drawing them are a step each: together they would be a long one.
+      let timer = setTimeout(() => {
+        const next = lay()
+        timer = setTimeout(() => put(next))
+      })
+      onCleanup(() => clearTimeout(timer))
+    }),
+  )
 
   const mine = () => (picked() ? canvas(picked() as string) : undefined)
   const chosen = () =>
@@ -171,7 +196,7 @@ export function TablePage(props: { listing: Listing }) {
         </Row>
       }
     >
-      <Notices stale={loadError()} retry={() => void load()} />
+      <Notices stale={libraryStale()} retry={() => void load()} />
       <NoPicturesNotice why={props.listing.noPictures} />
       <Box weight={1} contentAlign="bottomEnd">
         <Surface

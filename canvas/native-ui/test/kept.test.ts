@@ -278,8 +278,7 @@ describe('sizes', () => {
     }))
     if (where === 'drafts') c.drafts = notes
     else c.rounds.push({ ...checkout('sent').rounds.slice(-1)[0], round: c.rounds.length + 1, notes })
-    // The app stops at 250 ms on a phone much slower than this machine.
-    await open(only(c), env, { stepBudgetMs: 150 })
+    await open(only(c), env)
     await host.tick(1000)
     expect(pins().length).toBeLessThanOrEqual(500)
     // Of so many, only the pins of the screens in view.
@@ -316,6 +315,18 @@ describe('what is said of it', () => {
       expect(has('stale')).toBe(false)
       if (env === PHONE) host.dispose()
     }
+  })
+  it('and what an engine shows that can’t write to its disk says that it may be old', async () => {
+    const w = world({ canvases: [checkout('done')], disk: 'No space left on device (os error 28)' })
+    const text = 'This may be out of date. The engine can’t write to its disk. Make room there, then try again'
+    host = await app(w, { env: PHONE })
+    await host.mount('root')
+    await host.tick(300)
+    expect(said()).toContain(text)
+    host.dispose()
+    await open(w)
+    expect(said()).toContain(text)
+    expect(said()).not.toContain('os error')
   })
   it('so do the rounds of a canvas', async () => {
     const w = only(checkout('done'))

@@ -40,7 +40,7 @@ import {
   openBlocks,
   openLine,
 } from '../model/words'
-import { clock, hues, listing, load, loadError, now, useListing } from '../store'
+import { clock, hues, libraryStale, listing, load, loadError, now, useListing } from '../store'
 import { Each, isRoomy, isWide, NoCanvas, NoPicturesNotice, Notices, pictured, Shot, Waiting } from '../ui'
 import { PairPage } from './pair'
 import { TablePage } from './table'
@@ -182,7 +182,7 @@ function ShelvesPage(props: { listing: Listing }) {
         </>
       }
     >
-      <Notices stale={loadError()} retry={() => void load()} />
+      <Notices stale={libraryStale()} retry={() => void load()} />
       <Scroll testTag="library" weight={1} onRefresh={() => void load()}>
         <NoPicturesNotice why={props.listing.noPictures} />
         <Show when={news()[0]}>{(c: Accessor<Canvas>) => <NewsHero canvas={c()} />}</Show>

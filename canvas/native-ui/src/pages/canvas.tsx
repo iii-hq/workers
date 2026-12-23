@@ -28,7 +28,7 @@ import {
 import { canvasMenu, openChat, share } from '../actions'
 import { type Desk, useDesk } from '../desk'
 import type { Drawing } from '../model/api'
-import { agentLine, agentName, bornLine, screens } from '../model/words'
+import { agentLine, agentName, bornLine, screens, why } from '../model/words'
 import { PhonePanel, SidePanel } from '../panel'
 import { unsaid } from '../pen'
 import { toast } from '../store'
@@ -206,7 +206,10 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
       }
     >
       <NoPicturesNotice why={props.drawing.noPictures} />
-      <Notices stale={desk.error()} retry={() => void desk.reload()} />
+      <Notices
+        stale={desk.error() || (desk.drawing()?.diskTrouble ? why({ code: 'disk' }) : '')}
+        retry={() => void desk.reload()}
+      />
       <Show when={isWide()} fallback={<OnPhone desk={desk} />}>
         <Wide desk={desk} drawing={props.drawing} />
       </Show>

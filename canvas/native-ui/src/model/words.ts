@@ -106,6 +106,16 @@ export function openBlocks(round: Round, boards: readonly (Rect & { id: string }
   }))
 }
 
+/** Why a round has no answer yet, as far as is known, and what comes of it. */
+export function stuckText(round: Round, agent: Agent, clock: Clock | null, now: number): string {
+  const [name, sent] = [agentName(agent), round.status === 'sent']
+  if (round.busySince !== null) {
+    const since = clock ? ` since ${whenText(clock, round.busySince, now)}` : ''
+    return `${name} has been busy with something else${since}. It reads your notes when that ends.`
+  }
+  return sent ? `${name} was told, and hasn’t read them. It may have stopped.` : `${name} may have stopped.`
+}
+
 /** What a screen reader says for them. */
 export const blocksLabel = (round: Round): string =>
   round.steps.length

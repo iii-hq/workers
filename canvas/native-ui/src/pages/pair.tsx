@@ -23,7 +23,7 @@ import type { Canvas, Listing, SmallBoard } from '../model/api'
 import { groupsOf, tight } from '../model/library'
 import { agentLine, canvasLine, screens } from '../model/words'
 import { CanvasList, useCanvasRows, useFoundRows } from '../rows'
-import { canvas, clock, hues, load, loadError, now } from '../store'
+import { canvas, clock, hues, libraryStale, load, now } from '../store'
 import { NoPicturesNotice, Notices } from '../ui'
 import { AgentRow, Away, libraryLine, NotAll, Unreadable } from './library'
 
@@ -84,7 +84,7 @@ export function PairPage(props: { listing: Listing }) {
             clearable
             onChange={setText}
           />
-          <Notices stale={loadError()} retry={() => void load()} />
+          <Notices stale={libraryStale()} retry={() => void load()} />
           <NoPicturesNotice why={props.listing.noPictures} />
           <Show
             when={finding.found() || finding.error()}

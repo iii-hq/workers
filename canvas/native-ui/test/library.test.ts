@@ -120,7 +120,7 @@ describe('on a phone', () => {
   it('says which folder can’t be read, and that there is no Chromium', async () => {
     await library(
       world({
-        unreadable: [{ folder: '/home/ana/.iii/canvas/old', why: 'canvas.json is not JSON' }],
+        unreadable: [{ canvas_id: 'old', folder: '/home/ana/.iii/canvas/old', why: 'canvas.json is not JSON' }],
         noPictures: { code: 'chromium_missing', why: 'no Chromium' },
       }),
     )

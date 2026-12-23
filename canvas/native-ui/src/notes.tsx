@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { openChat, removeNote, tellAgain } from './actions'
 import type { Desk } from './desk'
-import type { BoardView, Note, OpenRound } from './model/api'
+import type { Agent, BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
   beginnings,
@@ -35,8 +35,10 @@ import {
   openBlocks,
   openLine,
   pinState,
+  stuckText,
 } from './model/words'
 import type { Notebook, Unfinished } from './pen'
+import { clock, now } from './store'
 import { Each } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
@@ -262,6 +264,8 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
   const { desk } = props
   const round = () => props.open.round
   const agent = () => desk.drawing()?.head.agent ?? null
+  /** Telling it once more helps only when it isn't at something else. */
+  const again = () => round().status === 'sent' && round().busySince === null
   const more = () => (desk.drawing()?.drawing ? (desk.drawing()?.waiting?.notes.length ?? 0) : 0)
   return (
     <Column gap={6} testTag="under-way">
@@ -275,7 +279,7 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
           headline={agent() ? openLine(round()) : 'Nobody hears your notes'}
           detail={
             agent()
-              ? `${agentName(agent())} may be stopped or busy with something else.`
+              ? stuckText(round(), agent() as Agent, clock(), now())
               : 'This canvas has no agent. Give it to one, and it reads them.'
           }
           action={
@@ -285,13 +289,13 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
                 small
                 onPress={() =>
                   void (agent()
-                    ? round().status === 'sent'
+                    ? again()
                       ? tellAgain(desk.id, round().round, agentName(agent()))
                       : openChat(agent()?.session as string)
                     : iii.nav.push('agent', { id: desk.id }))
                 }
               >
-                {agent() ? (round().status === 'sent' ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
+                {agent() ? (again() ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
               </Button>
               <Button
                 testTag="hand"

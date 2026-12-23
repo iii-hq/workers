@@ -114,6 +114,8 @@ export interface Round {
   doneAt: number | null
   /** No answer came for long enough to say so. */
   stuck: boolean
+  /** Since when its agent is busy with something else, when that is why. */
+  busySince: number | null
 }
 
 export type NoteState = 'draft' | 'waiting' | 'doing' | 'done' | 'asked' | 'not_answered'
@@ -165,6 +167,7 @@ export function readRound(v: unknown): Round | null {
     createdAt: num(o.created_at) ?? 0,
     doneAt: num(o.done_at),
     stuck: o.stuck === true,
+    busySince: num(o.busy_since),
   }
 }
 
@@ -279,6 +282,8 @@ export interface Listing {
   cursor: string | null
   /** Why there are no pictures of the screens now. */
   noPictures: NoPictures | null
+  /** The engine can't write: something of it is how it was the last time it could. */
+  diskTrouble: boolean
   unreadable: readonly { folder: string; why: string }[]
   clock: Clock | null
 }
@@ -354,6 +359,7 @@ export function readListing(v: unknown): Listing {
     tags: readCounts(o?.tags),
     cursor: str(o?.cursor),
     noPictures: readNoPictures(o?.no_pictures),
+    diskTrouble: list(o?.canvases).some((c) => str(obj(c)?.disk_trouble) !== null),
     unreadable: each(o?.unreadable, (u) => {
       const folder = str(u.folder)
       return folder ? { folder, why: str(u.why) ?? '' } : null
@@ -388,6 +394,8 @@ export interface Drawing {
   shown: number | null
   news: News | null
   noPictures: NoPictures | null
+  /** The engine can't write: this is how it was the last time it could. */
+  diskTrouble: boolean
   clock: Clock | null
 }
 
@@ -435,6 +443,7 @@ export function readDrawing(v: unknown): Drawing {
     shown: num(o.shown),
     news: readNews(o.news),
     noPictures: readNoPictures(o.no_pictures),
+    diskTrouble: str(o.disk_trouble) !== null,
     clock: readClock(o.clock),
   }
 }
