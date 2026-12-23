@@ -1992,6 +1992,7 @@ impl Worker {
                     let _ = tx.send(Some(crate::cli::sess::CardAnswer {
                         cancelled: true,
                         stopped,
+                        gone,
                         ..Default::default()
                     }));
                 }
