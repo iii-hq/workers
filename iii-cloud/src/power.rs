@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::check::Selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now, short};
+use crate::device::Device;
 use crate::error::{CloudError, Res};
 use crate::moment::{Version, version_of};
 use crate::screen::{Behind, Screen, ScreenKind, behind, is_screen, on_a_screen};
@@ -515,6 +516,11 @@ pub struct Given {
     /// was loaded again: something to know, not a fault. Absent: iii did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_connection: Option<bool>,
+    /// It was said on the device the hand-off was started on. False: on another one, or by something that says nothing
+    /// of its device: ask the person whether it was them. Absent: the start said nothing of its own, and
+    /// `new_connection` is all there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_device: Option<bool>,
 }
 
 impl Given {
@@ -528,6 +534,7 @@ impl Given {
                 _ => None,
             },
             new_connection: None,
+            known_device: None,
         }
     }
 }
@@ -567,6 +574,7 @@ fn set(
     reach: Reach,
     caller: &Caller,
     screen: Res<Screen>,
+    device: &Device,
     // The one that was looked at, for production: the power is for the chat it had then.
     looked_at: Option<&Handoff>,
 ) -> Res<(Handoff, bool)> {
@@ -610,11 +618,13 @@ fn set(
         h.live.reach_note = None;
         let since = screen.as_ref().ok().and_then(|s| s.since);
         let new_connection = since.map(|opened| opened > h.asked_at_ms);
+        let known_device = screen.as_ref().ok().and_then(|_| device.started(h));
         let said = Given::now(reach, caller);
         keep(
             &mut h.live.given,
             Given {
                 new_connection,
+                known_device,
                 ..said
             },
         );
@@ -809,6 +819,7 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
         request.reach,
         &caller,
         screen,
+        &request.device,
         looked_at.as_ref(),
     )?;
     crate::history::tell(ctx, &h.id);

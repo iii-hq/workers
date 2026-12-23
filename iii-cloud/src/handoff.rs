@@ -592,6 +592,7 @@ async fn make(
                             handoff_id: out.id.clone(),
                             reach: r,
                             confirm: None,
+                            device: request.device.clone(),
                         },
                     )
                     .await?;
@@ -614,6 +615,7 @@ async fn make(
         before: evidence.as_ref().map(crate::verify::Baseline::of),
         evidence,
         started_by: crate::history::person(ctx),
+        started_on: request.device.kept(),
         reach: starts,
         // Asked for production, it is on the record when it has it.
         given: starts
@@ -1562,6 +1564,7 @@ pub(crate) fn fix_anew(
         environment_id: Some(h.environment_id.clone()),
         moment,
         reach: None,
+        device: Default::default(),
     }))
 }
 

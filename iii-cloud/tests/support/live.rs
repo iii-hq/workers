@@ -612,6 +612,7 @@ pub fn request(kind: HandoffKind) -> HandoffRequest {
         environment_id: Some(COURIER.into()),
         moment: None,
         reach: None,
+        device: Default::default(),
     }
 }
 
@@ -700,6 +701,7 @@ pub fn to(id: &str, reach: Reach) -> HandoffReachRequest {
         handoff_id: id.into(),
         reach,
         confirm: None,
+        device: Default::default(),
     }
 }
 

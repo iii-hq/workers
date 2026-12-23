@@ -19,6 +19,7 @@ pub mod copy;
 pub mod create;
 pub mod ctx;
 pub mod deploy;
+pub mod device;
 pub mod error;
 pub mod fold;
 pub mod follow;

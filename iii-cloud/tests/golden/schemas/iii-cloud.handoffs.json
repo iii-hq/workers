@@ -345,6 +345,13 @@
             "description": "The name the caller connects to the engine as: `browser:…`, `ide-android-…`, `ide-apple-…` and `iii-desktop-…` are screens. Any program can give itself such a name, so it is what was said, not a proof.",
             "type": "string"
           },
+          "known_device": {
+            "description": "It was said on the device the hand-off was started on. False: on another one, or by something that says nothing of its device: ask the person whether it was them. Absent: the start said nothing of its own, and `new_connection` is all there is.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "new_connection": {
             "description": "The connection it came from opened after the hand-off began. It may well be the person's phone, or a page that was loaded again: something to know, not a fault. Absent: iii did not say.",
             "type": [

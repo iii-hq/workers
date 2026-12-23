@@ -237,8 +237,11 @@ GitHub.
 
 **It is never silent.** When a hand-off gets `production`, every open screen is told at
 once, and this page says it over whatever you are looking at, with Stop: from which kind
-of screen it was given and when, as far as the worker knows, and whether that screen
-connected after the hand-off began (`new_connection`: it may well be your phone). It is in `status.production` and in
+of screen it was given and when, as far as the worker knows, and whether that was on the
+device the hand-off was started on (`known_device`). A screen is known by a random text it
+keeps on its device and sends as `device`; the worker keeps a hash of it and answers it to
+nobody. When the start named no device, `new_connection` says whether that screen connected
+after the hand-off began: it may well be your phone. It is in `status.production` and in
 `iii-cloud::on-change` of kind `production`, for a day after it ends too. `given` in
 `iii-cloud::handoffs` keeps it for good.
 

@@ -475,6 +475,8 @@ export type Given = {
   screen?: ScreenKind
   /** That connection opened after the hand-off began: the person's phone, a page loaded again, or somebody else. */
   new_connection?: boolean
+  /** Said on the device that started the hand-off. Absent: the start said nothing of its device. */
+  known_device?: boolean
 }
 /** A hand-off that may act on production, or was let to in the last 24 hours (`now` false). */
 export type InProduction = {
