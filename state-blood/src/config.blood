@@ -141,7 +141,9 @@ pub fn adapter_config(c: Config) -> Option<std.json.Value> {
 }
 
 /// An unknown store_method means in_memory, as in the Rust store.
-pub fn kv(c: Config, compose_dir: Option<str>, cwd: str, home: Option<str>) -> Kv fails { BadConfig } {
+pub fn kv(c: Config, compose_dir: Option<str>, cwd: str, home: Option<str>) -> Kv fails { BadConfig }
+    ensures { r => r.save_ms >= MIN_SAVE_MS }
+{
     let name = adapter_name(c)
     if name == "redis" { fail BadConfig { why: "the redis adapter is not available in this build; use kv" } }
     if name != "kv" { fail BadConfig { why: "unknown state adapter '$name' (expected 'kv' or 'redis')" } }

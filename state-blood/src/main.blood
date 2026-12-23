@@ -1,28 +1,36 @@
-/// The worker: one loop that answers calls, tells the writer thread what to save and watches for signals.
+/// The worker: it starts from the settings that the engine keeps, like the Rust worker. Then one loop
+/// answers calls, tells the writer thread what to save and watches for signals.
 namespace state_blood
 
 @derive(cli.Command)
+@cli.Command(about: "State worker for iii.")
 priv struct Args {
-    @cli.Command(default: "", value_name: "URL", help: "Engine address (or III_URL) [ws://127.0.0.1:49134]")
+    @cli.Command(value_name: "CONFIG", help: "The settings to store in the engine when it has none for this worker (YAML)")
+    config: Option<str>,
+    @cli.Command(env: "III_URL", default: "ws://127.0.0.1:49134", value_name: "URL", help: "Engine address")
     url: str,
-    @cli.Command(default: "", value_name: "NAME", help: "Namespace to serve (or III_NAMESPACE)")
-    r#namespace: str,
-    @cli.Command(long: "data-dir", default: "data/state-blood", value_name: "DIR", help: "Where the scopes are saved")
-    data_dir: str,
-    @cli.Command(long: "save-interval-ms", default: "5000", value_name: "MS", help: "Time between saves, at least 100")
-    save_interval_ms: u64,
+    @cli.Command(help: "Print what this worker is, as JSON, and exit")
+    manifest: bool,
 }
 
-priv const MIN_SAVE_MS: u64 = 100
+/// The release of the Rust worker that this one stands in for.
+priv const VERSION: str = "0.23.0"
+/// For one call to the configuration worker.
+priv const CALL_MS: u64 = 10_000
+priv const LIST_MS: u64 = 5_000
+priv const ATTEMPTS: u64 = 3
+/// Before the second attempt; before the third it is twice this.
+priv const RETRY_STEP_MS: u64 = 250
 priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
 
 /// save_at is the clock reading of the next save.
 priv struct Worker {
-    cfg: session.Config
-    dir: str
-    save_ms: u64
+    url: str
+    kv: config.Kv
+    events_enabled: bool
+    max_value_bytes: Option<u64>
     save_at: u64
     store: store.Store
     saver: saver.Saver
@@ -34,55 +42,81 @@ priv struct Writer { jobs: view std.sync.Channel<saver.Job>, dones: view std.syn
 /// Why serving ended: a signal, or the engine refused the worker.
 priv enum End { Stopped, Refused }
 
+/// Why the worker cannot start. code is there when the engine gave one.
+priv struct CannotStart { why: str, code: str = "" }
+
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { http.DnsLookup, std.tasks.PoolTasks } {
-        let args: Args = try { cli.try_parse_env_as<Args>("state-blood", "0.1.0")? } catch { u => return cli.report(u) }
-        let ns: Option<str> = std.sys.Env.var_non_empty("III_NAMESPACE")
-        if args.r#namespace.len() > 0 { ns = .Some(args.r#namespace.clone()) }
-        let url = std.sys.Env.var_non_empty("III_URL") ?? "ws://127.0.0.1:49134"
-        if args.url.len() > 0 { url = args.url.clone() }
-        work(
-            session.Config { url: move url, ns: move ns, name: "state-blood", version: "0.1.0" },
-            args.data_dir,
-            std.num.max(args.save_interval_ms, MIN_SAVE_MS),
-        )
+        let args: Args = try { cli.try_parse_env_as<Args>("state", "")? } catch { u => return cli.report(u) }
+        if args.manifest {
+            return try {
+                std.sys.Stdio.write_out(std.bytes.of_str("${manifest()}\n"))?
+                0
+            } catch { _ => 1 }
+        }
+        // A log that nobody reads must not end the worker.
+        std.sys.Process.ignore_sigpipe()
+        let seed: Option<config.Config> = .None
+        if args.config is .Some(path) { seed = read_seed(path) }
+        work(session.Config {
+            url: args.url.clone(),
+            ns: variable("III_NAMESPACE"),
+            name: std.sys.Env.var_non_empty("III_WORKER_NAME") ?? "state",
+            version: VERSION,
+            token: trimmed("III_TOKEN"),
+            isolation: std.sys.Env.var_non_empty("III_ISOLATION"),
+        }, seed)
     }
 }
 
-priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8
+/// The same as the Rust worker says, also its name there.
+priv fn manifest() -> str needs { std.sys.Env } {
+    let arch = if std.os.host_arch() is .Some(.Aarch64) { "aarch64" } else { "x86_64" }
+    let defaults = config.to_json(config.defaults()).encode()
+    let text = "{\"name\":\"iii-state\",\"version\":\"$VERSION\",\"description\":\"Key-value state with an observable change event (state::on-changed).\",\"default_config\":$defaults,\"supported_targets\":[\"$arch-unknown-linux-gnu\"]}"
+    std.json.format_pretty(text) ?? text
+}
+
+/// .None when it is not usable: the worker can start without it.
+priv fn read_seed(path: str) -> Option<config.Config> needs { std.sys.Fs, std.sys.Stdio } {
+    let why = try { return .Some(config.seed(std.sys.Fs.read_text(path)?)?) } catch {
+        config.BadConfig { why } => why.clone(),
+        std.sys.IoError { kind, .. } => "$kind",
+        std.Malformed { .. } => "not UTF-8",
+    }
+    note("failed to load --config seed; continuing without seed: $path: $why")
+    .None
+}
+
+priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     needs { std.sys.Host, http.HostLookup, std.tasks.Tasks }
-    requires save_ms >= MIN_SAVE_MS
 {
-    // A log that nobody reads must not end the worker.
-    std.sys.Process.ignore_sigpipe()
-    let loaded = try { disk.load(dir)? } catch {
+    let url = cfg.url.clone()
+    let link = session.Session.new(move cfg)
+    let w = try { boot(mut link, url, seed)? } catch {
         e => {
-            note("cannot read $dir: $e")
+            session.Session.close(move link)
+            note(e.why)
             return 1
         },
     }
-    for file in loaded.skipped { note("skipped a file it cannot read: $dir/$file") }
-    // Before the first fork: a thread that started earlier would let a signal end the process.
+    // Not earlier: during the start a signal ends the process at once, as with the Rust worker, and there
+    // is nothing to save. Not later: a thread that started before this would let a signal do the same.
     let signals = try { std.sys.Signals.open([.Term, .Int])? } catch {
         e => {
+            session.Session.close(move link)
             note("cannot watch for signals: $e")
             return 1
         },
     }
-    let w = Worker {
-        cfg: move cfg,
-        dir: dir.clone(),
-        save_ms,
-        save_at: after(save_ms),
-        store: store.Store.from_loaded(move loaded),
-        saver: saver.Saver.new(),
-    }
+    link.register(handlers.functions())
+    let dir = w.kv.dir.clone()
     let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
     let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
     let (end, failed) = scope {
         let writing = fork { saver.run(jobs, dones, dir) }
         let writer = Writer { jobs, dones }
-        let end = serve(mut w, signals, writer)
+        let end = serve(mut w, move link, signals, writer)
         // The connection is closed, so no call can change the store after this save. The signals stay
         // ours until it ends: a second Ctrl+C must not cut it.
         let failed = save_rest(mut w, writer)
@@ -98,15 +132,181 @@ priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8
     if failed > 0 || end is .Refused { 1 } else { 0 }
 }
 
-priv fn serve(mut w: Worker, signals: std.sys.SignalWatcher, writer: Writer) -> End
+/// The start, in the order of the Rust worker. The functions come later, when there is something to serve.
+priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -> Worker
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let id = trimmed("III_CONFIG_NAME") ?? "state"
+    try {
+        ensure_entry(mut link, id, seed ?? config.defaults())?
+        migrate_entry(mut link, id)?
+    } catch { e => fail CannotStart { why: "registering state configuration schema: ${e.why}" } }
+    let settings = try { read_entry(mut link, id)? } catch {
+        e => fail CannotStart { why: "loading state configuration: ${e.why}" },
+    }
+    refuse_builtin(mut link)?
+    let here = std.sys.Fs.resolve(".") ?? "."
+    let kv = try { config.kv(settings, std.sys.Env.var("III_COMPOSE_DIR"), here, home())? } catch {
+        e => fail CannotStart { why: e.why.clone() },
+    }
+    let loaded = open_dir(settings, kv)?
+    Worker {
+        url: url.clone(),
+        save_at: after(kv.save_ms),
+        kv: move kv,
+        events_enabled: settings.events_enabled ?? true,
+        max_value_bytes: settings.max_value_bytes,
+        store: store.Store.from_loaded(move loaded),
+        saver: saver.Saver.new(),
+    }
+}
+
+/// Creates the entry, or gives the one that is there the schema of this release. Its value stays.
+priv fn ensure_entry(mut link: session.Session, id: str, initial: config.Config)
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let entry: str = "{\"id\":${std.json.encode(id)},\"name\":\"State\",\"description\":\"State store settings — storage adapter (kv/redis), the state::on-changed event gate, max value size, and file-store flush cadence.\",\"schema\":${config.SCHEMA},\"metadata\":{\"ui_form\":\"state\"}"
+    let seeded = canon.Json { text: "$entry,\"initial_value\":${config.to_json(initial).encode()}}" }
+    try {
+        let _ = ask(mut link, "configuration::ensure", seeded)?
+        return
+    } catch {
+        CannotStart { code, .. } if code == "function_not_found" => {},
+        _ => ?
+    }
+    note("engine lacks configuration::ensure; using non-atomic legacy initialization; upgrade to >=0.24.1 for concurrent-write safety")
+    let empty = true
+    if get_entry(mut link, id, true)? is .Some(got) {
+        let .Some(value) = got.get_view("value") else {
+            fail CannotStart { why: "configuration::get returned no `value` field" }
+        }
+        empty = value.is_null()
+    }
+    // With a value there, register must not get another one: it would replace it.
+    let request = if empty { move seeded } else { canon.Json { text: "$entry}" } }
+    let _ = ask(mut link, "configuration::register", request)?
+}
+
+/// Rewrites a value that an earlier release stored. The new schema would refuse to read it.
+priv fn migrate_entry(mut link: session.Session, id: str)
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let .Some(got) = get_entry(mut link, id, true)? else { return }
+    let .Some(old) = got.get_view("value") else { return }
+    let (value, changed) = config.migrate(old.to_owned())
+    if !changed { return }
+    let request = canon.Json { text: "{\"id\":${std.json.encode(id)},\"value\":${value.encode()}}" }
+    try { let _ = ask(mut link, "configuration::set", request)? } catch {
+        e => fail CannotStart { why: "migrating the stored `$id` configuration entry: ${e.why}" },
+    }
+    note("stored configuration entry $id migrated: triggers_enabled is events_enabled")
+}
+
+priv fn read_entry(mut link: session.Session, id: str) -> config.Config
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    if get_entry(mut link, id, false)? is .Some(got) && got.get_view("value") is .Some(value) && !value.is_null() {
+        return try { config.from_json(value)? } catch { e => fail CannotStart { why: e.why.clone() } }
+    }
+    note("no $id configuration value stored; using built-in default")
+    config.defaults()
+}
+
+/// .None when the engine has no such entry. raw leaves the $${VAR} parts as they are.
+priv fn get_entry(mut link: session.Session, id: str, raw: bool) -> Option<std.json.Value>
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let more = if raw { ",\"raw\":true" } else { "" }
+    try { .Some(ask(mut link, "configuration::get", canon.Json { text: "{\"id\":${std.json.encode(id)}$more}" })?) } catch {
+        CannotStart { code, .. } if code == "NOT_FOUND" => .None,
+        _ => ?
+    }
+}
+
+/// The builtin state worker of the engine has the same functions.
+priv fn refuse_builtin(mut link: session.Session)
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let got = try { ask_once(mut link, "engine::workers::list", canon.Json { text: "{}" }, LIST_MS)? } catch {
+        e => fail CannotStart { why: "failed to query engine::workers::list: ${e.why}" },
+    }
+    let .Some(.List { items }) = got.get_view("workers") else { return }
+    for i in 0..items.len() {
+        for name in ["id", "name"] {
+            if items[i].get_view(name) is .Some(v) && v.as_str() == .Some("iii-state") {
+                fail CannotStart { why: "cannot start the state worker: the built-in iii-state worker is active and owns the state::* functions. Remove iii-state from the engine config (a config.yaml that doesn't list it won't run it), then start this worker. If the builtin used a file_based kv store, point this worker's adapter at the same file_path — the on-disk format is identical." }
+            }
+        }
+    }
+}
+
+/// Up to three calls. When the function or the entry does not exist, one is enough.
+priv fn ask(mut link: session.Session, function_id: str, data: canon.Json) -> std.json.Value
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let last: str = ""
+    for attempt in 1..=ATTEMPTS {
+        try { return ask_once(mut link, function_id, data, CALL_MS)? } catch {
+            e => {
+                if e.code == "function_not_found" || e.code == "NOT_FOUND" || link.refused() { fail e }
+                last = e.why.clone()
+            },
+        }
+        if attempt < ATTEMPTS { std.sys.Clock.sleep(std.time.nanos(RETRY_STEP_MS * attempt * 1_000_000)) }
+    }
+    fail CannotStart { why: "$function_id failed after $ATTEMPTS attempts: $last" }
+}
+
+/// One call. A failure reads as in the Rust SDK.
+priv fn ask_once(mut link: session.Session, function_id: str, data: canon.Json, timeout_ms: u64) -> std.json.Value
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    match link.call_and_wait(function_id, data, timeout_ms) {
+        .Ok(value) => value,
+        .Failed { code, message } => fail CannotStart { why: "remote error ($code): $message", code },
+        .TimedOut => fail CannotStart { why: "invocation timed out" },
+    }
+}
+
+/// What the folder has. Nothing with in_memory, which does not touch it.
+priv fn open_dir(settings: config.Config, kv: config.Kv) -> disk.Loaded
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { CannotStart }
+{
+    if kv.in_memory {
+        let blob = config.adapter_config(settings) ?? std.json.Value.Null
+        let method: str = "in_memory"
+        if blob.get_view("store_method") is .Some(v) { method = v.as_str() ?? method }
+        note(if method == "in_memory" {
+            "DO NOT USE IN_MEMORY STORE_METHOD IN PRODUCTION - DATA WILL BE LOST ON SHUTDOWN"
+        } else {
+            "unknown store_method $method, defaulting to in_memory"
+        })
+        return disk.Loaded { scopes: [], skipped: [] }
+    }
+    try { std.sys.Fs.make_dir_all(kv.dir)? } catch { e => note("cannot create ${kv.dir}: $e") }
+    let loaded = try { disk.load(kv.dir)? } catch {
+        e => fail CannotStart { why: "cannot read ${kv.dir}: $e" },
+    }
+    for file in loaded.skipped { note("skipped a file it cannot read: ${kv.dir}/$file") }
+    loaded
+}
+
+priv fn serve(mut w: Worker, move link: session.Session, signals: std.sys.SignalWatcher, writer: Writer) -> End
     needs { std.sys.Host, http.HostLookup }
 {
-    let link = session.Session.new(w.cfg.clone(), handlers.functions())
     defer session.Session.close(move link)
     loop {
-        if !connect(mut w, mut link, signals, writer) { return End.Stopped }
-        note("connected to ${w.cfg.url}")
         if talk(mut w, mut link, signals, writer) is .Some(end) { return end }
+        if !connect(mut w, mut link, signals, writer) { return End.Stopped }
     }
 }
 
@@ -121,7 +321,7 @@ priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.Signa
                 link.connect()?
                 return true
             } catch {
-                e => note("cannot connect to ${w.cfg.url}: ${e.why}"),
+                e => note("cannot connect to ${w.url}: ${e.why}"),
             }
         }
         save(mut w, writer)
@@ -167,18 +367,20 @@ priv fn answer(mut store: store.Store, invoke: wire.Invoke, v2: bool) -> str {
 
 /// Moves the saving on and never waits for the disk.
 priv fn save(mut w: Worker, writer: Writer) needs { std.sys.Host } {
+    if w.kv.in_memory { return }
     // Not while one runs: between two saves there is a turn for connect, also when each save is slow.
     if !w.saver.busy() && std.sys.Clock.now() >= w.save_at {
         w.saver.request(.None)
-        w.save_at = after(w.save_ms)
+        w.save_at = after(w.kv.save_ms)
     }
     if writer.dones.try_recv() is .Ok(d) { w.saver.finished(mut w.store, d) }
     let failed = send_next(mut w, writer) ?? 0
-    if failed > 0 { note("could not save $failed scope(s) to ${w.dir}; next try within ${w.save_ms} ms") }
+    if failed > 0 { note("could not save $failed scope(s) to ${w.kv.dir}; next try within ${w.kv.save_ms} ms") }
 }
 
 /// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed.
 priv fn save_rest(mut w: Worker, writer: Writer) -> u64 {
+    if w.kv.in_memory { return 0 }
     w.saver.request(.None)
     loop {
         let failed = send_next(mut w, writer)
@@ -208,5 +410,21 @@ priv fn stopped(signals: std.sys.SignalWatcher, wait_ms: u64) -> bool needs { st
 }
 
 priv fn after(ms: u64) -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), ms) }
+
+/// The value of a variable that is not blank.
+priv fn variable(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? return .None
+    if value.trim().len() == 0 { .None } else { .Some(value) }
+}
+
+priv fn trimmed(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = variable(name) ?? return .None
+    .Some(value.trim())
+}
+
+priv fn home() -> Option<str> needs { std.sys.Env } {
+    let first = std.sys.Env.var_non_empty("HOME")
+    if first is .Some(_) { first } else { std.sys.Env.var_non_empty("USERPROFILE") }
+}
 
 priv fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("state-blood: $line") }

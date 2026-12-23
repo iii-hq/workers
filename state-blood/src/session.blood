@@ -2,7 +2,15 @@
 /// the messages that did not go out. It knows the protocol and nothing about state.
 namespace state_blood.session
 
-pub struct Config { pub url: str, pub ns: Option<str>, pub name: str, pub version: str }
+/// token goes in the Authorization header. isolation says what kind of box the worker runs in.
+pub struct Config {
+    pub url: str
+    pub ns: Option<str>
+    pub name: str
+    pub version: str
+    pub token: Option<str> = .None
+    pub isolation: Option<str> = .None
+}
 
 pub enum Event {
     Call { invoke: state_blood.wire.Invoke }
@@ -29,6 +37,7 @@ pub linear struct Session {
     /// What came while call_and_wait waited for its answer.
     priv early: std.VecDeque<Event>
     priv v2: bool
+    priv refused: bool
     /// The clock reading from which connect may try again.
     priv retry_at: u64
 }
@@ -46,25 +55,36 @@ priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 priv const SEND_TIMEOUT_MS: u64 = 60_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
 
-/// Not connected yet.
-pub fn Session.new(move cfg: Config, move functions: Vec<state_blood.handlers.FunctionSpec>) -> Session {
+/// Not connected yet, and without functions.
+pub fn Session.new(move cfg: Config) -> Session {
     Session {
         cfg: move cfg,
-        functions: move functions,
+        functions: [],
         link: .None,
         worker_id: .None,
         reattach_token: .None,
         unsent: std.VecDeque.new(),
         early: std.VecDeque.new(),
         v2: false,
+        refused: false,
         retry_at: 0,
     }
+}
+
+/// Offers these functions, on this connection and on each new one.
+pub fn Session.register(mut s: Session, move functions: Vec<state_blood.handlers.FunctionSpec>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    let texts = [state_blood.wire.register_function(f) for f in functions]
+    s.functions = move functions
+    // If one does not go out, the connection is lost, and the next one gets them all.
+    for text in texts { if !s.send(text) { return } }
 }
 
 /// Tries once. Not to be called before retry_at. The engine takes the worker over from the lost
 /// connection, then gets its functions and the messages that wait.
 pub fn Session.connect(mut s: Session)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { state_blood.conn.ConnError }
     requires s.link is .None
 {
@@ -121,6 +141,9 @@ pub fn Session.call_and_wait(mut s: Session, function_id: str, data: state_blood
 /// When connect may try again, as a clock reading.
 pub fn Session.retry_at(s: Session) -> u64 { s.retry_at }
 
+/// Whether the engine refused this worker. Then no call and no new connection can help.
+pub fn Session.refused(s: Session) -> bool { s.refused }
+
 /// Whether this engine has observe.v2.
 pub fn Session.v2(s: Session) -> bool { s.v2 }
 
@@ -130,13 +153,18 @@ pub fn Session.close(move s: Session) needs { std.sys.Net, std.sys.Poll, std.sys
 }
 
 priv fn Session.connect_within(mut s: Session, timeout_ms: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
     fails { state_blood.conn.ConnError }
     requires s.link is .None
 {
     s.retry_at = http.read_deadline(std.sys.Clock.now(), RETRY_MS)
     let headers: Vec<(str, str)> = []
     if s.cfg.ns is .Some(ns) { headers.push(state_blood.wire.namespace_header(ns)) }
+    if s.cfg.token is .Some(token) {
+        let value = "Bearer $token"
+        // As in the Rust SDK, a token that cannot be in a header does not go.
+        if http.is_valid_header("authorization", value) { headers.push(("authorization", value)) }
+    }
     let conn = state_blood.conn.Conn.open(s.cfg.url, headers, timeout_ms)?
     errdefer state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
     if s.worker_id is .Some(old) {
@@ -148,7 +176,9 @@ priv fn Session.connect_within(mut s: Session, timeout_ms: u64)
         conn.send_text(text, SEND_TIMEOUT_MS)?
         let _ = s.unsent.pop_front()
     }
-    conn.send_text(state_blood.wire.announce(s.cfg.name, s.cfg.version, s.cfg.ns, std.sys.Process.pid()), SEND_TIMEOUT_MS)?
+    let hello = state_blood.wire.announce(s.cfg.name, s.cfg.version, s.cfg.ns, s.cfg.isolation, std.sys.Process.pid())
+    conn.send_text(hello, SEND_TIMEOUT_MS)?
+    std.sys.Stdio.eprintln("state-blood: connected to ${s.cfg.url}")
     s.v2 = false
     let now = std.sys.Clock.now()
     s.keep(Link { conn: move conn, heard: now, pinged: now })
@@ -217,7 +247,10 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
             s.v2 = v2
         },
         .Rejected { code, function_id } => {
-            let .Some(f) = move function_id else { return .Some(Event.Fatal { code: move code }) }
+            let .Some(f) = move function_id else {
+                s.refused = true
+                return .Some(Event.Fatal { code: move code })
+            }
             std.sys.Stdio.eprintln("state-blood: the engine refused $f: $code")
         },
         .FunctionRegistered { function_id, ns, revision, observers } => {

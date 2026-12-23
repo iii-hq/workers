@@ -46,11 +46,14 @@ export async function waitFor(fn, ms) {
   }
 }
 
-function start(command, args) {
-  const env = { ...process.env, NO_COLOR: '1' }
-  delete env.III_URL
-  delete env.III_NAMESPACE
-  const proc = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+// What the workers read from the environment. Only a test may give these.
+const VARIABLES = ['NAMESPACE', 'WORKER_NAME', 'TOKEN', 'ISOLATION', 'CONFIG_NAME', 'COMPOSE_DIR'].map((name) => 'III_' + name)
+
+function start(command, args, variables = {}) {
+  // Without an address a worker looks for the engine on port 49134, where a real one can be. Nobody is on port 1.
+  const env = { ...process.env, NO_COLOR: '1', III_URL: 'ws://127.0.0.1:1' }
+  for (const name of VARIABLES) delete env[name]
+  const proc = spawn(command, args, { env: { ...env, ...variables }, stdio: ['ignore', 'pipe', 'pipe'] })
   live.add(proc)
   const out = { proc, logs: '' }
   for (const stream of [proc.stdout, proc.stderr]) stream.on('data', (chunk) => (out.logs += chunk))
@@ -155,11 +158,30 @@ export async function startRelay(engineUrl, holdMs = 0) {
   return { url: 'ws://127.0.0.1:' + server.address().port, cut, cutAfter, silence, sent: () => sent, close }
 }
 
-/** An engine that the test plays. link(n) resolves to the connection n when the worker has announced itself on it.
- * After failNext() it reads nothing from the next connection and ends it, and does not count it. */
-export async function startFakeEngine() {
+/** An engine that the test plays. link(n) resolves to the connection n when the worker has announced itself on it and
+ * registered its functions. After failNext() it reads nothing from the next connection and ends it, and does not count
+ * it. stored is the value of the configuration entry. answers changes what a function of the engine does: it takes the
+ * data and returns the result, or throws { code, message }; without a result nobody gets an answer. calls lists what
+ * the worker called, with its numbers as in exact(). */
+export async function startFakeEngine({ stored = null, answers = {} } = {}) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await new Promise((done) => server.on('listening', done))
+  const functions = {
+    'configuration::ensure': ({ initial_value }) => ((stored ??= initial_value), {}),
+    'configuration::get': ({ id }) => ({ id, value: stored }),
+    'configuration::set': ({ value }) => ((stored = value), {}),
+    'engine::workers::list': () => ({ workers: [] }),
+    ...answers,
+  }
+  const answer = (id, data) => {
+    if (!functions[id]) return { error: { code: 'function_not_found', message: id } }
+    try {
+      return { result: functions[id](data) }
+    } catch (error) {
+      return { error }
+    }
+  }
+  const calls = []
   const links = []
   let fail = false
   server.on('connection', (ws, { headers }) => {
@@ -172,34 +194,62 @@ export async function startFakeEngine() {
     const n = links.length
     const link = { ws, headers, messages: [], send: (message) => ws.send(JSON.stringify(message)) }
     link.replies = () => link.messages.filter(({ type }) => type === 'invocationresult')
-    ws.on('message', (data) => link.messages.push(JSON.parse(data)))
+    ws.on('message', (text) => {
+      const message = JSON.parse(text)
+      const { type, invocation_id, function_id, data } = message
+      link.messages.push(message)
+      if (type !== 'invokefunction' || !invocation_id) return
+      const { namespace, data: sent } = exact(text)
+      calls.push({ function_id, namespace, data: sent })
+      const reply = answer(function_id, data)
+      if (reply.result || reply.error) link.send({ type: 'invocationresult', invocation_id, function_id, ...reply })
+    })
     ws.on('error', () => {})
     links.push(link)
     link.send({ type: 'workerregistered', worker_id: 'w' + n, reattach_token: 't' + n, features: ['observe.v1', 'observe.v2'] })
   })
-  const announced = (link) => link?.messages.some((message) => message.function_id === 'engine::workers::register')
+  const has = (link, test) => link?.messages.some(test)
+  const announced = (link) => has(link, ({ function_id }) => function_id === 'engine::workers::register')
+  const serves = (link) => announced(link) && has(link, ({ type }) => type === 'registerfunction')
   return {
     url: 'ws://127.0.0.1:' + server.address().port,
-    link: (n) => waitFor(() => announced(links[n]) && links[n], 10000),
+    calls,
+    link: (n) => waitFor(() => serves(links[n]) && links[n], 10000),
     failNext: () => (fail = true),
     close: () => (links.forEach(({ ws }) => ws.terminate()), server.close()),
   }
 }
 
-export function startBlood({ url, dataDir, namespace = 'blood', saveMs = 200 }) {
-  return start(BLOOD, ['--url', url, '--namespace', namespace, '--data-dir', dataDir, '--save-interval-ms', String(saveMs)])
+/** The settings of a worker that keeps its files in this folder. */
+export const kv = (dataDir, saveMs = 200) => ({
+  adapter: { name: 'kv', config: { store_method: 'file_based', file_path: dataDir, save_interval_ms: saveMs } },
+})
+
+/** The options for these settings. JSON is YAML too. */
+function seedArgs(seed) {
+  const config = join(tempDir(), 'state.yaml')
+  writeFileSync(config, JSON.stringify(seed))
+  return ['--config', config]
 }
 
-export function startRust({ url, dataDir, saveMs = 200 }) {
-  const config = join(tempDir(), 'state.yaml')
-  const settings = { store_method: 'file_based', file_path: dataDir, save_interval_ms: saveMs }
-  writeFileSync(config, JSON.stringify({ adapter: { name: 'kv', config: settings } }))
-  return start(RUST, ['--url', url, '--config', config])
+/** The engine stores the settings only the first time that it sees configName. env gives more variables. */
+export function startBlood({ url, dataDir, namespace = 'blood', saveMs, configName = 'state-blood', seed = kv(dataDir, saveMs), env }) {
+  return start(BLOOD, ['--url', url, ...seedArgs(seed)], { III_NAMESPACE: namespace, III_CONFIG_NAME: configName, ...env })
 }
+
+export function startRust({ url, dataDir, saveMs, configName = 'state', seed = kv(dataDir, saveMs), env }) {
+  return start(RUST, ['--url', url, ...seedArgs(seed)], { OTEL_ENABLED: 'false', III_CONFIG_NAME: configName, ...env })
+}
+
+/** Each worker with just these options and variables. */
+export const BOTH = [
+  (args, env) => start(RUST, args, { OTEL_ENABLED: 'false', ...env }),
+  (args, env) => start(BLOOD, args, env),
+]
 
 /** call() rejects with the engine's error: { code, message }. observe() runs seen for each event. */
-export function client(url) {
-  const iii = registerWorker(url, { workerName: 'state-blood-tests', invocationTimeoutMs: 15000 })
+export function client(url, workerName = 'state-blood-tests') {
+  const iii = registerWorker(url, { workerName, invocationTimeoutMs: 15000, otel: { enabled: false } })
   let observers = 0
   return {
     call: (functionId, payload, namespace) => iii.trigger({ function_id: functionId, payload, namespace }),

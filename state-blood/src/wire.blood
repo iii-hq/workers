@@ -107,11 +107,12 @@ pub fn parse_inbound(text: [u8]) -> Inbound fails { state_blood.canon.BadJson } 
 }
 
 /// Tells the engine who this worker is.
-pub fn announce(name: str, version: str, ns: Option<str>, pid: u32) -> str {
+pub fn announce(name: str, version: str, ns: Option<str>, isolation: Option<str>, pid: u32) -> str {
     let out: str = "{\"type\":\"invokefunction\",\"function_id\":\"engine::workers::register\",\"action\":{\"type\":\"void\"},\"data\":{\"runtime\":\"blood\",\"os\":\"linux\""
     put(mut out, "name", name)
     put(mut out, "version", version)
     if ns is .Some(n) { put(mut out, "namespace", n) }
+    if isolation is .Some(i) { put(mut out, "isolation", i) }
     out.push(",\"pid\":$pid,\"features\":[\"observe.v1\",\"observe.v2\",\"large-messages.v1\"]}}")
     out
 }
@@ -138,9 +139,12 @@ pub fn invoke(
     let out: str = "{\"type\":\"invokefunction\""
     put(mut out, "function_id", function_id)
     if invocation_id is .Some(id) { put(mut out, "invocation_id", id) } else { out.push(",\"action\":{\"type\":\"void\"}") }
-    // The engine's own functions are always in its default namespace.
-    let builtin = function_id.starts_with("engine::") || function_id.starts_with("configuration::")
-    if !builtin && ns is .Some(n) { put(mut out, "namespace", n) }
+    if function_id.starts_with("engine::") || function_id.starts_with("configuration::") {
+        // The engine's own functions are always there.
+        put(mut out, "namespace", "default")
+    } else if ns is .Some(n) {
+        put(mut out, "namespace", n)
+    }
     if from is .Some(f) { put_origin(mut out, f) }
     out.push(",\"data\":")
     out.push(data.text)

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { client, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, tempDir, waitFor } from './lib.mjs'
+import {
+  BOTH, client, exactClient, kv, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, startRust, tempDir, waitFor,
+} from './lib.mjs'
 
 let engine, c
 const call = (fn, payload) => c.call('state::' + fn, payload, 'blood')
@@ -16,9 +18,14 @@ after(async () => {
   await engine?.stop()
 })
 
+/** The configuration entry of a test, by its folder. All tests share one engine, which keeps the entries. */
+const entryOf = (dataDir) => basename(dirname(dataDir)).toLowerCase()
+
+const configuration = (fn, payload) => c.call('configuration::' + fn, payload)
+
 /** Runs body against a fresh worker and shows the worker's log when it fails. */
-async function withWorker(options, body) {
-  const worker = startBlood({ url: engine.url, dataDir: join(tempDir(), 'data'), ...options })
+async function withWorker({ dataDir = join(tempDir(), 'data'), ...options }, body) {
+  const worker = startBlood({ url: engine.url, dataDir, configName: entryOf(dataDir), ...options })
   try {
     await ready(c, 'blood')
     await body(worker)
@@ -211,7 +218,7 @@ test('waits between reconnections', async () => {
 
 test('waits up to 10 s for the engine to take the connection', async () => {
   const relay = await startRelay(engine.url, 6000)
-  const worker = startBlood({ url: relay.url, dataDir: join(tempDir(), 'data') })
+  const worker = startBlood({ url: relay.url, dataDir: join(tempDir(), 'data'), configName: 'slow' })
   try {
     await waitFor(() => /connected to|cannot connect/.test(worker.logs), 12000)
     assert.doesNotMatch(worker.logs, /cannot connect/)
@@ -298,6 +305,7 @@ test('connects again while the disk fails', async () => {
   try {
     // The scopes take longer to fail than the time between two saves.
     await withWorker({ url: relay.url, dataDir, saveMs: 100 }, async (worker) => {
+      rmdirSync(dataDir)
       writeFileSync(dataDir, 'not a directory')
       for (let i = 0; i < 300; i++) await call('set', { scope: 's' + i, key: 'k', value: i })
       await waitFor(() => /could not save 300 scope/.test(worker.logs), 5000)
@@ -382,6 +390,7 @@ test('saves what changed during a save that a stop finds running', async () => {
 test('exits with 1 when the last save fails', async () => {
   const dataDir = join(tempDir(), 'data')
   await withWorker({ dataDir, saveMs: 60000 }, async (worker) => {
+    rmdirSync(dataDir)
     writeFileSync(dataDir, 'not a directory')
     await call('set', { scope: 's', key: 'k', value: 1 })
     assert.deepEqual(await worker.stop('SIGTERM'), { code: 1, signal: null })
@@ -418,9 +427,10 @@ test('keeps running when nobody reads the log', async () => {
 
 test('exits when the name is taken', () =>
   withWorker({}, async () => {
-    const second = startBlood({ url: engine.url, dataDir: join(tempDir(), 'data') })
+    const second = startBlood({ url: engine.url, dataDir: join(tempDir(), 'data'), configName: 'second' })
     assert.equal((await second.exited).code, 1)
     assert.match(second.logs, /WORKER_NAMESPACE_CONFLICT/)
+    assert.equal(second.logs.match(/connected to/g).length, 1)
     await ready(c, 'blood')
   }))
 
@@ -437,4 +447,234 @@ test('keeps serving when the disk fails', async () => {
     renameSync(dataDir, dataDir + '.file')
     await waitFor(() => existsSync(join(dataDir, 's.bin')), 3000)
   })
+})
+
+test('registers the same configuration entry', async () => {
+  const workers = [startRust, startBlood].map((start) => start({ url: engine.url, dataDir: join(tempDir(), 'data') }))
+  const raw = await exactClient(engine.url)
+  try {
+    await Promise.all([ready(c), ready(c, 'blood')])
+    const [rust, blood] = await Promise.all(['state', 'state-blood'].map((id) => raw.call('configuration::schema', { id })))
+    assert.ok(rust.result.schema.properties.adapter)
+    assert.deepEqual(blood.result, { ...rust.result, id: 'state-blood' })
+  } finally {
+    raw.close()
+    await Promise.all(workers.map((worker) => worker.stop()))
+  }
+})
+
+test('keeps a stored configuration', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const id = entryOf(dataDir)
+  const value = { ...kv(dataDir), events_enabled: false }
+  await withWorker({ dataDir }, async () => {
+    assert.deepEqual((await configuration('get', { id })).value, kv(dataDir))
+    await configuration('set', { id, value })
+    await call('set', { scope: 's', key: 'k', value: 1 })
+  })
+  await withWorker({ dataDir, seed: { ...kv(dataDir + '-other'), events_enabled: true } }, async () => {
+    assert.deepEqual((await configuration('get', { id })).value, value)
+    assert.equal(await call('get', { scope: 's', key: 'k' }), 1)
+  })
+})
+
+test('migrates triggers_enabled', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const id = entryOf(dataDir)
+  const initial_value = { ...kv(dataDir), triggers_enabled: false }
+  await configuration('register', { id, name: 'State', description: 'Before the rename.', schema: {}, initial_value })
+  await withWorker({ dataDir }, async () => {
+    assert.deepEqual((await configuration('get', { id, raw: true })).value, { ...kv(dataDir), events_enabled: false })
+  })
+})
+
+test('refuses the redis adapter', async () => {
+  const seed = { adapter: { name: 'redis', config: { redis_url: 'redis://127.0.0.1:1' } } }
+  const worker = startBlood({ url: engine.url, configName: 'redis', seed })
+  assert.deepEqual(await worker.exited, { code: 1, signal: null })
+  assert.match(worker.logs, /the redis adapter is not available in this build; use kv/)
+})
+
+test('refuses to run beside iii-state', async () => {
+  const builtin = client(engine.url, 'iii-state')
+  try {
+    await builtin.call('engine::workers::list', {})
+    const worker = startBlood({ url: engine.url, dataDir: join(tempDir(), 'data'), configName: 'beside' })
+    assert.deepEqual(await worker.exited, { code: 1, signal: null })
+    assert.match(worker.logs, /cannot start the state worker: the built-in iii-state worker is active/)
+  } finally {
+    await builtin.close()
+  }
+})
+
+test('uses the connection variables', async () => {
+  const given = { III_NAMESPACE: 'blood', III_WORKER_NAME: 'nm', III_TOKEN: ' secret ', III_ISOLATION: 'docker' }
+  const blank = { III_NAMESPACE: ' ', III_WORKER_NAME: '', III_TOKEN: ' ', III_ISOLATION: '' }
+  for (const env of [given, blank, {}]) {
+    const III_COMPOSE_DIR = tempDir()
+    const [rust, blood] = await Promise.all(BOTH.map(async (run) => {
+      const fake = await startFakeEngine()
+      const worker = run([], { ...env, III_COMPOSE_DIR, III_URL: fake.url })
+      try {
+        const { headers, messages } = await fake.link(0)
+        const { data } = messages.find(({ function_id }) => function_id === 'engine::workers::register')
+        assert.equal(data.pid, worker.proc.pid)
+        for (const name of ['host', 'sec-websocket-key']) delete headers[name]
+        return { headers, data: { ...data, pid: 0 } }
+      } finally {
+        await worker.stop('SIGKILL')
+        fake.close()
+      }
+    }))
+    assert.equal(rust.data.name, env.III_WORKER_NAME || 'state')
+    // The SDK of the Rust worker is older than this header, which the engine compares with the announcement.
+    if (env === given) rust.headers['x-iii-worker-namespace'] = 'Ymxvb2Q'
+    assert.deepEqual(blood.headers, rust.headers)
+    // The Rust worker runs a function itself when one of its own calls it, and names its framework.
+    const { telemetry, ...data } = rust.data
+    const features = data.features.filter((feature) => feature !== 'local-dispatch.v1')
+    assert.deepEqual(blood.data, { ...data, runtime: 'blood', features })
+  }
+})
+
+test('prints the manifest', async () => {
+  const [rust, blood] = BOTH.map((run) => run(['--manifest']))
+  for (const worker of [rust, blood]) assert.deepEqual(await worker.exited, { code: 0, signal: null })
+  assert.equal(blood.logs, rust.logs)
+})
+
+test('refuses options that it does not have', async () => {
+  for (const args of [
+    ['--data-dir', 'x'], ['--save-interval-ms', '1'], ['--namespace', 'x'], ['--config'], ['--version'], ['x'],
+    ['--url', 'ws://127.0.0.1:1', '--url', 'ws://127.0.0.1:1'],
+  ]) {
+    for (const run of BOTH) {
+      const worker = run(args)
+      setTimeout(worker.stop, 5000, 'SIGKILL').unref()
+      assert.deepEqual(await worker.exited, { code: 2, signal: null }, args.join(' '))
+    }
+  }
+})
+
+/** What a worker says to an engine that the test plays, until it serves or exits. */
+async function boot(start, { engine: how, ...options }) {
+  const fake = await startFakeEngine(how)
+  const worker = start({ url: fake.url, configName: 'x', ...options })
+  try {
+    const exit = await Promise.race([fake.link(0).then(() => 'serves'), worker.exited])
+    return { exit, calls: fake.calls, logs: worker.logs }
+  } finally {
+    await worker.stop('SIGKILL')
+    fake.close()
+  }
+}
+
+test('starts like the Rust worker', async () => {
+  const fail = (code) => () => {
+    throw { code, message: 'no' }
+  }
+  const old = { 'configuration::ensure': undefined, 'configuration::register': () => ({}) }
+  const get = 'configuration::get'
+  const list = 'engine::workers::list'
+  const active = (worker) => ({ [list]: () => ({ workers: [{ id: 'w', name: 'state' }, worker] }) })
+  // What the engine does, whether the worker serves, and what it calls. get! is raw, and register+ gives a value.
+  const cases = [
+    [{}, true, 'ensure get! get list'],
+    [{ stored: { events_enabled: false } }, true, 'ensure get! get list'],
+    [{ stored: { triggers_enabled: false } }, true, 'ensure get! set get list'],
+    [{ stored: { triggers_enabled: 1, events_enabled: false } }, true, 'ensure get! set get list'],
+    [{ answers: { [get]: fail('NOT_FOUND') } }, true, 'ensure get! get list'],
+    [{ answers: { [get]: () => ({}) } }, true, 'ensure get! get list'],
+    [{ stored: { events_enabled: 1 } }, false, 'ensure get! get'],
+    [{ answers: { [get]: fail('function_not_found') } }, false, 'ensure get!'],
+    [{ answers: { [get]: fail('BUSY') } }, false, 'ensure get! get! get!'],
+    [{ answers: { 'configuration::ensure': fail('BUSY') } }, false, 'ensure ensure ensure'],
+    [{ stored: { triggers_enabled: false }, answers: { 'configuration::set': fail('NOT_FOUND') } }, false, 'ensure get! set'],
+    [{ answers: old }, true, 'ensure get! register+ get! get list'],
+    [{ answers: { ...old, [get]: fail('NOT_FOUND') } }, true, 'ensure get! register+ get! get list'],
+    [{ stored: { events_enabled: false }, answers: old }, true, 'ensure get! register get! get list'],
+    [{ answers: { ...old, [get]: () => ({}) } }, false, 'ensure get!'],
+    [{ answers: active({ id: 'iii-state', name: null }) }, false, 'ensure get! get list'],
+    [{ answers: active({ id: 'x', name: 'iii-state' }) }, false, 'ensure get! get list'],
+    [{ answers: active({ id: 'x', name: 'iii-state-2' }) }, true, 'ensure get! get list'],
+    [{ answers: { [list]: fail('BUSY') } }, false, 'ensure get! get list'],
+    [{ answers: { [list]: () => 1 } }, true, 'ensure get! get list'],
+  ]
+  const short = ({ function_id, data }) =>
+    function_id.split('::').at(-1) + (data.raw ? '!' : '') + (function_id.endsWith('register') && data.initial_value ? '+' : '')
+  await Promise.all(cases.map(async ([engine, serves, says]) => {
+    const dir = tempDir()
+    const options = { engine, seed: { save_interval_ms: 200 }, env: { III_COMPOSE_DIR: dir } }
+    const [rust, blood] = [await boot(startRust, options), await boot(startBlood, options)]
+    const about = says + '\n' + rust.logs + '\n---\n' + blood.logs
+    assert.deepEqual(rust.exit, serves ? 'serves' : { code: 1, signal: null }, about)
+    assert.equal(rust.calls.map(short).join(' '), says, about)
+    assert.deepEqual(blood.exit, rust.exit, about)
+    assert.deepEqual(blood.calls, rust.calls)
+    assert.deepEqual(readdirSync(dir), serves ? ['data'] : [], about)
+  }))
+})
+
+test('goes on without a --config that it cannot read', async () => {
+  const dir = tempDir()
+  for (const [name, text] of [['none'], ['broken', 'a: [1'], ['unknown', 'other: 1']]) {
+    const config = join(dir, name)
+    if (text) writeFileSync(config, text)
+    for (const run of BOTH) {
+      const fake = await startFakeEngine()
+      const worker = run(['--url', fake.url, '--config', config], { III_COMPOSE_DIR: dir })
+      try {
+        await fake.link(0)
+        assert.deepEqual(fake.calls[0].data.initial_value, { events_enabled: true })
+        assert.match(worker.logs, /failed to load --config seed; continuing without seed/)
+      } finally {
+        await worker.stop('SIGKILL')
+        fake.close()
+      }
+    }
+  }
+})
+
+test('keeps nothing on the disk with in_memory', async () => {
+  const dataDir = join(tempDir(), 'data')
+  mkdirSync(dataDir)
+  writeFileSync(join(dataDir, 's.bin'), scopeFile('{"before":1}'))
+  const seed = kv(dataDir)
+  seed.adapter.config.store_method = 'in_memory'
+  await withWorker({ dataDir, seed }, async (worker) => {
+    assert.match(worker.logs, /DO NOT USE IN_MEMORY STORE_METHOD IN PRODUCTION/)
+    assert.deepEqual(await call('list_groups', {}), { groups: [] })
+    await call('set', { scope: 't', key: 'k', value: 1 })
+    await sleep(500)
+    assert.equal(await call('get', { scope: 't', key: 'k' }), 1)
+    assert.deepEqual(await worker.stop('SIGTERM'), { code: 0, signal: null })
+  })
+  assert.deepEqual(readdirSync(dataDir), ['s.bin'])
+})
+
+test('takes an unknown store_method for in_memory', async () => {
+  const dir = tempDir()
+  const stored = { adapter: { name: 'kv', config: { store_method: 'other' } } }
+  for (const start of [startRust, startBlood]) {
+    const { exit, logs } = await boot(start, { engine: { stored }, seed: {}, env: { III_COMPOSE_DIR: dir } })
+    assert.equal(exit, 'serves', logs)
+    assert.match(logs, /unknown store_method/i)
+  }
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('a signal ends a start that waits for the engine', async () => {
+  for (const start of [startRust, startBlood]) {
+    const fake = await startFakeEngine({ answers: { 'configuration::ensure': () => undefined } })
+    const worker = start({ url: fake.url, dataDir: join(tempDir(), 'data') })
+    try {
+      await waitFor(() => fake.calls.length > 0, 5000)
+      const from = Date.now()
+      assert.deepEqual(await worker.stop('SIGTERM'), { code: null, signal: 'SIGTERM' })
+      assert.ok(Date.now() - from < 1000)
+    } finally {
+      await worker.stop('SIGKILL')
+      fake.close()
+    }
+  }
 })

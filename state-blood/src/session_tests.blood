@@ -87,6 +87,23 @@ test "a call at the start ends in time without an engine" {
     }
 }
 
+test "an engine that refused this worker is not asked again" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 1) }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            assert !s.refused()
+            assert said(s.call_and_wait("t::refuse", kept("1")?, 5_000)) == "failed C: the engine refused this worker"
+            assert s.refused()
+        }
+    }
+}
+
 test "a message that no engine takes is not kept" {
     provide { std.sys.Host } {
         let s = new_session(1)
@@ -105,7 +122,7 @@ priv fn is_line(text: str, start: str) -> bool {
 }
 
 priv fn new_session(port: u16) -> session.Session {
-    session.Session.new(session.Config { url: "ws://127.0.0.1:$port", ns: .None, name: "n", version: "1" }, [])
+    session.Session.new(session.Config { url: "ws://127.0.0.1:$port", ns: .None, name: "n", version: "1" })
 }
 
 priv fn said(reply: wire.Reply) -> str {
@@ -158,7 +175,8 @@ priv fn answer_calls(listener: std.os.Fd, connections: u64) needs { std.sys.Net,
 
 /// An engine that knows what to do from the name of the function. "t::echo" gives the data back,
 /// "t::fail" fails, "t::quiet" does not answer, "t::busy" answers the quiet one and makes a call before it
-/// gives the data back, "t::first" tells the type of the first message, "t::leave" ends the connection.
+/// gives the data back, "t::first" tells the type of the first message, "t::refuse" refuses the worker,
+/// "t::leave" ends the connection.
 priv fn answer_one_client(listener: std.os.Fd)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, canon.BadJson, std.NotFound }
@@ -194,6 +212,7 @@ priv fn answer_one_client(listener: std.os.Fd)
                     push_answer(mut out, id, "\"result\":$data")
                 },
                 "t::first" => push_answer(mut out, id, "\"result\":\"$first\""),
+                "t::refuse" => push_text(mut out, r#"{"type":"registrationrejected","code":"C"}"#),
                 "t::leave" => return,
                 _ => {},
             }

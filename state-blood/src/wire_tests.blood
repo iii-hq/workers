@@ -1,11 +1,12 @@
 namespace state_blood
 
 test "encodes the messages the engine expects" {
-    assert json(wire.announce("state-blood", "0.1.0", .Some("blood"), 7))? == json(r#"{
+    assert json(wire.announce("state", "0.1.0", .Some("blood"), .Some("docker"), 7))? == json(r#"{
         "type":"invokefunction","function_id":"engine::workers::register","action":{"type":"void"},
-        "data":{"runtime":"blood","version":"0.1.0","name":"state-blood","os":"linux","pid":7,
+        "data":{"runtime":"blood","version":"0.1.0","name":"state","os":"linux","pid":7,"isolation":"docker",
                 "namespace":"blood","features":["observe.v1","observe.v2","large-messages.v1"]}}"#)?
-    assert !wire.announce("state-blood", "0.1.0", .None, 7).contains("namespace")
+    let short = wire.announce("state", "0.1.0", .None, .None, 7)
+    assert !short.contains("namespace") && !short.contains("isolation")
     let spec = handlers.FunctionSpec { id: "state::get", description: "Read \"it\"", request_format: r#"{"type":"object"}"# }
     assert json(wire.register_function(spec))? == json(r#"{
         "type":"registerfunction","id":"state::get","description":"Read \"it\"","request_format":{"type":"object"}}"#)?
@@ -26,7 +27,7 @@ test "a call of ours names its place and wants an answer only with an id" {
     let data = kept(r#"{"id":"state"}"#)?
     // The engine's own functions are in its default namespace.
     for id in ["configuration::get", "engine::workers::list"] {
-        assert json(wire.invoke(.Some("i9"), id, .Some("blood"), data, .None))? == json("{\"type\":\"invokefunction\",\"invocation_id\":\"i9\",\"function_id\":\"$id\",\"data\":{\"id\":\"state\"}}")?
+        assert json(wire.invoke(.Some("i9"), id, .Some("blood"), data, .None))? == json("{\"type\":\"invokefunction\",\"invocation_id\":\"i9\",\"function_id\":\"$id\",\"namespace\":\"default\",\"data\":{\"id\":\"state\"}}")?
     }
     assert json(wire.invoke(.None, "state::on-changed", .Some("blood"), data, .None))? == json(r#"{
         "type":"invokefunction","action":{"type":"void"},"function_id":"state::on-changed","namespace":"blood","data":{"id":"state"}}"#)?
