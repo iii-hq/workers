@@ -129,8 +129,10 @@ iii call voice::choices::set for=listening option=service:elevenlabs \
 With a service each sentence is one call of `router::transcribe_live`:
 
 - **Only what you say is sent**, from a fifth of a second before the sentence to
-  a third after it, pauses inside it included. A knock or a quiet room sends
-  nothing.
+  a third after it, pauses inside it included. A quiet room sends nothing,
+  nor does a short knock. A loud noise of a fifth of a second or more is taken
+  for speech until the service answers with nothing: about a second of sound,
+  sent live and once more whole.
 - **The answer is the final text.** The sentence is not sent a second time,
   except one of less than 3 seconds that comes back empty: a service may need
   the first seconds to begin.
@@ -796,6 +798,10 @@ that comes to for a dictation, as the worker is configured now:
 | `stt.backend: router` | yes: llm-router gets the audio | yes |
 | `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
 | Neither | no | no |
+
+With [live words by the service](#live-words) the sound goes in a stream, which
+no trace keeps; `sound` stays `true`, for a sentence that goes whole. The words
+are in llm-router's answer either way.
 
 `cleanup` in `voice::dictation::stop` turns the clean-up on or off for that
 dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone. With
