@@ -127,9 +127,10 @@ pub fn for_conversation(settings: &mut Value, session_id: &str, harness_id: &str
 }
 
 /// Writes a settings file, readable by its owner only. One that says the
-/// same already is left alone: a running session reads a changed one again,
-/// so another is renamed over it, never half written (an empty one would be
-/// a session with no hooks, so no permission gate).
+/// same already is left alone. Another is renamed over it, never half
+/// written: a session its daemon starts just then would have no hooks, so no
+/// permission gate. One that runs reads neither (Claude Code 2.1.357 doesn't
+/// watch the file of `--settings`, renamed over or written in place).
 pub fn write_settings(file: &Path, settings: &Value) -> Result<()> {
     let text = format!("{}\n", serde_json::to_string_pretty(settings)?);
     if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
@@ -579,8 +580,8 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    // Prevents: a running session that reads its settings again while they
-    // are written finding none: no hooks, so no permission gate.
+    // Prevents: a session that starts while its settings are written finding
+    // none: no hooks, so no permission gate.
     #[test]
     fn a_settings_file_is_never_read_half_written() {
         let dir = tempfile::tempdir().unwrap();

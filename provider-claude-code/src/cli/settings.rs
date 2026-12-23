@@ -30,7 +30,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 
 use crate::cli::bg;
@@ -63,12 +63,16 @@ impl World {
 }
 
 impl Worker {
-    /// Writes the settings file the conversation `id` starts with.
+    /// Writes the settings file the conversation `id` starts with. Not for
+    /// one deleted while its start waited: nothing would remove the file.
     pub(crate) fn write_conversation_settings(&self, id: &str) -> Result<()> {
+        let delegated = self
+            .with(id, |s| s.delegated)
+            .context("the conversation was deleted")?;
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
-        if self.with(id, |s| s.delegated) == Some(true) {
+        if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
@@ -77,10 +81,11 @@ impl Worker {
     /// Writes again, at the boot, the file of each conversation that starts
     /// on its own: its daemon may start it with no word from the worker (the
     /// person opens it in `claude agents`), and the proxy or the engine may
-    /// have another address since. With no settings made (the boot failed),
-    /// the files stay as they are: with only the ids, a session that runs
-    /// would lose its hooks.
+    /// have another address since. A session that runs doesn't read it again
+    /// (Claude Code 2.1.357). With no settings made (the boot failed), the
+    /// files stay as they are.
     pub(crate) fn refresh_conversation_settings(&self) {
+        self.drop_half_written();
         if self.settings.get().is_none() {
             return;
         }
@@ -94,6 +99,24 @@ impl Worker {
         for id in own {
             if let Err(error) = self.write_conversation_settings(&id) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
+            }
+        }
+    }
+
+    /// Drops what a crash left of a settings file being written
+    /// (`rules::write_atomic`). For the boot, before anything writes one.
+    fn drop_half_written(&self) {
+        let shared = &self.config.state_dir;
+        for (folder, name) in [
+            (shared.clone(), ".claude-settings"),
+            (shared.join("claude-settings"), "."),
+        ] {
+            for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let found = file.file_name();
+                let found = found.to_string_lossy();
+                if found.starts_with(name) && found.ends_with(".tmp") {
+                    let _ = std::fs::remove_file(file.path());
+                }
             }
         }
     }
@@ -130,7 +153,8 @@ impl Worker {
         gone: Vec<Left>,
         launching: Arc<tokio::sync::Mutex<()>>,
     ) {
-        if launching.try_lock().is_ok() {
+        // Held meanwhile: one that starts next finds the conversation gone.
+        if let Ok(_launching) = launching.try_lock() {
             return self.no_longer_left(id, &gone);
         }
         let (me, id) = (self.clone(), id.to_string());
@@ -153,6 +177,7 @@ impl Worker {
         };
         let mut w = self.world();
         match w.sessions.get_mut(id) {
+            Some(s) if s.left.contains(&session) => {}
             Some(s) => s.left.push(session),
             // Deleted meanwhile.
             None => w.leave(id, vec![session]),
@@ -461,8 +486,8 @@ esac
         std::fs::write(&job, state.to_string()).unwrap();
     }
 
-    // Prevents: a session that runs through a failed boot reading its file
-    // again with only the ids in it: no hooks, so no permission gate.
+    // Prevents: a session its daemon starts after a failed boot reading a
+    // file with only the ids in it: no hooks, so no permission gate.
     #[tokio::test]
     async fn with_no_settings_made_the_files_stay_as_they_are() {
         let root = tempfile::tempdir().unwrap();
@@ -482,8 +507,15 @@ esac
         let made = |url| hooks::settings(Path::new("/bin/p"), Some(&socket), None, Some(url));
         hooks::write_settings(&file, &made("ws://127.0.0.1:1")).unwrap();
         let before = read(file.clone());
+        // What a crash left of a file half written.
+        let half = [
+            file.with_file_name(".s_ana.json.0a1b2c3d.tmp"),
+            root.join("state/.claude-settings.json.0a1b2c3d.tmp"),
+        ];
+        half.iter().for_each(|f| std::fs::write(f, "{").unwrap());
         w.refresh_conversation_settings();
         assert_eq!(read(file.clone()), before);
+        assert!(!half.iter().any(|f| f.exists()));
         w.settings.set(made("ws://127.0.0.1:2")).unwrap();
         w.refresh_conversation_settings();
         let after: Value = serde_json::from_str(&read(file)).unwrap();
@@ -602,6 +634,40 @@ esac
         }
     }
 
+    // Prevents: a start that comes as the conversation is deleted writing
+    // its file again: with the conversation gone, nothing would remove it.
+    #[tokio::test]
+    async fn a_start_for_a_deleted_conversation_writes_no_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
+        let launching = s.launching.clone();
+        w.world().sessions.insert("s_ana".into(), s);
+        w.write_conversation_settings("s_ana").unwrap();
+        let file = w.config.conversation_settings_file("s_ana");
+        {
+            // Deleted, and about to remove the file.
+            let mut world = w.world();
+            world.sessions.remove("s_ana");
+            world.leave("s_ana", Vec::new());
+            let removal = {
+                let (w, launching) = (w.clone(), launching.clone());
+                tokio::task::spawn_blocking(move || {
+                    w.no_longer_left_once_started("s_ana", Vec::new(), launching)
+                })
+            };
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(launching.try_lock().is_err(), "a start would go first");
+            drop(world);
+            removal.await.unwrap();
+        }
+        assert!(!file.exists());
+        let _start = launching.lock().await;
+        assert!(w.write_conversation_settings("s_ana").is_err());
+        assert!(!file.exists());
+    }
+
     // Prevents: a session that started but could not be followed, nor
     // stopped, with no settings once its conversation is deleted.
     #[tokio::test]
@@ -617,6 +683,8 @@ esac
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
         w.keep_unnamed("s_ana", &w.config, &error);
+        w.keep_unnamed("s_ana", &w.config, &error);
+        assert_eq!(w.with("s_ana", |s| s.left.len()), Some(1));
         w.forget("s_ana").await;
         assert!(file("s_ana").exists());
         // Its conversation was deleted while it started.
