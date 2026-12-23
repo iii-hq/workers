@@ -615,6 +615,13 @@ mod tests {
             "error \"'a ",
             "' \"a error ",
             "status=404/",
+            "/KB-5os",
+            "'#",
+            ">\"",
+            "x: http://[m",
+            "10.0.0.7m",
+            "/?}{",
+            "/a-5",
             // Traces, and JSON.
             "\n}",
             "\n  a",

@@ -545,7 +545,7 @@ impl<'a> Scan<'a> {
             return;
         }
         if signed == 0
-            && let Some(end) = self.long_id(from)
+            && let Some(end) = self.long_id(from, self.b.len())
         {
             return self.hole(end, Kind::Id, None);
         }
@@ -773,7 +773,10 @@ impl<'a> Scan<'a> {
                 return self.words(end);
             }
         }
-        if let Some(end) = self.long_id(from).or_else(|| version_named(self.b, from)) {
+        if let Some(end) = self
+            .long_id(from, self.b.len())
+            .or_else(|| version_named(self.b, from))
+        {
             return self.hole(end, Kind::Id, None);
         }
         // Who asked, in an access log: `10.0.0.7 - ana [23/Dec/2026…`.
@@ -898,21 +901,22 @@ impl<'a> Scan<'a> {
         (start || alone) && self.failing()
     }
 
-    /// A UUID; or, where a run of letters, digits and dashes begins, an id made of all of it.
-    fn long_id(&mut self, from: usize) -> Option<usize> {
-        if let Some(end) = uuid(self.b, from) {
+    /// A UUID before `to`; or, where a run of letters, digits and dashes begins, an id made of all of it.
+    fn long_id(&mut self, from: usize, to: usize) -> Option<usize> {
+        let b = &self.b[..to];
+        if let Some(end) = uuid(b, from) {
             return Some(end);
         }
         if from < self.no_mixed {
             return None;
         }
         // `cus_9s6XKzkNRiz8i3`: what the id is of stays a word.
-        let kind = run(self.b, from, u8::is_ascii_lowercase);
+        let kind = run(b, from, u8::is_ascii_lowercase);
         if (2..=6).contains(&(kind - from)) && self.at(kind) == b'_' {
             self.no_mixed = kind;
             return None;
         }
-        let end = mixed(self.b, from);
+        let end = mixed(b, from);
         if end.is_err_and(|run| {
             self.no_mixed = run;
             true
@@ -962,7 +966,7 @@ impl<'a> Scan<'a> {
         if let Some(ip) = ip4(self.b, from).filter(|e| *e <= host) {
             self.hole(ip, Kind::Address, None);
         } else if self.at(from) == b'[' {
-            let close = run(self.b, from, |c| *c != b']').min(host);
+            let close = run(&self.b[..host], from, |c| *c != b']');
             let end = run(self.b, close + 1, |c| c.is_ascii_digit() || *c == b':').min(host);
             if close < host {
                 self.hole(end, Kind::Address, None);
@@ -989,11 +993,14 @@ impl<'a> Scan<'a> {
         self.pieces(query, true);
         while self.i < end {
             // `?page=`, `&sort=`: the names stay, the values go.
-            let name = run(self.b, self.i + 1, |c| !matches!(c, b'=' | b'&' | b'#')).min(end);
+            let asked = &self.b[..end];
+            let name = run(asked, (self.i + 1).min(end), |c| {
+                !matches!(c, b'=' | b'&' | b'#')
+            });
             self.words(name);
             if self.at(name) == b'=' && name < end {
                 self.words(name + 1);
-                let value = run(self.b, name + 1, |c| !matches!(c, b'&' | b'#')).min(end);
+                let value = run(asked, name + 1, |c| !matches!(c, b'&' | b'#'));
                 if value > self.i {
                     let kind = kind_of(&self.s[self.i..value]).0;
                     self.hole(value, kind, None);
@@ -1006,19 +1013,23 @@ impl<'a> Scan<'a> {
 
     /// The parts of a host or of a path, up to `end`: an id among them is a value.
     fn pieces(&mut self, end: usize, path: bool) {
+        // Where the segment being read ends: found once, however many words it has.
+        let mut part = self.i;
         while self.i < end {
             if !self.at(self.i).is_ascii_alphanumeric() && self.at(self.i) != b'%' {
                 self.words(self.i + char_len(self.b, self.i));
                 continue;
             }
-            let part = run(self.b, self.i, |c| {
-                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'%' | b'~' | b'+')
-            })
-            .min(end);
-            let text = &self.s[self.i..part];
-            if text.contains('%') {
-                self.hole(part, Kind::Text, None);
-            } else if let Some(id) = self.long_id(self.i).filter(|e| *e <= part) {
+            if self.i >= part {
+                part = run(&self.b[..end], self.i, |c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'%' | b'~' | b'+')
+                });
+                if self.b[self.i..part].contains(&b'%') {
+                    self.hole(part, Kind::Text, None);
+                    continue;
+                }
+            }
+            if let Some(id) = self.long_id(self.i, part) {
                 self.hole(id, Kind::Id, None);
             } else {
                 let word = run(self.b, self.i, |c| c.is_ascii_alphanumeric()).min(part);
@@ -1177,7 +1188,8 @@ impl<'a> Scan<'a> {
         // `Error: 'Ana' not found` goes on after it: a value.
         let whole = next.is_empty()
             || next.starts_with([',', '}', ')', ']', ';'])
-            || next.split(' ').next().is_some_and(|w| w.contains('='));
+            // `key=` comes next, whatever its value.
+            || next.bytes().take(64).take_while(|c| *c != b' ').any(|c| c == b'=');
         // `msg="ready"`, `Error: "the van is gone"`; `KeyError: 'weight'` names a value.
         let said = whole
             && (self.out.ends_with(['=', ':']) || spaced && self.out.ends_with(": "))
@@ -1478,11 +1490,10 @@ fn number(b: &[u8], from: usize) -> (usize, Option<f64>, bool) {
     let threes = groups[1..].iter().all(|g| g.2 - g.1 == 3) && groups[0].2 - groups[0].1 <= 3;
     if dots >= 2 && !threes && groups[1..].iter().all(|g| g.0 == b'.') {
         // `1.4.2-rc.1+57` too.
-        let tail = run(b, end, |c| {
-            c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.')
-        });
         let more = if matches!(b.get(end), Some(b'-' | b'+')) {
-            tail
+            run(b, end, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.')
+            })
         } else {
             end
         };
@@ -1762,10 +1773,12 @@ fn part(b: &[u8], i: usize, min: usize, max: usize, low: u32, high: u32) -> Opti
     (low..=high).contains(&n).then_some(end)
 }
 
+/// The word at `i`, for a month or a day: a longer one than any of them isn't read to its end.
 fn word_at(b: &[u8], i: usize) -> &[u8] {
     let end = i.min(b.len())
         + b[i.min(b.len())..]
             .iter()
+            .take(12)
             .take_while(|c| c.is_ascii_alphabetic() || **c >= 0x80)
             .count();
     &b[i.min(b.len())..end]

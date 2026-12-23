@@ -3,10 +3,12 @@
 //! machine, else from GitHub through the person's `gh`. The repository's text is never run: no
 //! shell, no hook, no filter, no diff driver of its own.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,11 +17,14 @@ use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place::{self, Place, owner};
+use crate::redact::Hider;
 
-/// Bytes of one text shown.
+/// Bytes of one text shown, and read past them: where it is cut there may be a secret.
 const TEXT: usize = 200 << 10;
-/// Bytes of a compose file read.
-const COMPOSE: usize = 1 << 20;
+const PAST: usize = 16 << 10;
+/// Bytes of a compose file read, and what it may come to once the parts it repeats are written out.
+const COMPOSE: usize = 512 << 10;
+const WRITTEN: usize = 4 << 20;
 const COMMITS: usize = 200;
 const FILES: usize = 1_000;
 const CHANGES: usize = 200;
@@ -111,6 +116,9 @@ pub enum FileStatus {
 pub struct ComposeChanges {
     pub path: String,
     pub changes: Vec<ComposeChange>,
+    /// Why its settings can't be compared, in plain words; `changes` is empty then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 /// One setting of the compose file.
@@ -171,8 +179,10 @@ pub enum FileState {
     /// Not in this version.
     #[default]
     Absent,
-    /// It holds secrets by its name: not opened.
+    /// It holds secrets, by its name or by what it says: not shown.
     Secret,
+    /// A link to another file: not followed.
+    Link,
 }
 
 // ── The two versions ────────────────────────────────────────────────────────────────────────────
@@ -225,7 +235,7 @@ struct Pair {
     /// The environment's compose file.
     manifest: String,
     repository: Repository,
-    secrets: Vec<String>,
+    secrets: Hider,
 }
 
 async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair> {
@@ -251,7 +261,7 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         .filter(|p| place::plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| place::folder(ctx, p));
-    let secrets = place::secrets(ctx, folder.as_deref());
+    let secrets = Hider::new(&place::secrets(ctx, folder.as_deref()));
     let here = match folder {
         Some(folder) if have(&folder, [&from.commit, &to.commit]).await => {
             Some(Repository::Folder(folder))
@@ -372,58 +382,177 @@ fn inside(path: &str) -> Res<&str> {
 
 /// The file holds secrets by its name (or its folder's): it is named, never opened.
 pub fn holds_secrets(path: &str) -> bool {
+    const FOLDERS: [&str; 10] = [
+        ".aws", ".azure", ".docker", ".gcloud", ".gnupg", ".kube", ".secrets", ".ssh", ".vault",
+        "secrets",
+    ];
+    const NAMES: [&str; 26] = [
+        ".boto",
+        ".databrickscfg",
+        ".dockercfg",
+        ".dockerconfigjson",
+        ".git-credentials",
+        ".my.cnf",
+        ".mylogin.cnf",
+        ".netrc",
+        ".npmrc",
+        ".pgpass",
+        ".pypirc",
+        ".s3cfg",
+        ".sentryclirc",
+        ".terraformrc",
+        ".vault-pass",
+        ".vault-token",
+        ".yarnrc.yml",
+        "_netrc",
+        "auth.json",
+        "credentials",
+        "key.properties",
+        "keystore.properties",
+        "pgpass.conf",
+        "sftp-config.json",
+        "terraform.rc",
+        "wp-config.php",
+    ];
+    // What a file is, wherever it stands in its name: `app.env.production`, `server.key.old`.
+    const KINDS: [&str; 22] = [
+        "age", "asc", "env", "gpg", "htpasswd", "jks", "kdbx", "key", "keystore", "netrc", "npmrc",
+        "p12", "p8", "pem", "pfx", "pgpass", "ppk", "secret", "secrets", "tfstate", "tfvars",
+        "token",
+    ];
+    // Without what stands between its words: `client_secret_57.json`, `clientSecret.json`.
+    const WORDS: [&str; 10] = [
+        "adminsdk",
+        "apikey",
+        "clientsecret",
+        "credential",
+        "htpasswd",
+        "kubeconfig",
+        "passwd",
+        "password",
+        "privatekey",
+        "serviceaccount",
+    ];
+    const CODE: [&str; 34] = [
+        "c", "cjs", "cpp", "cs", "css", "cts", "dart", "ex", "go", "h", "html", "java", "js",
+        "jsx", "kt", "less", "lua", "md", "mdx", "mjs", "mts", "php", "png", "py", "rb", "rs",
+        "scala", "scss", "svelte", "svg", "swift", "ts", "tsx", "vue",
+    ];
     let low = path.to_ascii_lowercase();
     let mut parts: Vec<&str> = low.split('/').collect();
     let name = parts.pop().unwrap_or("");
-    if parts.iter().any(|p| {
-        matches!(
-            *p,
-            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker" | "secrets"
-        )
+    let mut words = name.split('.');
+    let stem = words.next().unwrap_or("");
+    if parts.iter().any(|p| FOLDERS.contains(p))
+        || name.starts_with(".env")
+        || NAMES.contains(&name)
+        || matches!(stem, "secret" | "secrets" | "credentials")
+    {
+        return true;
+    }
+    // The rest of a program's own file is its text: `src/password.ts`, `next.env.d.ts`.
+    if name.rsplit('.').next().is_some_and(|e| CODE.contains(&e)) && name.contains('.') {
+        return false;
+    }
+    let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    let ssh = ["rsa", "dsa", "ecdsa", "ed25519"];
+    let key = !name.ends_with(".pub")
+        && (name.starts_with("id_") && !name.contains('.')
+            || ssh.iter().any(|kind| {
+                stem.strip_suffix(kind)
+                    .is_some_and(|s| s.ends_with(['_', '-']))
+            }));
+    key || words.any(|w| KINDS.contains(&w)) || WORDS.iter().any(|w| plain.contains(w))
+}
+
+/// The text holds a secret by what it says: a private key, a program's sign-in, the state of an
+/// infrastructure, a token. What it only names (`${NPM_TOKEN}`) is none.
+fn tells_secrets(text: &str) -> bool {
+    const SIGNS: [&str; 5] = [
+        "PuTTY-User-Key-File-",
+        "AGE-SECRET-KEY-1",
+        "client-key-data:",
+        "storePassword=",
+        "keyPassword=",
+    ];
+    const TOKENS: [&str; 16] = [
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "github_pat_",
+        "glpat-",
+        "npm_",
+        "rk_live_",
+        "sk-",
+        "sk_live_",
+        "whsec_",
+        "xoxb-",
+        "xoxp-",
+    ];
+    if SIGNS.iter().any(|sign| text.contains(sign)) {
+        return true;
+    }
+    let mut keys = text.match_indices("-----BEGIN ");
+    if keys.any(|(at, _)| {
+        let line = text[at..].chars().take(80).take_while(|c| *c != '\n');
+        line.collect::<String>().contains("PRIVATE KEY")
     }) {
         return true;
     }
-    const ENDS: [&str; 16] = [
-        ".env",
-        ".pem",
-        ".key",
-        ".p8",
-        ".p12",
-        ".pfx",
-        ".jks",
-        ".keystore",
-        ".ppk",
-        ".kdbx",
-        ".tfvars",
-        ".tfstate",
-        ".asc",
-        ".gpg",
-        ".age",
-        ".htpasswd",
-    ];
-    const NAMES: [&str; 12] = [
-        ".npmrc",
-        ".yarnrc.yml",
-        ".pypirc",
-        ".netrc",
-        "_netrc",
-        ".pgpass",
-        ".git-credentials",
-        ".dockercfg",
-        "kubeconfig",
-        "credentials",
-        "id_rsa",
-        "id_ed25519",
-    ];
-    let stem = name.split('.').next().unwrap_or("");
-    let ssh = name.starts_with("id_") && !name.contains('.');
-    name.starts_with(".env")
-        || ssh
-        || ENDS.iter().any(|e| name.ends_with(e))
-        || NAMES.contains(&name)
-        || matches!(stem, "secret" | "secrets" | "credentials")
-        || name.starts_with("service-account") && name.ends_with(".json")
-        || name.starts_with("service_account") && name.ends_with(".json")
+    // `"private_key": "…"`, of a JSON file: the value, when it isn't empty.
+    let said = |key: &str| {
+        text.match_indices(key).find_map(|(at, _)| {
+            let rest = text[at + key.len()..].trim_start().strip_prefix(':')?;
+            let rest = rest.trim_start().strip_prefix('"')?;
+            let value = &rest[..rest.bytes().take(200).position(|c| c == b'"').unwrap_or(0)];
+            (!value.is_empty() && !value.starts_with("${")).then_some(value)
+        })
+    };
+    if said("\"type\"") == Some("service_account")
+        || ["\"private_key\"", "\"client_secret\"", "\"refresh_token\""]
+            .iter()
+            .any(|key| said(key).is_some_and(|v| v.len() >= 8))
+        || text.contains("\"auths\"") && said("\"auth\"").is_some()
+        || text.contains("\"terraform_version\"") && text.contains("\"lineage\"")
+    {
+        return true;
+    }
+    let password = text.contains("password ");
+    let mut lines = text.lines();
+    if lines.any(|line| {
+        let line = line.trim().trim_start_matches("export ");
+        // `machine shop.test login ana password …`, over several lines too.
+        password && line.starts_with("machine ")
+            || line.split_once('=').is_some_and(|(name, value)| {
+                let name = name.trim();
+                let value = value.trim().trim_matches(['"', '\'']);
+                let given = value.len() >= 8 && !value.starts_with(['$', '<', '{']);
+                let setting = !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_');
+                let program = [":_authToken", ":_auth", ":_password", "_authToken", "_auth"]
+                    .iter()
+                    .any(|n| name.ends_with(n))
+                    || name.eq_ignore_ascii_case("aws_secret_access_key");
+                given
+                    && !value.contains(char::is_whitespace)
+                    && (program || setting && place::secret_name(name))
+            })
+    }) {
+        return true;
+    }
+    // A token somebody left in a program. Its beginning alone is a program that knows its kind.
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .any(|word| {
+            word.len() >= 20
+                && TOKENS.iter().any(|t| word.starts_with(t))
+                && word.bytes().any(|c| c.is_ascii_digit())
+        })
 }
 
 // ── What changed ────────────────────────────────────────────────────────────────────────────────
@@ -437,16 +566,24 @@ pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionCh
     };
     let same = pair.from.commit == pair.to.commit;
     let (before, after) = if same {
-        (None, None)
+        (Ok(None), Ok(None))
     } else {
         tokio::join!(
             compose(&pair, &pair.from.commit),
             compose(&pair, &pair.to.commit)
         )
     };
+    // One of them can't be read: that isn't a file whose settings are all new, or all gone.
+    let unread = [&before, &after]
+        .into_iter()
+        .find_map(|c| c.as_ref().err().cloned());
+    let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
+    let hide = |text: &str| pair.secrets.hide(text);
+    read.files.sort_by(|a, b| a.path.cmp(&b.path));
+    let more = read.files.len() > FILES;
+    read.files.truncate(FILES);
     let mut dirs = folders(&pair.manifest, before.as_ref());
     dirs.extend(folders(&pair.manifest, after.as_ref()));
-    let hide = |text: &str| hidden(text, &pair.secrets);
     for file in &mut read.files {
         file.workers = workers_of(&dirs, &file.path);
         if let Some(from) = &file.from_path {
@@ -459,13 +596,15 @@ pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionCh
     for commit in read.commits.iter_mut().chain(&mut read.undone) {
         commit.message = cut(&hide(&commit.message), 300);
     }
-    read.files.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut settings = differences(before.as_ref(), after.as_ref(), &hide);
-    let more = read.files.len() > FILES
+    let mut settings = match unread {
+        Some(_) => Vec::new(),
+        None => differences(before.as_ref(), after.as_ref(), &hide),
+    };
+    let more = more
+        || unread.is_some()
         || read.commits.len() > COMMITS
         || read.undone.len() > COMMITS
         || settings.len() > CHANGES;
-    read.files.truncate(FILES);
     read.commits.truncate(COMMITS);
     read.undone.truncate(COMMITS);
     settings.truncate(CHANGES);
@@ -477,18 +616,15 @@ pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionCh
         commits: read.commits,
         undone: read.undone,
         files: read.files,
-        compose: (!settings.is_empty()).then_some(ComposeChanges {
+        compose: (!settings.is_empty() || unread.is_some()).then_some(ComposeChanges {
             path: pair.manifest,
             changes: settings,
+            unread,
         }),
         cut: read.cut || more,
         from: pair.from,
         to: pair.to,
     })
-}
-
-fn hidden(text: &str, secrets: &[String]) -> String {
-    crate::redact::redact(&crate::redact::redact_urls(text), secrets)
 }
 
 #[derive(Default)]
@@ -525,7 +661,8 @@ async fn log(folder: &Path, from: &str, to: &str) -> Res<Vec<VersionCommit>> {
         "--no-show-signature",
         "--no-notes",
         "--no-mailmap",
-        "--format=%H%x1f%an%x1f%cI%x1f%s",
+        // Neither a name nor a first line has a line break in it.
+        "--format=%H%n%an%n%cI%n%s",
         &most,
         &range,
         "--",
@@ -534,7 +671,7 @@ async fn log(folder: &Path, from: &str, to: &str) -> Res<Vec<VersionCommit>> {
     Ok(text
         .split('\0')
         .filter_map(|line| {
-            let mut parts = line.splitn(4, '\u{1f}');
+            let mut parts = line.splitn(4, '\n');
             Some(VersionCommit {
                 sha: parts.next().filter(|s| full_sha(s))?.to_string(),
                 author: parts.next().filter(|a| !a.is_empty()).map(str::to_owned),
@@ -545,23 +682,21 @@ async fn log(folder: &Path, from: &str, to: &str) -> Res<Vec<VersionCommit>> {
         .collect())
 }
 
+/// A diff that runs nothing of the repository's: neither a program that writes the diff nor one that
+/// turns a file into text.
+const PLAIN: [&str; 6] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "-z",
+    "-M",
+    "-l2000",
+];
+
 /// The files that differ between two commits, tree against tree: no driver of the repository runs.
 async fn files(folder: &Path, from: &str, to: &str) -> Res<(Vec<VersionFile>, bool)> {
     let read = |what: &'static str| async move {
-        let args = [
-            "diff-tree",
-            "-r",
-            "-z",
-            "-M",
-            "-l2000",
-            "--no-textconv",
-            "--no-ext-diff",
-            "--ignore-submodules=none",
-            what,
-            from,
-            to,
-            "--",
-        ];
+        let args = [&["diff-tree", "-r"][..], &PLAIN, &[what, from, to, "--"]].concat();
         let done = bounded::git(folder, &args, None, READ).await?;
         if done.ok() || done.cut {
             Ok((done.text(), done.cut))
@@ -798,12 +933,129 @@ fn github_file(file: &Value, undo: bool) -> Option<VersionFile> {
 
 // ── The compose file ────────────────────────────────────────────────────────────────────────────
 
-async fn compose(pair: &Pair, commit: &str) -> Option<Value> {
-    let read = blob(pair, commit, &pair.manifest, COMPOSE).await.ok()?;
-    if read.cut {
-        return None;
+/// The compose file as a version has it, None when it has none; or why it can't be read.
+async fn compose(pair: &Pair, commit: &str) -> Result<Option<Value>, String> {
+    let told = |why: &str| Err(format!("{} {why}", pair.manifest));
+    let Ok(read) = read(pair, commit, &pair.manifest, COMPOSE).await else {
+        return told("couldn't be read.");
+    };
+    let bytes = match read {
+        Blob::Absent => return Ok(None),
+        Blob::Link => return told("is a link to another file, which is not followed."),
+        Blob::Bytes(_, true) => return told("is too large to compare."),
+        Blob::Bytes(bytes, false) => bytes,
+    };
+    // A program's own thread: the largest takes a while.
+    match tokio::task::spawn_blocking(move || settings(&bytes)).await {
+        Ok(Ok(settings)) => Ok(Some(settings)),
+        Ok(Err(why)) => told(why),
+        Err(_) => told("couldn't be read."),
     }
-    serde_yaml_ng::from_str(&read.text?).ok()
+}
+
+/// A compose file as a value. A part that it names again and again (`*anchor`) is written out each
+/// time, so a small file may stand for a huge one: what is written out has a limit of its own.
+fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
+    let left = Cell::new(WRITTEN);
+    let part = Part {
+        left: &left,
+        above: 0,
+    };
+    part.deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
+        .map_err(|e| {
+            // The reader has a limit of its own, on how often parts are named.
+            if left.get() == 0 || e.to_string().contains("repetition limit") {
+                "is too large to compare."
+            } else {
+                "is not a file this worker can read."
+            }
+        })
+}
+
+/// A value of the file, while there is something `left` of the limit. `above`: how long the names it
+/// stands under are, which are written again for each of its settings.
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    left: &'a Cell<usize>,
+    above: usize,
+}
+
+impl Part<'_> {
+    fn take<E: Error>(&self, bytes: usize) -> Result<(), E> {
+        match self.left.get().checked_sub(bytes + self.above + 16) {
+            Some(left) if left > 0 => {
+                self.left.set(left);
+                Ok(())
+            }
+            _ => {
+                self.left.set(0);
+                Err(E::custom("too large"))
+            }
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Part<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Part<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a setting")
+    }
+
+    fn visit_bool<E: Error>(self, v: bool) -> Result<Value, E> {
+        self.take(0).map(|()| v.into())
+    }
+
+    fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
+        self.take(0).map(|()| v.into())
+    }
+
+    fn visit_u64<E: Error>(self, v: u64) -> Result<Value, E> {
+        self.take(0).map(|()| v.into())
+    }
+
+    fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
+        self.take(0).map(|()| v.into())
+    }
+
+    fn visit_str<E: Error>(self, v: &str) -> Result<Value, E> {
+        self.take(v.len()).map(|()| v.into())
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        self.take(0).map(|()| Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+        self.take(0)?;
+        let mut out = Vec::new();
+        while let Some(item) = items.next_element_seed(self)? {
+            out.push(item);
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Value, A::Error> {
+        self.take(0)?;
+        let mut out = serde_json::Map::new();
+        while let Some(key) = fields.next_key::<String>()? {
+            self.take(key.len())?;
+            let inner = Part {
+                above: self.above + key.len() + 1,
+                ..self
+            };
+            out.insert(key, fields.next_value_seed(inner)?);
+        }
+        Ok(Value::Object(out))
+    }
 }
 
 /// The folder of each container that has one, from the repository's root.
@@ -815,6 +1067,7 @@ fn folders(manifest: &str, compose: Option<&Value>) -> BTreeSet<(Vec<String>, St
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
+        .take(1_000)
         .filter_map(|(name, container)| {
             let path = container
                 .get("worker")
@@ -891,7 +1144,7 @@ fn differences(
                 before: shown(a),
                 after: shown(b),
                 hidden: secret,
-                key: key.clone(),
+                key: cut(&hide(key), 500),
             }
         })
         .collect()
@@ -899,14 +1152,43 @@ fn differences(
 
 /// A value that is a secret by its name or its shape; `${NAME}` and `secret://NAME` only name one.
 fn secret_value(key: &str, value: &Value) -> bool {
-    let named = value.as_str().is_some_and(|s| {
+    let named = |s: &str| {
         s.starts_with("secret://")
             || s.starts_with("env://")
             || s.starts_with("${") && s.ends_with('}') && !s[2..].contains("${")
-    });
-    !named
-        && (crate::console::secret_key(key) && value.is_string()
-            || crate::console::credential_like(value))
+    };
+    if value.as_str().is_some_and(named) {
+        return false;
+    }
+    let last = key.rsplit('.').next().unwrap_or(key);
+    let given = value.is_string() || value.is_number() && key.contains(".environment.");
+    // `['API_KEY=…']`, `['--db-password', '…']`, and the same as one text.
+    let words = |text: &str| {
+        let mut asked = false;
+        text.split_whitespace().any(|word| {
+            let (flag, rest) = match word.strip_prefix("--") {
+                Some(rest) => (true, rest),
+                None => (false, word),
+            };
+            let secret = asked && !flag && !named(word);
+            let name = |n: &str| place::secret_name(&n.replace('-', "_"));
+            asked = flag && !rest.contains('=') && name(rest);
+            let pair = rest.split_once('=').is_some_and(|(n, v)| {
+                let v = v.trim_matches(['"', '\'']);
+                !v.is_empty() && !named(v) && name(n)
+            });
+            secret || pair
+        })
+    };
+    let listed = match value {
+        Value::String(s) => words(s),
+        Value::Array(items) => {
+            let all: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            words(&all.join(" "))
+        }
+        _ => false,
+    };
+    listed || given && place::secret_name(last) || crate::console::credential_like(value)
 }
 
 // ── One file ────────────────────────────────────────────────────────────────────────────────────
@@ -965,92 +1247,159 @@ pub async fn file(ctx: &Ctx, request: VersionFileRequest) -> Res<VersionFileText
     })
 }
 
-/// A file as a commit has it, at most `max` bytes of it, without a secret in it.
-async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText> {
-    let (mut bytes, more) = match &pair.repository {
-        Repository::Folder(folder) => {
-            // The name goes in as text, never as an argument.
-            let asked = format!("{commit}:{path}\n");
-            let bounds = Bounds {
-                max_out: max + 200,
-                ..READ
-            };
-            let done = bounded::git(
-                folder,
-                &["cat-file", "--batch"],
-                Some(asked.as_bytes()),
-                bounds,
-            )
-            .await?;
-            let end = done.stdout.iter().position(|b| *b == b'\n').unwrap_or(0);
-            let head = String::from_utf8_lossy(&done.stdout[..end]).into_owned();
-            let mut words = head.rsplit(' ');
-            let size: Option<usize> = words.next().and_then(|n| n.parse().ok());
-            // Missing, a folder, or another repository's commit: no text of this one.
-            let (Some(size), Some("blob")) = (size, words.next()) else {
-                if done.ok() || done.cut {
-                    return Ok(FileText::default());
-                }
-                return Err(CloudError::new(
-                    "GIT_FAILED",
-                    format!("git cat-file: {}", cut(done.why(), 300)),
-                ));
-            };
-            let text = &done.stdout[end + 1..];
-            (text[..text.len().min(size).min(max)].to_vec(), size > max)
-        }
-        Repository::Github { gh, name } => {
-            let route = format!("repos/{name}/contents/{}?ref={commit}", encoded(path));
-            let done = gh_api(gh, &route, "application/vnd.github.raw+json", max).await?;
-            if !done.ok() && !done.cut {
-                return if done.stderr.contains("HTTP 404") {
-                    Ok(FileText::default())
-                } else {
-                    Err(gh_failed(&done))
-                };
-            }
-            (done.stdout, done.cut)
-        }
-    };
-    if bytes[..bytes.len().min(8_000)].contains(&0) {
-        return Ok(FileText {
-            state: FileState::Binary,
-            ..FileText::default()
-        });
-    }
-    if more {
-        // Not the half of a character.
-        while bytes.last().is_some_and(|b| b & 0xc0 == 0x80) {
-            bytes.pop();
-        }
-        if bytes.last().is_some_and(|b| *b >= 0xc0) {
-            bytes.pop();
-        }
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(FileText {
-        state: FileState::Text,
-        text: Some(cut(&hidden(&text, &pair.secrets), max)),
-        cut: more,
-    })
+/// What a commit has at a path.
+enum Blob {
+    /// Nothing, a folder, or another repository.
+    Absent,
+    Link,
+    /// The first bytes of a file, and whether there are more.
+    Bytes(Vec<u8>, bool),
 }
 
-/// A path in a route: every byte that isn't a letter, a digit or one of `-_.~/` as `%XX`.
-fn encoded(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
+/// The file at `path` in a commit, at most `max` bytes of it. Its kind is asked first: a link is not
+/// followed.
+async fn read(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<Blob> {
+    match &pair.repository {
+        Repository::Folder(folder) => folder_blob(folder, commit, path, max).await,
+        Repository::Github { gh, name } => github_blob(gh, name, commit, path, max).await,
     }
-    out
+}
+
+async fn folder_blob(folder: &Path, commit: &str, path: &str, max: usize) -> Res<Blob> {
+    // The name is a name, whatever is in it: `:(glob)*`, `-rf`.
+    let args = [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--full-tree",
+        commit,
+        "--",
+        path,
+    ];
+    let entry = bounded::git_text(folder, &args, READ).await?;
+    // `100644 blob <sha> TAB path`.
+    let entry = entry
+        .split('\0')
+        .find_map(|e| e.split_once('\t').filter(|(_, name)| *name == path));
+    let mut words = entry.map_or("", |e| e.0).split(' ');
+    let (mode, kind, sha) = (words.next(), words.next(), words.next().unwrap_or(""));
+    if mode == Some("120000") {
+        return Ok(Blob::Link);
+    }
+    if kind != Some("blob") {
+        return Ok(Blob::Absent);
+    }
+    let bounds = Bounds {
+        max_out: max + 200,
+        ..READ
+    };
+    let asked = format!("{sha}\n");
+    let args = ["cat-file", "--batch"];
+    let done = bounded::git(folder, &args, Some(asked.as_bytes()), bounds).await?;
+    let end = done.stdout.iter().position(|b| *b == b'\n').unwrap_or(0);
+    let head = String::from_utf8_lossy(&done.stdout[..end]).into_owned();
+    let mut words = head.rsplit(' ');
+    let size: Option<usize> = words.next().and_then(|n| n.parse().ok());
+    let (Some(size), Some("blob")) = (size, words.next()) else {
+        return Err(CloudError::new(
+            "GIT_FAILED",
+            format!("git cat-file: {}", cut(done.why(), 300)),
+        ));
+    };
+    let text = &done.stdout[end + 1..];
+    let text = text[..text.len().min(size).min(max)].to_vec();
+    Ok(Blob::Bytes(text, size > max))
+}
+
+/// GitHub answers a link with the text of the file it names, and a repository `gh` may not read as
+/// if it weren't there: so what the path is, is asked for first.
+async fn github_blob(gh: &str, name: &str, commit: &str, path: &str, max: usize) -> Res<Blob> {
+    const ASKED: &str = "query=query($owner:String!,$name:String!,$oid:GitObjectID!,$path:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{file(path:$path){mode type oid}}}}}";
+    let (owner, name_only) = name.split_once('/').unwrap_or((name, ""));
+    let fields = [
+        ASKED.to_string(),
+        format!("owner={owner}"),
+        format!("name={name_only}"),
+        format!("oid={commit}"),
+        format!("path={path}"),
+    ];
+    let mut args = vec!["api", "graphql", "--hostname", "github.com"];
+    // `-f`: a text, where `-F` reads the file that `@name` names.
+    args.extend(fields.iter().flat_map(|f| ["-f", f]));
+    let bounds = Bounds {
+        max_out: 1 << 20,
+        ..NETWORK
+    };
+    let done = bounded::run(gh, &args, None, &[], None, bounds).await?;
+    let answer: Value = serde_json::from_slice(&done.stdout).unwrap_or_default();
+    // Null, or not there: `gh` may not read the repository, or it has no such commit.
+    let Some(found) = answer
+        .pointer("/data/repository/object/file")
+        .filter(|_| done.ok())
+    else {
+        return Err(gh_failed(&done));
+    };
+    if found.is_null() {
+        return Ok(Blob::Absent);
+    }
+    let text = |key: &str| found.get(key).and_then(Value::as_str);
+    // The entry's mode in decimal: 0o120000, 0o100644 and 0o100755.
+    match found.get("mode").and_then(Value::as_u64) {
+        Some(40_960) => return Ok(Blob::Link),
+        _ if text("type") != Some("blob") => return Ok(Blob::Absent),
+        Some(33_188 | 33_261 | 33_204) => {}
+        _ => return Err(gh_failed(&done)),
+    }
+    let sha = text("oid")
+        .filter(|sha| full_sha(sha))
+        .ok_or_else(|| gh_failed(&done))?;
+    let route = format!("repos/{name}/git/blobs/{sha}");
+    let done = gh_api(gh, &route, "application/vnd.github.raw+json", max).await?;
+    if !done.ok() && !done.cut {
+        return Err(gh_failed(&done));
+    }
+    Ok(Blob::Bytes(done.stdout, done.cut))
+}
+
+/// A file as a commit has it, at most `max` bytes of it: neither one that holds secrets, nor one of
+/// the project's in it.
+async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText> {
+    let only = |state| FileText {
+        state,
+        ..FileText::default()
+    };
+    let past = PAST.max(pair.secrets.longest);
+    let (bytes, more) = match read(pair, commit, path, max + past).await? {
+        Blob::Absent => return Ok(only(FileState::Absent)),
+        Blob::Link => return Ok(only(FileState::Link)),
+        Blob::Bytes(bytes, more) => (bytes, more),
+    };
+    if bytes[..bytes.len().min(8_000)].contains(&0) {
+        return Ok(only(FileState::Binary));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if tells_secrets(&text) {
+        return Ok(only(FileState::Secret));
+    }
+    let mut text = pair.secrets.hide(&text);
+    if more {
+        // Its end may be the beginning of a secret, or the half of a character.
+        let end = text.len().saturating_sub(past);
+        text.truncate(text.floor_char_boundary(end));
+    }
+    let cut = more || text.len() > max;
+    text.truncate(text.floor_char_boundary(max));
+    Ok(FileText {
+        state: FileState::Text,
+        text: Some(text),
+        cut,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_path_stays_inside_the_repository() {
@@ -1071,10 +1420,6 @@ mod tests {
         for good in ["a", "-rf", "a/b c.ts", ":(glob)*", "código/é.rs", "a..b"] {
             assert!(inside(good).is_ok(), "{good}");
         }
-        assert_eq!(
-            encoded("a b/é?#{owner}.ts"),
-            "a%20b/%C3%A9%3F%23%7Bowner%7D.ts"
-        );
         assert!(repository_name("acme/courier.js"));
         for bad in ["acme", "acme/..", "a/b/c", "acme/x?y", "acme/", "a b/c"] {
             assert!(!repository_name(bad), "{bad}");
@@ -1098,6 +1443,19 @@ mod tests {
             "infra/prod.tfvars",
             "secrets/api.txt",
             "credentials.json",
+            "infra/terraform.tfstate.backup",
+            "app.env.production",
+            "server.key.old",
+            "config/client_secret_57.json",
+            "clientSecret.json",
+            "firebase-adminsdk-x1.json",
+            "docker/auth.json",
+            ".dockerconfigjson",
+            "deploy_rsa",
+            "android/key.properties",
+            "shop-serviceAccount.json",
+            "db-passwords.txt",
+            "release.keystore",
         ] {
             assert!(holds_secrets(secret), "{secret}");
         }
@@ -1109,8 +1467,53 @@ mod tests {
             "id_card.png",
             "src/secretary.ts",
             "worker-compose.yaml",
+            "src/password.ts",
+            "docs/credentials-form.md",
+            "next.env.d.ts",
+            "id_rsa.pub",
+            "package.json",
+            "keyboard.json",
+            "monkey.txt",
         ] {
             assert!(!holds_secrets(plain), "{plain}");
+        }
+    }
+
+    /// A program of the repository that git would run to write a diff, or to turn a file into text.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_flags_of_a_diff_keep_the_programs_of_the_repository_from_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ran = root.join("ran");
+        let trap = format!("touch {}; cat", ran.display());
+        let git = async |args: &[&str]| bounded::git(root, args, None, READ).await.unwrap();
+        git(&["init", "-q"]).await;
+        for (key, value) in [
+            ("user.name", "Ana"),
+            ("user.email", "ana@acme.test"),
+            ("diff.trap.textconv", trap.as_str()),
+            ("diff.external", trap.as_str()),
+        ] {
+            git(&["config", key, value]).await;
+        }
+        std::fs::write(root.join(".gitattributes"), "*.txt diff=trap\n").unwrap();
+        for text in ["one", "two"] {
+            std::fs::write(root.join("a.txt"), text).unwrap();
+            git(&["add", "-A"]).await;
+            git(&["commit", "-q", "-m", text]).await;
+        }
+        // `git diff` runs both where `diff-tree` may not: the flags are what stops them.
+        let diff = |flags: &[&'static str]| {
+            [&["diff", "-p"][..], flags, &["HEAD~1", "HEAD", "--"]].concat()
+        };
+        assert!(git(&diff(&PLAIN)).await.ok());
+        assert!(!ran.exists(), "a program of the repository ran");
+        for left in ["--no-ext-diff", "--no-textconv"] {
+            let flags: Vec<_> = PLAIN.into_iter().filter(|f| *f != left).collect();
+            git(&diff(&flags)).await;
+            assert!(ran.exists(), "nothing to stop without {left}");
+            std::fs::remove_file(&ran).unwrap();
         }
     }
 
@@ -1167,5 +1570,54 @@ mod tests {
                 ("containers.courier.scale", Some("1"), Some("2"), false),
             ]
         );
+    }
+
+    #[test]
+    fn a_secret_is_known_by_the_name_beside_it() {
+        let env = |name: &str| format!("containers.courier.environment.{name}");
+        for (key, value) in [
+            (env("SMTP_PASS"), json!("natal")),
+            (env("BASIC_AUTH"), json!("ana")),
+            (env("SENTRY_DSN"), json!("https://57natal@o1.test/2")),
+            (env("VAULT_PIN"), json!(482913)),
+            (
+                "containers.db.environment".into(),
+                json!(["CITY=Natal", "API_KEY=natal"]),
+            ),
+            (
+                "containers.db.command".into(),
+                json!(["serve", "--db-password", "natal"]),
+            ),
+            (
+                "containers.db.command".into(),
+                json!("serve --db-password natal"),
+            ),
+            (
+                "containers.db.command".into(),
+                json!("serve --token=natal --port 80"),
+            ),
+        ] {
+            assert!(secret_value(&key, &value), "{key}: {value}");
+        }
+        for (key, value) in [
+            (env("CITY"), json!("Natal")),
+            (env("AUTHOR"), json!("ana")),
+            (env("API_KEY"), json!("${API_KEY}")),
+            (
+                "containers.db.environment".into(),
+                json!(["CITY=Natal", "API_KEY=${API_KEY}"]),
+            ),
+            (
+                "containers.db.command".into(),
+                json!("serve --db-password ${PW} --port 80"),
+            ),
+            (
+                "containers.db.command".into(),
+                json!(["serve", "--no-password", "--port", "80"]),
+            ),
+            ("containers.db.scale".into(), json!(2)),
+        ] {
+            assert!(!secret_value(&key, &value), "{key}: {value}");
+        }
     }
 }

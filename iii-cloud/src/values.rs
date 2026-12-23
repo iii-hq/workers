@@ -19,7 +19,7 @@ use crate::place::{self, Chosen};
 use crate::types::*;
 
 /// An env file larger than this is not read.
-const MAX_ENV_FILE: u64 = 1 << 20;
+pub(crate) const MAX_ENV_FILE: u64 = 1 << 20;
 /// A value larger than this is refused.
 const MAX_VALUE: usize = 64 << 10;
 /// Why a name `secret::valid_name` refuses can't be saved.

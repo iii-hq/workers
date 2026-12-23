@@ -1,28 +1,152 @@
 //! Hide secret values and URL passwords in text that reaches a log, a kept copy or the agent.
 
+use aho_corasick::Anchored;
+use aho_corasick::automaton::Automaton;
+use aho_corasick::nfa::contiguous::NFA;
+
+const HIDDEN: &str = "[redacted]";
+
 /// Hide the password of every `scheme://user:password@host` in `text`.
 pub fn redact_urls(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, after) = rest.split_at(at + 3);
-        out.push_str(head);
-        let end = after
+    hide(text, passwords(text))
+}
+
+/// Where the passwords of a text's addresses are.
+fn passwords(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("://") {
+        let start = from + at + 3;
+        let end = text[start..]
             .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
-            .unwrap_or(after.len());
-        let authority = &after[..end];
-        match (authority.rfind('@'), authority.find(':')) {
-            (Some(a), Some(c)) if c < a => {
-                out.push_str(&authority[..=c]);
-                out.push_str("[redacted]");
-                out.push_str(&authority[a..]);
-            }
-            _ => out.push_str(authority),
+            .map_or(text.len(), |n| start + n);
+        let authority = &text[start..end];
+        if let (Some(a), Some(c)) = (authority.rfind('@'), authority.find(':'))
+            && c < a
+        {
+            found.push((start + c + 1, start + a));
         }
-        rest = &after[end..];
+        from = end;
     }
-    out.push_str(rest);
+    found
+}
+
+/// `text` with each of `spans` (in order, apart from each other) hidden.
+fn hide(text: &str, spans: Vec<(usize, usize)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (start, end) in spans {
+        out.push_str(&text[from..start]);
+        out.push_str(HIDDEN);
+        from = end;
+    }
+    out.push_str(&text[from..]);
     out
+}
+
+/// The secrets of a call, looked for in one pass however many they are: each line of a log is read
+/// alone, so what a visitor wrote in one hides nothing of the next. A value is caught in the forms
+/// `redact` knows, and two that overlap are hidden together.
+pub struct Hider {
+    search: Search,
+    /// Bytes of the longest form.
+    pub longest: usize,
+}
+
+enum Search {
+    Nothing,
+    For(NFA),
+    /// More values than can be looked for: no text is shown.
+    TooMany,
+}
+
+impl Hider {
+    pub fn new(secrets: &[String]) -> Self {
+        let mut all: Vec<String> = secrets.iter().flat_map(|s| forms(s)).collect();
+        all.sort();
+        all.dedup();
+        let longest = all.iter().map(String::len).max().unwrap_or(0);
+        let search = match NFA::new(&all) {
+            _ if all.is_empty() => Search::Nothing,
+            Ok(search) => Search::For(search),
+            Err(_) => Search::TooMany,
+        };
+        Hider { search, longest }
+    }
+
+    /// `text` with no secret, and no password of an address.
+    pub fn hide(&self, text: &str) -> String {
+        let mut spans = passwords(text);
+        match &self.search {
+            Search::Nothing => {}
+            Search::For(search) => {
+                let secrets = found(search, text.as_bytes());
+                if !secrets.is_empty() {
+                    spans = joined(spans, secrets);
+                }
+            }
+            Search::TooMany => return HIDDEN.into(),
+        }
+        hide(text, spans)
+    }
+}
+
+/// Where the values `search` looks for are in `text`: those that overlap, as one.
+fn found(search: &NFA, text: &[u8]) -> Vec<(usize, usize)> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let Ok(mut state) = search.start_state(Anchored::No) else {
+        return spans;
+    };
+    for (i, byte) in text.iter().enumerate() {
+        state = search.next_state(Anchored::No, state, *byte);
+        if search.is_special(state) && search.is_match(state) {
+            // The longest of those that end here comes first.
+            let len = search.pattern_len(search.match_pattern(state, 0));
+            add(&mut spans, (i + 1 - len, i + 1));
+        }
+    }
+    spans
+}
+
+/// One more span, which ends after all the others.
+fn add(spans: &mut Vec<(usize, usize)>, (mut start, end): (usize, usize)) {
+    while let Some(last) = spans.last().filter(|last| last.1 > start) {
+        start = start.min(last.0);
+        spans.pop();
+    }
+    spans.push((start, end));
+}
+
+fn joined(mut a: Vec<(usize, usize)>, b: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    a.extend(b);
+    a.sort_by_key(|span| (span.1, std::cmp::Reverse(span.0)));
+    let mut out = Vec::with_capacity(a.len());
+    for span in a {
+        add(&mut out, span);
+    }
+    out
+}
+
+/// A value as a writer may have written it: as it is, JSON-escaped, YAML single-quoted, and each
+/// line of 8 characters or more of a value of several.
+fn forms(value: &str) -> Vec<String> {
+    let json = serde_json::to_string(value).unwrap_or_default();
+    let json = json
+        .strip_prefix('"')
+        .and_then(|j| j.strip_suffix('"'))
+        .unwrap_or("");
+    let mut forms = vec![
+        value.to_string(),
+        json.to_string(),
+        value.replace('\'', "''"),
+    ];
+    if value.contains('\n') {
+        let lines = value.lines().map(str::trim).filter(|l| l.len() >= 8);
+        forms.extend(lines.map(str::to_string));
+    }
+    // One or two characters would turn the log into noise.
+    forms.retain(|f| f.len() >= 3 && value.len() >= 3);
+    forms
 }
 
 /// Replace every secret value (3 characters or more) with `[redacted]`. The longest value goes
@@ -66,23 +190,8 @@ pub fn redact_named(text: &str, secrets: &[(Option<&str>, &str)]) -> String {
             Some(n) => format!("[redacted:{n}]"),
             None => "[redacted]".to_string(),
         };
-        let json = serde_json::to_string(value).unwrap_or_default();
-        let mut forms = vec![
-            value.to_string(),
-            json.trim_matches('"').to_string(),
-            value.replace('\'', "''"),
-        ];
-        if value.contains('\n') {
-            forms.extend(
-                value
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| l.len() >= 8)
-                    .map(str::to_string),
-            );
-        }
-        for f in forms {
-            if f.len() >= 3 && seen.insert(f.clone()) {
+        for f in forms(value) {
+            if seen.insert(f.clone()) {
                 needles.push((f, marker.clone()));
             }
         }
@@ -94,7 +203,7 @@ pub fn redact_named(text: &str, secrets: &[(Option<&str>, &str)]) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{redact, redact_named};
+    use super::{Hider, redact, redact_named};
 
     #[test]
     fn a_name_that_is_not_a_name_is_replaced_not_shown() {
@@ -128,5 +237,67 @@ mod tests {
         assert_eq!(redact(yaml, &secrets), "pw: '[redacted]'\n");
         let json = format!("{{\"pem\":{}}}", serde_json::to_string(pem).unwrap());
         assert_eq!(redact(&json, &secrets), "{\"pem\":\"[redacted]\"}");
+    }
+
+    #[test]
+    fn a_hider_hides_what_redact_does_and_what_overlaps() {
+        let hider = |secrets: &[&str]| {
+            Hider::new(&secrets.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        let all = hider(&[
+            "test",
+            "sk_test_51N",
+            "it's-v4lue",
+            "abcd",
+            "cdef-9",
+            "ab",
+            "",
+            "a\"b-c",
+        ]);
+        for (text, hidden) in [
+            ("key sk_test_51N of test", "key [redacted] of [redacted]"),
+            ("'it''s-v4lue' it's-v4lue", "'[redacted]' [redacted]"),
+            // Two values that overlap: neither leaves a piece.
+            ("abcdef-9", "[redacted]"),
+            ("abcdabcd", "[redacted][redacted]"),
+            ("ab stays", "ab stays"),
+            (r#"{"v":"a\"b-c"}"#, r#"{"v":"[redacted]"}"#),
+            ("終abcd終", "終[redacted]終"),
+            (
+                "redis://ana:pw@cache:6379 x://a:b",
+                "redis://ana:[redacted]@cache:6379 x://a:b",
+            ),
+            // A value inside an address, and an address that is one.
+            ("redis://ana:abcd-1@cache", "redis://ana:[redacted]@cache"),
+            (
+                "redis://abcd:pw@cache",
+                "redis://[redacted]:[redacted]@cache",
+            ),
+        ] {
+            assert_eq!(all.hide(text), hidden, "{text}");
+        }
+        let whole = hider(&["redis://ana:pw@cache"]);
+        assert_eq!(whole.hide("at redis://ana:pw@cache/0"), "at [redacted]/0");
+        assert_eq!(hider(&[]).hide("x://a:b"), "x://a:b");
+        assert_eq!((all.longest, hider(&["ab"]).longest), (11, 0));
+    }
+
+    /// Values that begin with each other, in a text made of them: still one pass.
+    #[test]
+    fn many_values_cost_what_one_does() {
+        let secrets: Vec<String> = (3..600).map(|n| "a".repeat(n)).collect();
+        let many = Hider::new(&secrets);
+        let one = Hider::new(&secrets[..1]);
+        let text = "a".repeat(1 << 20);
+        let cost = |hider: &Hider| {
+            let once = || {
+                let started = std::time::Instant::now();
+                assert_eq!(hider.hide(&text), "[redacted]");
+                started.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| once()).fold(f64::MAX, f64::min)
+        };
+        let (many, one) = (cost(&many), cost(&one));
+        assert!(many < 20.0 * one, "{many} s, and {one} s for one value");
     }
 }

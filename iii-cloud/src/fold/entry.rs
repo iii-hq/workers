@@ -759,6 +759,13 @@ fn cause(bare: &str, indented: bool, traced: bool) -> Option<&str> {
     after("Next ").filter(|next| exceptional(next))
 }
 
+/// A line in the middle of a long text that says why it failed.
+pub fn tells_why(line: &str) -> bool {
+    let bare = line.trim();
+    let indented = line.starts_with([' ', '\t']);
+    cause(bare, indented, true).is_some() || !indented && exceptional(bare)
+}
+
 fn shape<'a>(text: &str, bare: &'a str, traced: bool, go: bool) -> Shape<'a> {
     let b = bare.as_bytes();
     let indented = text.starts_with([' ', '\t']);

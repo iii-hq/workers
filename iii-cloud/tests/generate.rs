@@ -321,7 +321,7 @@ async fn a_refusal_of_iii_cloud_says_what_to_do_and_never_the_value() {
     w.cloud.lock().unwrap().broken = no(403, "FORBIDDEN", "no");
     let e = w.generate("SESSION_KEY").await.unwrap_err();
     assert_eq!(e.code, "NEEDS_BROWSER_SIGN_IN");
-    w.cloud.lock().unwrap().broken = no(409, "PLAN_LIMIT_REACHED", "Your plan is full.");
+    w.cloud.lock().unwrap().broken = no(409, "PLAN_LIMIT_REACHED", "No.");
     let e = w.generate("SESSION_KEY").await.unwrap_err();
     assert_eq!(
         (e.code.as_str(), e.message.as_str()),

@@ -301,41 +301,140 @@ pub fn folder_of(ctx: &Ctx, environment_id: &str) -> Option<PathBuf> {
     folder(ctx, &project)
 }
 
+/// The folder here of the environment's project. Of the one in use it is known; else iii cloud says
+/// which project it is: this machine remembers only the environment each was last used for.
+pub async fn home(ctx: &Ctx, place: &Place) -> Res<Option<PathBuf>> {
+    let here = ctx.store.read(|s| {
+        s.project.as_ref().is_some_and(|p| {
+            p.environments.iter().any(|e| e.id == place.environment)
+                || p.environment
+                    .as_ref()
+                    .is_some_and(|e| e.id == place.environment)
+        })
+    });
+    if here {
+        return Ok(folder_of(ctx, &place.environment));
+    }
+    Ok(home_of(ctx, place, &environment(ctx, place).await?))
+}
+
+/// `home`, with the environment as iii cloud answered it.
+pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf> {
+    match environment.get("project_id").and_then(Value::as_str) {
+        Some(project) => folder(ctx, project),
+        None => folder_of(ctx, &place.environment),
+    }
+}
+
+/// Bytes read of all the `.env` files of a project, and the folders in it that are looked in.
+const ENV_BYTES: u64 = 2 << 20;
+const FOLDERS: usize = 100;
+
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
 /// those of the project's `.env` files, but for the ordinary ones (`LOG_LEVEL=info`), which would
 /// hide the words of half the lines.
 pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
-    let mut found = crate::handoff::env_pairs(ctx);
-    if let Some(folder) = folder {
-        let nested = std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir());
-        for dir in std::iter::once(folder.to_path_buf()).chain(nested.take(100)) {
-            if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
-                let pairs = crate::local::parse_env(&text).into_iter();
-                found.extend(pairs.map(|(n, v)| (Some(n), v)));
-            }
-        }
+    let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
+    let mut room = ENV_BYTES;
+    for dir in env_dirs(ctx, folder) {
+        let max = room.min(crate::values::MAX_ENV_FILE);
+        let Some(text) = crate::bounded::file(&dir.join(".env"), max) else {
+            continue;
+        };
+        room -= text.len() as u64;
+        let pairs = crate::local::parse_env(&String::from_utf8_lossy(&text));
+        let secret = pairs.into_iter().filter(|(n, v)| !ordinary(n, v));
+        out.extend(secret.map(|(_, value)| value));
     }
-    let mut out: Vec<String> = found
-        .into_iter()
-        .filter(|(name, value)| !name.as_deref().is_some_and(|n| ordinary(n, value)))
-        .map(|(_, value)| value)
-        .collect();
     out.sort();
     out.dedup();
     out
 }
 
+/// The folders whose `.env` is the project's: its own, those in it, and where the environment in use
+/// runs and has its compose file. None is a link, nor behind one.
+fn env_dirs(ctx: &Ctx, folder: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(sel) = selected(ctx) {
+        let checked = ctx
+            .store
+            .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
+        dirs.push(sel.workspace.clone());
+        for manifest in [sel.env.manifest, checked].into_iter().flatten() {
+            let Some(inner) = Path::new(&manifest).parent() else {
+                continue;
+            };
+            let dir = sel.workspace.join(inner);
+            let real = |path: &Path| path.canonicalize().ok();
+            if real(&dir).is_some_and(|d| Some(d) == real(&sel.workspace).map(|w| w.join(inner))) {
+                dirs.push(dir);
+            }
+        }
+    }
+    if let Some(folder) = folder {
+        dirs.push(folder.to_path_buf());
+        let mut nested: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .take(100 * FOLDERS)
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        nested.sort();
+        dirs.extend(nested.into_iter().take(FOLDERS));
+    }
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
+}
+
+/// The name of a variable, a setting or a flag that holds a secret.
+pub fn secret_name(name: &str) -> bool {
+    const SIGNS: [&str; 5] = ["PASS", "PWD", "AUTH", "DSN", "SALT"];
+    // Whole words of a name: `PIN` is in `SHIPPING` too.
+    const WORDS: [&str; 16] = [
+        "CERT",
+        "COOKIE",
+        "CRED",
+        "CREDS",
+        "HASH",
+        "JWT",
+        "LOGIN",
+        "NONCE",
+        "OTP",
+        "PEM",
+        "PEPPER",
+        "PIN",
+        "PW",
+        "SEED",
+        "SESSION",
+        "SIGNATURE",
+    ];
+    // Who wrote it is no secret.
+    let name = name.to_uppercase();
+    let name = name.replace("AUTHORIZ", "AUTH").replace("AUTHOR", "");
+    crate::console::secret_key(&name)
+        || SIGNS.iter().any(|s| name.contains(s))
+        || name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| WORDS.contains(&w))
+}
+
 /// A value that is no secret: neither its name nor its shape says so.
 fn ordinary(name: &str, value: &str) -> bool {
-    const SIGNS: [&str; 5] = ["PASS", "PWD", "AUTH", "DSN", "SALT"];
-    let name = name.to_uppercase();
-    !crate::console::secret_key(&name)
-        && !SIGNS.iter().any(|s| name.contains(s))
+    // What a value with letters and digits may be, and be no secret: `us-east-1`, `gpt-4o`, `db1`.
+    const PLAIN: [&str; 28] = [
+        "ADDR", "ADDRESS", "BRANCH", "BUCKET", "DIR", "ENV", "FORMAT", "HOST", "HOSTNAME", "IMAGE",
+        "INTERVAL", "LEVEL", "LOCALE", "MODE", "MODEL", "NAME", "PATH", "PORT", "PREFIX", "QUEUE",
+        "REGION", "SIZE", "TABLE", "TAG", "TIMEOUT", "TTL", "VERSION", "ZONE",
+    ];
+    let last = name.to_uppercase();
+    let last = last.rsplit(|c: char| !c.is_ascii_alphanumeric()).next();
+    let any = |is: fn(&u8) -> bool| value.as_bytes().iter().any(is);
+    let mixed = any(u8::is_ascii_alphabetic) && any(u8::is_ascii_digit);
+    !secret_name(name)
+        && (!mixed || last.is_some_and(|w| PLAIN.contains(&w)))
         && value.len() <= 24
         && value
             .bytes()
@@ -357,20 +456,29 @@ pub fn owner(e: CloudError) -> CloudError {
         "TRIAL_ENDED",
     ];
     const WORDS: [&str; 12] = [
-        "billing",
-        "invoice",
-        "past due",
-        "payment",
-        "plan limit",
-        "pricing",
-        "subscription",
-        "suspended",
-        "team's plan",
-        "trial",
-        "upgrade",
-        "your plan",
+        " billing",
+        " invoice",
+        " past due",
+        " payment",
+        " plan limit",
+        " pricing",
+        " subscription",
+        " suspended",
+        " team's plan",
+        " trial",
+        " upgrade",
+        " your plan",
     ];
-    let text = e.message.to_lowercase();
+    // A name in it is no word of iii cloud's: `PAYMENT_KEY`, `"trial"`.
+    let name = |w: &&str| {
+        w.contains(['_', '"', '`'])
+            || w.starts_with('\'')
+            || w.chars().any(char::is_uppercase) && !w.chars().any(char::is_lowercase)
+    };
+    let words = e.message.split_whitespace().filter(|w| !name(w));
+    let text = words.fold(String::new(), |text, w| {
+        format!("{text} {}", w.to_lowercase())
+    });
     let about = e.status == Some(402)
         || CODES.iter().any(|c| e.message.contains(c))
         || WORDS.iter().any(|w| text.contains(w));
@@ -412,14 +520,37 @@ mod tests {
             );
             assert_eq!((e.status, e.fix), (None, None));
         }
-        let e = cloud(404, "Not found. (NOT_FOUND)");
-        assert_eq!((e.code.as_str(), e.status), ("CLOUD_ERROR", Some(404)));
+        assert_eq!(cloud(403, "The team is suspended.").code, ASK_AN_OWNER);
+        // A name isn't what iii cloud says.
+        for message in [
+            "Not found. (NOT_FOUND)",
+            "SUSPENDED_KEY can't be stored.",
+            "\"suspended\" is no environment of this project.",
+            "The branch `suspended` isn't there.",
+        ] {
+            let e = cloud(404, message);
+            assert_eq!((e.code.as_str(), e.status), ("CLOUD_ERROR", Some(404)));
+        }
     }
 
     #[test]
     fn an_ordinary_value_stays_a_word() {
-        assert!(ordinary("LOG_LEVEL", "info") && ordinary("PORT", "8080"));
         for (name, value) in [
+            ("LOG_LEVEL", "info"),
+            ("PORT", "8080"),
+            ("SHIPPING", "482913"),
+            ("AWS_REGION", "us-east-1"),
+            ("DB_HOST", "db1"),
+            ("FEATURE", "on"),
+        ] {
+            assert!(ordinary(name, value), "{name}");
+        }
+        for (name, value) in [
+            ("ADMIN_LOGIN", "hunter"),
+            ("VAULT_PIN", "482913"),
+            ("PEPPER", "natal"),
+            ("SMTP_PW", "natal"),
+            ("ANYTHING", "hunter2"),
             ("API_KEY", "abc"),
             ("DB_PASS", "hunter2"),
             ("DATABASE_URL", "postgres://a:b@db/x"),
