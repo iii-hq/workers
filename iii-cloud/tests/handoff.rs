@@ -2819,7 +2819,9 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     let asked = iii_cloud::copy::HandoffChangesRequest {
         handoff_id: id.clone(),
     };
-    let copy = iii_cloud::copy::changes(&h.ctx, asked).await.unwrap();
+    let copy = support::live::as_person(iii_cloud::copy::changes(&h.ctx, asked))
+        .await
+        .unwrap();
     assert_eq!(
         (&copy.branch, Some(&copy.base)),
         (&first.branch, first.base.as_ref().map(|b| &b.sha))
