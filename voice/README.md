@@ -848,13 +848,17 @@ steps, whatever the version of `fp`:
 Called by itself, each works as before. Voice goes by the connection the call
 came through and what that one has registered, not by a name, which a step can
 change. The first of these calls on a connection takes about 60 ms longer, as one
-that is only just there may still get its functions. When the engine can't say
-who calls, because it doesn't answer or the caller is gone, the call does nothing
-and answers an error that says to try again. An engine listener with access rules
-has to let this worker call `engine::workers::info` and `engine::workers::list`
-and observe `engine::on-workers-changed`. A step that comes over the mesh from
-another machine comes as the mesh: only that machine's `fp` can refuse it, which
-every version after 0.4.15 does for the first group but `voice::call::start`.
+that is only just there may still get its functions, and more when the engine is
+slow to answer or many connect at the same moment. When the engine can't say who
+calls, because it doesn't answer, the caller is gone or hasn't said its name
+within 5 seconds, the call does nothing and answers an error that says to try
+again. Every SDK says the name (`engine::workers::register`); a client of your
+own that never does is always refused. An engine listener with access rules has
+to let this worker call `engine::workers::info`, `engine::workers::list` and
+`engine::functions::list`, and observe `engine::on-workers-changed`. A step that
+comes over the mesh from another machine comes as the mesh: only that machine's
+`fp` can refuse it, which every version after 0.4.15 does for the first group but
+`voice::call::start`.
 
 ## What the clean-up may change
 

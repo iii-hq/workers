@@ -12,6 +12,9 @@ use std::time::Duration;
 use common::Bus;
 use serde_json::{Value, json};
 
+/// A connection has said its name.
+const CAME: &str = "worker_metadata_updated";
+
 /// The worker under test, which never outlives it, passed or failed.
 struct Worker {
     bus: Arc<Bus>,
@@ -44,6 +47,7 @@ impl Worker {
         settings["models_dir"] = json!(models.path());
         let (bus, url) = Bus::start(settings).await;
         bus.answer("engine::workers::list", json!({ "workers": [] }));
+        bus.answer("engine::functions::list", json!({ "functions": [] }));
         let process = Command::new(env!("CARGO_BIN_EXE_voice"))
             .env("III_URL", url)
             .env("OTEL_ENABLED", "false")
@@ -71,7 +75,15 @@ impl Worker {
         .await;
     }
 
-    /// Turns reading off, from a connection without a name.
+    /// The engine says that `connection` came or left.
+    async fn hears(&self, event: &str, connection: &str) {
+        let change = json!({ "event": event, "worker_id": connection });
+        let heard = self.bus.happened("engine::on-workers-changed", change);
+        assert!(heard.await >= 1, "nobody observes who comes and leaves");
+    }
+
+    /// Turns reading off, from a connection that has said its name since, as a
+    /// page does.
     async fn turn_reading_off(&self, connection: &str) -> Value {
         let caller = json!({ "worker_id": connection });
         let off = json!({ "for": "reading", "option": "off" });
@@ -84,6 +96,7 @@ impl Worker {
 #[tokio::test]
 async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
     let worker = Worker::start(json!({ "max_sessions": 3 })).await;
+    worker.hears(CAME, "c-1").await;
     let saved = worker.turn_reading_off("c-1").await;
     assert!(saved["error"].is_null(), "{saved}");
 
@@ -105,6 +118,7 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(backend, "off", "the edit was not read");
+    worker.hears(CAME, "c-2").await;
     let saved = worker.turn_reading_off("c-2").await;
     assert!(saved["error"].is_null(), "{saved}");
     // Once for each return.
@@ -112,19 +126,19 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
     assert_eq!(worker.bus.asked("configuration::ensure").len(), 2);
 }
 
-/// A connection that called and left may have been fp, whose steps may not
-/// spend or change anything here.
+/// A step of fp may not spend or change anything here, and its connection may
+/// come and leave around its calls. A page may have called as it opened.
 #[tokio::test]
-async fn who_leaves_the_engine_is_told_to_the_steps() {
+async fn who_comes_and_who_leaves_is_told_to_the_steps() {
     let worker = Worker::start(json!({})).await;
-    let change = json!({ "event": "worker_disconnected", "worker_id": "c-gone" });
-    let heard = worker.bus.happened("engine::on-workers-changed", change);
-    assert!(heard.await >= 1, "nobody observes who leaves");
+    worker.hears(CAME, "c-page").await;
+    let there = worker.turn_reading_off("c-page").await;
+    assert!(there["error"].is_null(), "{there}");
+    worker.hears(CAME, "c-gone").await;
+    worker.hears("worker_disconnected", "c-gone").await;
     let gone = worker.turn_reading_off("c-gone").await;
     let says = gone["error"].to_string();
     assert!(says.contains("didn't say who calls"), "{gone}");
-    let there = worker.turn_reading_off("c-there").await;
-    assert!(there["error"].is_null(), "{there}");
 }
 
 /// Another screen turned live words off, and on again: nobody was asked there
