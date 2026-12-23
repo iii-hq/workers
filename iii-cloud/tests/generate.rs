@@ -175,12 +175,17 @@ async fn random_bytes_go_to_iii_cloud_and_only_the_name_comes_back() {
 
     let other = w.generate("OTHER_KEY").await.unwrap();
     assert_ne!(w.values()[1].1, first);
-    assert_eq!(other.unchecked, None);
+    let told = other.unchecked.unwrap();
+    assert!(
+        told.starts_with("Its name doesn't tell whether a random value works for OTHER_KEY."),
+        "{told}"
+    );
     // The project isn't here to tell whether iii cloud sets these: that is said.
     for name in ["STATE_URL", "QUEUE_URL", "STORAGE_LABELS_BUCKET"] {
         let told = w.generate(name).await.unwrap().unchecked.unwrap();
         assert!(
-            told.contains(&format!("whether iii cloud sets {name} itself")),
+            told.contains(&format!("whether iii cloud sets {name} itself"))
+                && told.contains(&format!("whether a random value works for {name}.")),
             "{told}"
         );
     }
@@ -287,7 +292,53 @@ async fn a_name_that_is_not_the_persons_to_set_is_refused_and_nothing_is_sent() 
     );
     assert!(w.values().is_empty());
     // The compose file is here and has no queue: the name is the person's, and it's known.
-    assert_eq!(w.generate("QUEUE_URL").await.unwrap().unchecked, None);
+    let told = w.generate("QUEUE_URL").await.unwrap().unchecked.unwrap();
+    assert!(!told.contains("iii cloud sets"), "{told}");
+}
+
+/// The same table is the native screens' (`anyTextWorks`, which is true for `works` alone): what one of them learns, the
+/// other has to know.
+#[test]
+fn what_a_name_says_of_a_random_value() {
+    let table: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/random-names.json")).unwrap();
+    assert!(table.len() > 100);
+    for row in table {
+        let name = row["name"].as_str().unwrap();
+        let told = match random_for(name) {
+            Random::Works => "works",
+            Random::Doubt => "doubt",
+            Random::Given(_) => "given",
+        };
+        assert_eq!(json!(told), row["random"], "{name}");
+    }
+}
+
+/// It would be saved, deployed, and fail when somebody uses it.
+#[tokio::test]
+async fn what_another_service_gives_is_refused_and_says_where_it_comes_from() {
+    let w = world().await;
+    for (name, says) in [
+        (
+            "RESEND_API_KEY",
+            "RESEND_API_KEY comes from Resend: copy it from your account there. A random value would be saved, and fail when it is used.",
+        ),
+        (
+            "PAYMENTS_CLIENT_SECRET",
+            "PAYMENTS_CLIENT_SECRET comes from the service it is for: copy it from there. A random value would be saved, and fail when it is used.",
+        ),
+    ] {
+        let forced = SecretGenerate {
+            replace: Some(true),
+            ..request(name)
+        };
+        let e = generate(&w.h.ctx, forced).await.unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("GIVEN_ELSEWHERE", says)
+        );
+    }
+    assert!(w.values().is_empty());
 }
 
 #[tokio::test]

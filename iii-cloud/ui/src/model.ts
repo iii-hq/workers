@@ -311,6 +311,7 @@ const OWN_WORDS = new Set([
   'PROJECT_EXISTS',
   'NO_GITHUB_REMOTE',
   'FOLDER_MISSING',
+  'GIVEN_ELSEWHERE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
