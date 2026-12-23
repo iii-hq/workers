@@ -9,7 +9,6 @@ import { boards } from '../fixtures'
 import { agent, apiPath, NOW } from '../fixtures/base'
 import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
 import { hubOf } from '../hub'
-import { PRESS_ALLOWS } from '../model'
 import { pathOf } from '../route'
 import type { BranchRef, Deploy, Status } from '../types'
 import { type Call, fakeHost, push } from './host'
@@ -24,6 +23,7 @@ import {
   flush,
   lastCall,
   mount,
+  PRESS,
   place,
   root,
   text,
@@ -32,6 +32,7 @@ import {
   usePage,
   where,
   windowOpen,
+  withProduction,
 } from './util'
 
 usePage()
@@ -871,7 +872,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     })
     const chat = { openDraft: vi.fn(), openConversation: vi.fn() }
     Object.assign(h.host.chat as object, chat)
-    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS_ALLOWS)
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.other)
     await click(btn('Fix with your agent'))
     await flush()
     const p = boards['deploy-review'].status.project
@@ -888,6 +889,11 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(chat.openDraft).not.toHaveBeenCalled()
     // It stays on the deployment: that is where the agent's bar is.
     expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe("Deployment #6 can't start as it is")
+  })
+
+  it('the button of what its plan blocks names the pull request when the environment is production', async () => {
+    await mount(withProduction(status(blocked), DEV.id, true), at, cloudList())
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.production)
   })
 
   it("1. a plan with blocking problems: can't start, fix or check, no Confirm, cancel with the confirm", async () => {

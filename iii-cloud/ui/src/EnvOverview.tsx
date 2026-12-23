@@ -658,7 +658,7 @@ export function NextCard({
           <p className="iii-cloud-desc iii-cloud-clamp4" title={next.detail}>
             {monoShas(next.detail)}
           </p>
-          {fixes && !buttons ? <PressNote host={host} /> : null}
+          {fixes && !buttons ? <PressNote host={host} status={status} envId={envId} /> : null}
           <OpenInIde host={host} context={next.ide ?? null} what="the uncommitted changes" />
         </div>
         {blocked ? (

@@ -931,9 +931,21 @@ export function followUp(s: Status, kind: HandoffKind): boolean {
   if (!a || !['starting', 'working'].includes(a.state)) return false
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') !== kind
 }
-/** What the press of a fix lets it do, said beside the button (`PressNote`). */
-export const PRESS_ALLOWS =
-  'Your agent edits a copy of your code, runs it on this machine, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. Nothing goes live.'
+
+/**
+ * What the press of a fix of this environment lets it do, said beside the button (`PressNote`). Outside production no
+ * pull request is opened; an environment that is not known counts as production, as in the worker (`leave.rs`). iii
+ * cloud says the same beside "Fix on <machine>" (`reachWords`).
+ */
+export const pressAllows = (s: Status, envId = s.project?.environment?.id): string => {
+  const p = s.project
+  const env = p?.environments.find((e) => e.id === envId) ?? (p?.environment?.id === envId ? p?.environment : null)
+  const sends =
+    env?.production === false
+      ? ' and pushes it to a branch of its own'
+      : ', pushes it to a branch of its own and opens the pull request'
+  return `Your agent edits a copy of your code, runs it on this machine${sends}, without asking. Your CI runs on that push. Nothing goes live.`
+}
 
 export const sendLabel = (s: Status, kind: HandoffKind, normal: string) =>
   followUp(s, kind) ? 'Send to your agent' : normal

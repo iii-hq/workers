@@ -16,22 +16,27 @@ import { rcValues, valueItem } from '../fixtures/values'
 import { handOff } from '../handoff'
 import { hubOf, useStatus } from '../hub'
 import { WithMiniChat } from '../MiniChat'
-import {
-  agentAsks,
-  checklist,
-  handoffMessage,
-  notConnected,
-  openProblems,
-  PRESS_ALLOWS,
-  runTail,
-  wayOf,
-} from '../model'
+import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
 import type { ChangeEvent, Deploy, Status, WorkerError } from '../types'
 import { copyFlash } from './hooks-mock'
 import { fakeHost } from './host'
-import { btn, byText, click, cloudAnswers, el, flush, lastCall, root, text, type, usePage } from './util'
+import {
+  btn,
+  byText,
+  click,
+  cloudAnswers,
+  el,
+  flush,
+  lastCall,
+  PRESS,
+  root,
+  text,
+  type,
+  usePage,
+  withProduction,
+} from './util'
 
 usePage()
 
@@ -360,12 +365,21 @@ describe('Your agent', () => {
     const click1 = await stage({ ...B('deploy-checking'), auto_fix: false }, marker)
     const clickDraft = draft(click1)
     await fire(click1, ended(found))
-    expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS_ALLOWS)
+    expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS.other)
     await click(btn('Ask your agent to fix it'))
     expect(clickDraft).toHaveBeenCalledWith(expect.anything(), { show: true })
     // Only the click says it was pressed: the page starts the other by itself.
     expect(handoffs(auto).map((c) => c.payload?.pressed)).toEqual([undefined])
     expect(handoffs(click1).map((c) => c.payload?.pressed)).toEqual([true])
+  })
+
+  it('the button of a problem names the pull request when the environment is production', async () => {
+    const h = await stage(
+      withProduction({ ...B('deploy-checking'), auto_fix: false }, found.environment_id, true),
+      marker,
+    )
+    await fire(h, ended(found))
+    expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS.production)
   })
 
   it('Do it for me asks how far to go and opens the chat with the message ready, not sent', async () => {
@@ -2544,10 +2558,16 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     })
     expect(title()).not.toMatch(/problem/)
     expect(buttonsOf()).toEqual(['Fix with your agent', 'Run again'])
-    expect(stop()?.textContent).toContain(PRESS_ALLOWS)
+    expect(stop()?.textContent).toContain(PRESS.other)
     await click([...(stop()?.querySelectorAll('button') ?? [])][0])
     await flush()
     expect(handoffs(h)[0].payload).toMatchObject({ pressed: true, problem_ids: ['local_run'] })
+  })
+
+  it('the button of the failed run names the pull request when the environment is production', async () => {
+    const st = owned('agent')
+    await stageRun(withProduction(st, st.check!.environment_id, true))
+    expect(stop()?.textContent).toContain(PRESS.production)
   })
 
   it("person: a tool missing on this machine is the person's, no count; the agent can still be asked about it", async () => {
@@ -2564,7 +2584,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     await flush()
     expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
     // It says nothing of what a fix may do, so it lets it do nothing without asking.
-    expect(stop()?.textContent).not.toContain(PRESS_ALLOWS)
+    expect(stop()?.textContent).not.toContain('Your agent edits a copy')
     expect(handoffs(h)[0].payload).not.toHaveProperty('pressed')
     expect(text()).not.toContain("Sent to your agent's chat")
   })

@@ -12,7 +12,7 @@ import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
 import type { CloudDeployment, Deploy, Status } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage, where } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, PRESS, text, usePage, where } from './util'
 
 usePage()
 
@@ -817,6 +817,8 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
       'api/worker-compose-prod.lockManifest not found.fix in the repo',
       "api/worker-compose-prod.yaml:21Container http: the worker directory api/workers/http doesn't exist.fix in the repo",
     ])
+    // Only a branch that deploys by pull request has this card, so its press opens one.
+    expect(card()?.textContent).toContain(PRESS.production)
     // Check again is the Also card's (canvas Ov4), never the first card's header; the agent's way is the check, run here.
     expect(btn('Check again')).toBeNull()
     await click(btn('Ask your agent to fix them'))

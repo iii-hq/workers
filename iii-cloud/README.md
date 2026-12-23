@@ -182,14 +182,15 @@ they refuse the function, nothing is recorded. Every other call goes on asking.
 ## What a fix does without asking
 
 One press of "Fix with your agent" on this machine, or of "Fix on <machine>" in iii cloud, is the OK for everything up to
-an open pull request. Two kinds of call then go on without asking:
+an open pull request. An environment that is not production gets none: there the fix ends on its own branch, checked, and
+you deploy it on the page. Two kinds of call then go on without asking:
 
 - creating, changing, moving and deleting files of the fix's own copy of the code (`coder::create-file`,
   `coder::update-file`, `coder::move`, `coder::delete-file`);
-- `iii-cloud::handoff::push` of that fix, which opens its pull request.
+- `iii-cloud::handoff::push` of that fix, which in production opens its pull request too.
 
 Each of these calls is in the activity's history as done by the fix, not as approved by the person. Beside the button of
-this machine the person reads what the press allows.
+this machine the person reads what the press allows there. An environment whose kind is not known counts as production.
 
 A fix handed to a chat of Claude Code changes the files of its copy the same way; what it sends from its terminal asks.
 The other agents ask for everything: what they ask does not say, in a way this worker can check, which file changes.

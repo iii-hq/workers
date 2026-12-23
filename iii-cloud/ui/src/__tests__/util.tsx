@@ -14,6 +14,22 @@ import { fakeHost, push } from './host'
 
 export { ui }
 export const onClose = vi.fn()
+/** What the press of a fix allows, word for word: the person approved the one of production. */
+export const PRESS = {
+  production:
+    'Your agent edits a copy of your code, runs it on this machine, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. Nothing goes live.',
+  other:
+    'Your agent edits a copy of your code, runs it on this machine and pushes it to a branch of its own, without asking. Your CI runs on that push. Nothing goes live.',
+}
+/** The same status with this environment production or not, and every other one the other way. */
+export const withProduction = (s: Status, envId: string, production: boolean): Status => {
+  const p = s.project as NonNullable<Status['project']>
+  const flag = <E extends { id: string }>(e: E) => ({ ...e, production: e.id === envId ? production : !production })
+  return {
+    ...s,
+    project: { ...p, environments: p.environments.map(flag), environment: p.environment && flag(p.environment) },
+  }
+}
 /** The mounted page's container and root, fresh for every test (live bindings: read them inside tests). */
 export let el: HTMLDivElement
 export let root: Root
