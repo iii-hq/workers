@@ -177,6 +177,16 @@ test "a damaged claim does not stop the others, and what it still says stays clo
     assert claimed(mut c, "named", ["b"]) == "new b"
 }
 
+test "nobody can claim the scopes of a prefix that is not valid" {
+    let (c, skipped) = restored([("a b", r#"{"functions_prefix":"a b","scopes":["x",1]}"#), ("", r#"{"functions_prefix":"","scopes":["y",1]}"#)])?
+    let damaged = "which is damaged: invalid type: integer `1`, expected a string; a scope that cannot be read from it is public"
+    assert skipped == [
+        "skipped the private namespace in a b, $damaged; these scopes stay closed: \"x\"; nobody can claim them again, because \"a b\" is not a valid prefix",
+        "skipped the private namespace in , $damaged; these scopes stay closed: \"y\"; nobody can claim them again, because \"\" is not a valid prefix",
+    ]
+    assert c.is_reserved("x") && c.is_reserved("y")
+}
+
 test "the scopes of a claim that conflicts stay closed" {
     let (c, skipped) = restored([
         ("one", r#"{"functions_prefix":"one","scopes":["shared"]}"#),

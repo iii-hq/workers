@@ -1,7 +1,7 @@
 namespace state_blood
 
 priv fn call(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
-    outcome(mut s, id, data, handlers.Rules { max_value_bytes: .None })?.reply.text
+    outcome(mut s, id, data, handlers.Rules { max_value_bytes: .None, watched: true })?.reply.text
 }
 
 priv fn outcome(mut s: store.Store, id: str, data: str, rules: handlers.Rules) -> handlers.Outcome
@@ -12,7 +12,7 @@ priv fn outcome(mut s: store.Store, id: str, data: str, rules: handlers.Rules) -
 
 /// The event of a call, or "none".
 priv fn event_of(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
-    match outcome(mut s, id, data, handlers.Rules { max_value_bytes: .None })?.change {
+    match outcome(mut s, id, data, handlers.Rules { max_value_bytes: .None, watched: true })?.change {
         .Some(c) => handlers.event(c).text,
         .None => "none",
     }
@@ -23,7 +23,7 @@ priv fn code_of(id: str, data: str) -> str fails { canon.BadJson } {
     let s = new_store()
     let input = canon.parse(std.bytes.of_str(data))?
     try {
-        let _ = handlers.dispatch(mut s, id, claims.Claims.new(), input, handlers.Rules { max_value_bytes: .None })?
+        let _ = handlers.dispatch(mut s, id, claims.Claims.new(), input, handlers.Rules { max_value_bytes: .None, watched: true })?
         "no failure"
     } catch {
         handlers.HandlerError { code, .. } => code,
@@ -130,7 +130,7 @@ test "nobody watching makes no change and the same reply" {
 
 test "only set checks the size" {
     let s = new_store()
-    let rules = handlers.Rules { max_value_bytes: .Some(10) }
+    let rules = handlers.Rules { max_value_bytes: .Some(10), watched: true }
     // 10 bytes of JSON: the quotes count, and é is two of them.
     let _ = outcome(mut s, "state::set", r#"{"scope":"s","key":"k","value":"123456é"}"#, rules)?
     for value in [r#""1234567é""#, r#""1234567\n""#, "[1,2,3,4,5]", "1234567.125"] {
@@ -178,7 +178,7 @@ priv fn guarded(mut s: store.Store, id: str, data: str) -> str fails { canon.Bad
     let _ = c.claim("wf", ["runs"])
     let input = canon.parse(std.bytes.of_str(data))?
     try {
-        let out = handlers.dispatch(mut s, id, c, input, handlers.Rules { max_value_bytes: .Some(20) })?
+        let out = handlers.dispatch(mut s, id, c, input, handlers.Rules { max_value_bytes: .Some(20), watched: true })?
         assert out.change is .None
         if out.durable { "${out.reply.text} durable" } else { out.reply.text }
     } catch {

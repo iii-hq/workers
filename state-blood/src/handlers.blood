@@ -17,7 +17,7 @@ pub struct Outcome { pub reply: state_blood.canon.Json, pub change: Option<Chang
 
 /// What the settings say, and whether anybody wants the changes. A Change is a copy of the values, so
 /// without watched there is none.
-pub struct Rules { pub max_value_bytes: Option<u64>, pub watched: bool = true }
+pub struct Rules { pub max_value_bytes: Option<u64>, pub watched: bool }
 
 /// What state::claim-namespace did. claimed: it reserved something. new_namespace: the prefix needs its
 /// functions now.
@@ -354,7 +354,7 @@ priv fn barrier(mut s: state_blood.store.Store, move data: std.json.Value) -> st
     state_blood.canon.Json.of(decision)
 }
 
-/// The outcome of a call that nobody watches.
+/// The outcome of a call that makes no event.
 priv fn quiet(move reply: state_blood.canon.Json) -> Outcome { Outcome { reply: move reply, change: .None } }
 
 /// The change of a write that just replaced old.

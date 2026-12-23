@@ -1590,7 +1590,11 @@ test('swaps with the Rust worker', async () => {
   const claim = (...scopes) => call('state::claim-namespace', { functions_prefix: 'tenant-a', scopes })
   const arrive = (id, key) => state('barrier', { event: { key }, condition_config: { id, expect: 2 } })
   const closed = async (scope) => {
-    for (const [fn, more] of [['get'], ['set', { value: 0 }], ['delete'], ['list'], ['list_keys']]) {
+    const tries = [
+      ['get'], ['set', { value: 0 }], ['delete'], ['list'], ['list_keys'], ['update', { ops: [{ type: 'set', path: '', value: 0 }] }],
+      ['compare-and-set', { value: 0 }],
+    ]
+    for (const [fn, more] of tries) {
       await assert.rejects(state(fn, { scope, key: 'k', ...more }), /RESERVED_SCOPE/, fn)
     }
   }

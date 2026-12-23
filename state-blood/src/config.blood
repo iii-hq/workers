@@ -54,7 +54,7 @@ pub fn from_json(v: std.json.Value) -> Config fails { BadConfig } {
 pub fn to_json(c: Config) -> std.json.Value {
     // Keys in order: the normalized form.
     let out = empty_object()
-    if c.adapter is .Some(a) { out.push("adapter", a.clone()) }
+    if c.adapter is .Some(a) { out.push("adapter", a) }
     if c.events_enabled is .Some(b) { out.push("events_enabled", std.json.Value.Bool { value: b }) }
     if c.max_value_bytes is .Some(n) { out.push("max_value_bytes", std.json.Value.from_u64(n)) }
     if c.save_interval_ms is .Some(n) { out.push("save_interval_ms", std.json.Value.from_u64(n)) }

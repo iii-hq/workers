@@ -111,7 +111,7 @@ pub fn restore(s: state_blood.store.Store) -> (Claims, Vec<str>) {
         }
     }
     let lines: Vec<str> = []
-    // Last: they must take nothing from a claim that holds. Only their prefix can claim them again.
+    // Last: they must take nothing from a claim that holds. Only their prefix can claim them again, if it is valid.
     for claim in skipped {
         c.give(claim.prefix, claim.scopes)
         lines.push("${claim.line}; ${c.left_closed(claim.prefix, claim.scopes)}")
@@ -148,10 +148,10 @@ pub fn read_request(move data: std.json.Value, worker_id: Option<str>) -> Reques
     for scope in scopes {
         if is_ours(scope) { fail BadClaim { why: "RESERVED_SCOPE: `$scope` is state worker bookkeeping" } }
     }
-    let .Some(worker_id) = worker_id else {
+    let .Some(caller) = worker_id else {
         fail BadClaim { why: "UNKNOWN_CALLER: the engine did not identify the caller" }
     }
-    Request { prefix: move prefix, scopes: move scopes, worker_id: worker_id.clone() }
+    Request { prefix: move prefix, scopes: move scopes, worker_id: caller.clone() }
 }
 
 /// The name of a worker, from what engine::workers::list answered.
@@ -181,7 +181,12 @@ priv fn Claims.left_closed(c: Claims, prefix: str, scopes: [str]) -> str {
     if closed.is_empty() { return "it keeps no scope closed" }
     let others = [scope.clone() for scope in all if !c.owns(prefix, scope)]
     let without = if others.is_empty() { "" } else { ", without ${listed(others)}" }
-    "these scopes stay closed: ${listed(closed)}; only $prefix can claim them again$without"
+    let who = if valid_prefix(prefix) {
+        "only $prefix can claim them again$without"
+    } else {
+        "nobody can claim them again, because ${std.json.encode(prefix)} is not a valid prefix"
+    }
+    "these scopes stay closed: ${listed(closed)}; $who"
 }
 
 /// Gives the prefix those of these scopes that nobody has.
