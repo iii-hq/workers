@@ -119,6 +119,8 @@ activity carries it out.
   `::list` have `did_not {action, since, item_id}` on it, and its history has two `health` entries with the detail
   `did_not_<action>`: `from: null` when it began, `from: "degraded"` when it was over, because the person dismissed
   the item or the activity ended. A `degraded` without them is what the provider says: it stopped answering.
+  An activity that ends did stop after all: its item closes by itself, resolved by `system` with the reason
+  `activity_ended`. One about a restart or a resume stays.
 * **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
   activity's history. `on-command-completed` is sent when a command settles. What a fix changed or sent under its
   press, with no approval, is an entry of its own there (`file_changed_by_the_fix`, `sent_by_the_fix`), never a command.

@@ -759,6 +759,28 @@ fn unmark(conn: &Connection, activity_id: &str, mark: &DidNot, rev: i64) -> rusq
     )
 }
 
+/// Why an item closed when what it is about ended.
+pub(crate) const ENDED: &str = "activity_ended";
+
+/// Closes what `activity_id`, which ends, was said not to have done and does by ending: it did stop, and
+/// nothing is left to pause. One that did not restart or go on is still so.
+pub(crate) fn close_undone(
+    conn: &Connection,
+    activity_id: &str,
+) -> rusqlite::Result<Vec<AttentionEvent>> {
+    let by = json!({ "type": "system", "reason": ENDED });
+    let mut closed = vec![];
+    for mark in marks(conn, activity_id)? {
+        if UNDONE.contains(&mark.action.as_str()) {
+            closed.extend(close_in(conn, &mark.item_id, &by, "resolved")?);
+        }
+    }
+    Ok(closed)
+}
+
+/// What an activity carries out by ending.
+const UNDONE: [&str; 3] = ["stop", "close", "pause"];
+
 /// Closes an open item, in the transaction of what closes it; [`tell`] it after.
 pub(crate) fn close_in(
     conn: &Connection,

@@ -239,6 +239,8 @@ pub fn upsert(
     }
     if is_terminal(&new_state) {
         crate::leases::release_activity(conn, &record.id, now)?;
+        let undone = crate::attention::close_undone(conn, &record.id)?;
+        out.emits.extend(undone.into_iter().map(told));
     }
     // Children that arrived before this one learn their owner now.
     rederive_children(conn, &record.id, now, out)?;
@@ -481,10 +483,17 @@ fn attention_clear(
     Ok(())
 }
 
+fn told(event: AttentionEvent) -> Emit {
+    Emit {
+        function: ATTENTION,
+        payload: json!(event),
+    }
+}
+
 /// Closes what an activity that ended still asked (its provider's approvals,
 /// questions and waits): nobody waits for the answer any more. Its provider's
-/// clear never came (the worker restarted, the machine rebooted). Failures and
-/// the control plane's own items stay.
+/// clear never came (the worker restarted, the machine rebooted). Of the control
+/// plane's own items, only what it did by ending ([`crate::attention::close_undone`]).
 pub fn close_asks_of(
     conn: &Connection,
     activity_id: &str,
@@ -498,7 +507,8 @@ pub fn close_asks_of(
     let open: Vec<(String, String, String)> = statement
         .query_map([activity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<std::result::Result<_, _>>()?;
-    let mut emits = Vec::new();
+    let undone = crate::attention::close_undone(conn, activity_id)?;
+    let mut emits: Vec<Emit> = undone.into_iter().map(told).collect();
     for (id, kind, severity) in open {
         let rev = rows::next_rev(conn)?;
         conn.execute(
@@ -507,7 +517,7 @@ pub fn close_asks_of(
             params![
                 id,
                 now,
-                json!({ "type": "system", "reason": "activity_ended" }).to_string(),
+                json!({ "type": "system", "reason": crate::attention::ENDED }).to_string(),
                 rev
             ],
         )?;
@@ -540,8 +550,9 @@ pub fn close_asks_of_ended(
 ) -> std::result::Result<Vec<Emit>, rusqlite::Error> {
     let mut statement = conn.prepare(
         "SELECT DISTINCT t.activity_id FROM attention t LEFT JOIN activities a ON a.id = t.activity_id
-         WHERE t.state = 'open' AND t.source != 'control-plane' AND t.activity_id IS NOT NULL
-           AND t.kind IN ('approval', 'question', 'action_required')
+         WHERE t.state = 'open' AND t.activity_id IS NOT NULL
+           AND (t.source != 'control-plane' AND t.kind IN ('approval', 'question', 'action_required')
+                OR t.source = 'control-plane' AND t.kind = 'failure')
            AND (a.observed_state IN ('stopped','completed','failed')
                 OR (a.id IS NULL AND t.created_at < ?1))",
     )?;
@@ -1355,13 +1366,68 @@ mod tests {
         says(6, running, Health::Healthy);
         wanted.push("degraded healthy -");
 
-        // It stopped after all: the mark is over with it, and the item says nothing more later.
-        let third = ask("c4", "stop");
+        // It stopped after all: the mark is over with it, and so is the item, which nobody dismissed. That it
+        // did not restart is still so.
+        let (third, restart) = (ask("c4", "stop"), ask("c5", "restart"));
         says(7, ObservedState::Stopped, Health::Unknown);
-        wanted.extend(["- degraded did_not_stop", "degraded unknown did_not_stop"]);
+        wanted.extend([
+            "- degraded did_not_stop",
+            "- degraded did_not_restart",
+            "degraded unknown did_not_restart",
+            "degraded unknown did_not_stop",
+        ]);
         assert_eq!((did_not(), history()), (None, words(&wanted)));
-        dismiss(&third);
-        assert_eq!(history(), wanted);
+        let ended = json!({ "type": "system", "reason": "activity_ended" });
+        assert_eq!(
+            item_state(&store, &third),
+            ("resolved".into(), Some(ended.to_string()))
+        );
+        assert_eq!(item_state(&store, &restart).0, "open");
+        dismiss(&restart);
+        assert_eq!(history(), wanted, "the item says nothing more later");
+    }
+
+    /// One raised before its end was looked at, or by an earlier version, closes on the next look.
+    #[test]
+    fn what_did_not_stop_and_ended_leaves_what_needs_the_person() {
+        let store = store_with_provider();
+        let id = job("a").id;
+        let says = |seq: u64, state: ObservedState| {
+            let mut record = job("a");
+            record.observed_state = state;
+            apply_event(&store, "default", "shell", &event("i1", 10, seq, record), 1).unwrap()
+        };
+        let ask = |command: &str| {
+            let raised = store.with_tx(|c| {
+                c.execute(
+                    "INSERT INTO commands (id, action) VALUES (?1, 'stop')",
+                    [command],
+                )?;
+                crate::attention::diverged_in(c, &id, "stop", command)
+            });
+            raised.unwrap().unwrap().item_id
+        };
+        let clears = |emits: &[Emit]| -> Vec<Value> {
+            let of = emits.iter().filter(|e| e.function == ATTENTION);
+            of.map(|e| e.payload["item_id"].clone()).collect()
+        };
+        says(1, ObservedState::Running);
+        let item = ask("c1");
+        let ended = says(2, ObservedState::Completed);
+        assert_eq!(
+            clears(&ended.emits),
+            [json!(item)],
+            "whoever shows it hears"
+        );
+        let late = ask("c2");
+        assert_eq!(item_state(&store, &late).0, "open");
+        let swept = store.with_tx(|c| close_asks_of_ended(c, 2)).unwrap();
+        assert_eq!(clears(&swept), [json!(late)]);
+        assert_eq!(item_state(&store, &late).0, "resolved");
+        let page = crate::queries::history(&store, Some(&id), None, None, None, Some(1), None);
+        let last = &page.unwrap().entries[0];
+        let words = ["from", "to", "detail"].map(|k| last[k].clone());
+        assert_eq!(words, ["degraded", "unknown", "did_not_stop"]);
     }
 
     /// What a fix did with no approval is a line of its own: nobody approved it.
