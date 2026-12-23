@@ -178,7 +178,6 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
             >
               See what it did
             </Button>
-            <PutAway of={h()} testTag={`away:${n().key}`} />
           </>
         )}
       </Match>
@@ -225,10 +224,27 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
   )
 }
 
-/** Whether its title is somebody else's words. */
-export const isQuoted = (n: Need): boolean => n.kind === 'question' || n.kind === 'back'
-export const titleOfNeed = (n: Need, waiting: Crossing | null): string =>
-  n.ready ? readyTitle(n.ready, waiting) : n.title
+/** What it is, and the way to put away what came back. */
+export function NeedTitle(props: { need: Need; waiting: Crossing | null; small?: boolean }) {
+  const n = () => props.need
+  /** What an agent asks, and what a problem was called, is others' text: large, and never bold. */
+  const role = () =>
+    n().kind === 'question' || n().kind === 'back'
+      ? props.small
+        ? 'body'
+        : 'large'
+      : props.small
+        ? 'strong'
+        : 'heading'
+  return (
+    <Row gap={8}>
+      <Text role={role()} weight={1} maxLines={props.small ? 3 : 4} testTag="need-title">
+        {n().ready ? readyTitle(n().ready as Ready, props.waiting) : n().title}
+      </Text>
+      <Show when={n().kind === 'back' && n().agent}>{(h) => <PutAway of={h()} testTag={`away:${n().key}`} />}</Show>
+    </Row>
+  )
+}
 
 export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: Crossing | null }) {
   const n = () => props.need
@@ -259,10 +275,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
           <Dated words="since" at={n().since} style="time" />
         </Show>
       </Row>
-      {/* What an agent asks, and what a problem was called, is others' text: large, and never bold. */}
-      <Text role={isQuoted(n()) ? 'large' : 'heading'} maxLines={4} testTag="need-title">
-        {titleOfNeed(n(), props.waiting)}
-      </Text>
+      <NeedTitle need={n()} waiting={props.waiting} />
       <Show when={n().kind === 'failing' && bars().requests.length > 0}>
         <Column gap={2}>
           <Marks

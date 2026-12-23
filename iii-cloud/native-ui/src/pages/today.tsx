@@ -32,7 +32,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { useKept } from '../ui/kept'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { isQuoted, NeedActions, openEnv, titleOfNeed } from '../ui/need'
+import { NeedActions, NeedTitle, openEnv } from '../ui/need'
 import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { openDeploy } from '../ui/version'
@@ -297,9 +297,7 @@ function EnvLine(props: {
               gap={8}
               testTag={n().key}
             >
-              <Text role={isQuoted(n()) ? 'body' : 'strong'} maxLines={3}>
-                {titleOfNeed(n(), n().ready ? props.waiting : null)}
-              </Text>
+              <NeedTitle need={n()} waiting={n().ready ? props.waiting : null} small />
               <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>
                 {n().detail}
               </Text>
