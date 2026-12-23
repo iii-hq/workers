@@ -353,6 +353,9 @@ pub struct Sess {
     /// Types them one after another, in the order they were taken: two
     /// typed at once would mix, and Claude Code reads them in typing order.
     pub typing: Chain,
+    /// Names on their way to the harness (`named.rs`), which the transcript
+    /// does not wait for.
+    pub naming: Chain,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -509,6 +512,8 @@ pub struct Sess {
     /// Claude Code's sign-in error in a wake whose Chat turn had not come
     /// yet: that turn fails on it when it comes (D396).
     pub early_failure: Option<crate::cli::accounts::Failure>,
+    /// The name and summary the harness was last given (`named.rs`).
+    pub named: crate::cli::named::Named,
 }
 
 impl Sess {
@@ -533,6 +538,7 @@ impl Sess {
             retrying: Default::default(),
             steers: Vec::new(),
             typing: Chain::new(),
+            naming: Chain::new(),
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
@@ -594,6 +600,7 @@ impl Sess {
             last_switch: None,
             switch_ended: None,
             early_failure: None,
+            named: Default::default(),
             term_card: None,
             term_by_hand: None,
             term_missed: 0,
