@@ -32,6 +32,7 @@ import {
   Text,
   Timestamp,
   type Tone,
+  untrack,
 } from '@iii-dev/native-ui'
 import { handKey, handOver, isBusy } from '../actions'
 import type { Deployment, Level } from '../model/api'
@@ -72,6 +73,8 @@ export const TONE: Record<Level, Tone> = { debug: 'faint', info: 'muted', warn: 
 
 // ── The rows ────────────────────────────────────────────────────────────────
 
+/** Rows made in one step. */
+const ROWS = 60
 /** The width of the small charts, and of the version over them. */
 const CHART = 96
 
@@ -150,16 +153,31 @@ export function SaidList(props: {
 }) {
   const p = () => props.place
   const rows = createList<SaidRow>({ key: 'key', kind: 'kind' })
+  // Four hundred rows in one step would hold the screen: the first ones at once, the others right after.
   createEffect(() => {
     const open = p().open()
-    rows.set(
-      props
-        .sections()
-        .flatMap((x, i) => [
-          { ...BLANK, key: `head ${x.id} ${i}`, kind: 0 as const, title: x.title, aside: grouped(x.sentences.length) },
-          ...x.sentences.map((s) => rowOf(p(), s, open)),
-        ]),
-    )
+    const all = props.sections().flatMap((x, i): (() => SaidRow)[] => [
+      () => ({
+        ...BLANK,
+        key: `head ${x.id} ${i}`,
+        kind: 0 as const,
+        title: x.title,
+        aside: grouped(x.sentences.length),
+      }),
+      ...x.sentences.map((s) => () => rowOf(p(), s, open)),
+    ])
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const had = untrack(() => rows.items().length)
+    const made: SaidRow[] = []
+    const more = () => {
+      for (const make of all.slice(made.length, made.length + ROWS)) made.push(make())
+      const rest = made.length < all.length
+      // What was there stays until its turn comes, so nothing moves under the finger.
+      if (!rest || made.length >= had) rows.set([...made])
+      if (rest) soon = setTimeout(more, 0)
+    }
+    untrack(more)
+    onCleanup(() => clearTimeout(soon))
   })
   const line = () => liveAt(p())
   return (

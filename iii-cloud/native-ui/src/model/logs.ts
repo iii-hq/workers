@@ -18,10 +18,14 @@ const HIDDEN =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what is taken out
   /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\ufff0-\uffff]/g
 
+const UNUSUAL = /[^ -~\n]/
+
 /** A stranger's text as it is safe to show and to copy: at most `most` characters of it. */
 export function clean(text: string, most = 4096): string {
   const cut = text.length > most
   const some = cut ? text.slice(0, most) : text
+  // Most lines are plain letters: nothing to look for in them.
+  if (!UNUSUAL.test(some)) return cut ? `${some}…` : some
   const out = some
     .replace(ESCAPES, '')
     .replace(/\r\n?/g, '\n')
@@ -32,7 +36,10 @@ export function clean(text: string, most = 4096): string {
   return cut ? `${out}…` : out
 }
 /** The same on one line. */
-export const oneLine = (text: string, most = 400): string => clean(text, most).replace(/\s+/g, ' ').trim()
+export const oneLine = (text: string, most = 400): string => {
+  const said = clean(text, most)
+  return (/\s\s|[^\S ]/.test(said) ? said.replace(/\s+/g, ' ') : said).trim()
+}
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
@@ -114,65 +121,71 @@ const readCapped = (raw: unknown): Capped | null => {
   return o ? { at: time(o.at), message: str(o.message) ?? 'Not all of it was read.' } : null
 }
 
-export function readSaidLog(raw: unknown): SaidLog | null {
+function readSentence(entry: unknown): Sentence | null {
+  const g = obj(entry)
+  const [id, say] = [str(g?.id), str(g?.say)]
+  if (!g || !id || !say) return null
+  const sample = obj(g.sample)
+  const at = time(sample?.at)
+  const before = obj(g.before)
+  return {
+    id,
+    say: oneLine(say, 600),
+    holes: list(g.holes).map((h): Hole => {
+      const x = obj(h)
+      return {
+        kind: (KINDS.has(String(x?.kind)) ? x?.kind : 'text') as HoleKind,
+        values: list(x?.values).flatMap((v) => {
+          const one = obj(v)
+          return typeof one?.value === 'string' ? [{ value: oneLine(one.value, 120), count: count(one.count) }] : []
+        }),
+        distinct: count(x?.distinct),
+        min: num(x?.min),
+        max: num(x?.max),
+      }
+    }),
+    who: whoOf(g.worker, g.source),
+    worker: str(g.worker),
+    level: levelOf(g.level),
+    count: count(g.count),
+    first: time(g.first),
+    last: time(g.last),
+    buckets: list(g.buckets).map(count),
+    state: STATES.has(String(g.state)) ? (g.state as SaidState) : 'unknown',
+    sample:
+      sample && at !== null
+        ? { at, text: str(sample.text) ?? '', body: str(sample.body), trace: str(sample.trace_id) }
+        : null,
+    before: num(before?.count),
+    beforeBuckets: list(before?.buckets).map(count),
+  }
+}
+
+/** All of an answer but its sentences: those are read a few at a time (`readSome`). */
+export function readSaidLog(raw: unknown, sentences?: readonly Sentence[]): SaidLog | null {
   const o = obj(raw)
   if (!o || !Array.isArray(o.groups)) return null
   const c = obj(o.compared)
   const deployment = str(c?.deployment_id)
   const rest = obj(o.rest)
-  const seen = new Set<string>()
   return {
     read: count(o.read),
     capped: readCapped(o.capped),
     compared: deployment
       ? { deployment, number: num(c?.number), live: time(c?.live_at), unknown: str(c?.unknown) }
       : null,
-    sentences: o.groups.flatMap((entry): Sentence[] => {
-      const g = obj(entry)
-      const [id, say] = [str(g?.id), str(g?.say)]
-      if (!g || !id || !say || seen.has(id)) return []
-      seen.add(id)
-      const sample = obj(g.sample)
-      const at = time(sample?.at)
-      return [
-        {
-          id,
-          say: oneLine(say, 600),
-          holes: list(g.holes).map((h): Hole => {
-            const x = obj(h)
-            return {
-              kind: (KINDS.has(String(x?.kind)) ? x?.kind : 'text') as HoleKind,
-              values: list(x?.values).flatMap((v) => {
-                const one = obj(v)
-                return typeof one?.value === 'string'
-                  ? [{ value: oneLine(one.value, 120), count: count(one.count) }]
-                  : []
-              }),
-              distinct: count(x?.distinct),
-              min: num(x?.min),
-              max: num(x?.max),
-            }
-          }),
-          who: whoOf(g.worker, g.source),
-          worker: str(g.worker),
-          level: levelOf(g.level),
-          count: count(g.count),
-          first: time(g.first),
-          last: time(g.last),
-          buckets: list(g.buckets).map(count),
-          state: STATES.has(String(g.state)) ? (g.state as SaidState) : 'unknown',
-          sample:
-            sample && at !== null
-              ? { at, text: str(sample.text) ?? '', body: str(sample.body), trace: str(sample.trace_id) }
-              : null,
-          before: num(obj(g.before)?.count),
-          beforeBuckets: list(obj(g.before)?.buckets).map(count),
-        },
-      ]
-    }),
+    sentences: sentences ?? readSome(o.groups),
     rest: rest ? { sentences: count(rest.groups), lines: count(rest.lines) } : null,
   }
 }
+/** Each once, by its id: `seen` goes from one part of an answer to the next. */
+export const readSome = (groups: readonly unknown[], seen = new Set<string>()): Sentence[] =>
+  groups.flatMap((entry) => {
+    const s = readSentence(entry)
+    if (!s || seen.has(s.id)) return []
+    seen.add(s.id)
+    return [s]
+  })
 
 /** Lines of one sentence, newest first (`iii-cloud::logs::lines`). */
 export interface SaidLine extends LogText {

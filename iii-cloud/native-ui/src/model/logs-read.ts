@@ -2,8 +2,8 @@
 
 import { type Accessor, createEffect, createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
 import type { Ask } from '../store'
-import { type Env, iso, list } from './api'
-import { readSaidLines, readSaidLog, type SaidLines, type SaidLog } from './logs'
+import { type Env, iso, list, obj } from './api'
+import { readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
 import { HOUR, MINUTE, Refusal } from './words'
 
 export const LOG = {
@@ -33,6 +33,10 @@ const sure = <T>(value: T | null): T => {
   return value
 }
 
+/** Four hundred sentences in one go would hold the screen: so many, then the host has its turn. */
+const AT_ONCE = 80
+export const breath = (): Promise<void> => new Promise((go) => setTimeout(go, 0))
+
 /** When the answer was asked for: its window ends there. */
 export interface Told extends SaidLog {
   from: number
@@ -48,7 +52,15 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
     if (by.search) payload.search = by.search
     if (by.worker) payload.worker = by.worker
     if (by.problems) payload.level = 'warn'
-    return { ...sure(readSaidLog(await iii.call(LOG.said, payload, { timeoutMs: 25_000 }))), from, to }
+    const raw = await iii.call(LOG.said, payload, { timeoutMs: 25_000 })
+    const groups = list(obj(raw)?.groups)
+    const seen = new Set<string>()
+    const sentences: Sentence[] = []
+    for (let i = 0; i < groups.length; i += AT_ONCE) {
+      if (i) await breath()
+      sentences.push(...readSome(groups.slice(i, i + AT_ONCE), seen))
+    }
+    return { ...sure(readSaidLog(raw, sentences)), from, to }
   },
 })
 

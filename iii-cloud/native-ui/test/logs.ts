@@ -407,7 +407,8 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
       ? {
           at: iso(lines[0].t),
           reason: 'lines',
-          message: 'One call reads 20,000 lines: the log before this was not read.',
+          message:
+            'This is as much of the log as is read at once (20000 lines at most). Pick a shorter time to see it all.',
         }
       : null,
     compared:
