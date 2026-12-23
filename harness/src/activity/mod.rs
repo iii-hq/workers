@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use futures_util::StreamExt as _;
+use iii_activity::channel;
 use iii_activity::{
     ActivityRecord, CommandRequest, CommandResponse, Handlers, InspectRequest, InspectResponse,
     ObservedState, ProviderManifest, ProviderRuntime, RespondRequest, RespondResponse,
@@ -949,19 +950,26 @@ impl Refusal {
             message: message.to_owned(),
         }
     }
+
+    /// Nobody said that the answer was taken, for `error`: the item stays open
+    /// to try again. The person reads what happened, never the error.
+    fn unanswered(error: &impl std::fmt::Display) -> Self {
+        tracing::warn!(%error, "an answer to an item was not taken");
+        let reason = match channel::may_have_counted(error) {
+            true => channel::NO_ANSWER,
+            false => "failed",
+        };
+        Self::new(reason, channel::unanswered(error))
+    }
 }
 
 impl From<HarnessError> for Refusal {
     /// A card that is no longer open is a refusal; anything else the
     /// caller may try again.
     fn from(error: HarnessError) -> Self {
-        let reason = match error {
-            HarnessError::InvalidRequest(_) => "not_open",
-            _ => "failed",
-        };
-        Self {
-            reason,
-            message: error.to_string(),
+        match error {
+            HarnessError::InvalidRequest(_) => Self::new("not_open", &error.to_string()),
+            _ => Self::unanswered(&error),
         }
     }
 }
@@ -1024,10 +1032,7 @@ async fn resolve_approval(
             timeout_ms: Some(timeout_ms),
         })
         .await
-        .map_err(|error| Refusal {
-            reason: "failed",
-            message: format!("approval::resolve: {error}"),
-        })?;
+        .map_err(|error| Refusal::unanswered(&error))?;
     // Settled elsewhere, or held for something else: this answer did nothing.
     match answer["resolved"] == false {
         true => Err(gone()),

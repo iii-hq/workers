@@ -171,6 +171,48 @@ fn answer_and_dismiss_go_to_the_ask_store_and_nothing_else_is_taken() {
     );
 }
 
+/// What the control plane, and through it a channel, tells the person.
+#[test]
+fn an_answer_nobody_took_says_what_happened_and_never_the_error() {
+    let gate = |inner: &str| iii_sdk::Error::Remote {
+        code: "invocation_failed".into(),
+        message: format!(
+            "handler error: approval/harness_unavailable: harness::function::resolve failed: {inner}"
+        ),
+        stacktrace: None,
+    };
+    for (refusal, reason, said) in [
+        (
+            Refusal::unanswered(&gate("remote error (function_not_found): no such function")),
+            "failed",
+            "Nothing was decided",
+        ),
+        (
+            HarnessError::State("disk full".into()).into(),
+            "failed",
+            "Nothing was decided",
+        ),
+        // Out of time here, or in the gate's own call: it may have counted.
+        (
+            Refusal::unanswered(&iii_sdk::Error::Timeout),
+            "no_answer",
+            "may or may not have counted",
+        ),
+        (
+            Refusal::unanswered(&gate("invocation timed out")),
+            "no_answer",
+            "may or may not have counted",
+        ),
+    ] {
+        assert_eq!(refusal.reason, reason);
+        let text = &refusal.message;
+        assert!(text.contains(said) && text.contains("ry again"), "{text}");
+        for raw in ["::", "error", "invocation", "disk"] {
+            assert!(!text.contains(raw), "{text}");
+        }
+    }
+}
+
 #[test]
 fn an_answer_from_the_activity_page_says_so_and_names_the_person() {
     let by = answer_by(&Some("u_1".into()));
