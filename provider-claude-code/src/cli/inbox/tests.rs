@@ -191,22 +191,3 @@ fn a_card_says_when_its_message_expires() {
     assert_eq!(expires_ms(None, Some(None), 5), None);
     assert_eq!(expires_ms(None, None, 5), Some(300_005));
 }
-
-#[test]
-fn a_session_with_its_own_deadline_gets_no_other() {
-    let root = tempfile::tempdir().unwrap();
-    let main = root.path().join("settings.json");
-    std::fs::write(
-        &main,
-        json!({ "env": { TIMEOUT_ENV: "86400000", "B": "2" }, "hooks": { "Stop": [] } })
-            .to_string(),
-    )
-    .unwrap();
-    write_own_deadline(&main).unwrap();
-    let own = own_deadline_file(&main);
-    assert_eq!(own.file_name().unwrap(), "settings-own-deadline.json");
-    assert_eq!(
-        read(&own),
-        json!({ "env": { "B": "2" }, "hooks": { "Stop": [] } })
-    );
-}

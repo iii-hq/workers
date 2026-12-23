@@ -113,8 +113,9 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   that misses the other half is still a choice.
 - **`voice::voices::list`** lists the voices of a service by name, your own and
   cloned ones first, with a search. `sample.url` plays one for free; without it
-  `voice::voices::sample` says a sentence, and `sample.says` tells that it uses
-  your account.
+  `voice::voices::sample` says a sentence, in the language you name or the
+  voice's own, and answers its sound with the sentence in `text`; `sample.says`
+  tells that it uses your account.
 - **Voice never changes who does it by itself.** When a service fails, the error
   says what happened and the ways out (`ways_out`: another key, the account, try
   again, choose another). It does not turn to another service or to a local
@@ -156,6 +157,8 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   beside the options that listen is who tidies (`local: true` runs on the
   engine's own machine and needs no yes). Without it neither the text nor the
   `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
+  Its code `stays_on_engine` asks for no yes: a step of a pipe opened or ended
+  the dictation, or Voice could not tell who did, and no yes changes that.
   `stop` without `agreed` goes by the one of `start`.
 - **Absent, nothing is refused**, and every caller of before works as it did.
   A Voice of before ignores the field: `provider` on the options of

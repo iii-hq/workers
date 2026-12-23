@@ -53,15 +53,16 @@ pub struct Launch {
     /// `restart_mode`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
-    /// How long its held messages wait for the person, when the worker's
-    /// settings said so at its last start (`inbox.rs`). None: it started
-    /// before they did, or on a deadline of Claude Code's own settings.
+    /// How long its held messages wait for the person, as its settings file
+    /// says (`settings.rs`). None: Claude Code's own settings choose the
+    /// deadline, or the file said none yet when it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_ms: Option<u64>,
-    /// Claude Code's own settings chose the deadline when it started with
-    /// its flags, so the worker's did not.
+    /// It was started on the conversation's own settings file, which says
+    /// which conversation it is (`settings.rs`), not on the one they all
+    /// shared before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub own_deadline: bool,
+    pub own_settings: bool,
 }
 
 impl Launch {
@@ -357,6 +358,9 @@ pub struct Sess {
     /// Types them one after another, in the order they were taken: two
     /// typed at once would mix, and Claude Code reads them in typing order.
     pub typing: Chain,
+    /// Names on their way to the harness (`named.rs`), which the transcript
+    /// does not wait for.
+    pub naming: Chain,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -395,6 +399,9 @@ pub struct Sess {
     /// deleted: Claude Code keeps their files, and a scan must not open
     /// them again.
     pub deleted_children: Vec<String>,
+    /// Its background sessions that `claude rm` was not to forget
+    /// (`forget_bg`): their daemons may still list them.
+    pub left: Vec<Left>,
     /// An iii agent started this conversation as its sub-agent
     /// (`delegated.rs`): it never runs with more permission than the
     /// person's own conversations.
@@ -525,6 +532,8 @@ pub struct Sess {
     /// Claude Code's sign-in error in a wake whose Chat turn had not come
     /// yet: that turn fails on it when it comes (D396).
     pub early_failure: Option<crate::cli::accounts::Failure>,
+    /// The name and summary the harness was last given (`named.rs`).
+    pub named: crate::cli::named::Named,
 }
 
 impl Sess {
@@ -549,6 +558,7 @@ impl Sess {
             retrying: Default::default(),
             steers: Vec::new(),
             typing: Chain::new(),
+            naming: Chain::new(),
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
@@ -569,6 +579,7 @@ impl Sess {
             floor: None,
             children: Vec::new(),
             deleted_children: Vec::new(),
+            left: Vec::new(),
             delegated: false,
             parent: None,
             agent_id: None,
@@ -609,6 +620,7 @@ impl Sess {
             last_switch: None,
             switch_ended: None,
             early_failure: None,
+            named: Default::default(),
             term_card: None,
             held: None,
             held_look: None,
@@ -640,6 +652,27 @@ impl Sess {
 pub struct SavedState {
     #[serde(default)]
     pub sessions: Vec<SavedSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<Deleted>,
+}
+
+/// A background session a daemon may still list, and start again on its
+/// conversation's settings file (`settings.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Left {
+    /// The Claude Code folder of its daemon.
+    pub folder: PathBuf,
+    pub bg: String,
+}
+
+/// A deleted conversation, for as long as sessions of it are left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub session_id: String,
+    /// For its settings file, written again at each boot.
+    #[serde(default)]
+    pub delegated: bool,
+    pub left: Vec<Left>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -668,6 +701,8 @@ pub struct SavedSession {
     pub children: Vec<SavedChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_children: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Left>,
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
@@ -830,7 +865,7 @@ mod tests {
             skip_seen: None,
             mode_reset: false,
             waits_ms: None,
-            own_deadline: false,
+            own_settings: true,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

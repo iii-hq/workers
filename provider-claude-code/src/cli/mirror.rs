@@ -231,6 +231,9 @@ impl Worker {
                 self.on_peer(id, entry, true).await
             }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
+            // Claude Code's name for the session, written again now and then.
+            Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
+            Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
             _ => {}
         }
     }

@@ -54,6 +54,8 @@ pub struct World {
     pub sessions: HashMap<String, Sess>,
     /// Claude Code agent id -> the sub-agent's Chat session id.
     pub by_agent: HashMap<String, String>,
+    /// The deleted conversations a daemon may still list a session of.
+    pub deleted: Vec<crate::cli::sess::Deleted>,
 }
 
 pub struct Worker {
@@ -71,6 +73,9 @@ pub struct Worker {
     /// Why the boot could not finish (its settings file): turns that would
     /// start Claude Code are refused with it.
     boot_error: std::sync::OnceLock<String>,
+    /// What Claude Code starts with (`hooks::settings`), for each
+    /// conversation's own file. Made at the boot.
+    pub(crate) settings: std::sync::OnceLock<Value>,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
@@ -171,6 +176,7 @@ impl Worker {
             tracing::warn!("sessions.json unreadable; starting without the saved conversations");
             return changed;
         };
+        self.world().deleted = saved.deleted;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -183,6 +189,7 @@ impl Worker {
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
+            s.left = saved.left;
             s.delegated = saved.delegated;
             s.steers = saved
                 .steers
@@ -387,6 +394,7 @@ impl Worker {
                 config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                left: s.left.clone(),
                 delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
@@ -397,7 +405,10 @@ impl Worker {
                 let_through: s.let_through.clone(),
             });
         }
-        SavedState { sessions }
+        SavedState {
+            sessions,
+            deleted: w.deleted.clone(),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -652,6 +663,7 @@ impl Worker {
             stream_on: AtomicBool::new(false),
             resumed,
             boot_error: std::sync::OnceLock::new(),
+            settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
             check: Mutex::new(None),
@@ -664,7 +676,7 @@ impl Worker {
         })
     }
 
-    async fn boot(self: &Arc<Self>) -> Result<()> {
+    pub(crate) async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         let changed = self.load_state().await;
         // The background items that ended while the worker was away are
@@ -738,27 +750,20 @@ impl Worker {
         let settings = std::env::current_exe()
             .map_err(anyhow::Error::from)
             .and_then(|exe| {
-                hooks::write_settings(
-                    &config.settings_file(),
+                let mut settings = hooks::settings(
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
                     config.engine_url.as_deref(),
-                )
-            })
-            // An agent's sub-agents start on their own copy (`delegated.rs`).
-            .and_then(|()| {
-                crate::cli::delegated::write_settings(
-                    &config.settings_file(),
-                    &config.delegated_settings_file(),
-                )
-            })
-            // Both again for a session whose held messages expire when
-            // Claude Code's own settings say (`inbox.rs`).
-            .and_then(|()| crate::cli::inbox::write_own_deadline(&config.settings_file()))
-            .and_then(|()| {
-                crate::cli::inbox::write_own_deadline(&config.delegated_settings_file())
+                );
+                let _ = self.settings.set(settings.clone());
+                hooks::write_settings(&config.settings_file(), &settings)?;
+                // An agent's sub-agents never skip permission questions
+                // (`delegated.rs`).
+                crate::cli::delegated::restrict(&mut settings);
+                hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
+        self.refresh_conversation_settings();
         // Without its settings file a new session would start on stale ones
         // (another proxy or hook socket, or none): turns that start Claude
         // Code are refused, while the sessions already running are still
@@ -777,6 +782,8 @@ impl Worker {
         self.spawn_loops();
         let me = self.clone();
         tokio::spawn(async move { me.in_use_after_boot().await });
+        let me = self.clone();
+        tokio::spawn(async move { me.sweep_conversation_settings().await });
         settings?;
         tracing::info!(claude = %config.claude_bin.display(), "the Claude Code harness is ready");
         Ok(())
@@ -1794,7 +1801,7 @@ mod tests {
                 skip_seen: None,
                 mode_reset: false,
                 waits_ms: None,
-                own_deadline: false,
+                own_settings: true,
             });
         });
         w.save_state();

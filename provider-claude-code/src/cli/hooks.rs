@@ -23,6 +23,8 @@
 //! whoever started the daemon, not the one of each `claude --bg`: what a
 //! session needs from the worker has to come through its settings.
 //!
+//! So does which conversation it is, in a file of its own (`settings.rs`).
+//!
 //! - PreToolUse on every tool (`--gate`): a call a conversation rule the
 //!   person removed in the Chat would still allow (Claude Code keeps session
 //!   rules in memory until the session restarts) is answered
@@ -65,14 +67,14 @@ const GATE_TIMEOUT_S: u64 = 5;
 /// AskUserQuestion hook's.
 pub const GATE: &str = "iii_gate";
 
-/// Writes the settings file every background session starts with.
-pub fn write_settings(
-    file: &Path,
+/// The settings every background session starts with, of no conversation in
+/// particular ([`for_conversation`] says which).
+pub fn settings(
     exe: &Path,
     socket: Option<&Path>,
     proxy: Option<&ProxyEnv>,
     engine_url: Option<&str>,
-) -> Result<()> {
+) -> Value {
     let mut settings = serde_json::Map::new();
     let mut env = json!({});
     if let Some(proxy) = proxy {
@@ -88,8 +90,6 @@ pub fn write_settings(
     if let Some(url) = engine_url {
         env["III_URL"] = json!(url);
     }
-    // A held message waits for the person (held-messages §1.4).
-    env[crate::cli::inbox::TIMEOUT_ENV] = json!(crate::cli::inbox::given_ms().to_string());
     settings.insert("env".into(), env);
     if let Some(socket) = socket {
         let command = format!(
@@ -114,14 +114,40 @@ pub fn write_settings(
             }),
         );
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+    let mut settings = Value::Object(settings);
+    for_conversation(&mut settings, "", "");
+    settings
+}
+
+/// `settings` for the conversation `session_id` of the harness `harness_id`:
+/// what its shell has as `III_SESSION_ID` and `III_HARNESS_ID`.
+pub fn for_conversation(settings: &mut Value, session_id: &str, harness_id: &str) {
+    settings["env"]["III_SESSION_ID"] = json!(session_id);
+    settings["env"]["III_HARNESS_ID"] = json!(harness_id);
+}
+
+/// Writes a settings file, readable by its owner only, also when somebody
+/// had opened it to others. One that says the same already, and is so, is
+/// left alone. Another is renamed over it, never half
+/// written: a session its daemon starts just then would have no hooks, so no
+/// permission gate. One that runs reads neither (Claude Code 2.1.357 doesn't
+/// watch the file of `--settings`, renamed over or written in place).
+pub fn write_settings(file: &Path, settings: &Value) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let text = format!("{}\n", serde_json::to_string_pretty(settings)?);
+    let private = std::fs::symlink_metadata(file)
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o600);
+    if private && std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
+        return Ok(());
     }
-    let text = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&Value::Object(settings))?
-    );
-    write_private(file, text.as_bytes())
+    let write = || crate::cli::rules::write_atomic_private(file, text.as_bytes());
+    match write() {
+        // Its temporary file went before the rename: another worker's boot
+        // may have taken it for one a crash left.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => write(),
+        written => written,
+    }
+    .with_context(|| format!("writing {}", file.display()))
 }
 
 /// Writes `bytes` to `file`, readable by its owner only.
@@ -470,21 +496,16 @@ mod tests {
 
     #[test]
     fn settings_carry_the_hooks_and_the_proxy() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("s.json");
         let proxy = ProxyEnv {
             url: "http://127.0.0.1:1".into(),
             ca_crt: "/x/ca.crt".into(),
         };
-        write_settings(
-            &file,
+        let v = settings(
             Path::new("/bin/provider-claude-code"),
             Some(Path::new("/s/hook.sock")),
             Some(&proxy),
             None,
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        );
         assert_eq!(v["env"]["HTTPS_PROXY"], "http://127.0.0.1:1");
         assert_eq!(v["env"]["NODE_EXTRA_CA_CERTS"], "/x/ca.crt");
         assert!(v["env"].get("III_URL").is_none());
@@ -516,32 +537,138 @@ mod tests {
     // the daemon it runs under has no III_URL, or another engine's.
     #[test]
     fn settings_carry_the_engine_address_with_and_without_the_proxy() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("s.json");
         let proxy = ProxyEnv {
             url: "http://127.0.0.1:1".into(),
             ca_crt: "/x/ca.crt".into(),
         };
         let env = |proxy: Option<&ProxyEnv>, engine_url: Option<&str>| -> Value {
-            write_settings(&file, Path::new("/bin/p"), None, proxy, engine_url).unwrap();
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-            v["env"].clone()
+            settings(Path::new("/bin/p"), None, proxy, engine_url)["env"].clone()
         };
         let both = env(Some(&proxy), Some("ws://127.0.0.1:2"));
         assert_eq!(both["III_URL"], "ws://127.0.0.1:2");
         assert_eq!(both["HTTPS_PROXY"], "http://127.0.0.1:1");
-        assert_eq!(
-            env(None, Some("ws://127.0.0.1:2")),
-            json!({
-                "III_URL": "ws://127.0.0.1:2",
-                "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "86400000",
-            })
-        );
+        let alone = env(None, Some("ws://127.0.0.1:2"));
+        assert_eq!(alone["III_URL"], "ws://127.0.0.1:2");
+        assert!(alone.get("HTTPS_PROXY").is_none());
         assert!(env(Some(&proxy), None).get("III_URL").is_none());
+    }
+
+    // Prevents: a session acting on another conversation, whose ids it has
+    // from the daemon it runs under: one started from that conversation's
+    // shell. Settings with no conversation to name empty them.
+    #[test]
+    fn settings_name_the_conversation_or_none() {
+        let mut v = settings(Path::new("/bin/p"), None, None, None);
         assert_eq!(
-            env(None, None),
-            json!({ "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "86400000" })
+            v["env"],
+            json!({ "III_SESSION_ID": "", "III_HARNESS_ID": "" })
         );
+        for_conversation(&mut v, "s_1", "claude-code");
+        assert_eq!(
+            v["env"],
+            json!({ "III_SESSION_ID": "s_1", "III_HARNESS_ID": "claude-code" })
+        );
+    }
+
+    #[test]
+    fn a_settings_file_is_its_owners_and_written_when_it_changes() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude-settings/s_1.json");
+        write_settings(&file, &json!({ "a": 1 })).unwrap();
+        let made = std::fs::metadata(&file).unwrap();
+        assert_eq!(made.permissions().mode() & 0o777, 0o600);
+        // The same again is the same file still.
+        write_settings(&file, &json!({ "a": 1 })).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), made.ino());
+        write_settings(&file, &json!({ "a": 2 })).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"a\": 2\n}\n"
+        );
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600);
+        // Somebody opened it to others: not after this, changed or not.
+        for a in [2, 3] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_settings(&file, &json!({ "a": a })).unwrap();
+            assert_eq!(mode(), 0o600, "{a}");
+        }
+        // Nor through a link to a file that is.
+        let open = dir.path().join("open.json");
+        std::fs::copy(&file, &open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&open, &file).unwrap();
+        write_settings(&file, &json!({ "a": 3 })).unwrap();
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
+        assert_eq!(mode(), 0o600);
+    }
+
+    // Prevents: every turn refused because another worker's boot swept the
+    // temporary file of the shared settings as they were written.
+    #[test]
+    fn a_settings_file_whose_temporary_file_went_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude-settings.json");
+        let swept = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !swept.load(Ordering::SeqCst) {
+                    for found in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                        let temporary = found.path().extension().is_some_and(|e| e == "tmp");
+                        // Gone before its rename, or this would fail.
+                        if temporary && std::fs::remove_file(found.path()).is_ok() {
+                            return swept.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut n = 0;
+            while !swept.load(Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < deadline, "none was swept");
+                n += 1;
+                let written = write_settings(&file, &json!({ "n": n }));
+                swept.fetch_or(written.is_err(), Ordering::SeqCst);
+                written.unwrap();
+            }
+            let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(now["n"], n);
+        });
+    }
+
+    // Prevents: a session that starts while its settings are written finding
+    // none: no hooks, so no permission gate.
+    #[test]
+    fn a_settings_file_is_never_read_half_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude-settings/s_1.json");
+        let at = |n: usize| json!({ "n": n, "hooks": "h".repeat(64 * 1024) });
+        write_settings(&file, &at(0)).unwrap();
+        let written = AtomicBool::new(false);
+        let reads = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut reads = 0;
+                while !written.load(Ordering::SeqCst) {
+                    let read = std::fs::read(&file).unwrap();
+                    let read: Value = serde_json::from_slice(&read)
+                        .unwrap_or_else(|e| panic!("{} bytes read: {e}", read.len()));
+                    assert_eq!(read["hooks"].as_str().map(str::len), Some(64 * 1024));
+                    reads += 1;
+                }
+                reads
+            });
+            for n in 1..=200 {
+                write_settings(&file, &at(n)).unwrap();
+            }
+            written.store(true, Ordering::SeqCst);
+            reader.join().unwrap()
+        });
+        assert!(reads > 0);
+        // Nor anything left beside it.
+        let beside = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(beside, 1);
     }
 
     #[test]

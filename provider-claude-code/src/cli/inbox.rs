@@ -99,26 +99,6 @@ pub fn given_ms() -> u64 {
         .unwrap_or(WAIT_MS)
 }
 
-/// The settings file `main` with the deadline taken out, for a session whose
-/// own settings choose one (`--settings` would win over them).
-pub fn own_deadline_file(main: &Path) -> PathBuf {
-    let stem = main
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    main.with_file_name(format!("{stem}-own-deadline.json"))
-}
-
-/// Writes [`own_deadline_file`] of `main`.
-pub fn write_own_deadline(main: &Path) -> anyhow::Result<()> {
-    let mut settings: Value = serde_json::from_slice(&std::fs::read(main)?)?;
-    if let Some(env) = settings["env"].as_object_mut() {
-        env.remove(TIMEOUT_ENV);
-    }
-    let text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
-    crate::cli::hooks::write_private(&own_deadline_file(main), text.as_bytes())
-}
-
 /// Whether the settings of the Claude Code folder `dir` take every message.
 pub fn accepts(dir: &Path) -> bool {
     read(&dir.join("settings.json"))[KEY] == ACCEPT

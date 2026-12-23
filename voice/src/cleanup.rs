@@ -12,6 +12,10 @@
 //! an empty composer. So does a reply with a difference that
 //! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
 
+use std::time::Duration;
+
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -23,6 +27,7 @@ use crate::config::WorkerConfig;
 use crate::problem::{Problem, Service};
 use crate::rewrite::accept;
 use crate::router::{self, RouterProvider};
+use crate::steps::Steps;
 
 /// What the model is asked to do. The rules are the ones a human editor
 /// applies to a dictation: keep the speaker's words and meaning, fix what
@@ -123,18 +128,45 @@ impl Tidier {
     }
 }
 
+/// Whether a call came from a step, or from somebody the engine can't tell from
+/// one. It is asked while the caller is there to be told. Who needs the answer
+/// waits for it where it changes something: a connection without a name takes 5 s.
+pub type ByAStep = Shared<BoxFuture<'static, bool>>;
+
+/// Asks `steps` about the call that is being answered.
+pub fn by_a_step(steps: &Steps) -> ByAStep {
+    let step = tokio::spawn(steps.is_step());
+    async move { step.await.ok().flatten() != Some(false) }
+        .boxed()
+        .shared()
+}
+
+/// How long an answer waits for a caller without a name. One that called before
+/// its name was sent says it within a few ms, and is told some 60 ms later; one
+/// that has none would take 5 s.
+const NAMED_SOON: Duration = Duration::from_millis(250);
+
+/// Waits for `step`, about the call that is being answered, before an answer its
+/// caller may leave with, as every `iii call` does: one that left can't be told
+/// any more.
+pub async fn told_before_it_leaves(step: ByAStep) {
+    let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
+    if caller.is_some_and(|caller| caller.worker_name.is_some()) {
+        step.await;
+    } else {
+        let _ = tokio::time::timeout(NAMED_SOON, step).await;
+    }
+}
+
 /// Who may get the text of a dictation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Leave {
     /// Who its person said yes to.
     pub agreed: Agreed,
-    /// A step of a pipe opened or ends it: the yes was to the pipe, and a
-    /// model on the engine is all it covers.
-    pub by_a_step: bool,
+    /// Of the calls that opened and end it. For a step the yes was to the pipe,
+    /// and a model on the engine is all it covers.
+    pub by_a_step: Vec<ByAStep>,
 }
-
-const BY_A_STEP: &str = "the text of a dictation that a step opened, or that the engine cannot \
-                         tell from one, goes to no model outside the engine";
 
 /// Who tidies, as `router::complete` takes it.
 struct Asked {
@@ -159,29 +191,53 @@ impl Asked {
 }
 
 impl Leave {
+    async fn is_by_a_step(&self) -> bool {
+        for step in &self.by_a_step {
+            if step.clone().await {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The same, without waiting for an answer.
+    fn is_known_to_be_no_step(&self) -> bool {
+        let known = |step: &ByAStep| step.clone().now_or_never();
+        self.by_a_step.iter().all(|step| known(step) == Some(false))
+    }
+
     /// The model that may tidy, and nobody else in its place.
     async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
-        if !self.by_a_step && !self.agreed.is_told() {
-            return Ok(Asked {
+        let as_it_was = async || {
+            Ok(Asked {
                 model: resolve_model(iii, pinned).await?,
                 provider: None,
                 local_only: false,
-            });
+            })
+        };
+        if !self.agreed.is_told() && self.is_known_to_be_no_step() {
+            return as_it_was().await;
         }
         let listed = router::providers(iii).await.unwrap_or_default();
-        let tidier = Tidier::among(iii, &listed, pinned)
-            .await
-            .ok_or(NOBODY_TIDIES)?;
-        let there_was_a_yes = !self.by_a_step && self.agreed.to(&tidier.id);
+        let Some(tidier) = Tidier::among(iii, &listed, pinned).await else {
+            // Nobody gets it, whoever calls. What the router says tells why.
+            let why = resolve_model(iii, pinned).await.err();
+            return Err(why.unwrap_or_else(|| NOBODY_TIDIES.into()));
+        };
+        // Nothing leaves, whoever calls.
         if tidier.local {
             return Ok(Asked {
                 model: tidier.model(),
                 provider: Some(tidier.id),
-                local_only: !there_was_a_yes,
+                local_only: true,
             });
         }
-        if self.by_a_step {
-            return Err(BY_A_STEP.into());
+        // Before the yes: none would change it.
+        if self.is_by_a_step().await {
+            return Err(Problem::stays_on_the_engine().into());
+        }
+        if !self.agreed.is_told() {
+            return as_it_was().await;
         }
         if tidier.id.is_empty() {
             return Err(format!(
@@ -189,7 +245,7 @@ impl Leave {
                 tidier.model
             ));
         }
-        if !there_was_a_yes {
+        if !self.agreed.to(&tidier.id) {
             let service = Service {
                 name: tidier.name,
                 ..Service::of(&tidier.id)
@@ -225,7 +281,7 @@ pub async fn polish(
     if raw.is_empty() {
         return Err("nothing to clean up".into());
     }
-    let budget = std::time::Duration::from_millis(cfg.stt.cleanup.timeout_ms);
+    let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
     let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
     let remaining = budget

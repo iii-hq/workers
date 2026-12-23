@@ -334,7 +334,7 @@ async fn a_message_says_who_let_it_through() {
             skip_seen: None,
             mode_reset: false,
             waits_ms: None,
-            own_deadline: false,
+            own_settings: true,
         })
     });
     w.on_peer("c1", &read, true).await;

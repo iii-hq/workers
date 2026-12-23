@@ -852,18 +852,46 @@ mod tests {
         }
     }
 
-    /// Every change is heard once, and who left apart from the rest.
-    #[test]
-    fn who_left_has_an_observer_of_its_own() {
-        let workers = |event| {
-            engine_change_source(WORKERS_CHANGED_FN).filters(json!({ "input.event": event }))
+    /// Every change is heard once, and who left apart from the rest: what the
+    /// engine is asked for.
+    #[tokio::test]
+    async fn who_left_has_an_observer_of_its_own() {
+        use futures::{SinkExt, StreamExt};
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", engine.local_addr().unwrap());
+        let iii = Arc::new(iii_sdk::register_worker(&url, Default::default()));
+        let _events = observe_engine_events(&iii, Steps::new(iii.clone()));
+
+        let mut asked = Vec::new();
+        let hear = async {
+            let (tcp, _) = engine.accept().await.unwrap();
+            let mut worker = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let hello = json!({
+                "type": "workerregistered",
+                "worker_id": "queue-test",
+                "features": ["observe.v1", "observe.v2"],
+            });
+            worker.send(hello.to_string().into()).await.unwrap();
+            while let Some(Ok(frame)) = worker.next().await {
+                let frame: Value =
+                    serde_json::from_str(&frame.into_text().unwrap()).unwrap_or_default();
+                if frame["type"] == "observe" {
+                    assert_eq!(frame["target"]["function_id"], ENGINE_CHANGE_FN_ID);
+                    let (source, only) =
+                        (&frame["source"]["function_id"], &frame["source"]["filters"]);
+                    asked.push(format!("{source} {only}"));
+                }
+            }
         };
+        // It is connected for good: this is long enough to hear them all.
+        let _ = tokio::time::timeout(Duration::from_secs(1), hear).await;
+        asked.sort();
         assert_eq!(
-            engine_changes(),
+            asked,
             [
-                engine_change_source(FUNCTIONS_CHANGED_FN),
-                workers(json!({ "$ne": "worker_disconnected" })),
-                workers(json!({ "$eq": "worker_disconnected" })),
+                r#""engine::on-functions-changed" null"#,
+                r#""engine::on-workers-changed" {"input.event":{"$eq":"worker_disconnected"}}"#,
+                r#""engine::on-workers-changed" {"input.event":{"$ne":"worker_disconnected"}}"#,
             ]
         );
     }

@@ -391,6 +391,10 @@ does nothing and answers an error that says to try again. A step that comes over
 the mesh from another machine comes as the mesh, so there only that machine's fp
 can refuse it.
 
+Who has left the worker hears from the engine, up to about 1,100 that leave at the
+same instant; of more, the engine drops some. Of the calls that steps of an older
+fp made on 1,500 connections that left together, 4 in 100 were answered.
+
 - A worker that publishes and leaves without waiting for the answer uses
   `iii::durable::publish`: `queue::publish` looks its caller up first, and when
   that one is gone the message may not be stored. The log has a line for each that

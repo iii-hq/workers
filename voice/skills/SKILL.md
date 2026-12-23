@@ -21,7 +21,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
 - In a step of `fp::pipe` or `fp::batch`, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
 - `agreed` in `voice::dictation::start` and `stop`, `voice::transcribe`, `voice::speak` and `voice::call::start` is for apps that asked their person: the ids they said yes to (`provider` in `voice::choices::list`). Never fill it in yourself: `not_agreed` is a question for the person.
-- The text of a dictation that a step opened or ends is tidied by a model on the engine's own machine only; else it stays as it was said, and `cleanup_error` says so.
+- The text of a dictation that a step opened or ends is tidied by a model on the engine's own machine only; else it stays as it was said, and `cleanup_problem` has the code `stays_on_engine`.
 - A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
 - A model that was not used for a few minutes loads again on the next call: the first answer may take a second or two more.
 - The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.

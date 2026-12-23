@@ -3402,6 +3402,134 @@ async fn render_pdf_page_draws_bytes_without_file_urls_or_network() {
     client.shutdown_async().await;
 }
 
+#[tokio::test]
+async fn render_html_answers_over_the_bus_while_the_tabs_go_on() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    // Neither `file` nor `data` is allowed in a tab: a render needs neither.
+    let Some(h) = pdf_harness().await else {
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let render = |more: serde_json::Value| {
+        let mut payload = json!({ "html": "<p id=it>Hi", "width": 390, "height": 844 });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call("browser::render-html", payload)
+    };
+    let started = call("browser::sessions::start", json!({}))
+        .await
+        .expect("a tab");
+    let tab = started["session_id"].as_str().expect("session_id");
+
+    // One page that never ends, and meanwhile the tab answers. Another page is
+    // drawn too: beside it, or after it where the memory is for one.
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let (stuck, ()) = tokio::join!(
+        async {
+            let endless = json!({ "html": "<script>for (;;) {}</script>", "timeout_ms": 20_000 });
+            let stuck = render(endless).await;
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            stuck
+        },
+        async {
+            sleep(Duration::from_millis(1500)).await;
+            for n in 0..3 {
+                let sum = call(
+                    "browser::evaluate",
+                    json!({ "session_id": tab, "expression": format!("{n} + 1") }),
+                )
+                .await
+                .expect("the tab answers");
+                assert!(sum.to_string().contains(&(n + 1).to_string()), "{sum}");
+            }
+            assert!(
+                !ended.load(std::sync::atomic::Ordering::SeqCst),
+                "the tab waited for the page that never ends"
+            );
+            for _ in 0..3 {
+                let measure = "document.getElementById('it').textContent";
+                let drawn = render(json!({ "measure": measure, "scale": 2, "format": "webp" }))
+                    .await
+                    .expect("another page is drawn");
+                assert_eq!(drawn["mime"], "image/webp");
+                assert_eq!(
+                    (&drawn["width"], &drawn["height"]),
+                    (&json!(780), &json!(1688))
+                );
+                assert_eq!(drawn["page"], json!({ "width": 390, "height": 844 }));
+                assert_eq!(drawn["measured"], "Hi");
+                assert_eq!(drawn["errors"], json!([]));
+            }
+        }
+    );
+    let error = format!("{:?}", stuck.expect_err("a page that never ends"));
+    assert!(error.contains("timeout:"), "{error}");
+
+    // A picture near what a message can carry arrives whole.
+    let noise = "<style>body{margin:0}</style><canvas id=it width=3840 height=2600></canvas><script>\
+        const c = it.getContext('2d'); const d = c.createImageData(3840, 2600);\
+        const w = new Uint32Array(d.data.buffer); let s = 1;\
+        for (let i = 0; i < w.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; w[i] = s | 0xff000000 }\
+        c.putImageData(d, 0, 0)</script>";
+    let drawn = render(json!({ "html": noise, "width": 3840, "height": 2600 }))
+        .await
+        .expect("a heavy picture");
+    let png = STANDARD
+        .decode(drawn["data"].as_str().expect("data"))
+        .expect("base64");
+    assert!(png.len() > 25_000_000, "{} bytes", png.len());
+    let picture = image::load_from_memory(&png).expect("a whole PNG");
+    assert_eq!((picture.width(), picture.height()), (3840, 2600));
+
+    for (more, code) in [
+        (
+            json!({ "width": 3840, "height": 3840, "scale": 3 }),
+            "too_big:",
+        ),
+        (json!({ "width": 100 }), "bad_request:"),
+        (
+            json!({ "measure": "throw new Error('no')" }),
+            "measure_failed:",
+        ),
+    ] {
+        let error = format!("{:?}", render(more).await.expect_err(code));
+        assert!(error.contains(code), "{error}");
+    }
+
+    // No page of a render is a tab.
+    let listed = call("browser::sessions::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(
+        listed["sessions"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+    client.shutdown_async().await;
+}
+
 /// Exercise the context alone. No Fetch handler can mask a proxy bypass here.
 #[tokio::test]
 async fn render_pdf_context_rejects_requests_without_page_interception() {
