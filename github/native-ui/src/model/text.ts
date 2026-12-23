@@ -311,14 +311,36 @@ function frames(all: readonly Block[]): Frame[] {
   return out
 }
 
-/** Where a link of a text goes: another item, or an address the person is asked about. */
-export function target(href: string, from: string): { repo: string; number: number } | { url: string } | null {
+/** Where on an item a link leads: one of the tabs of a pull request, or one of its artifacts. */
+export interface Goal {
+  repo: string
+  number: number
+  tab?: 'artifacts' | 'checks' | 'files'
+  artifact?: number
+}
+
+const TAB_OF: Record<string, Goal['tab']> = { artifacts: 'artifacts', checks: 'checks', files: 'files', changes: 'files' }
+
+/**
+ * Where a link of a text goes: another item, or an address the person is asked
+ * about. What has no page here, as one commit or a `.diff`, is an address.
+ */
+export function target(href: string, from: string): Goal | { url: string } | null {
   const own = /^ref:(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(href)
   if (own) return { repo: own[1] ?? from, number: Number(own[2]) }
   const u = parseUrl(href)
   if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:')) return null
-  const page = u.host === 'github.com' ? /^\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)\/?$/.exec(u.pathname) : null
-  return page ? { repo: page[1], number: Number(page[2]) } : { url: href }
+  const page = /^(?:www\.)?github\.com$/.test(u.host)
+    ? /^\/([\w.-]+\/[\w.-]+)\/(?:issues\/(\d+)|pull\/(\d+)(?:\/(commits|checks|files|changes|artifacts)(?:\/(\d+))?)?)\/?$/.exec(
+        u.pathname,
+      )
+    : null
+  // A number after a part is an artifact's; after another it is a commit's short name.
+  if (!page || (page[5] && page[4] !== 'artifacts')) return { url: href }
+  const to: Goal = { repo: page[1], number: Number(page[2] ?? page[3]) }
+  if (page[5]) return { ...to, artifact: Number(page[5]) }
+  const tab = TAB_OF[page[4] ?? '']
+  return tab ? { ...to, tab } : to
 }
 
 /**
