@@ -31,23 +31,34 @@ priv fn json_of(n: u64) -> Vec<u8> {
     out
 }
 
+/// The file that holds this text.
+priv fn archive(json: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = json.to_vec()
+    out.append_move(rkyv.tail(json.len()))
+    out
+}
+
 test "matches the Rust archive bytes" {
-    for s in samples() {
-        let want = json_of(s.n)
-        assert want.len() == s.n
-        let _ = want.push_hex_decoded(s.trailer)?
-        assert rkyv.encode(json_of(s.n)) == want
+    provide { std.sys.MemFs } {
+        for s in samples() {
+            let want = json_of(s.n)
+            assert want.len() == s.n
+            disk.save("/d", "s", std.text.from_utf8(want)?)?
+            let _ = want.push_hex_decoded(s.trailer)?
+            assert archive(json_of(s.n)) == want
+            assert std.sys.Fs.read("/d/s.bin")? == want
+        }
     }
 }
 
 test "decodes what it encodes" {
     for s in samples() {
-        assert rkyv.decode(rkyv.encode(json_of(s.n)))? == json_of(s.n)
+        assert rkyv.decode(archive(json_of(s.n)))? == json_of(s.n)
     }
 }
 
 test "refuses a damaged archive" {
-    let good = rkyv.encode(json_of(300))
+    let good = archive(json_of(300))
     let far: Vec<u8> = json_of(300)
     let _ = far.push_hex_decoded("ac04000000000080")?
     let forward: Vec<u8> = json_of(300)

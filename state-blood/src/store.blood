@@ -95,7 +95,11 @@ pub fn Store.list(s: Store, scope: str) -> state_blood.canon.Json {
 pub fn Store.snapshot(s: Store, scope: str) -> Option<state_blood.canon.Json> {
     let .Some(at) = s.find(scope) else { return .None }
     if s.scopes[at].items.is_empty() { return .None }
-    let out: str = "{"
+    // The size first: a text that has to grow is in memory twice for a moment.
+    let size: u64 = 2
+    s.scopes[at].items.for_each { key, value => size += key.len() + value.text.len() + 4 }
+    let out = std.text.with_capacity(size)
+    out.push("{")
     s.scopes[at].items.for_each { key, value =>
         if out.len() > 1 { out.push(",") }
         out.push(std.json.encode(key))

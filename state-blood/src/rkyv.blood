@@ -12,19 +12,18 @@ priv const ROOT: u64 = 8
 /// The root has 30 bits for the length.
 pub const MAX_TEXT: u64 = 0x3FFF_FFFF
 
-pub fn encode(json: [u8]) -> Vec<u8>
-    requires json.len() <= MAX_TEXT
-    ensures { r => r.len() >= ROOT && r.len() % 4 == 0 }
+/// What the file has after a text of n bytes. The text itself comes first and as it is.
+pub fn tail(n: u64) -> Vec<u8>
+    requires n <= MAX_TEXT
+    ensures { r => n + r.len() >= ROOT && (n + r.len()) % 4 == 0 }
 {
-    let n = json.len()
-    let out: Vec<u8> = Vec.with_capacity(n + 3 + ROOT)
-    out.push_bytes(json)
+    let out: Vec<u8> = []
     if n <= ROOT {
-        while out.len() < ROOT { out.push(0xFF) }
+        while n + out.len() < ROOT { out.push(0xFF) }
         return out
     }
-    while out.len() % 4 != 0 { out.push(0) }
-    let back = out.len()
+    while (n + out.len()) % 4 != 0 { out.push(0) }
+    let back = n + out.len()
     // Bits 6 and 7 of the first byte are the out-of-line marker, so the length skips over them.
     out.push_u32_le(((n & 0x3F) | 0x80 | ((n >> 6) << 8)).to_u32())
     out.push_u32_le((0x1_0000_0000 - back).to_u32())
