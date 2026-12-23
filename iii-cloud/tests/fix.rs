@@ -903,6 +903,58 @@ async fn a_queue_says_that_it_waits_for_the_person_to_send_a_draft() {
     assert!(!again.draft && again.position == 1, "{again:?}");
 }
 
+/// A message of the page was left unsent in front of a fix that waits. The person sends it, or leaves it there for
+/// its 30 minutes: the fix goes on in its turn, and is told all the way.
+#[tokio::test]
+async fn a_fix_behind_an_unsent_message_goes_on_when_it_is_sent_or_given_up() {
+    for sent in [true, false] {
+        let w = world(&["boom"]).await;
+        w.ask(w.deploy_fix(FAILED)).await;
+        w.ends(no_risk());
+        w.sends(2).await;
+        w.until("fixing", |f| f.state == FixState::Working).await;
+        let asked = w.begins(AskedFrom::Cloud, w.deploy_fix(OTHER_FAILED)).await;
+        assert!(asked.waits, "{asked:?}");
+        w.h.ctx.store.update(|s| {
+            let h = &mut s.handoffs[0];
+            (h.id, h.kind, h.fix) = ("draft".into(), HandoffKind::Auto, None);
+            (h.agent.state, h.agent.draft) = (AgentPhase::Starting, true);
+            (h.agent.session_id, h.asked_at_ms) = (None, now_ms());
+        });
+        iii_cloud::handoff::follow(&w.h.ctx, "draft".into());
+        let mine = |f: &FixStatus| f.handoff_id == asked.id;
+        let told = w.until("told", mine).await;
+        let waits = told.waits_for.unwrap();
+        assert!(waits.draft && waits.position == 1, "{waits:?}");
+        assert_eq!(told.session_id, "");
+        // Past the 90 s any other agent has to show its chat.
+        tokio::time::sleep(w.h.ctx.secs(120)).await;
+        assert_eq!(w.sent().len(), 2, "nothing begins in front of it");
+
+        if sent {
+            let bind = HandoffBindRequest {
+                handoff_id: "draft".into(),
+                session_id: "console-1".into(),
+            };
+            iii_cloud::handoff::bind(&w.h.ctx, bind).await.unwrap();
+            let behind = |f: &FixStatus| mine(f) && f.session_id == "console-1";
+            let waits = w.until("behind an agent", behind).await.waits_for.unwrap();
+            assert!(!waits.draft && waits.position == 1, "{waits:?}");
+            assert_eq!(w.sent().len(), 2, "nothing begins while it works");
+            w.is(AgentPhase::Done).await;
+            w.ends(Value::Null);
+        } else {
+            let long_ago = now_ms() - w.h.ctx.secs(31 * 60).as_millis() as i64;
+            w.h.ctx
+                .store
+                .update(|s| s.handoffs[0].asked_at_ms = long_ago);
+        }
+        w.sends(3).await;
+        let one = w.until("begun", |f| mine(f) && f.waits_for.is_none()).await;
+        assert!(!one.session_id.is_empty(), "{one:?}");
+    }
+}
+
 /// iii cloud only takes back what waits: one that began a moment before goes on.
 #[tokio::test]
 async fn taking_back_a_fix_that_began_stops_no_agent() {

@@ -3117,6 +3117,7 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
         json!(id),
         "where the answer goes"
     );
+    assert_eq!(answer["result"]["state"], "queued");
     let first = w
         .view_where("the fix is told", |v| {
             told(v).is_some_and(|f| f[0]["state"].is_string())
@@ -3199,6 +3200,7 @@ async fn a_fix_behind_an_unsent_message_was_taken_and_is_told() {
     let order = json!({ "message": "Fix #41 in production.", "fix": about });
     let answer = w.offer("w1", &order).await;
     assert_eq!(answer["status"], "completed", "{answer}");
+    assert_eq!(answer["result"]["state"], "queued", "{answer}");
     let at = answer["result"]["activity_id"].as_str().unwrap().to_owned();
     let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&at].clone());
     let entry = |state: &str| {
@@ -3221,11 +3223,52 @@ async fn a_fix_behind_an_unsent_message_was_taken_and_is_told() {
     let (_, answer) = w.chat("cancel_fix", json!({ "handoff_id": "h2" })).await;
     assert_eq!(answer["status"], "completed", "{answer}");
 
+    // The person sent the message, and it waits for that agent. Another fix waited until the message was given up,
+    // and began. Each is in a conversation from then on, and only there.
+    let mut second = linked.handoff.lock().unwrap().answer.clone().unwrap();
+    second["id"] = json!("h3");
+    linked.handoff.lock().unwrap().answer = Ok(second);
+    let about = fix_of(json!({ "incident_id": "i1" }));
+    let other = json!({ "message": "Fix production.", "fix": about });
+    let answer = w.offer("w2", &other).await;
+    assert_eq!(answer["result"]["state"], "queued", "{answer}");
+    let its = answer["result"]["activity_id"].as_str().unwrap().to_owned();
+    assert_ne!(its, at);
+    for name in ["s1", "s2"] {
+        w.put(session(name, Some("p1"))).await;
+    }
+    let mut sent = entry("starting")[0].clone();
+    sent["session_id"] = json!("s1");
+    sent["waits_for"] = json!({ "handoff_id": "h0", "position": 1, "asks": false, "risk": null });
+    let mut began = entry("working")[0].clone();
+    (began["handoff_id"], began["session_id"]) = (json!("h3"), json!("s2"));
+    (began["deployment_id"], began["incident_id"]) = (Value::Null, json!("i1"));
+    (began["about"], began["waits_for"]) = (json!("i1"), Value::Null);
+    let waits = sent["waits_for"].clone();
+    *linked.fixes.lock().unwrap() = json!([sent, began]);
+    w.moved().await;
+    let view = w
+        .view_where("each has its conversation", |v| {
+            w.open_set(&a, v).is_some_and(|set| {
+                let of = |id: &str| set["fixes"][session_id(id)][0].clone();
+                of("s1")["handoff_id"] == "h2" && of("s2")["handoff_id"] == "h3"
+            })
+        })
+        .await;
+    let set = w.open_set(&a, &view).unwrap();
+    assert_eq!(set["fixes"].as_object().unwrap().len(), 2, "{set}");
+    assert_eq!(set["fixes"][session_id("s1")][0]["waits_for"], waits);
+    let began = &set["fixes"][session_id("s2")][0];
+    assert_eq!(
+        (&began["state"], began.get("waits_for")),
+        (&json!("working"), None)
+    );
+
     // Nothing began, and nothing waits: that one failed.
     let mut none = linked.handoff.lock().unwrap().answer.clone().unwrap();
     (none["waits"], none["waits_for"]) = (json!(false), Value::Null);
     linked.handoff.lock().unwrap().answer = Ok(none);
-    assert_eq!(reason(&w.offer("w2", &order).await), "start_failed");
+    assert_eq!(reason(&w.offer("w3", &order).await), "start_failed");
 }
 
 /// §6.2: the order goes to the worker in the folder of the project, how it goes comes back sealed,

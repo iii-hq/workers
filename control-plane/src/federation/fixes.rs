@@ -223,9 +223,14 @@ pub(super) async fn start(
     });
     ctx.federation.cloud.kick();
     ctx.federation.announce_again();
+    // Its place, and what it waits for, is only in what is sealed.
+    let state = match answer["waits"] == true {
+        true => "queued",
+        false => "started",
+    };
     Outcome {
         activity_id: Some(activity.clone()),
-        ..super::remote::completed(json!({ "state": "started", "activity_id": activity }))
+        ..super::remote::completed(json!({ "state": state, "activity_id": activity }))
     }
 }
 
