@@ -861,6 +861,50 @@ pub fn unreachable(error: &Error) -> bool {
     }
 }
 
+/// The reason of an answer that nobody said was taken or not: it may have
+/// counted ([`may_have_counted`]).
+pub const NO_ANSWER: &str = "no_answer";
+
+/// What a person is told of an answer that reached nobody.
+pub const NOT_DECIDED: &str = "Nothing was decided: the machine did not respond. Try again.";
+
+/// What a person is told of an answer that may have counted: neither that it
+/// did nor that it did not. What it was given to closes by itself if it did.
+pub const MAYBE_DECIDED: &str = "The machine did not respond in time: your answer may or may not have counted. If this stays open, try again.";
+
+/// Whether an answer whose call failed may have counted all the same: it ran
+/// out of time, or whoever had it went away. A worker on the way passes on the
+/// failure of its own call as text (approval-gate does, of the harness), so
+/// the text is what is read.
+pub fn may_have_counted(error: &impl std::fmt::Display) -> bool {
+    let said = error.to_string().to_lowercase();
+    [
+        "timed out",
+        "(timeout)",
+        "invocation_stopped",
+        "iii is not connected",
+        "websocket error",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
+/// What to tell a person whose answer failed with `error`, which they never see.
+pub fn unanswered(error: &impl std::fmt::Display) -> &'static str {
+    match may_have_counted(error) {
+        true => MAYBE_DECIDED,
+        false => NOT_DECIDED,
+    }
+}
+
+/// The same of the rule "approve always" saves, once the answer itself counted.
+pub fn rule_not_saved(error: &impl std::fmt::Display) -> &'static str {
+    match may_have_counted(error) {
+        true => "The rule for later calls may not have been saved.",
+        false => "The rule for later calls was not saved.",
+    }
+}
+
 /// Whether a message `received` failed for is still to be delivered: the
 /// worker keeps it and reports it again. Anything but a message the control
 /// plane cannot read, `forbidden` included: that is what it answers in its
@@ -874,6 +918,47 @@ pub fn report_again(error: &Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_that_ran_out_of_time_anywhere_on_its_way_may_have_counted() {
+        let remote = |code: &str, message: &str| Error::Remote {
+            code: code.into(),
+            message: message.into(),
+            stacktrace: None,
+        };
+        let passed_on = |inner: &Error| {
+            remote(
+                "invocation_failed",
+                &format!(
+                    "handler error: approval/harness_unavailable: harness::function::resolve failed: {inner}"
+                ),
+            )
+        };
+        let gone = remote("invocation_stopped", "the worker left");
+        for lost in [
+            Error::Timeout,
+            Error::NotConnected,
+            remote("TIMEOUT", "no answer"),
+            gone.clone(),
+            passed_on(&Error::Timeout),
+            passed_on(&gone),
+        ] {
+            assert!(may_have_counted(&lost), "{lost}");
+            assert_eq!(unanswered(&lost), MAYBE_DECIDED);
+        }
+        let missing = remote("function_not_found", "approval::resolve");
+        for refused in [
+            missing.clone(),
+            passed_on(&missing),
+            remote(
+                "invocation_failed",
+                "handler error: approval/state_unavailable: no store",
+            ),
+        ] {
+            assert!(!may_have_counted(&refused), "{refused}");
+            assert_eq!(unanswered(&refused), NOT_DECIDED);
+        }
+    }
 
     #[test]
     fn the_manifest_names_the_two_functions_and_rides_in_the_metadata() {
