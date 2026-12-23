@@ -181,8 +181,8 @@ they refuse the function, nothing is recorded. Every other call goes on asking.
 
 ## What a fix does without asking
 
-Decided on 23/12: one press of "Fix with your agent" on this machine, or of "Fix on <machine>" in iii cloud, is the OK
-for everything up to an open pull request. Two kinds of call then go on without asking:
+One press of "Fix with your agent" on this machine, or of "Fix on <machine>" in iii cloud, is the OK for everything up to
+an open pull request. Two kinds of call then go on without asking:
 
 - creating, changing, moving and deleting files of the fix's own copy of the code (`coder::create-file`,
   `coder::update-file`, `coder::move`, `coder::delete-file`);
