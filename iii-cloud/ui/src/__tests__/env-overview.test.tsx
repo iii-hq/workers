@@ -1019,7 +1019,7 @@ describe('Activity (canvas Ov5)', () => {
   })
 })
 
-describe('"Do it for me" on the Next card: every state, while no agent is at work', () => {
+describe('"Do it for me" on the Next card: every state with something to do, while no agent is at work', () => {
   const page = boards['env-page']
   const here = (s: Status) => mount(s, ctx(page.context), cloudAnswers(page.cloud ?? {}))
   const states = async (s: Status) => {
@@ -1028,11 +1028,25 @@ describe('"Do it for me" on the Next card: every state, while no agent is at wor
     return [card()?.getAttribute('data-state'), !!btn('Do it for me')] as const
   }
 
-  it('beside the deploy action, and the only action of a state with none (current)', async () => {
+  it('beside the deploy action, and not where nothing is new to deploy (D-112)', async () => {
     expect(await states(dev())).toEqual(['deploy', true])
     expect(card()?.querySelector('.iii-cloud-next-actions')?.textContent).toContain('Deploy to dev')
-    expect(await states(dev({}, clean))).toEqual(['current', true])
-    expect(card()?.querySelectorAll('button')).toHaveLength(1)
+    expect(await states(dev({}, clean))).toEqual(['current', false])
+    expect(card()?.querySelectorAll('button')).toHaveLength(0)
+  })
+
+  it('the Check number never says "first deploy" over a live deployment (D-112)', async () => {
+    const kpi = () => el.querySelector('[aria-label="Environment"]')?.textContent
+    await here({ ...dev({}, clean), check: null })
+    await settle()
+    expect(kpi()).toContain('Not checkedCheck before the next deploy')
+    await mount(
+      { ...dev({}, clean), check: null, deploys: [] },
+      ctx(page.context),
+      cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+    )
+    await settle()
+    expect(kpi()).toContain('Not checkedCheck before the first deploy')
   })
 
   it('beside the link of a pull request, and on a state with no deployment', async () => {

@@ -259,7 +259,13 @@ function EnvKpis({
                 ? `${sha7(c.commit)} passed`
                 : `${sha7(c.commit)} ${n ? plural(n, 'problem') : 'not ready'}`
         }
-        sub={c ? `here at ${clock(c.checked_at)}, the way iii cloud runs it` : 'Check before the first deploy'}
+        sub={
+          c
+            ? `here at ${clock(c.checked_at)}, the way iii cloud runs it`
+            : serving
+              ? 'Check before the next deploy'
+              : 'Check before the first deploy'
+        }
       />
       <cl.Kpi
         label="Workers"

@@ -16,6 +16,7 @@ import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { LOCKED_WHY, useActions, useLocked } from './hub'
 import { type IdeContext, OpenInIde } from './ide'
+import { useNext } from './miniState'
 import {
   agentAsks,
   agentWorking,
@@ -601,11 +602,16 @@ export function NextCard({
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'ghost'
-  // "Do it for me" in every state of the Next card (it says "Your agent is on it" while one is at work). A failed
-  // deployment has "Fix with your agent" instead (FailedActions), and what waits in Needs you its own button; the
-  // "Also" card only shows what else blocks.
+  // "Do it for me" in the states of the Next card with something to do (it says "Your agent is on it" while one is at
+  // work). With nothing new to deploy it has only what an agent already left; a failed deployment has "Fix with your
+  // agent" instead (FailedActions), and what waits in Needs you its own button; the "Also" card only shows what else
+  // blocks.
+  const leaves = useNext()
+  const idle = next.state === 'current' && !leaves
   const auto =
-    label === 'Next' && !['failed', 'fix'].includes(next.state) ? <AutoButton host={host} status={status} /> : null
+    label === 'Next' && !idle && !['failed', 'fix'].includes(next.state) ? (
+      <AutoButton host={host} status={status} />
+    ) : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
   // Canvas b03: the header band, then one row (a state dot, the title and its line, the buttons at the right).
   return (
