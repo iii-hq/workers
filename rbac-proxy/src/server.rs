@@ -130,7 +130,8 @@ async fn endpoint(
                 tracing::info!(code = %rej.code, reason = %rej.message, "refused /otel");
                 return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
             }
-            ws.on_upgrade(move |socket| proxy::telemetry_relay(socket, state, uri))
+            let deadline = proxy::session_deadline(&cfg.rbac, tokio::time::Instant::now());
+            ws.on_upgrade(move |socket| proxy::telemetry_relay(socket, state, uri, deadline))
         }
     }
 }

@@ -23,6 +23,7 @@ use futures_util::sink::SinkExt;
 use futures_util::stream::StreamExt;
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message as TungMessage;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame as TungCloseFrame;
 use uuid::Uuid;
@@ -31,12 +32,44 @@ use crate::interceptor::{DownstreamAction, Interceptor, UpstreamAction};
 use crate::rbac;
 use crate::server::ProxyState;
 
+/// The close code of a session the proxy ends at `rbac.session_max_age_ms`.
+/// An application code (4000-4999): 1008 (policy violation) says the client
+/// broke a rule, and the proxy already sends it for an endpoint a reload
+/// withdrew; 1012 (service restart) says the server is restarting, and the
+/// proxy already sends it when a reload changes an id it calls. A client
+/// tells this one apart and reconnects at once.
+pub const SESSION_EXPIRED_CLOSE_CODE: u16 = 4001;
+/// The close reason sent with [`SESSION_EXPIRED_CLOSE_CODE`].
+pub const SESSION_EXPIRED_REASON: &str = "session expired";
+
+/// When a session authenticated at `authenticated` must end under `rbac`:
+/// `None` when no bound is set, or when it lies beyond what the clock can
+/// represent.
+pub fn session_deadline(rbac: &crate::rbac::RbacConfig, authenticated: Instant) -> Option<Instant> {
+    rbac.session_max_age()
+        .and_then(|age| authenticated.checked_add(age))
+}
+
+/// Resolves at `deadline`; never without one.
+pub(crate) async fn session_expired(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Relay an authenticated `/otel` socket to the engine as is. The server
-/// authenticated it before the upgrade. Relayed telemetry is not attributed:
-/// the engine names it by the `service.name` inside it (see the README). The
-/// client's query is not forwarded: it could add to the upstream's own query
-/// (a namespace) and carries the proxy's credentials.
-pub async fn telemetry_relay(client: WebSocket, state: ProxyState, uri: Uri) {
+/// authenticated it before the upgrade, at `deadline`'s start. Relayed
+/// telemetry is not attributed: the engine names it by the `service.name`
+/// inside it (see the README). The client's query is not forwarded: it could
+/// add to the upstream's own query (a namespace) and carries the proxy's
+/// credentials.
+pub async fn telemetry_relay(
+    client: WebSocket,
+    state: ProxyState,
+    uri: Uri,
+    deadline: Option<Instant>,
+) {
     let cfg = state.config.read().await.clone();
     let target = telemetry_target(&cfg.engine_url, uri.path());
     crate::channels::relay(
@@ -45,6 +78,7 @@ pub async fn telemetry_relay(client: WebSocket, state: ProxyState, uri: Uri) {
         uri.path().to_string(),
         target,
         "engine dial failed",
+        deadline,
     )
     .await
 }
@@ -107,6 +141,9 @@ pub async fn handle_connection(
             return;
         }
     };
+    // The session's age counts from its authentication: the grants are the
+    // auth function's answer of this moment.
+    let deadline = session_deadline(&cfg.rbac, Instant::now());
 
     // 2. Dial the upstream engine listener.
     // Nagle off toward the engine too (small frames, see server.rs).
@@ -342,21 +379,41 @@ pub async fn handle_connection(
         }
     };
 
+    // As without a bound: whichever ends first, in no fixed order.
+    let relayed = async {
+        tokio::select! {
+            closed = client_to_engine => closed,
+            _ = engine_to_client => false,
+            _ = called_id_added(&state, &cfg), if pinned => {
+                tracing::info!("a reload changed an id the proxy calls; closing the pinned session");
+                // The engine drops the session's functions with its connection:
+                // that one goes first. `try_send`: a client that stopped reading
+                // must not keep them alive.
+                engine_writer.abort();
+                let _ = client_out.try_send(AxumMessage::Close(Some(AxumCloseFrame {
+                    code: 1012, // service restart: the worker reconnects
+                    reason: "configuration changed".into(),
+                })));
+                true
+            }
+        }
+    };
+    // The expiry is looked at first on every wake, so neither direction can hold it off.
     let closed_by_proxy = tokio::select! {
-        closed = client_to_engine => closed,
-        _ = engine_to_client => false,
-        _ = called_id_added(&state, &cfg), if pinned => {
-            tracing::info!("a reload changed an id the proxy calls; closing the pinned session");
-            // The engine drops the session's functions with its connection:
-            // that one goes first. `try_send`: a client that stopped reading
-            // must not keep them alive.
+        biased;
+        _ = session_expired(deadline) => {
+            tracing::info!("the session reached rbac.session_max_age_ms; closing it");
+            // The engine connection goes first, as above: what the session has
+            // queued is not kept for it. `try_send`: a client that stopped
+            // reading must not keep the session open.
             engine_writer.abort();
             let _ = client_out.try_send(AxumMessage::Close(Some(AxumCloseFrame {
-                code: 1012, // service restart: the worker reconnects
-                reason: "configuration changed".into(),
+                code: SESSION_EXPIRED_CLOSE_CODE,
+                reason: SESSION_EXPIRED_REASON.into(),
             })));
             true
         }
+        closed = relayed => closed,
     };
 
     // A proxy-initiated close queued its answer and a Close: let the writer
@@ -615,6 +672,39 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), &mut wait)
             .await
             .expect("the renamed middleware ends the wait");
+    }
+
+    #[test]
+    fn a_deadline_follows_the_bound_and_never_overflows() {
+        let mut rbac = crate::rbac::RbacConfig::default();
+        let now = Instant::now();
+        assert_eq!(session_deadline(&rbac, now), None);
+        rbac.session_max_age_ms = Some(0);
+        assert_eq!(session_deadline(&rbac, now), None);
+        rbac.session_max_age_ms = Some(1500);
+        assert_eq!(
+            session_deadline(&rbac, now),
+            Some(now + Duration::from_millis(1500))
+        );
+        // The largest bound lies ages away, or past what the clock holds:
+        // no bound then, never a panic or an early end.
+        rbac.session_max_age_ms = Some(u64::MAX);
+        let century = Duration::from_secs(100 * 365 * 24 * 3600);
+        assert!(session_deadline(&rbac, now).is_none_or(|end| end > now + century));
+    }
+
+    #[tokio::test]
+    async fn no_deadline_never_expires() {
+        let wait = session_expired(None);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), wait)
+                .await
+                .is_err()
+        );
+        let past = Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), session_expired(Some(past)))
+            .await
+            .expect("a passed deadline resolves at once");
     }
 
     #[test]

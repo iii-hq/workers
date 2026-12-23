@@ -150,6 +150,8 @@ rbac:
     - match("/otel")
   on_function_registration_function_id: my-project::on-function-reg
   on_observer_registration_function_id: my-project::on-observer-reg
+  # session_max_age_ms: 3600000  # close / and /otel sessions after an hour
+  #                              # (see Ending sessions: session_max_age_ms)
   expose_functions:
     - match("api::*")        # wildcard, anchored both ends, * = any run of chars
     - match("*::public")
@@ -362,6 +364,49 @@ takes effect on the next connection. One exception: a reload that makes the
 proxy call a new middleware, auth or hook id closes the open sessions pinned
 to a namespace (close 1012), which may hold that id there; they reconnect
 under the new ids.
+
+### Ending sessions: `session_max_age_ms`
+
+A connection is authenticated once, at its upgrade, and keeps the grants it
+got for as long as it stays open: revoking a credential, or narrowing what its
+auth function returns, reaches only the connections opened after the change.
+`rbac.session_max_age_ms` bounds how long that lasts:
+
+```yaml
+rbac:
+  session_max_age_ms: 3600000   # one hour
+```
+
+- A worker (`/`) or telemetry (`/otel`) session is closed once it is this many
+  milliseconds old, counted from its authentication, however it was
+  authenticated (auth function or `loopback_auth`). Telemetry sockets are
+  long-lived too (an SDK keeps one open for its whole life), so they are
+  bounded the same way. Channel sockets (`/ws/channels/*`) are not: the proxy
+  does not authenticate them, the engine checks their access keys.
+- The proxy sends the client a close frame with code **4001**, reason
+  `session expired`, and closes the session's engine connection too, after a
+  short, bounded cleanup. Once the proxy ends the session, nothing more from
+  the client is forwarded; frames already queued for the client may still go
+  out before the close. The close frame is best effort: a client that has gone,
+  that reads too slowly to have room for it, or that is still sending may see
+  the connection drop without the code. The client reconnects as after any
+  disconnect and is authenticated again, with whatever its credential grants now.
+  4001 is an application close code: 1008 (policy violation) would say the
+  client broke a rule, and the proxy sends it when a reload stops exposing an
+  endpoint; 1012 (service restart) would say the server is restarting, and
+  the proxy sends it when a reload changes an id it calls. A client can tell
+  4001 apart and reconnect at once.
+- Calls in flight at that moment go as on any other disconnect of the
+  connection: no result for them reaches the client through it, the engine
+  handles the calls routed to the client's functions as it does when a worker
+  drops, and the proxy keeps and replays nothing. A call that is already
+  running through the middleware on the proxy's control connection runs to its
+  end; its result is dropped.
+- Unset or `0`: no bound, sessions last until they disconnect (the default,
+  as before). Any other value must be at least `1000`; a value from 1 to 999
+  is refused by `configuration::set` and fails the load of a stored value.
+- Like the other `rbac.*` keys, a change applies to the sessions opened after
+  it; an open session keeps the bound (or no bound) it was admitted under.
 
 ## Observers
 
