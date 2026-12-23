@@ -2657,6 +2657,9 @@ esac
         );
         own.await.unwrap().unwrap();
         until("given in the terminal", || chose(root) == ["chose Yes"]).await;
+        // The fake takes its dialog away after it says what was chosen: the
+        // next one, written before that, would go with it.
+        until("its dialog went", || !root.join("held").exists()).await;
         w.stop();
 
         // Answered in the terminal: an answer from the Chat after it is not
@@ -2680,10 +2683,16 @@ esac
             w.with("c1", |s| s.asks.len()) == Some(1)
         })
         .await;
-        // The watch has looked at the dialog.
+        // The watch takes a dialog for answered only after it saw it open: it
+        // is drawn, and the watch began, once the turn that asked has ended.
+        drawn(&w, "esc to cancel").await;
+        until("the asking turn ended", || ended(&w, "t3")).await;
         tokio::time::sleep(Duration::from_millis(4 * WATCH_MS)).await;
         w.pane("c1").unwrap().write(b"\r").unwrap();
-        assert_eq!(hook.await.unwrap(), None);
+        let answered = tokio::time::timeout(Duration::from_secs(5), hook)
+            .await
+            .expect("the hook goes on");
+        assert_eq!(answered.unwrap(), None);
         until("the card withdrawn", || {
             withdrawn(&w) == [("cc_p_r3".to_string(), WITHDRAW_IN_TERMINAL.to_string())]
         })
