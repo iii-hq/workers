@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
-use serde_json::json;
+use iii_sdk::{
+    CallRequest, IIIClient, InitOptions, ObserverHandle, RegisterFunction, Source, register_worker,
+};
+use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 /// The port an engine listens on unless told otherwise.
@@ -131,4 +133,21 @@ pub async fn get_or_init() -> Option<Arc<IIIClient>> {
         .get_or_init(|| async { connect(None, None).await })
         .await
         .clone()
+}
+
+/// Has `iii` observe `cron::on-tick` with `expression`, for a function of its own.
+pub async fn observe(iii: &Arc<IIIClient>, target: &str, expression: &str) -> ObserverHandle {
+    iii.register_function(
+        target,
+        RegisterFunction::new_async(|_: Value| async { Ok::<_, Error>(json!({})) }),
+    );
+    let handle = iii.observe(
+        Source::function("cron::on-tick").args(json!({ "expression": expression })),
+        target,
+    );
+    tokio::time::timeout(Duration::from_secs(10), handle.ready())
+        .await
+        .expect("observer neither became active nor failed within 10 s")
+        .expect("the schedule is accepted");
+    handle
 }
