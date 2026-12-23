@@ -210,6 +210,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`region\`, \`point\` and \`zoom\` (catalogue 6) are the [Image](/image)'s, on the device only: the remote notices nothing. A tap still goes to the place it touches.
 - With \`mode="view"\` and no \`zoom\`, in an app of catalogue 6 on, it takes no touch unless it has \`onLongPress\`: a drag scrolls the page and a tap is its Card's press.
 - When the worker refuses a gesture, the app shows its words: the same ones at most once in 5 s, other ones at once, in the place of the last.
+- **What the person does reaches the worker in the order it was done.** Keys and text wait for the answer of everything before them; a press, a long press or a scroll for that of the keys and text before it. So a function of \`input\` answers as soon as the act is done, not when its page has loaded. A call without an answer in 15 s counts as answered. What the person did more than 15 s ago isn't sent any more, nor a long press told, and everything that waits behind it goes with it: what was typed after a press on a field must not land in another one. The app says so once, and what the person does from then on goes as ever.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
@@ -301,6 +302,8 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`html\` for a page the script has, \`src\` (a file of the worker) for one it doesn't need to read: at most ${catalog.limits.maxHtmlChars.toLocaleString('en-US')} characters either way.
 - \`onError\` says \`stopped\` when the page doesn't answer and \`crashed\` when it died: the app goes on, with a Try again in the box.
 - **A page can go and come back.** Six live at once in view, in the whole app; one more shows its \`label\` and Show. Up to two more live on out of view, the last two seen, and a device may let go of them after a minute; one let go of opens again as new. Nothing should live only in the page.
+- **Out of sight it is silent**, whatever its script starts, Web Audio too, and what sounded goes on when it is back. No page has \`speechSynthesis\`, and on an iPhone or an iPad a frame inside the page has no Web Audio.
+- **Its history is its own**: \`pushState\` and \`replaceState\` keep their state, with an address too, and back and forward go along them. On an iPhone or an iPad \`location\` stays \`about:blank\`: a report with tabs reads where it is from \`history.state\`.
 - It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
 - **Don't count on typing in it**: on Android a page can still have a name looked up, which could carry a word out, so there it takes no text from the person. Buttons and filters by taps work everywhere; what the person writes goes in a [TextField](/text-field).
 - For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.
