@@ -188,7 +188,7 @@ impl Desktop {
     fn tell(self: &Arc<Self>) {
         if lock(&self.reshaped).is_some() {
             let desktop = self.clone();
-            tokio::spawn(async move { desktop.put_back(None).await });
+            tokio::spawn(async move { desktop.put_back().await });
         }
         let sessions: Vec<_> = lock(&self.sessions)
             .iter()
@@ -227,16 +227,16 @@ impl Desktop {
         let now = steady_ms();
         let seconds = seconds.clamp(*HOLD_SECONDS.start(), *HOLD_SECONDS.end());
         let mut held = lock(&self.hold);
-        let kept = held
-            .take_if(|h| h.until > now && h.holder == holder)
-            .map(|h| h.since_ms);
-        if only_mine && kept.is_none() {
+        let mine = |h: &Hold| h.until > now && h.holder == holder;
+        if only_mine && !held.as_ref().is_some_and(|h| mine(h) && !h.leaving) {
             return None;
         }
+        let kept = held.take_if(|h| mine(h)).map(|h| h.since_ms);
         let hold = Hold {
             since_ms: kept.unwrap_or_else(now_ms),
             until: now + seconds as i64 * 1_000,
             holder: holder.to_string(),
+            leaving: false,
         };
         *held = Some(hold.clone());
         if kept.is_none() {
@@ -257,9 +257,29 @@ impl Desktop {
         Some(hold)
     }
 
-    /// Give back one's own hold; another's stays.
+    /// Give back one's own hold at once; another's stays.
+    #[cfg(test)]
     pub fn give_back(self: &Arc<Self>, holder: &str) {
         let given = lock(&self.hold).take_if(|h| h.holder == holder);
+        if given.is_some() {
+            self.tell();
+        }
+    }
+
+    /// Give back one's own hold; another's stays. The desktop has its own size
+    /// first, while the others still wait: nobody
+    /// sees the desktop in the shape of a phone they don't have. Takes at most
+    /// `wait`. Whoever takes it anew meanwhile, as when a page of the app opens
+    /// in the place of another, has it.
+    pub async fn leave(self: &Arc<Self>, holder: &str, wait: Duration) {
+        match lock(&self.hold).as_mut() {
+            Some(hold) if hold.holder == holder => hold.leaving = true,
+            _ => return,
+        }
+        let desktop = self.clone();
+        let back = tokio::spawn(async move { desktop.put_back().await });
+        let _ = tokio::time::timeout(wait, back).await;
+        let given = lock(&self.hold).take_if(|h| h.holder == holder && h.leaving);
         if given.is_some() {
             self.tell();
         }
@@ -300,15 +320,15 @@ impl Desktop {
     }
 
     /// Its own size again, unless whoever gave it another one still has the
-    /// wheel and is not `leaving`.
-    pub async fn put_back(&self, leaving: Option<&str>) {
+    /// wheel and is not leaving.
+    async fn put_back(&self) {
         if lock(&self.reshaped).is_none() {
             return;
         }
         let _act = self.act_lock.lock().await;
         let Some((own, session)) = lock(&self.reshaped).as_ref().and_then(|reshaped| {
-            let theirs = |hold: Hold| hold.holder == reshaped.holder;
-            let stays = leaving != Some(&reshaped.holder) && self.held().is_some_and(theirs);
+            let theirs = |hold: Hold| hold.holder == reshaped.holder && !hold.leaving;
+            let stays = self.held().is_some_and(theirs);
             (!stays).then(|| (reshaped.own, reshaped.session.upgrade()))
         }) else {
             return;

@@ -92,6 +92,8 @@ pub struct Hold {
     /// What the holder calls itself. Whoever says it acts as them: it is
     /// compared, and never told.
     pub holder: String,
+    /// They are giving it back: it is not renewed any more, only taken anew.
+    pub leaving: bool,
 }
 
 /// A hold as it is told.

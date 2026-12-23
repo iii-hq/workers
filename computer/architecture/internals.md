@@ -291,7 +291,8 @@ wraps what reads the screen, and asks before and after.
 `Desktop::reshape` gives a sandbox the shape its holder asked for
 (`computer::resize`), under the act lock, and remembers who asked and the size it
 had. `put_back` returns that size: before `sessions::hold` with 0 seconds gives
-the wheel back, and otherwise as soon as the wheel has changed hands or ran out.
+the wheel back (`leave`), and otherwise as soon as the wheel has changed hands or
+ran out.
 The journal's list of what is open keeps the size of its own, so a worker that
 starts again knows it too.
 

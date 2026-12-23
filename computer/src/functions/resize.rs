@@ -18,6 +18,10 @@ use crate::session::Session;
 /// The shorter side is at least this: desktop apps stay usable in the shape of
 /// a phone.
 const MIN_SHORT_SIDE: f64 = 784.0;
+/// A wide view makes no desktop wider than this to get there, or its words are
+/// too small, as long as it is not lower than `MIN_HEIGHT`: a small laptop's.
+const WIDE_ENOUGH: f64 = 1280.0;
+const MIN_HEIGHT: f64 = 600.0;
 /// No screen is larger than this, and none is longer than so many tenths of its
 /// width: what is left of one while a keyboard is up is no shape to work in.
 const MAX_VIEW_SIDE: i64 = 8192;
@@ -57,9 +61,13 @@ fn shaped(width: i64, height: i64) -> Result<Screen, String> {
         return Err("one side is at most 2.5 times as long as the other".to_string());
     }
     let (w, h) = (width as f64, height as f64);
-    let scale = (MIN_SHORT_SIDE / w.min(h))
-        .max(1.0)
-        .min(f64::from(MAX_SIDE) / w.max(h));
+    let whole = MIN_SHORT_SIDE / w.min(h);
+    let wide = if w > h {
+        (WIDE_ENOUGH / w).max(MIN_HEIGHT / h)
+    } else {
+        whole
+    };
+    let scale = whole.min(wide).max(1.0).min(f64::from(MAX_SIDE) / w.max(h));
     let to = |side: f64, step: f64| ((side * scale / step).round() * step) as u32;
     Ok(Screen {
         width: to(w, 8.0),
@@ -176,8 +184,11 @@ mod tests {
     fn a_view_becomes_a_desktop_of_its_shape() {
         for ((w, h), want) in [
             ((402, 520), PHONE),
-            ((874, 402), (1704, 784)),
             ((951, 669), (1112, 784)),
+            // On its side: no wider than its words can be read.
+            ((610, 382), (1248, 784)),
+            ((818, 382), (1288, 600)),
+            ((466, 207), (1352, 600)),
             ((669, 951), (784, 1114)),
             // Already large enough: kept (width on a multiple of 8).
             ((1280, 800), OWN),
@@ -281,6 +292,31 @@ mod tests {
         handle(&s, phone("phone")).await.unwrap();
         wheel(&s, "desk", 30).await;
         until("the first shape is gone", || size(&s) == OWN).await;
+    }
+
+    #[tokio::test]
+    async fn one_page_in_the_place_of_another_keeps_the_wheel() {
+        let (s, _) = resizable();
+        wheel(&s, "phone", 30).await;
+        handle(&s, phone("phone")).await.unwrap();
+        // An act is under way as the first page gives it back.
+        let act = s.desktop.act_lock.lock().await;
+        let leaves = tokio::spawn({
+            let s = s.clone();
+            async move { wheel(&s, "phone", 0).await }
+        });
+        until("they are leaving", || s.held().is_some_and(|h| h.leaving)).await;
+        assert!(
+            s.desktop.renew(30, "phone").is_none(),
+            "nothing of the first one keeps it"
+        );
+        s.desktop.hold(30, "phone");
+        drop(act);
+        leaves.await.unwrap();
+        assert!(
+            s.held().is_some_and(|h| !h.leaving),
+            "the second one has it"
+        );
     }
 
     #[tokio::test]

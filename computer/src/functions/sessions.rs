@@ -229,12 +229,7 @@ pub async fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error
     let holder = super::frame::viewer(Some(req.holder))
         .ok_or_else(|| invalid("the wheel needs a `holder`: a word only its holder knows"))?;
     if req.seconds == 0 {
-        // Its own size first, while the others still wait: nobody sees the
-        // desktop in the shape of a phone they don't have.
-        let (desktop, theirs) = (session.desktop.clone(), holder.clone());
-        let back = tokio::spawn(async move { desktop.put_back(Some(&theirs)).await });
-        let _ = tokio::time::timeout(ENDS_WITHIN, back).await;
-        session.desktop.give_back(&holder);
+        session.desktop.leave(&holder, ENDS_WITHIN).await;
     } else if req.renew {
         session.desktop.renew(req.seconds, &holder);
     } else {

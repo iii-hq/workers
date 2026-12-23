@@ -323,7 +323,8 @@ A desktop of 1280 × 800 on a phone held upright is a strip with small words. So
 a sandbox takes the shape of the screen it is driven from: the app calls
 `computer::resize` with the size its picture has there, and the worker changes
 the resolution of the sandbox to that shape, at least 784 pixels on the shorter
-side, so that a page still has its room. It happens again when the phone is
+side, so that a page still has its room; a wide view gets about 1280 pixels across
+and at least 600 down, so that its words can be read. It happens again when the phone is
 turned, and not when its keyboard opens.
 
 - **Only whoever has the wheel** may ask for it, never a conversation.
@@ -492,7 +493,7 @@ needs a newer one.
   finds something else than the person saw clicks nothing: see [What a tap lands
   on](#what-a-tap-lands-on).
 - **The keys**: one button puts them away, and the picture has their room; the
-  phone remembers it. Which keys there are, and in what order, is the person's:
+  phone remembers it. On a short screen, as a closed foldable's, they start away. Which keys there are, and in what order, is the person's:
   they take some away, drag them, and add their own (`ctrl+shift+t`).
 - **What it did**: each action with the picture from before and from after it,
   and the part of the screen it touched. On a wide window, the last 24 hours as
