@@ -404,6 +404,10 @@ pub struct WaitsFor {
     /// not of the fix that waits.
     #[serde(default)]
     pub risk: Option<String>,
+    /// That agent has not begun: its message is a draft in a chat of this machine, and the queue waits for
+    /// the person to send it. After 30 minutes the queue goes on without it. Absent: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

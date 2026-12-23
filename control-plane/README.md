@@ -444,7 +444,8 @@ says how it went (`sending`, `sent`, `refused` with a code).
 One agent works on an environment at a time, and the fixes asked for meanwhile wait in a queue. Such an entry has
 `waits_for {handoff_id, position, asks, risk}`: the agent it waits for (the `handoff_id` of another entry, or of one
 that is no fix), its place from 1, whether that agent waits for the person, and the risk that agent asks about, which
-is not of the entry. Of a conversation, the last ten entries are told and every one that waits. The chat's
+is not of the entry. `waits_for.draft` is there when that agent has not begun: its message is a draft on the machine,
+and the queue waits for the person to send it. Of a conversation, the last ten entries are told and every one that waits. The chat's
 `cancel_fix {handoff_id}`, with the permissions of `deploy_fix`, takes one out of the queue; one that began is refused
 with `not_waiting` and its agent goes on.
 

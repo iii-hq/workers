@@ -238,6 +238,9 @@ pub struct WaitsFor {
     asks: bool,
     /// Of that agent, and not of the fix that waits.
     risk: Option<String>,
+    /// Nobody sent that agent its message yet: it is a draft in a chat of this machine.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    draft: bool,
 }
 
 impl WaitsFor {
@@ -1013,6 +1016,7 @@ mod tests {
                     position,
                     asks,
                     risk: risk.map(str::to_owned),
+                    draft: false,
                 };
                 let errors = |handoff: &str, worker: &str, position: u32| Told {
                     deployment_id: None,
@@ -1050,6 +1054,20 @@ mod tests {
                 assert_eq!(
                     of(c, "h2").unwrap()["waits_for"],
                     json!({ "handoff_id": "h1", "position": 1, "asks": true, "risk": null })
+                );
+                // The agent is a message that the person did not send yet, in a chat nobody knows.
+                let mut draft = Told {
+                    waits_for: Some(WaitsFor {
+                        draft: true,
+                        ..waits(1, false, None)
+                    }),
+                    ..errors("h2", "api", 1)
+                };
+                draft.session_id = String::new();
+                keep(c, &[draft, queue[2].clone()], &none, now)?;
+                assert_eq!(
+                    of(c, "h2").unwrap()["waits_for"],
+                    json!({ "handoff_id": "h1", "position": 1, "asks": false, "risk": null, "draft": true })
                 );
 
                 // It can't begin yet, on its turn; then a worker that says nothing of it any more.

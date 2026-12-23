@@ -161,6 +161,7 @@ pub(crate) fn waits_for(s: &State, env: &str, id: &str) -> Option<WaitsFor> {
             position: place,
             asks: false,
             risk: None,
+            draft: false,
         });
     };
     let asks = asks_the_person(agent);
@@ -169,6 +170,7 @@ pub(crate) fn waits_for(s: &State, env: &str, id: &str) -> Option<WaitsFor> {
         position: place + 1,
         asks,
         risk: risk_of(agent).filter(|_| asks),
+        draft: agent.agent.draft,
     })
 }
 

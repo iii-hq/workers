@@ -737,6 +737,10 @@
             "description": "That agent waits for the person's answer, and the queue with it.",
             "type": "boolean"
           },
+          "draft": {
+            "description": "That agent has not begun: its message is a draft in a chat of this machine, and the queue waits for the person to send it. After 30 minutes the queue goes on without it. Absent: false.",
+            "type": "boolean"
+          },
           "handoff_id": {
             "description": "The hand-off whose agent is before it: of another fix, or of a check, which is not in the list of fixes.",
             "type": "string"

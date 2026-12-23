@@ -172,7 +172,8 @@ answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer 
 `iii-cloud::project::status`, `waits_for` says for which agent it waits (`handoff_id`), its place in the queue
 (`position`, from 1), whether that agent waits for the person (`asks`) and, when it asks about a risk, which
 (`risk`): the fix's own `risk` stays null. The `state` is then `asking` for an ordinary question and `starting`
-otherwise. With no `waits_for`, it is its turn.
+otherwise. `draft: true` says that the agent has not begun: its message is a draft in a chat, and the queue waits for the
+person to send it (30 minutes at most). With no `waits_for`, it is its turn.
 
 The fixes that wait are a queue of the environment, in the order they were asked for, however many. Asked for again, a fix
 keeps its place. They begin by themselves, one after the other, when the agent that is there ends or is stopped. On its

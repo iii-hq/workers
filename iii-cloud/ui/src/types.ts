@@ -628,6 +628,8 @@ export type WaitsFor = {
   asks: boolean
   /** With `asks`: the risk that agent asks about. It is not of the fix that waits. */
   risk?: string | null
+  /** That agent has not begun: its message is a draft, and the queue waits for the person to send it. */
+  draft?: boolean
 }
 
 export type BriefProblem = {

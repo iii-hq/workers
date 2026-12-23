@@ -777,6 +777,7 @@ async fn a_fix_that_waits_says_for_whom_and_in_which_place() {
         position,
         asks,
         risk: risk.map(str::to_owned),
+        draft: false,
     };
     let told = async || {
         let all = w.fixes().await;
@@ -835,6 +836,41 @@ async fn a_fix_that_waits_says_for_whom_and_in_which_place() {
             (starting, None)
         ]
     );
+}
+
+/// The page left a message in a chat, and the person did not send it yet: nobody asks them anything, and
+/// the queue says that it is what it waits for.
+#[tokio::test]
+async fn a_queue_says_that_it_waits_for_the_person_to_send_a_draft() {
+    let w = world(&["boom"]).await;
+    let (_, asked, queue) = a_queue(&w).await;
+    w.h.ctx.store.update(|s| {
+        let h = &mut s.handoffs[0];
+        (h.id, h.kind, h.fix) = ("draft".into(), HandoffKind::Auto, None);
+        (h.agent.state, h.agent.draft) = (AgentPhase::Starting, true);
+        h.agent.session_id = None;
+    });
+    let waits = |position: u32| WaitsFor {
+        handoff_id: "draft".into(),
+        position,
+        asks: false,
+        risk: None,
+        draft: true,
+    };
+    let told = w.fixes().await;
+    for (n, id) in (1..).zip(&queue) {
+        let one = told.iter().find(|f| f.handoff_id == *id).unwrap();
+        assert_eq!(one.waits_for, Some(waits(n)));
+        assert_eq!(one.state, FixState::Starting);
+    }
+    // Sent, it is an agent as any other.
+    w.h.ctx.store.update(|s| {
+        let agent = &mut s.handoffs[0].agent;
+        (agent.state, agent.draft) = (AgentPhase::Working, false);
+        agent.session_id = Some("s1".into());
+    });
+    let again = w.press(asked[0].clone()).await.waits_for.unwrap();
+    assert!(!again.draft && again.position == 1, "{again:?}");
 }
 
 /// iii cloud only takes back what waits: one that began a moment before goes on.
