@@ -1643,15 +1643,22 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
 | `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
 
-Three more files are vectors, for a host's own tests of rules it writes itself:
+Four more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
 the words of a Diff, `media.words`; `spaceBefore`, which a host may ignore,
 says before which segments it draws a space of its own), `vectors/region.json` (`[{ name, box, picture,
 region, scale, x, y, view }]`, where a region puts a picture,
-`media.region`; compare within 1e-6) and `vectors/chat.json` (`[{ name, text,
+`media.region`; compare within 1e-6), `vectors/chat.json` (`[{ name, text,
 literal }]`, what goes in the Chat's composer for a stranger's words,
-`chatStart`). `scripts/gen-vectors.mjs` writes them from its own
-implementation of the rules.
+`chatStart`) and `vectors/surface.json` (the arithmetic of `surface`: a list
+of cases for each of the free area, what is drawn where, `view`, the
+person's moves, the box that changes, taps, the arrows, pictures, the bar,
+and an HtmlView's page and handles; compare within 1e-6).
+`scripts/gen-vectors.mjs` writes them from its own implementation of the
+rules, and its first comment says what each key of them means. Surface's is
+[`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
+host's author may read or import (`@iii-dev/native-ui/surface`): it answers
+what a case that isn't in the file would.
 
 ## The wire, as this SDK writes it
 
@@ -1680,7 +1687,7 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
-node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region or chatStart
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, chatStart or surface
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
 pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5 and 6 too)
 ```

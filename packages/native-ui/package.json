@@ -27,6 +27,10 @@
       "types": "./src/testing/index.d.mts",
       "default": "./src/testing/index.mjs"
     },
+    "./surface": {
+      "types": "./src/surface.d.mts",
+      "default": "./src/surface.mjs"
+    },
     "./catalog.json": "./catalog.json",
     "./tsconfig.app.json": "./tsconfig.app.json",
     "./tsconfig.test.json": "./tsconfig.test.json"
