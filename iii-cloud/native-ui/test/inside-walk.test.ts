@@ -134,3 +134,18 @@ describe('the inside of an environment', () => {
         }
       })
 })
+
+describe('a worker that can’t write', () => {
+  it('has no way back to a version, nor to stop one that is going live', async () => {
+    host = await app(SCENES['an old worker']())
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(300)
+    expect(host.findAll('requests').length).toBeGreaterThan(0)
+    expect(host.findAll('back:cour-prod')).toEqual([])
+    host.dispose()
+    host = await app(SCENES['an old worker']())
+    await host.mount('deploy', { env: 'shop-prod', id: 'dep-shop-prod-214' })
+    await host.tick(300)
+    expect(host.findAll('cancel:dep-shop-prod-214')).toEqual([])
+  })
+})

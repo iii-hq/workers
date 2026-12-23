@@ -491,6 +491,12 @@ export interface World {
   state: (e: Env) => State
 }
 
+/** Whether the worker can write: where it can't, what changes something has no button. */
+export function useCanWrite(): () => boolean {
+  const look = useRead<Look>(() => lookAsk)
+  return () => look().value?.can.has(FN.write) ?? false
+}
+
 /** The environments whose day is read by the quarter of an hour on the first pages; past these, by the hour. */
 const DETAILED = 24
 
