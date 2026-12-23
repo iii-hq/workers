@@ -154,6 +154,7 @@ fn to_speech_model(r: &SpeechRow) -> Model {
             modality: r.modality,
             languages: r.languages.iter().map(|l| l.to_string()).collect(),
             streaming: false,
+            r#trait: None,
         }),
     }
 }

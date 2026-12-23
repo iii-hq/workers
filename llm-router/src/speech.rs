@@ -1,7 +1,8 @@
 //! `router::transcribe` and `router::speak` — the speech front doors, shaped
 //! like `router::embed`: the router resolves a provider, forwards to
 //! `provider::<id>::transcribe` or `provider::<id>::speak`, and stamps the
-//! provider on the reply. Providers declare speech models with a `speech`
+//! provider on the reply. `router::transcribe_live` does the same for sound
+//! that is still being said: it passes the caller's two streams on, unread. Providers declare speech models with a `speech`
 //! block on the model record, so a caller can name a model and the router
 //! finds its owner, consoles can list them, and a chat picker never sees
 //! them. A provider named explicitly is called even when its catalog slice
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use iii_sdk::errors::Error;
+use iii_sdk::protocol::StreamChannelRef;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,9 @@ use crate::types::model::{Model, SpeechModality};
 const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
 /// Synthesis of a few paragraphs; providers stream nothing back here.
 const SPEAK_TIMEOUT_MS: u64 = 120_000;
+/// Somebody talks for as long as this; the caller's own timeout is what ends
+/// a call sooner.
+pub const LIVE_TIMEOUT_MS: u64 = 1_800_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RouterTranscribeRequest {
@@ -51,6 +56,32 @@ pub struct RouterTranscribeRequest {
     /// takes one.
     #[serde(default)]
     pub prompt: Option<String>,
+}
+
+/// (No `PartialEq`: `iii_sdk::StreamChannelRef` doesn't implement it.)
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RouterTranscribeLiveRequest {
+    /// Speech-to-text model id (an `stt` model with `speech.streaming`); the
+    /// provider's default when omitted.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Provider id; resolved from the model's catalog owner when omitted.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The sound while it is said: the `read` end of a stream of 16-bit
+    /// little-endian mono PCM. Its end is the end of the speech; aborted,
+    /// nothing is written.
+    pub audio: StreamChannelRef,
+    /// Samples a second of `audio`; 16000 when omitted.
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    /// The `write` end of a stream that gets the text so far as messages,
+    /// `{text}`, each in place of the one before. The reply holds the final
+    /// text.
+    pub partials: StreamChannelRef,
+    /// BCP-47 language hint; the model detects the language when omitted.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// One timed span of a transcript; times are absent when the provider
@@ -184,10 +215,14 @@ struct ProviderSpeakReply {
     characters_billed: Option<Value>,
 }
 
+const TRANSCRIBE: &str = "transcribe";
+const TRANSCRIBE_LIVE: &str = "transcribe_live";
+const SPEAK: &str = "speak";
+
 fn surface_name(modality: SpeechModality) -> &'static str {
     match modality {
-        SpeechModality::Stt => "transcribe",
-        SpeechModality::Tts => "speak",
+        SpeechModality::Stt => TRANSCRIBE,
+        SpeechModality::Tts => SPEAK,
     }
 }
 
@@ -300,14 +335,40 @@ pub fn resolve_speech_target(
     }
 }
 
+/// [`resolve_speech_target`] for speech that is still being said: with
+/// nothing named, the first provider that writes it live comes before one
+/// that does not.
+fn resolve_live_target(
+    model: Option<&str>,
+    provider: Option<&str>,
+    registered: &[String],
+    catalog: &[Model],
+) -> Result<(String, Option<String>), RouterError> {
+    let named = [model, provider]
+        .into_iter()
+        .flatten()
+        .any(|name| !name.trim().is_empty());
+    if !named {
+        let live: Vec<Model> = catalog
+            .iter()
+            .filter(|m| m.speech.as_ref().is_some_and(|s| s.streaming))
+            .cloned()
+            .collect();
+        let target = resolve_speech_target(SpeechModality::Stt, None, None, registered, &live);
+        if target.is_ok() {
+            return target;
+        }
+    }
+    resolve_speech_target(SpeechModality::Stt, model, provider, registered, catalog)
+}
+
 async fn forward(
     iii: &IIIClient,
     provider: &str,
-    modality: SpeechModality,
+    surface: &str,
     payload: Value,
     timeout_ms: u64,
 ) -> Result<Value, Error> {
-    let surface = surface_name(modality);
     let function_id = format!("provider::{provider}::{surface}");
     match iii
         .call(CallRequest {
@@ -327,11 +388,36 @@ async fn forward(
     }
 }
 
-fn bad_reply(provider: &str, modality: SpeechModality, what: &str) -> Error {
+fn bad_reply(provider: &str, surface: &str, what: &str) -> Error {
     Error::Handler(format!(
-        "router/bad_provider_response: provider::{provider}::{} {what}",
-        surface_name(modality)
+        "router/bad_provider_response: provider::{provider}::{surface} {what}"
     ))
+}
+
+/// The caller's reply from a provider's.
+fn transcript(
+    provider: String,
+    surface: &str,
+    reply: Value,
+) -> Result<RouterTranscribeResponse, Error> {
+    let reply: ProviderTranscribeReply = serde_json::from_value(reply).map_err(|e| {
+        bad_reply(
+            &provider,
+            surface,
+            &format!("returned no usable transcript: {e}"),
+        )
+    })?;
+    if reply.model.is_empty() {
+        return Err(bad_reply(&provider, surface, "returned no model"));
+    }
+    Ok(RouterTranscribeResponse {
+        provider,
+        model: reply.model,
+        text: reply.text,
+        segments: reply.segments,
+        language: reply.language,
+        duration_secs: reply.duration_secs,
+    })
 }
 
 pub fn make_transcribe(
@@ -361,7 +447,7 @@ pub fn make_transcribe(
             let reply = forward(
                 &iii,
                 &provider,
-                SpeechModality::Stt,
+                TRANSCRIBE,
                 json!({
                     "model": model,
                     "audio_base64": req.audio_base64,
@@ -372,28 +458,38 @@ pub fn make_transcribe(
                 TRANSCRIBE_TIMEOUT_MS,
             )
             .await?;
-            let reply: ProviderTranscribeReply = serde_json::from_value(reply).map_err(|e| {
-                bad_reply(
-                    &provider,
-                    SpeechModality::Stt,
-                    &format!("returned no usable transcript: {e}"),
-                )
-            })?;
-            if reply.model.is_empty() {
-                return Err(bad_reply(
-                    &provider,
-                    SpeechModality::Stt,
-                    "returned no model",
-                ));
-            }
-            Ok(RouterTranscribeResponse {
-                provider,
-                model: reply.model,
-                text: reply.text,
-                segments: reply.segments,
-                language: reply.language,
-                duration_secs: reply.duration_secs,
-            })
+            transcript(provider, TRANSCRIBE, reply)
+        })
+    }
+}
+
+/// Sound that is still being said. No byte of it, nor of the text on its way
+/// back, passes through this worker: both streams go on as they came.
+pub fn make_transcribe_live(
+    iii: IIIClient,
+    registry: Arc<RegistryStore>,
+    catalog: Arc<CatalogStore>,
+) -> impl Fn(RouterTranscribeLiveRequest) -> BoxedTranscribeFuture + Send + Sync + 'static {
+    move |req: RouterTranscribeLiveRequest| {
+        let (iii, registry, catalog) = (iii.clone(), registry.clone(), catalog.clone());
+        Box::pin(async move {
+            let registered = registry.ids().await;
+            let models = catalog.all().await;
+            let (provider, model) = resolve_live_target(
+                req.model.as_deref(),
+                req.provider.as_deref(),
+                &registered,
+                &models,
+            )?;
+            let payload = json!({
+                "model": model,
+                "audio": req.audio,
+                "sample_rate": req.sample_rate.unwrap_or(16_000),
+                "partials": req.partials,
+                "language": req.language,
+            });
+            let reply = forward(&iii, &provider, TRANSCRIBE_LIVE, payload, LIVE_TIMEOUT_MS).await?;
+            transcript(provider, TRANSCRIBE_LIVE, reply)
         })
     }
 }
@@ -438,14 +534,7 @@ pub fn make_speak(
             if let Some(settings) = req.settings.filter(|s| !s.is_empty()) {
                 payload["voice_settings"] = Value::Object(settings);
             }
-            let reply = forward(
-                &iii,
-                &provider,
-                SpeechModality::Tts,
-                payload,
-                SPEAK_TIMEOUT_MS,
-            )
-            .await?;
+            let reply = forward(&iii, &provider, SPEAK, payload, SPEAK_TIMEOUT_MS).await?;
             speak_response(provider, &format, words, reply)
         })
     }
@@ -460,26 +549,13 @@ fn speak_response(
     words: bool,
     reply: Value,
 ) -> Result<RouterSpeakResponse, Error> {
-    let reply: ProviderSpeakReply = serde_json::from_value(reply).map_err(|e| {
-        bad_reply(
-            &provider,
-            SpeechModality::Tts,
-            &format!("returned no usable audio: {e}"),
-        )
-    })?;
+    let reply: ProviderSpeakReply = serde_json::from_value(reply)
+        .map_err(|e| bad_reply(&provider, SPEAK, &format!("returned no usable audio: {e}")))?;
     if reply.model.is_empty() {
-        return Err(bad_reply(
-            &provider,
-            SpeechModality::Tts,
-            "returned no model",
-        ));
+        return Err(bad_reply(&provider, SPEAK, "returned no model"));
     }
     if reply.audio_base64.is_empty() {
-        return Err(bad_reply(
-            &provider,
-            SpeechModality::Tts,
-            "returned empty audio_base64",
-        ));
+        return Err(bad_reply(&provider, SPEAK, "returned empty audio_base64"));
     }
     let mime = reply
         .mime
@@ -752,6 +828,7 @@ mod tests {
                 modality,
                 languages: vec!["en".into()],
                 streaming: false,
+                r#trait: None,
             }),
         }
     }
@@ -876,5 +953,24 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, RouterCode::NoProviderForModel);
+    }
+
+    #[test]
+    fn with_nothing_named_speech_goes_to_a_provider_that_writes_it_live() {
+        let reg = registered(&["assembly", "elevenlabs"]);
+        let mut catalog = vec![
+            speech("universal", "assembly", SpeechModality::Stt),
+            speech("scribe", "elevenlabs", SpeechModality::Stt),
+        ];
+        let live = |model, provider, catalog: &[Model]| {
+            resolve_live_target(model, provider, &reg, catalog).unwrap()
+        };
+        // Nobody says that it does: the first, as everywhere else.
+        assert_eq!(live(None, None, &catalog), ("assembly".into(), None));
+        catalog[1].speech.as_mut().unwrap().streaming = true;
+        assert_eq!(live(None, None, &catalog), ("elevenlabs".into(), None));
+        // What the caller names stands.
+        assert_eq!(live(None, Some("assembly"), &catalog).0, "assembly");
+        assert_eq!(live(Some("universal"), None, &catalog).0, "assembly");
     }
 }

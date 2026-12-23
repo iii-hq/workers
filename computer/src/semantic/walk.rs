@@ -184,12 +184,32 @@ const SECRET_PARTS: &[&str] = &[
     "kennwort",
     "contraseña",
     "contrasena",
+    "motdepasse",
+    "wachtwoord",
+    "lösenord",
+    "losenord",
+    "adgangskode",
+    "passord",
+    "salasana",
+    "hasło",
+    "haslo",
+    "şifre",
+    "sifre",
+    "парол",
+    "סיסמ",
+    "كلمة المرور",
+    "كلمة السر",
+    "密码",
+    "密碼",
+    "パスワード",
+    "暗証番号",
+    "비밀번호",
     "secret",
     "token",
 ];
 /// Short names that only count as a whole word, so "Shipping", "Pinned" and
 /// "Spinner" stay readable.
-const SECRET_WORDS: &[&str] = &["pin", "senha"];
+const SECRET_WORDS: &[&str] = &["pin", "senha", "heslo", "clave", "otp", "pwd", "cvv", "cvc"];
 
 /// A field the platform itself marks as a password: macOS secure fields by
 /// role/subrole; AT-SPI PASSWORD_TEXT by its role name (GTK, Qt) or xa11y's

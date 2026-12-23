@@ -71,6 +71,26 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     }
 }
 
+/// With `spend: true` it pays from the person's account: in manual and auto an
+/// agent is never one "approve always" away from it. This reads the rule; in
+/// full mode the gate allows every function before it looks at any rule.
+#[test]
+fn a_providers_key_is_checked_by_the_person() {
+    for id in ["router::provider::check", "provider::elevenlabs::check"] {
+        assert!(
+            matches!(
+                repository_permissions().check(
+                    id,
+                    &json!({ "spend": true }),
+                    PermissionMode::Manual
+                ),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+}
+
 /// iii-cloud (owner decision, 26/11): the agent may do anything but deploy,
 /// approve, merge, roll back or write to iii cloud. Those are the page's.
 #[test]
