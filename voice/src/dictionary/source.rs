@@ -66,7 +66,7 @@ fn engine_fetch(iii: Arc<IIIClient>, name: String) -> Fetch {
                         {
                             FetchError::Missing
                         }
-                        _ => FetchError::Failed("dictionary call failed".into()),
+                        _ => FetchError::Failed,
                     })
                 }
             })

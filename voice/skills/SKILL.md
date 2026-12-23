@@ -23,7 +23,7 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::speak` accepts `text_format: markdown` (default) to read prose without Markdown markers, hidden link URLs or block code; `plain` preserves literal text. Chat selections use plain because they are already rendered. The character cap applies after conversion. No messages are modified and no remote links are fetched.
 - Every `voice::speak` backend returns `audio_base64` and `mime` to the caller. `host` generates WAV using say/espeak in file-output mode, never server playback. The requesting browser plays/stops its own audio; other clients are unaffected.
 - Dictation sessions idle past `session_idle_secs` are closed by the worker.
-- The dictionary is off by default. Only set `dictionary.worker` to a worker the user trusts to change dictated text in any app. Its `dictionary::list` words go to the recogniser as hints (router and openai backends), its replacements apply to `voice::transcribe` text and to each dictated sentence before clean-up, and `voice::speak` applies the respellings of entries with no particular language.
+- The dictionary is off by default. Only set `dictionary.worker` to a worker the user trusts to change dictated text in any app. Its `dictionary::list` words go to the recogniser as hints (router and openai backends), its replacements apply to `voice::transcribe` text and to each dictated sentence before clean-up, and `voice::speak` applies language-neutral respellings plus those matching the requested language.
 
 ## Functions
 

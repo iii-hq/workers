@@ -279,7 +279,7 @@ pub enum FetchError {
     /// The worker answered but did not supply a usable list.
     Malformed(&'static str),
     /// Anything else: the last list stays.
-    Failed(String),
+    Failed,
 }
 
 type Fetch =
@@ -292,8 +292,7 @@ struct State {
     /// After a failed fetch: no new one before this.
     retry_at: Option<Instant>,
     refreshing: bool,
-    /// The last fetch failed (warned once, then quiet until one succeeds).
-    failing: bool,
+    warnings: reply::Warnings,
 }
 
 /// How long after a failed fetch the next one may start.
@@ -331,52 +330,30 @@ impl Store {
 
     async fn refresh(&self) {
         // Decode and bound the list before locking out transcript readers.
-        let fetched = (self.fetch)()
-            .await
-            .and_then(|reply| Dictionary::from_reply(&reply))
-            .map(Arc::new);
+        let (fetched, rejected) = match (self.fetch)().await {
+            Ok(value) => reply::parse(&value),
+            Err(error) => (Err(error), reply::Rejected::default()),
+        };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.refreshing = false;
-        let dict = match fetched {
-            Ok(dict) => dict,
-            Err(FetchError::Missing) => {
-                // No dictionary (yet): none to use, and a look again soon,
-                // since one may start after this worker.
-                if !state.failing {
-                    tracing::warn!(
-                        "dictionary worker unavailable or ownership unverified; clearing vocabulary"
-                    );
+        let answered = state.fetched_at.is_some();
+        state
+            .warnings
+            .update(fetched.as_ref().err(), rejected, answered);
+        match fetched {
+            Ok(dict) => {
+                state.dict = Some(Arc::new(dict));
+                state.fetched_at = Some(Instant::now());
+                state.retry_at = None;
+            }
+            Err(error) => {
+                if matches!(error, FetchError::Missing) {
+                    state.dict = None;
+                    state.fetched_at = None;
                 }
-                state.dict = None;
-                state.failing = true;
                 state.retry_at = Some(Instant::now() + RETRY);
-                return;
             }
-            Err(FetchError::Malformed(reason)) => {
-                tracing::warn!(reason, "invalid dictionary reply; keeping the last list");
-                state.failing = true;
-                state.retry_at = Some(Instant::now() + RETRY);
-                return;
-            }
-            Err(FetchError::Failed(e)) => {
-                // Warn once when a dictionary that answered stops answering; a
-                // failure before it ever answered (at start, say) is routine.
-                if state.failing || state.fetched_at.is_none() {
-                    tracing::debug!(error = %e, "dictionary refresh failed again; keeping the last list");
-                } else {
-                    tracing::warn!(error = %e, "dictionary refresh failed; keeping the last list");
-                }
-                state.failing = true;
-                // Try again soon, in the background, whether or not there is
-                // a list to keep meanwhile.
-                state.retry_at = Some(Instant::now() + RETRY);
-                return;
-            }
-        };
-        state.dict = Some(dict);
-        state.fetched_at = Some(Instant::now());
-        state.retry_at = None;
-        state.failing = false;
+        }
     }
 }
 
@@ -579,7 +556,7 @@ mod tests {
     #[tokio::test]
     async fn a_first_fetch_that_fails_is_tried_again_later() {
         let (store, calls) = counting(vec![
-            Err(FetchError::Failed("not connected yet".into())),
+            Err(FetchError::Failed),
             Ok(json!([{ "word": "iii" }])),
         ]);
         assert!(store.current().is_empty());
@@ -609,7 +586,7 @@ mod tests {
     async fn a_failed_refresh_keeps_the_last_list_and_a_missing_function_empties_it() {
         let (store, calls) = counting(vec![
             Ok(json!([{ "word": "iii" }])),
-            Err(FetchError::Failed("timeout".into())),
+            Err(FetchError::Failed),
             Err(FetchError::Missing),
         ]);
         store.current();

@@ -32,7 +32,7 @@ pub struct Request {
     /// Speaking rate in words per minute (host backend).
     #[serde(default)]
     pub rate_wpm: Option<u32>,
-    /// BCP-47 language of the text, for multilingual voices (router backend).
+    /// BCP-47 language for dictionary pronunciation and multilingual router voices.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
@@ -64,7 +64,9 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
     // The dictionary's respellings, so the voice says words as they are said;
     // left out when they would take the text past its cap.
-    let respelled = crate::dictionary::current().await.pronounce(&text, None);
+    let respelled = crate::dictionary::current()
+        .await
+        .pronounce(&text, req.language.as_deref());
     let text = if respelled.chars().count() <= cfg.tts.max_speak_chars {
         respelled
     } else {

@@ -82,6 +82,7 @@ async function run(owner) {
   await new Promise((done) => server.close(done));
   const url = "ws://127.0.0.1:" + port;
   const cwd = await mkdtemp(join(tmpdir(), "voice-dictionary-"));
+  let log = "";
   const children = [];
   const sockets = [];
   const env = { HOME: cwd, PATH: process.env.PATH, III_TELEMETRY_ENABLED: "false", NO_COLOR: "1" };
@@ -101,7 +102,7 @@ async function run(owner) {
     let lists = 0;
     serve(worker, "dictionary::list", () => {
       lists++;
-      return { entries: [{ word: "iii", say: { respell: "triple eye" } }] };
+      return { entries: [{ word: "iii", languages: ["en"], say: { respell: "triple eye" } }] };
     });
     serve(worker, "router::speak", ({ text }) => ({
       provider: "test", model: "echo", audio_base64: Buffer.from(text).toString("base64"),
@@ -109,21 +110,25 @@ async function run(owner) {
     const caller = await connect(url);
     sockets.push(caller);
     await register(caller, "reader");
-    const info = await call(caller, "engine::workers::info", { name: owner, namespace: "default" });
-    assert.ok(info.functions.some((f) => f.function_id === "dictionary::list" && f.worker_name === owner));
+    await until("dictionary registration", async () => {
+      const info = await call(caller, "engine::workers::info", { name: owner, namespace: "default" });
+      return info.functions.some((f) => f.function_id === "dictionary::list" && f.worker_name === owner);
+    });
 
     const voice = start(voiceBin, "--url", url, "--config", "voice.yaml");
-    let log = "";
     voice.stdout.setEncoding("utf8").on("data", (chunk) => { log += chunk; });
     // A cold cache also leaves the text alone. Wait for the ownership
     // decision before checking the result in the wrong-owner case.
     if (owner !== "words") {
       await until("ownership refusal", () => log.includes("ownership unverified"));
     }
+    const speak = (language) => call(caller, "voice::speak", {
+      text: "iii", text_format: "plain", language,
+    });
     await until("Voice pronunciation", async () => {
       let result;
       try {
-        result = await call(caller, "voice::speak", { text: "iii", text_format: "plain" });
+        result = await speak("en-US");
       } catch (error) {
         if (error.message.includes("function_not_found")) return false;
         throw error;
@@ -134,9 +139,19 @@ async function run(owner) {
       assert.equal(spoken, "iii");
       return true;
     });
-    if (owner === "words") assert.ok(lists > 0);
-    else assert.equal(lists, 0);
+    if (owner === "words") {
+      assert.ok(lists > 0);
+      for (const language of ["de", undefined]) {
+        const result = await speak(language);
+        assert.equal(Buffer.from(result.audio_base64, "base64").toString(), "iii");
+      }
+    } else {
+      assert.equal(lists, 0);
+    }
     console.log("Verified dictionary owner:", owner);
+  } catch (error) {
+    console.error(log);
+    throw error;
   } finally {
     for (const socket of sockets) socket.close();
     for (const child of children.reverse()) {

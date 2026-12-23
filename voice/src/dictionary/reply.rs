@@ -4,8 +4,8 @@ use super::{Dictionary, Entry, FetchError, MAX_ENTRIES, MAX_TERM_BYTES};
 use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Debug, Default, PartialEq)]
-struct Rejected {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Rejected {
     invalid_word: usize,
     invalid_fields: usize,
     over_limit: usize,
@@ -39,34 +39,76 @@ fn decode(rows: &[Value]) -> (Vec<Entry>, Rejected) {
     (entries, rejected)
 }
 
+/// Preserve the counts on failure too. A wholly invalid list must not
+/// clear a previous list, while an explicitly empty one should.
+pub(super) fn parse(reply: &Value) -> (Result<Dictionary, FetchError>, Rejected) {
+    let Some(rows) = reply.get("entries").unwrap_or(reply).as_array() else {
+        return (
+            Err(FetchError::Malformed(
+                "dictionary::list expected an array or {entries: [...]}",
+            )),
+            Rejected::default(),
+        );
+    };
+    let (entries, rejected) = decode(rows);
+    if entries.is_empty() && !rows.is_empty() {
+        return (
+            Err(FetchError::Malformed(
+                "dictionary::list had no valid entries",
+            )),
+            rejected,
+        );
+    }
+    (Ok(Dictionary::new(entries)), rejected)
+}
+
 impl Dictionary {
-    /// Keep usable rows of a partial reply. Only an explicit empty list
-    /// or a list without active entries intentionally clears the vocabulary.
     pub fn from_reply(reply: &Value) -> Result<Self, FetchError> {
-        let rows =
-            reply
-                .get("entries")
-                .unwrap_or(reply)
-                .as_array()
-                .ok_or(FetchError::Malformed(
-                    "dictionary::list expected an array or {entries: [...]}",
-                ))?;
-        let (entries, rejected) = decode(rows);
-        if rejected.count() > 0 {
-            tracing::warn!(
-                rejected = rejected.count(),
-                invalid_word = rejected.invalid_word,
-                invalid_fields = rejected.invalid_fields,
-                over_limit = rejected.over_limit,
-                "dictionary::list rejected entries"
-            );
-            if entries.is_empty() {
-                return Err(FetchError::Malformed(
-                    "dictionary::list had no valid entries",
-                ));
+        parse(reply).0
+    }
+}
+
+/// Log changes in outcome or rejection counts, never the raw reply.
+#[derive(Default)]
+pub(super) struct Warnings {
+    last: Option<(&'static str, Rejected)>,
+}
+
+impl Warnings {
+    pub(super) fn update(
+        &mut self,
+        error: Option<&FetchError>,
+        rejected: Rejected,
+        answered: bool,
+    ) -> bool {
+        let (reason, action) = match error {
+            Some(FetchError::Missing) => (
+                "dictionary worker unavailable or ownership unverified",
+                "clearing vocabulary",
+            ),
+            Some(FetchError::Malformed(reason)) => (*reason, "keeping the last list"),
+            Some(FetchError::Failed) if answered => {
+                ("dictionary call failed", "keeping the last list")
             }
+            None if rejected.count() > 0 => {
+                ("dictionary::list rejected entries", "using valid rows")
+            }
+            _ => {
+                self.last = None;
+                return false;
+            }
+        };
+        if self.last.replace((reason, rejected)) == Some((reason, rejected)) {
+            return false;
         }
-        Ok(Self::new(entries))
+        tracing::warn!(
+            rejected = rejected.count(),
+            invalid_word = rejected.invalid_word,
+            invalid_fields = rejected.invalid_fields,
+            over_limit = rejected.over_limit,
+            "{reason}; {action}"
+        );
+        true
     }
 }
 
@@ -74,6 +116,30 @@ impl Dictionary {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn warnings_follow_changes_in_counts_and_ownership() {
+        let mut warnings = Warnings::default();
+        let none = Rejected::default();
+        let (bad, counts) = parse(&json!([{"word":42}]));
+        let malformed = bad.as_ref().err();
+        assert!(!warnings.update(Some(&FetchError::Failed), none, false));
+        assert!(warnings.update(Some(&FetchError::Failed), none, true));
+        assert!(!warnings.update(Some(&FetchError::Failed), none, true));
+        assert!(warnings.update(malformed, counts, true));
+        assert!(!warnings.update(malformed, counts, true));
+        assert!(warnings.update(Some(&FetchError::Missing), none, true));
+        assert!(!warnings.update(Some(&FetchError::Missing), none, true));
+        assert!(warnings.update(None, counts, true));
+        assert!(!warnings.update(None, counts, true));
+        let more = Rejected {
+            invalid_word: 2,
+            ..none
+        };
+        assert!(warnings.update(None, more, true));
+        assert!(!warnings.update(None, none, true));
+        assert!(warnings.update(None, more, true));
+    }
 
     #[test]
     fn malformed_is_distinct_from_empty() {
