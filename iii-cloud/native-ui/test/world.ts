@@ -390,7 +390,7 @@ const group = (name: string, workers: string[], size = '0.5x'): Json => ({
   current_workers: workers,
   size,
   effective_size: size,
-  replicas: 1,
+  replicas: { current: 1 },
 })
 
 // ── The board ───────────────────────────────────────────────────────────────
