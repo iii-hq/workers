@@ -314,7 +314,8 @@ tool. The worker gives it three things:
   its conversation and `III_HARNESS_ID` its harness, `claude-code`, as
   [`acp-client`](../acp-client/) gives its agents. A function that asks for a
   conversation takes the first: `iii call harness::observe
-  session_id=$III_SESSION_ID …`. See below.
+  session_id=$III_SESSION_ID …`. A session that already ran when you updated
+  the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, and what not to run. It is sent only
   when `iii` is on the PATH the worker gives `claude`. Your own
@@ -344,15 +345,17 @@ agent started with `harness::spawn` has its own. Each conversation starts on a
 settings file of its own, because Claude Code's daemon hands its own
 environment to every session, and that may be another conversation's shell. It
 is `claude-settings/<session id>.json` in the worker's state folder, named by a
-hash of the id when that has anything but lowercase letters, digits, `_` and
-`-`. It is deleted with the conversation, or, while Claude Code still lists a
+hash of the id when that is over 100 characters or has anything but lowercase
+letters, digits, `_` and `-`. It is deleted with the conversation, or, while Claude Code still lists a
 session of it (one in a git worktree of its own, say), when the worker next
 starts after that session is gone.
 
 A conversation that already runs when you update the worker gets its ids the
-next time Claude Code starts for it. Until then both are empty or unset. One
-that works in a git worktree of its own gets them with its next change of model,
-effort or account.
+next time Claude Code starts for it. Until then it has none, or, when Claude
+Code's daemon was started from another conversation's shell, may have that
+conversation's: a function called with them would act on the other one. Its note
+doesn't mention them. One that works in a git worktree of its own gets its ids
+with its next change of model, effort or account.
 
 Unless permission questions are off, Claude Code asks before every command with
 a variable in it, even one that a rule allows. So the note tells the session to

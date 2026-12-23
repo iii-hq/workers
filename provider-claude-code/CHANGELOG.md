@@ -6,21 +6,21 @@
 
 - **A session knows its conversation**: Claude Code's shell has
   `III_SESSION_ID` (the iii session id) and `III_HARNESS_ID` (`claude-code`),
-  as acp-client's agents do, so `iii call canvas::create --json
-  '{"session_id": "'$III_SESSION_ID'"}'` and `harness::observe` name the
-  conversation they run in. Each conversation starts on a settings file of its
-  own in the state folder, `claude-settings/<session id>.json` (named by a hash
-  of the id when it has anything but lowercase letters, digits, `_` and `-`),
-  so the ids stay right through a restart, a copy for another model, and a move
-  to another account, and are never those of the conversation whose shell
-  started Claude Code's daemon. The file goes with its conversation, once
-  Claude Code lists no session that starts on it. A conversation from before
-  gets the ids the next time Claude Code starts for it, under the same Claude
-  session id: one whose session still runs has none until that session ends and
+  as acp-client's agents do, so `iii call harness::observe
+  session_id=$III_SESSION_ID …` names the conversation it runs in. Each
+  conversation starts on a settings file of its own in the state folder,
+  `claude-settings/<session id>.json` (named by a hash of the id when it is over
+  100 characters or has anything but lowercase letters, digits, `_` and `-`), so
+  the ids stay right through a restart, a copy for another model, and a move to
+  another account. The file goes with its conversation, once Claude Code lists
+  no session that starts on it. A conversation from before gets the ids the next
+  time Claude Code starts for it, under the same Claude session id. Until then
+  it has none, or may have those of the conversation whose shell started Claude
+  Code's daemon: one whose session still runs, until that session ends and
   starts again (a restart after a sign-in error, which has only so long to
-  start, leaves it for the next), and one in a git worktree of its own has none
-  until its next change of model, effort or account. The note sessions get about
-  iii has a line on them.
+  start, leaves it for the next), and one in a git worktree of its own, until
+  its next change of model, effort or account. The note sessions get about iii
+  has a line on them.
 
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
