@@ -158,7 +158,7 @@ export const NoPicturesNotice = (props: { why: NoPictures | null }) => (
 )
 
 function NoPicturesNow(props: { why: NoPictures }) {
-  const missing = () => props.why.code === 'chromium_missing'
+  const missing = createMemo(() => props.why.code === 'chromium_missing')
   usePictures(missing)
   const coming = () => missing() && pictures()?.state === 'installing'
   const headline = () => {

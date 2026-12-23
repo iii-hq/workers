@@ -26,7 +26,7 @@ import { useFind } from '../find'
 import type { FoundBoard } from '../model/api'
 import { type Picture, thumb } from '../model/library'
 import { canvases, screens } from '../model/words'
-import { canvas, keep, kept } from '../store'
+import { keep, kept } from '../store'
 import { Shot } from '../ui'
 
 const RECENT = 'words'
@@ -150,10 +150,8 @@ export function SearchPage() {
 }
 
 function HitCard(props: { hit: Hit; width: number; onPress: () => void }) {
-  /** The library knows the size of a canvas's first screens; another has a phone's until its picture is there. */
   const picture = (): Picture => {
-    const known = canvas(props.hit.canvas)?.boards.find((b) => b.id === props.hit.board)
-    const h = Math.round((props.width * (known?.h ?? 844)) / (known?.w ?? 390))
+    const h = Math.round((props.width * props.hit.h) / props.hit.w)
     return thumb({ ...props.hit, id: props.hit.board }, props.width, Math.min(h, Math.round(props.width * TALLEST)))
   }
   return (

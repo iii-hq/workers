@@ -24,6 +24,7 @@ export function DeskSurface(props: { desk: Desk; testTag?: string }) {
       view={desk.view()}
       playing={desk.live()}
       onPress={desk.press}
+      onLongPress={(of) => void desk.menu(of as string | null)}
       onSelect={(id) => {
         const section = id.startsWith('section ') ? id.slice(8) : null
         if (section === null) return desk.select(id)
@@ -33,7 +34,7 @@ export function DeskSurface(props: { desk: Desk; testTag?: string }) {
       onOpen={desk.openPin}
       onRegion={(_x, _y, w, h, zoom) => desk.setRegion({ w, h, zoom })}
       onLink={desk.link}
-      onDismiss={desk.stopPlaying}
+      onDismiss={desk.onEscape}
       bar={
         <Show when={isWide() && desk.picked() && desk.past() === null}>
           <Show
@@ -87,7 +88,7 @@ export function DeskSurface(props: { desk: Desk; testTag?: string }) {
               </>
             }
           >
-            <Button testTag="bar-stop" small kind="ghost" icon="square" keys="escape" onPress={desk.stopPlaying}>
+            <Button testTag="bar-stop" small kind="ghost" icon="square" onPress={desk.stopPlaying}>
               Stop
             </Button>
           </Show>

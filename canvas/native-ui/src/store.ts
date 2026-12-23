@@ -18,7 +18,7 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Canvas, type Listing, type Pictures, readChange, readListing, readPictures } from './model/api'
+import { type Canvas, type Listing, obj, type Pictures, readChange, readListing, readPictures, str } from './model/api'
 import { type Kept, readKept, withHues } from './model/hues'
 import { type Clock, MINUTE, SECOND } from './model/time'
 import { why } from './model/words'
@@ -225,6 +225,8 @@ function follow(): () => void {
   return createRoot((dispose) => {
     let soon: ReturnType<typeof setTimeout> | undefined
     let over = false
+    /** Something was said of what makes the pictures: each canvas says it, and one look is enough. */
+    let ofPictures = false
     stale = true
     const refresh = () => {
       if (wanted > 0 && stale) void load()
@@ -242,10 +244,13 @@ function follow(): () => void {
       if (!change) return
       for (const handler of [...changeHandlers]) handler(change.id, change.what)
       stale = true
+      ofPictures ||= change.what === 'pictures'
       // The first of several is not kept waiting by the ones after it.
       soon ??= setTimeout(() => {
         soon = undefined
         refresh()
+        if (ofPictures && untrack(pictures)) void askPictures({})
+        ofPictures = false
       }, TOGETHER)
     })
     // `Today` becomes `Wed`, and nothing else here goes by itself.
@@ -338,6 +343,32 @@ export const kept = (key: string): Promise<JsonValue | null> => iii.storage.get(
 export function keep(key: string, value: JsonValue | null): void {
   const done = value === null ? iii.storage.remove(key) : iii.storage.set(key, value)
   void done.catch(() => undefined)
+}
+
+/** The screen the person keeps on Home. */
+export interface AtHome {
+  canvas: string
+  board: string
+  title: string
+}
+const HOME = 'home'
+/** undefined: the device wasn't asked yet, or didn't answer yet. */
+const [atHome, setAtHome] = createSignal<AtHome | null | undefined>(undefined)
+
+export { atHome }
+
+export function readHome(): void {
+  if (untrack(atHome) !== undefined) return
+  void kept(HOME).then((stored) => {
+    if (untrack(atHome) !== undefined) return
+    const o = obj(stored)
+    const [of, board] = [str(o?.canvas), str(o?.board)]
+    setAtHome(of && board ? { canvas: of, board, title: str(o?.title) ?? board } : null)
+  })
+}
+export function keepAtHome(of: AtHome | null): void {
+  setAtHome(of)
+  keep(HOME, of && { ...of })
 }
 
 /** Says how an action went, unless another one's toast is what matters. */

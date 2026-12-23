@@ -2,7 +2,17 @@
 
 import { type HostFile, iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import { type Choice, type Handed, readHanded } from './model/agents'
-import { type Head, type Note, type Round, readExport, readNote, readRound, readSent, type Sent } from './model/api'
+import {
+  type Exported,
+  type Head,
+  type Note,
+  type Round,
+  readExport,
+  readNote,
+  readRound,
+  readSent,
+  type Sent,
+} from './model/api'
 import { count, screens, why } from './model/words'
 import { FN, listing, toast } from './store'
 
@@ -92,15 +102,15 @@ async function remove(head: Head, boards: number): Promise<boolean> {
 
 /** Every screen as one file each, in an archive the person keeps. */
 async function saveAll(head: Head): Promise<void> {
-  toast('Putting the screens together', 'info')
-  const [zip] = readExport(await act('save the screens', FN.export, { canvas_id: head.id, as: 'zip' }, 120_000))
-  if (!zip) return
-  try {
+  const make = async () => {
+    toast('Putting the screens together', 'info')
+    const answer = await act('save the screens', FN.export, { canvas_id: head.id, as: 'zip' }, 120_000)
+    return readExport(answer)[0]
+  }
+  await leaves(`${head.id} zip ${head.updatedAt}`, 'save the screens', 'Save it', make, async (zip) => {
     const { path } = await iii.saveFile({ file: zip.file, filename: zip.name })
     toast(path ? `Saved ${zip.name}` : 'Saved')
-  } catch (e) {
-    if ((e as { code?: unknown }).code !== 'cancelled') toast(`Couldn’t save it: ${why(e)}`, 'error')
-  }
+  })
 }
 
 /** What can be done with a whole canvas. `watch`: it can be seen drawn again. `gone` runs once it is deleted. */
@@ -141,30 +151,59 @@ export function seen(id: string, round: number): void {
 
 // ── A screen that goes out ──────────────────────────────────────────────────
 
-/** A screen's file in one of the ways it can leave. */
-async function exported(what: string, id: string, board: string, as: 'png' | 'html') {
-  const [made] = readExport(await act(what, FN.export, { canvas_id: id, as, boards: [board] }, 60_000))
-  return made ?? null
-}
+/** Files that took too long to make: one goes out only within a minute of a touch. They wait for the next one. */
+const late = new Map<string, Exported>()
 
-/** To the clipboard: a picture, to paste where pictures go, or the page's HTML. */
-export async function copy(id: string, board: { id: string; title: string }, as: 'png' | 'html'): Promise<void> {
-  const made = await exported(`copy ${board.title}`, id, board.id, as)
+/** Makes a file, unless it waits already, and lets it out: `go` are the words to press for one that waits. Nothing is said when the person changed their mind. */
+async function leaves(
+  key: string,
+  what: string,
+  go: string,
+  make: () => Promise<Exported | undefined>,
+  out: (made: Exported) => Promise<unknown>,
+): Promise<void> {
+  const waited = late.get(key)
+  const made = waited ?? (await make())
+  late.delete(key)
   if (!made) return
   try {
-    await iii.clipboard.writeFile(made.file, as === 'png' ? 'image' : 'text')
-    toast(`Copied ${board.title} as ${as.toUpperCase()}`)
+    await out(made)
   } catch (e) {
-    toast(`Couldn’t copy ${board.title}: ${why(e)}`, 'error')
+    const code = (e as { code?: unknown }).code
+    if (code === 'cancelled') return
+    if (code !== 'forbidden' || waited) return toast(`Couldn’t ${what}: ${why(e)}`, 'error')
+    late.set(key, made)
+    if (await iii.ui.toast(`${made.name} is ready`, { action: go })) await leaves(key, what, go, make, out)
   }
 }
 
-export async function share(id: string, board: { id: string; title: string }): Promise<void> {
-  const made = await exported(`share ${board.title}`, id, board.id, 'png')
-  if (!made) return
-  const item: { file: HostFile; filename: string } = { file: made.file, filename: made.name }
-  await iii.share(item).catch((e) => {
-    if ((e as { code?: unknown }).code !== 'cancelled') toast(`Couldn’t share it: ${why(e)}`, 'error')
+/** A screen that can leave: `version` is what it looks like now. */
+interface Leaving {
+  id: string
+  title: string
+  version: string | null
+}
+
+/** A screen's file in one of the ways it can leave. */
+const exported = (what: string, id: string, board: Leaving, as: 'png' | 'html') => async () =>
+  readExport(await act(what, FN.export, { canvas_id: id, as, boards: [board.id] }, 60_000))[0]
+const keyFor = (id: string, board: Leaving, as: 'png' | 'html') => `${id} ${board.id} ${as} ${board.version}`
+
+/** To the clipboard: a picture, to paste where pictures go, or the page's HTML. */
+export function copy(id: string, board: Leaving, as: 'png' | 'html'): Promise<void> {
+  const what = `copy ${board.title}`
+  return leaves(keyFor(id, board, as), what, 'Copy it', exported(what, id, board, as), async (made) => {
+    await iii.clipboard.writeFile(made.file, as === 'png' ? 'image' : 'text')
+    toast(`Copied ${board.title} as ${as.toUpperCase()}`)
+  })
+}
+
+/** The answer comes when the system asks where to, not when somebody chose: nothing is said of it. */
+export function share(id: string, board: Leaving): Promise<void> {
+  const what = `share ${board.title}`
+  return leaves(keyFor(id, board, 'png'), what, 'Share it', exported(what, id, board, 'png'), (made) => {
+    const item: { file: HostFile; filename: string } = { file: made.file, filename: made.name }
+    return iii.share(item)
   })
 }
 

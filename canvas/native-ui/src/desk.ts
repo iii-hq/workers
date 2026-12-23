@@ -19,14 +19,14 @@ import {
   on,
   onCleanup,
 } from '@iii-dev/native-ui'
-import { copy, open, type Spot, seen } from './actions'
+import { copy, open, type Spot, seen, share } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import { firstLook } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { useNotebook } from './pen'
-import { toast } from './store'
+import { atHome, keepAtHome, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
 export type Stage = 'draft' | 'sent' | 'done' | 'past'
@@ -42,6 +42,7 @@ const WATCH = 14_000
 
 export function useDesk(id: string, params: JsonObject) {
   const { drawing, error, gone, reload } = useDrawing(id)
+  readHome()
   const [selected, select] = createSignal<string | null>(null)
   const [aiming, aim] = createSignal(false)
   const { writing, setWriting, words, setWords, busy, drafts, cancel, ...book } = useNotebook(id, drawing, reload)
@@ -296,6 +297,11 @@ export function useDesk(id: string, params: JsonObject) {
     const on = picked()
     if (on && iii.env.windowClass !== 'wide') closeTo(on, 0.5)
   }
+  /** About a whole screen, or a place of it once one is tapped. */
+  const noteOn = (on: BoardView) => {
+    startNote()
+    write({ board: on.id, x: null, y: null })
+  }
   const write = (spot: Spot) => {
     const now = writing()
     setWriting(now ? { ...now, spot } : { spot, note: null, replyTo: null })
@@ -317,6 +323,12 @@ export function useDesk(id: string, params: JsonObject) {
   const stopNoting = () => {
     aim(false)
     cancel()
+  }
+  /** Escape: the page that plays, else the pointing. Words that are written stay. */
+  const onEscape = () => {
+    if (playing()) setPlaying(null)
+    else if (words().trim()) aim(false)
+    else stopNoting()
   }
   const sendAll = async () => {
     if (!(await book.sendAll())) return
@@ -378,13 +390,45 @@ export function useDesk(id: string, params: JsonObject) {
     if (draft) change(draft)
   }
   const [copying, setCopying] = createSignal<'png' | 'html' | null>(null)
-  const copyAs = async (as: 'png' | 'html') => {
-    const of = picked()
+  const copyAs = async (as: 'png' | 'html', of = picked()) => {
     if (!of || copying()) return
     if (of.state !== 'ready') return toast(`${of.title} isn’t drawn yet`, 'info')
     setCopying(as)
     await copy(id, of, as)
     setCopying(null)
+  }
+  /** What can be done with one screen: held on a phone, a right click on a computer. */
+  const menu = async (of: string | null) => {
+    const on = board(of)
+    if (!on || past() !== null || turn() !== null) return
+    if (!aiming() && !writing()) select(on.id)
+    const drawn = on.state === 'ready' && !on.trouble
+    const here = atHome()
+    const isHome = here?.canvas === id && here.board === on.id
+    const items: [label: string, icon: string, act: () => unknown][] = [
+      ...(on.page && drawn ? [['Play', 'circle-play', () => play(on.id)] as [string, string, () => unknown]] : []),
+      ['Write a note', 'message-square-plus', () => noteOn(on)],
+      ...(drawn
+        ? ([
+            ['Copy as PNG', 'image', () => copyAs('png', on)],
+            ...(on.live ? [['Copy as HTML', 'code', () => copyAs('html', on)]] : []),
+            ['Share the picture', 'share-2', () => share(id, on)],
+          ] as [string, string, () => unknown][])
+        : []),
+      isHome
+        ? ['Take it off Home', 'house', () => keepAtHome(null)]
+        : ['Keep it on Home', 'house', () => keepOnHome(on)],
+    ]
+    const choice = await iii.ui.actionMenu(null, {
+      title: on.title,
+      subtitle: `${on.w} × ${on.h}`,
+      actions: items.map(([label, icon]) => ({ label, icon })),
+    })
+    await items[choice]?.[2]()
+  }
+  const keepOnHome = (on: BoardView) => {
+    keepAtHome({ canvas: id, board: on.id, title: on.title })
+    toast(`${on.title} is kept. On Home, add the widget “A screen”`)
   }
   const link = (href: string) => {
     const to = board(playing())?.links.find((l) => l.href === href)?.board
@@ -450,6 +494,7 @@ export function useDesk(id: string, params: JsonObject) {
     aim,
     startNote,
     stopNoting,
+    onEscape,
     writing,
     write,
     words,
@@ -476,6 +521,7 @@ export function useDesk(id: string, params: JsonObject) {
     link,
     copying,
     copyAs,
+    menu,
     text,
     setText,
     finding,

@@ -499,6 +499,8 @@ export interface FoundBoard {
   title: string
   excerpt: string
   files: readonly BoardFile[]
+  w: number
+  h: number
 }
 
 export interface Found {
@@ -526,9 +528,15 @@ export function readFound(v: unknown): Found {
       archived: c.archived === true,
       boards: each(c.boards, (b) => {
         const board = str(b.board)
-        return board
-          ? { board, title: str(b.title) ?? board, excerpt: str(b.excerpt) ?? '', files: readFiles(b.files) }
-          : null
+        if (!board) return null
+        return {
+          board,
+          title: str(b.title) ?? board,
+          excerpt: str(b.excerpt) ?? '',
+          files: readFiles(b.files),
+          w: num(b.w) || 390,
+          h: num(b.h) || 844,
+        }
       }),
     }
   })
@@ -564,7 +572,13 @@ export function readSent(v: unknown): Sent {
 }
 
 /** The files an export made. */
-export const readExport = (v: unknown): { file: HostFile; name: string }[] =>
+/** A file made to go out. */
+export interface Exported {
+  file: HostFile
+  name: string
+}
+
+export const readExport = (v: unknown): Exported[] =>
   each(obj(v)?.files, (f) => {
     const file = readFile(f.file)
     const name = str(f.name)

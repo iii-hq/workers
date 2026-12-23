@@ -163,12 +163,114 @@ describe('a screen that goes out', () => {
     await host.shortcut('shift+c')
     expect(called(host, 'canvas::export').map((p) => p.as)).toEqual(['png', 'html'])
   })
+  it('never says that it was shared, which nobody knows', async () => {
+    await at('draft')
+    await host.press('surface', 'pay')
+    await host.press('copy-it')
+    await host.press('share')
+    expect(host.shared).toHaveLength(1)
+    expect(host.toasts).toEqual([])
+  })
+  it('says nothing when the person left before it went', async () => {
+    await at('draft', PHONE, { calls: { 'canvas::file': () => new Promise(() => {}) } as never })
+    await host.press('surface', 'pay')
+    await host.press('copy-it')
+    await host.press('share')
+    await host.mount('root')
+    expect(host.toasts).toEqual([])
+  })
+  it('waits for another press when it took longer to make than a touch lasts', async () => {
+    const hold = new Held(['canvas::export'])
+    let asked = 0
+    await at('draft', PHONE, {
+      hold,
+      ui: {
+        actionMenu: (args) =>
+          (args as { actions: { label: string }[] }).actions.findIndex((a) => a.label === 'Save all the screens'),
+        toast: () => ++asked > 1,
+      },
+    })
+    await host.press('more')
+    await host.tick(61_000)
+    await hold.let(host, 'canvas::export')
+    expect(host.toasts.slice(-1)[0]).toMatchObject({ text: 'checkout.zip is ready', action: 'Save it' })
+    expect(host.saved).toEqual([])
+    // It isn't made again: the one that waits goes.
+    await host.press('more')
+    await host.settle()
+    expect(host.saved).toHaveLength(1)
+    expect(called(host, 'canvas::export')).toHaveLength(1)
+  })
   it('says why it couldn’t be copied', async () => {
     await canvas(only(checkout('draft'), { broken: { 'canvas::export': { code: 'timeout', message: 'x' } } }), DESKTOP)
     await host.press('surface', 'pay')
     await host.press('bar-png')
     expect(lastToast()).toMatch(/^Couldn’t copy Payment: /)
     expect(host.clipboardFiles).toEqual([])
+  })
+})
+
+describe('one screen held, or clicked with the right button', () => {
+  const held = async (stage: Stage, of: string, pick: string, env: object = PHONE) => {
+    let labels: string[] = []
+    await at(stage, env, {
+      ui: {
+        actionMenu: (args) => {
+          labels = (args as { actions: { label: string }[] }).actions.map((a) => a.label)
+          return labels.indexOf(pick)
+        },
+      },
+    })
+    await host.longPress('surface', of)
+    await host.settle()
+    return labels
+  }
+  it('has everything that can be done with it', async () => {
+    expect(await held('calm', 'pay', '')).toEqual([
+      'Play',
+      'Write a note',
+      'Copy as PNG',
+      'Copy as HTML',
+      'Share the picture',
+      'Keep it on Home',
+    ])
+    expect(host.prop('surface', 'selected')).toBe('pay')
+  })
+  it('can’t be played nor copied while it is drawn, and takes a note', async () => {
+    expect(await held('born', 'addr', '')).toEqual(['Write a note', 'Keep it on Home'])
+  })
+  it('takes a note about all of it, with no spot', async () => {
+    await held('calm', 'pay', 'Write a note', DESKTOP)
+    await host.type('words', 'Fewer words')
+    await host.press('add')
+    expect(called(host, 'canvas::notes::add')).toEqual([{ canvas_id: 'checkout', words: 'Fewer words', board: 'pay' }])
+  })
+  it('is copied from there', async () => {
+    await held('calm', 'cart', 'Copy as PNG')
+    expect(called(host, 'canvas::export')).toEqual([{ canvas_id: 'checkout', as: 'png', boards: ['cart'] }])
+  })
+})
+
+describe('Escape', () => {
+  it('stops the page that plays', async () => {
+    await at('calm', DESKTOP)
+    await host.press('surface', 'pay')
+    await host.press('bar-play')
+    await host.escape('surface')
+    expect(host.prop('surface', 'playing')).toBeFalsy()
+  })
+  it('stops pointing, and keeps the words that are written', async () => {
+    await at('calm', DESKTOP)
+    await host.shortcut('n')
+    expect(host.prop('surface', 'mode')).toBe('point')
+    await host.escape('surface')
+    expect(host.prop('surface', 'mode')).toBe('browse')
+    await host.shortcut('n')
+    await host.press('surface', 'pay', 0.5, 0.5)
+    await host.type('words', 'Fewer words')
+    await host.escape('surface')
+    expect(host.prop('surface', 'mode')).toBe('browse')
+    expect(host.prop('words', 'value')).toBe('Fewer words')
   })
 })
 

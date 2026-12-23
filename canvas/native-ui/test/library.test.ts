@@ -127,6 +127,16 @@ describe('on a phone', () => {
     expect(words(host)).toContain('1 folder can’t be read')
     expect(words(host)).toContain('The screens have no pictures yet')
   })
+  it('looks again at what makes the pictures when the worker says so, once for all the canvases', async () => {
+    const w = world({ noPictures: { code: 'chromium_missing', why: 'no Chromium' } })
+    await library(w)
+    await host.press('install')
+    const before = called(host, 'canvas::pictures').length
+    for (const id of ['checkout', 'courier', 'tracking'])
+      await host.emitObserved('canvas::on-change', { canvas_id: id, what: 'pictures' } as never)
+    await host.tick(300)
+    expect(called(host, 'canvas::pictures')).toHaveLength(before + 1)
+  })
   it('asks once for several changes that come together', async () => {
     await library()
     const before = called(host, 'canvas::list').length
