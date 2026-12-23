@@ -3,7 +3,8 @@
 import { Button, Column, createMemo, type Hue, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Project } from '../model/api'
 import { isCounted, lastHours, sum } from '../model/day'
-import { goingOf, needsOfAll } from '../model/needs'
+import { goingOf, type Need, needsOfAll } from '../model/needs'
+import { reuse } from '../model/same'
 import type { Crossing } from '../model/up'
 import { inOrder } from '../model/versions'
 import { many } from '../model/words'
@@ -22,7 +23,10 @@ export function Home(props: {
   waiting: (projectId: string) => Crossing | null
 }) {
   const w = () => props.world
-  const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
+  const needs = createMemo<readonly Need[]>(
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    [],
+  )
   const going = createMemo(() => goingOf(w().projects()))
   const head = createMemo(() => headOf(w(), needs()))
   return (

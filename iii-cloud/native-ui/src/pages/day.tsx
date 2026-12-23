@@ -34,6 +34,7 @@ import {
   WORST,
 } from '../model/day'
 import { failedText, quietText } from '../model/needs'
+import { sameList } from '../model/same'
 import { servedAt } from '../model/versions'
 import { grouped } from '../model/words'
 import { deploymentsAsk, useRead, useWorld, type World } from '../store'
@@ -62,7 +63,7 @@ export function DayPage() {
   const hue = createMemo(() => huesOf(world.projects()))
   const [hours, setHours] = createSignal<6 | 24>(24)
   const [at, setAt] = createSignal<number | null>(null)
-  const envs = createMemo(() => worstFirst(world.envs(), world))
+  const envs = createMemo(() => worstFirst(world.envs(), world), [], { equals: sameList })
   const barsOf = (e: Env) => lastHours(world.bars(e), hours())
   const [chosen, setChosen] = createSignal<string | null>(null)
   const picked = () => envs().find((e) => e.id === chosen()) ?? envs()[0]

@@ -24,6 +24,7 @@ import { Switch as Choose } from 'solid-js'
 import type { Env } from '../model/api'
 import { isCounted, lastHours } from '../model/day'
 import { needsOfAll } from '../model/needs'
+import { sameList } from '../model/same'
 import { many } from '../model/words'
 import { again, headOf, unseenIn, useWaiting, useWorld, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
@@ -141,7 +142,7 @@ export function RootPage() {
 /** A fold opened: everybody down one side with their last hours, the one chosen on the other. */
 function Fold(props: { world: World; hue: (id: string) => Hue }) {
   const w = () => props.world
-  const envs = createMemo(() => worstFirst(w().envs(), w()))
+  const envs = createMemo(() => worstFirst(w().envs(), w()), [], { equals: sameList })
   const [chosen, setChosen] = useKept<string | null>('fold', null)
   // The one that asks the most is open at first, and stays: a change elsewhere never takes the page away.
   createEffect(() => {
