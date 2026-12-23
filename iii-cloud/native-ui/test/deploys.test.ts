@@ -148,6 +148,15 @@ describe('the list', () => {
     await deploys('cour-prod', w)
     expect(read(host, 'deploys-old')).toEqual(['Couldn’t read the versions: iii cloud has a problem of its own'])
     expect(there('no-versions')).toBe(false)
+    // The project says what serves; that nothing ever did would be made up.
+    expect(read(host, 'deploys-title')[0]).toMatch(/^#57 live for /)
+  })
+  it('doesn’t say that nothing went live when nobody knows', async () => {
+    const w = worker(world())
+    w.cloud.deployments['shop-dev'] = []
+    w.cloud.refused['/deployments'] = { status: 503, code: 'DOWN', message: 'x' }
+    await deploys('shop-dev', w)
+    expect(read(host, 'deploys-title')).toEqual(['Its versions can’t be read now'])
   })
   it('reads nothing of two versions where the worker can’t compare them', async () => {
     const w = worker(world(), { without: new Set(['iii-cloud::version::changes', 'iii-cloud::version::file']) })
@@ -188,6 +197,7 @@ describe('one on its way', () => {
     await host.tick(500)
     expect(read(host, 'version-title')).toEqual(['#214 never went live'])
     expect(read(host, 'never-live')).toEqual(['It was canceled at Workers. Nothing changed for its visitors.'])
+    expect(read(host, 'v-took')).not.toContain('to go live')
   })
   it('isn’t stopped when it went live meanwhile, and says so', async () => {
     const w = await version('shop-prod', 214)
@@ -382,6 +392,10 @@ describe('going back', () => {
       expect(read(host, 'effects')[1]).toBe('Migrations run by #57 are not reverted.')
       expect(read(host, 'undone')).toContain('Keep the route history in memory')
       expect(read(host, 'side:56')).toContain('Served 20 hours')
+      // What came while each served, one beside the other, from the same count as the words.
+      const drawn = (n: number) => (host.prop(`bars:${n}`, 'series') as number[]).reduce((a, x) => a + x, 0)
+      expect([drawn(56), drawn(57)]).toEqual([41_798, 4_730])
+      expect((host.prop('bars:56', 'series') as number[]).length).toBeLessThanOrEqual(env === ROOMS.phone ? 24 : 80)
       expect(read(host, 'changes')).toContain('8000 → 5000')
       if (env !== DESK) host.dispose()
     }

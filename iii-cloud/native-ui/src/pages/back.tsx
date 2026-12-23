@@ -21,10 +21,12 @@ import {
 } from '@iii-dev/native-ui'
 import { backKey, goBack, isBusy } from '../actions'
 import type { Changes, Env, Preview } from '../model/api'
-import { servedFor, type Turn } from '../model/deploys'
+import { isBad } from '../model/day'
+import { countOf, fewer, servedFor, type Turn } from '../model/deploys'
 import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
 import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { changesAsk, FN, now, previewAsk, useRead, useWorld, type World } from '../store'
+import { DayBars } from '../ui/clock'
 import { Heading, HoldButton, room, Whose } from '../ui/parts'
 import { Release } from '../ui/release'
 import { ChangeList, FileChange, type History, Sent, useHistory } from '../ui/version'
@@ -97,8 +99,8 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                   </Show>
                 </Row>
                 <Row gap={12} align="stretch" testTag="both">
-                  <Side history={h} id={b().target.id} word="Comes back" />
-                  <Side history={h} id={b().serving.id} word="Serves now" />
+                  <Side history={h} id={b().target.id} word="Comes back" hue={props.hue()} />
+                  <Side history={h} id={b().serving.id} word="Serves now" hue={props.hue()} />
                 </Row>
                 <Show when={`${b().target.id} ${b().serving.id}`} keyed>
                   {(_pair: string) => (
@@ -168,7 +170,7 @@ function Nowhere(props: { history: History }) {
 }
 
 /** One of the two: its "i", how long it served and what failed meanwhile. */
-function Side(props: { history: History; id: string; word: string }) {
+function Side(props: { history: History; id: string; word: string; hue: Hue }) {
   const h = () => props.history
   const turn = createMemo<Turn | undefined>(() =>
     h()
@@ -178,7 +180,8 @@ function Side(props: { history: History; id: string; word: string }) {
   return (
     <Show when={turn()}>
       {(t) => {
-        const counted = () => h().counted(t())
+        const bars = createMemo(() => h().served(t()))
+        const counted = () => countOf(bars())
         const served = () => servedFor(t(), now())
         return (
           <Card weight={1} testTag={`side:${t().d.number}`} gap={8} selected={!t().d.current}>
@@ -196,6 +199,18 @@ function Side(props: { history: History; id: string; word: string }) {
                 </Text>
               </Column>
             </Row>
+            <Show when={bars()}>
+              {(b) => (
+                <DayBars
+                  testTag={`bars:${t().d.number}`}
+                  bars={fewer(b(), room() === 'phone' ? 24 : 80)}
+                  hue={props.hue}
+                  height={48}
+                  at={null}
+                  label={`Requests while #${t().d.number} served`}
+                />
+              )}
+            </Show>
             <Text role="small" maxLines={2}>
               {t().d.current ? `Serving for ${lasting(served() ?? 0)}` : `Served ${lasting(served() ?? 0)}`}
             </Text>
@@ -208,7 +223,7 @@ function Side(props: { history: History; id: string; word: string }) {
               }
             >
               {(c) => (
-                <Text role="small" tone={isBad(c()) ? 'danger' : 'muted'} maxLines={2}>
+                <Text role="small" tone={isBad(c().requests, c().errors) ? 'danger' : 'muted'} maxLines={2}>
                   {c().errors
                     ? `${grouped(c().errors)} of ${grouped(c().requests)} failed`
                     : `${many(c().requests, 'request')}, none failed`}
@@ -221,7 +236,6 @@ function Side(props: { history: History; id: string; word: string }) {
     </Show>
   )
 }
-const isBad = (c: { requests: number; errors: number }) => c.errors >= 5 && c.errors / Math.max(1, c.requests) >= 0.01
 
 /** `Code, worker images and config version 8.` */
 const sentence = (of: readonly string[]): string => {

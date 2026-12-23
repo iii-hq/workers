@@ -185,7 +185,8 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
       </Row>
       <Row gap={6} align="center">
         <StatusDot hue={props.hue} />
-        <Text role="small" maxLines={1} overflow="middle">
+        {/* A long one takes what the hour leaves, and no more. */}
+        <Text role="small" maxLines={1} overflow="middle" weight={env().project.length > 22 ? 1 : undefined}>
           {`${env().project},`}
         </Text>
         <Show

@@ -150,14 +150,24 @@ export function EnvTag(props: { env: Pick<Env, 'name' | 'production'>; onPress?:
 
 /** Whose environment it is: the project's dot, its name, and the environment's tag. */
 export function Whose(props: { env: Env; hue: Hue; strong?: boolean; onPress?: () => void }) {
+  const Tag = () => <EnvTag env={props.env} onPress={props.onPress} />
   return (
-    <Row gap={8} align="center" testTag="whose" wrap={isLong(props.env)}>
-      <StatusDot hue={props.hue} />
-      <Text role={props.strong ? 'strong' : 'small'} maxLines={1}>
-        {props.env.project}
-      </Text>
-      <EnvTag env={props.env} onPress={props.onPress} />
-    </Row>
+    <Column gap={6} testTag="whose">
+      <Row gap={8} align="center">
+        <StatusDot hue={props.hue} />
+        <Text role={props.strong ? 'strong' : 'small'} maxLines={1}>
+          {props.env.project}
+        </Text>
+        <Show when={!isLong(props.env)}>
+          <Tag />
+        </Show>
+      </Row>
+      <Show when={isLong(props.env)}>
+        <Row>
+          <Tag />
+        </Row>
+      </Show>
+    </Column>
   )
 }
 

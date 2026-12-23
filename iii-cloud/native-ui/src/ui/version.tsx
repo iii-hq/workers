@@ -20,12 +20,14 @@ import { openLog } from '../doors'
 import type { Act, Bars, Changes, Deployment, Env, Line, Stats } from '../model/api'
 import {
   clock,
+  countOf,
+  cutOf,
   lastWords,
   patchOf,
-  requestsIn,
   type Step,
   servedFor,
   settingName,
+  spoken,
   stepsOf,
   type Turn,
   turnsOf,
@@ -66,8 +68,8 @@ export interface History {
   who: (d: Deployment) => string | null
   /** The people who sent some of these, by name. */
   people: Accessor<readonly string[]>
-  /** What a version served, when it is still counted. */
-  counted: (t: Turn) => { requests: number; errors: number } | null
+  /** What came while a version served, when it is still counted. */
+  served: (t: Turn) => Bars | null
 }
 
 export function useHistory(world: World, env: Accessor<Env>): History {
@@ -98,10 +100,10 @@ export function useHistory(world: World, env: Accessor<Env>): History {
     week: () => week().value,
     who,
     people: createMemo(() => [...new Set(all().flatMap((d) => (d.by && names().get(d.by)) || []))].sort()),
-    counted: (t) => {
+    served: (t) => {
       if (t.from === null) return null
       const until = t.until ?? now()
-      return requestsIn(day().value, t.from, until) ?? requestsIn(week().value, t.from, until)
+      return cutOf(day().value, t.from, until) ?? cutOf(week().value, t.from, until)
     },
   }
 }
@@ -332,7 +334,7 @@ export function Words(props: {
                 selectable
                 tone={l.level === 'error' ? 'danger' : l.level === 'warn' ? 'warning' : 'default'}
               >
-                {l.worker && !l.text.startsWith(l.worker) ? `${l.worker} ${l.text}` : l.text}
+                {spoken(l)}
               </Text>
             </Row>
           )}
@@ -380,7 +382,7 @@ export function VersionDetail(props: {
   const usual = () => usualOf(h().all(), d())
   const before = createMemo(() => beforeIt(h().all(), d()))
   const longest = () => [...steps()].sort((a, b) => (b.took ?? 0) - (a.took ?? 0))[0]
-  const counted = createMemo(() => h().counted(t()))
+  const counted = createMemo(() => countOf(h().served(t())))
   const served = () => servedFor(t(), now())
   return (
     <Column gap={18} testTag={`version:${d().number}`}>
@@ -413,7 +415,9 @@ export function VersionDetail(props: {
             <Figure
               testTag="v-took"
               value={clock(ms())}
-              label={t().went === 'failed' ? 'until it failed' : 'to go live'}
+              label={
+                t().went === 'failed' ? 'until it failed' : t().went === 'never' ? 'until it stopped' : 'to go live'
+              }
             />
           )}
         </Show>

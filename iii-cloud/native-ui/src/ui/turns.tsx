@@ -137,13 +137,13 @@ export function Turns(props: {
         <For each={props.turns}>
           {(t) => (
             <Column weight={1} align="center">
+              {/* In a large type a number that doesn't fit ends in dots: cut, it would be another number. */}
               <Text
                 role="codeSmall"
                 testTag={`turn:${t.d.number}`}
                 a11yLabel={saysOf(t)}
                 tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'faint'}
                 maxLines={1}
-                overflow="clip"
                 onPress={() => props.onSelect(t.d.id)}
               >
                 {String(t.d.number)}
@@ -267,7 +267,9 @@ export function Week(props: {
                     </Column>
                     <Spacer weight={SLOTS - i - 0.5} visible={place().left} />
                   </Row>
-                  <Spacer size={Math.max(0, place().over - tall() - DOT)} />
+                  <Spacer
+                    size={Math.max(0, place().over - tall() - (t.went === 'failed' || t.went === 'never' ? 0 : DOT))}
+                  />
                   {/* As wide as its bar's slot, so that it stands right over it. */}
                   <Row width={-1}>
                     <Spacer weight={Math.max(0.001, i)} />

@@ -20,7 +20,7 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { pullRequest } from '../actions'
 import type { Deployment, Env } from '../model/api'
-import { clock, pageOf, servedFor, type Turn } from '../model/deploys'
+import { clock, pageOf, type Turn } from '../model/deploys'
 import { backTo, between, inTheWay, type Ready, readyOf, wayBack } from '../model/versions'
 import { grouped, lasting, many, why } from '../model/words'
 import { commitsAsk, now, useRead, type World } from '../store'
@@ -42,13 +42,13 @@ export function rhythm(h: Pick<History, 'stats'>): string | null {
   return s.usual ? `${failed} Usually live in ${clock(s.usual)}.` : failed
 }
 
-/** The biggest line: what serves, and since when. */
+/** The biggest line: what serves, and since when. When the list can't be read, the project's own word for it. */
 function titleNow(h: History, now: number): string {
   const live = h.turns().find((t) => t.went === 'live')
-  const served = live && servedFor(live, now)
-  return live && served !== null && served !== undefined
-    ? `#${live.d.number} live for ${lasting(served)}`
-    : 'Nothing went live here yet'
+  const d = live?.d ?? h.env().current
+  const since = live?.from ?? d?.finishedAt
+  if (d) return since ? `#${d.number} live for ${lasting(Math.max(0, now - since))}` : `#${d.number} is live`
+  return h.kept().value === null ? 'Its versions can’t be read now' : 'Nothing went live here yet'
 }
 
 export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; selected?: string | null }) {
