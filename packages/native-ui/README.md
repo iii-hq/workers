@@ -1171,7 +1171,11 @@ namespace before the host's `init`. Then:
   `dropTestTags: true` leaves out the `testTag` of what only shows something
   (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
   the bundle your tests run on without it. `shortChildren: true` writes every
-  component's children in about 14 bytes less, and changes nothing else;
+  component's children in about 14 bytes less, and changes nothing else.
+  With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
+  in an app with widgets): the smoke run looks at each widget's icon, and
+  the build fails on a name that isn't there, where the app would only log
+  a warning as it starts;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;

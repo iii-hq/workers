@@ -144,6 +144,53 @@ describe('buildNativeUi', () => {
     })
   })
 
+  describe('the icon of a widget', () => {
+    const WHY = 'widget "a" icon "no-such-icon" is not in the catalogue\'s icons; hosts draw a neutral square'
+    const app = (icon: string) => `
+      import { defineApp, defineWidget, Page, Text, Widget } from '@iii-dev/native-ui'
+      const a = defineWidget({ title: 'A', icon: '${icon}', sizes: ['S'], view: () => <Widget><Text>a</Text></Widget> })
+      defineApp({ pages: { root: () => <Page title="A"><Text>a</Text></Page> }, widgets: { a } })
+    `
+    const built = async (name: string, icon: string, options: Partial<BuildOptions> = {}) => {
+      const outfile = join(dir, `${name}.js`)
+      const r = await buildNativeUi({
+        entry: write(`${name}.tsx`, app(icon)),
+        outfile,
+        ns: 'demo',
+        ...options,
+        watch: false,
+      })
+      return { ...r, source: readFileSync(outfile, 'utf8') }
+    }
+    const ASKED = [{ dropTestTags: true }, { shortChildren: true }, { dropTestTags: true, shortChildren: true }]
+
+    it('fails the build where the bundle doesn’t carry the names, and leaves the file as it was', async () => {
+      for (const [i, options] of ASKED.entries()) {
+        const good = await built(`icon-${i}`, 'box', options)
+        expect(good.source).not.toContain('app-window')
+        expect(good.widgets).toMatchObject([{ id: 'a', icon: 'box' }])
+        await expect(built(`icon-${i}`, 'no-such-icon', options)).rejects.toThrow(WHY)
+        expect(readFileSync(join(dir, `icon-${i}.js`), 'utf8')).toBe(good.source)
+      }
+    })
+
+    it('is said by the app itself, in the same words, in a bundle that carries them', async () => {
+      const said = async (source: string) => {
+        const host = await createTestHost({ bundle: source, ns: 'demo' })
+        return host.logs.map((l) => l.message).join('\n')
+      }
+      for (const [name, options] of [
+        ['icon-usual', {}],
+        // Nobody looks at it here: the bundle has to.
+        ['icon-unseen', { dropTestTags: true, smoke: false }],
+      ] as const) {
+        const r = await built(name, 'no-such-icon', options)
+        expect(r.source).toContain('app-window')
+        expect(await said(r.source)).toContain(WHY)
+      }
+    })
+  })
+
   describe('shortChildren', () => {
     const built = async (name: string, options: Partial<BuildOptions> = {}, fixture = 'parents') => {
       const outfile = join(dir, name)

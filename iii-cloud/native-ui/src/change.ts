@@ -131,15 +131,14 @@ export interface Change<T> {
 /** After how long each it is looked at again: soon at first, and then every minute. */
 const LOOKS = [2, 4, 9, 15, 20, 30, 40, 60, 60, 60].map((s) => s * SECOND)
 const SURE = 45 * SECOND
-/** The last try of each: what became of an earlier one is the newer one's to say. */
-const tries = new Map<string, symbol>()
+/** When each was last sent: what became of an earlier try is the newer one's to say. */
+const tries = new Map<string, number>()
+/** Several things may have one key, of which one is changed at a time. */
+const whatOf = (c: Pick<Change<never>, 'key' | 'about'>): string => `${c.key} ${c.about}`
 
 export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
   once(c.key, async (): Promise<Came<T>> => {
-    const me = Symbol()
-    tries.set(c.key, me)
-    const asked = Date.now()
-    const names: string[] = []
+    const [asked, names] = [Date.now(), [] as string[]]
     const say = (said: string, ok = false) => {
       const text = ok || !c.among ? said : c.among(said)
       if (c.own === 'all') return ok ? text : ended(text)
@@ -151,6 +150,7 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
       const moved = await c.moved?.()
       if (moved) return { is: 'refused', error: null, says: say(`${moved}. Nothing was sent.`) }
       sent = true
+      tries.set(whatOf(c), asked)
       const gave = await c.send((name, ...rest) => {
         names.push(name)
         return write(name, ...rest)
@@ -163,10 +163,12 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
         return { is: 'refused', error, says: say(c.refused?.(code, reason) || `${c.not}: ${reason}`) }
       }
       const open = isSilent(error) ? `No answer about ${c.about}` : `No clear answer about ${c.about}: ${reason}`
+      // What was sent may be a secret: it isn't kept for as long as this is looked at.
+      const { send: _, hide: __, ...rest } = c
       return {
         is: 'not_known',
         says: say(`${open}. It may have gone through${c.look ? '' : `: look at ${c.see} before you try again`}.`),
-        later: c.look ? follow(c, me, asked, names) : Promise.resolve(null),
+        later: c.look ? follow(rest, asked, names) : Promise.resolve(null),
       }
     } finally {
       c.read?.()
@@ -177,13 +179,18 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
 export const ended = (text: string): string => text.replace(/\.?$/, '.')
 
 /** Reads until it is known what became of it, and says it. */
-async function follow<T>(c: Change<T>, me: symbol, asked: number, names: readonly string[]): Promise<Came<T> | null> {
+async function follow<T>(
+  c: Omit<Change<T>, 'send' | 'hide'>,
+  asked: number,
+  names: readonly string[],
+): Promise<Came<T> | null> {
   const sure = c.sure ?? SURE
+  const over = () => tries.get(whatOf(c)) !== asked
   for (let i = 0; i < LOOKS.length || Date.now() - asked < sure + MINUTE; i++) {
     await new Promise<void>((on) => void setTimeout(on, LOOKS[i] ?? MINUTE))
-    if (tries.get(c.key) !== me) return null
+    if (over()) return null
     const gave = (await c.look?.().catch(() => null)) ?? null
-    if (tries.get(c.key) !== me) return null
+    if (over()) return null
     if (gave === null || (gave === false && Date.now() - asked < sure)) continue
     for (const name of names) keys.delete(name)
     c.read?.()

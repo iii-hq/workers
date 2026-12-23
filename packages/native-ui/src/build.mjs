@@ -13,7 +13,9 @@
  *
  * `dropTestTags: true` leaves the tags of what only shows something out of
  * the bundle, and `shortChildren: true` writes every component's children in
- * fewer bytes, for an app close to its limit.
+ * fewer bytes, for an app close to its limit. With either, the smoke run
+ * checks the icon of each widget and the bundle doesn't carry the
+ * catalogue's names: a name no host has fails the build.
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -33,6 +35,7 @@ import { createTestHost } from './testing/index.mjs'
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const catalog = JSON.parse(readFileSync(join(pkgRoot, 'catalog.json'), 'utf8'))
+const knownIcons = new Set(catalog.icons.names)
 
 /** A worker namespace (`browser`), as the app accepts it (design §2.2). */
 export const NS_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -159,17 +162,35 @@ function shortChildrenPlugin() {
 }
 
 /**
+ * widget.ts without its look at the icon of each widget, and so a bundle
+ * without the catalogue's names. The part is marked by comments, and not by
+ * a flag in the code: esbuild gives its short names by how often each letter
+ * is in the sources, so that a flag would rename things in every bundle.
+ */
+function withoutIconNames(source) {
+  const rest = source.replace(/^ *\/\/ <icon names>[\s\S]*?\/\/ <\/icon names>\n/m, '')
+  if (rest === source) throw new Error('widget.ts has no <icon names> part')
+  return rest
+}
+
+/**
  * The esbuild plugin of the build: JSX through babel-preset-solid
  * (universal) and the SDK's own modules resolved from this package, so a
  * bundle always holds one renderer and one solid-js.
  */
-export function nativeUiPlugin({ dropTestTags = false, shortChildren = false } = {}) {
+export function nativeUiPlugin({ dropTestTags = false, shortChildren = false, checkIcons = false } = {}) {
   return {
     name: 'iii-native-ui',
     setup(build) {
       build.onResolve({ filter: /^@iii-dev\/native-ui(\/renderer)?$/ }, (args) => ({
         path: join(pkgRoot, 'src', args.path.endsWith('/renderer') ? 'renderer.ts' : 'index.ts'),
       }))
+      if (checkIcons) {
+        build.onLoad({ filter: /[\\/]widget\.ts$/ }, async (args) => {
+          if (args.path !== join(pkgRoot, 'src', 'widget.ts')) return null
+          return { contents: withoutIconNames(await readFile(args.path, 'utf8')), loader: 'ts' }
+        })
+      }
       build.onLoad({ filter: /\.[jt]sx$/ }, async (args) => {
         const source = await readFile(args.path, 'utf8')
         const plain = { filename: args.path, babelrc: false, configFile: false, sourceMaps: false }
@@ -191,7 +212,7 @@ export function nativeUiPlugin({ dropTestTags = false, shortChildren = false } =
   }
 }
 
-function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren }) {
+function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren, checkIcons }) {
   return {
     entryPoints: [entry],
     bundle: true,
@@ -206,7 +227,7 @@ function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren }) {
     define: { 'process.env.NODE_ENV': '"production"', __IIIUI_NS__: JSON.stringify(ns) },
     legalComments: 'none',
     logLevel: 'silent',
-    plugins: [nativeUiPlugin({ dropTestTags, shortChildren })],
+    plugins: [nativeUiPlugin({ dropTestTags, shortChildren, checkIcons })],
   }
 }
 
@@ -223,8 +244,12 @@ function failLimit(failBytes = catalog.limits.bundleFailBytes) {
   return failBytes
 }
 
-/** Size limits and the smoke run; throws with the reason when the bundle must not ship. */
-export async function checkBundle(source, { ns, smoke = true, failBytes } = {}) {
+/**
+ * Size limits and the smoke run; throws with the reason when the bundle must
+ * not ship. `checkIcons`: also when a widget's icon isn't in the catalogue,
+ * for a bundle that doesn't look at that itself.
+ */
+export async function checkBundle(source, { ns, smoke = true, failBytes, checkIcons = false } = {}) {
   const bytes = Buffer.byteLength(source, 'utf8')
   const warnings = []
   const usual = catalog.limits.bundleFailBytes
@@ -254,6 +279,11 @@ export async function checkBundle(source, { ns, smoke = true, failBytes } = {}) 
       if (!host.roots.get(1)) throw new Error('mounting "root" rendered nothing')
       // Each widget at its default size and parameters, in a cell of a phone's size.
       for (const w of ready.widgets ?? []) {
+        if (checkIcons && !knownIcons.has(w.icon)) {
+          throw new Error(
+            `widget "${w.id}" icon "${w.icon}" is not in the catalogue's icons; hosts draw a neutral square`,
+          )
+        }
         const inst = await host.mountWidget(w.id, {}, { size: w.size, w: 170 * (w.size === 'S' ? 1 : 2), h: 120 })
         const failed = host.errors.filter((e) => e.fatal)
         if (failed.length) throw new Error(`mounting widget "${w.id}" failed: ${failed[0].message}`)
@@ -312,12 +342,14 @@ export async function buildNativeUi({
   }
   failLimit(failBytes)
   const target = resolve(outfile)
-  const options = esbuildOptions({ entry: resolve(entry), ns, minify, dropTestTags, shortChildren })
+  // Only the smoke run can tell: without it the bundle keeps the names, and looks by itself.
+  const checkIcons = smoke && (dropTestTags || shortChildren)
+  const options = esbuildOptions({ entry: resolve(entry), ns, minify, dropTestTags, shortChildren, checkIcons })
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))
     const source = result.outputFiles[0].text
-    const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke, failBytes })
+    const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke, failBytes, checkIcons })
     await writeAtomic(target, source)
     const widgets = ready?.widgets ?? []
     let widgetsFile = null

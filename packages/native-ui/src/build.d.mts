@@ -83,7 +83,7 @@ export declare function buildNativeUi(options: BuildOptions): Promise<BuildResul
 /** The size limits and the smoke run on a built bundle; throws when it must not ship. */
 export declare function checkBundle(
   source: string,
-  options?: { ns?: string; smoke?: boolean; failBytes?: number },
+  options?: { ns?: string; smoke?: boolean; failBytes?: number; checkIcons?: boolean },
 ): Promise<{ bytes: number; warnings: string[]; ready: ReadyInfo | null }>
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */

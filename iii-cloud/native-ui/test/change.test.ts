@@ -225,6 +225,35 @@ describe('the key of a change', () => {
     await host.tick(60_000)
     expect(said()).toHaveLength(2)
   })
+  it('is of one thing: another change of the same place hides nothing of the one before', async () => {
+    const w = plain()()
+    lossy(w, 'timeout', true)
+    host = await app(w, {})
+    await host.mount('settings', { id: 'cour-prod' })
+    await host.tick(600)
+    await host.select('sentence:1', 'power' as never)
+    await hold(host, 'power')
+    await host.tick(1000)
+    await host.select('sentence:0', 'timeout' as never)
+    await host.type('word', '15')
+    await host.press('save')
+    await host.tick(10_000)
+    expect(said()).toEqual([
+      `No answer about stopping courier production. ${MAYBE}`,
+      'Saved. It counts from the next deploy on.',
+      'It went through. courier production is stopping',
+    ])
+  })
+  it('stays with the first try when the second one isn’t sent', async () => {
+    const { did } = await open(CASES['going back'], 'timeout', true)
+    const button = host
+      .findAll({ type: 'Button' })
+      .find((b) => /^(Hold to go )?[Bb]ack to #56/.test(String(b.props?.text)))
+    if (button) await hold(host, String(button.props?.testTag))
+    await host.tick(10_000)
+    expect(did).toHaveLength(1)
+    expect(said().at(-1)).toBe('It went through. #56 is coming back. #57 serves until it is live.')
+  })
   it('ends once a reading showed what became of it: the next restart is a restart', async () => {
     const { did } = await open(back, 'timeout', true)
     await host.tick(10_000)
