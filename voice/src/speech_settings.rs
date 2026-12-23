@@ -280,50 +280,29 @@ fn check_id(kind: &str, id: &str) -> Result<(), String> {
     }
 }
 
-/// A BCP-47-shaped tag: subtags of letters and digits joined by `-`.
+/// RFC 5646 syntax and uniqueness, without restricting users to the
+/// parser's snapshot of the IANA language registry.
 fn check_language(tag: &str) -> Result<(), String> {
-    let ok = !tag.is_empty()
-        && tag.len() <= 35
-        && tag.split('-').all(|sub| {
-            !sub.is_empty() && sub.len() <= 8 && sub.chars().all(|c| c.is_ascii_alphanumeric())
-        })
-        && tag
+    let invalid = || "language key is not a BCP-47 tag such as `en` or `de-CH`".to_string();
+    // The parser treats private-use-only tags as opaque.
+    if tag.len() > 35
+        || tag
             .split('-')
-            .next()
-            .is_some_and(|p| p.chars().all(|c| c.is_ascii_alphabetic()));
-    if ok && complete_extensions(tag) {
-        Ok(())
-    } else {
-        Err("language key is not a BCP-47 tag such as `en` or `de-CH`".into())
+            .any(|s| s.is_empty() || s.len() > 8 || !s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return Err(invalid());
     }
-}
-
-// RFC 5646 §2.2.6–7. Each extension needs content. After x, even
-// one-character subtags are private data, not new extension markers.
-fn complete_extensions(tag: &str) -> bool {
-    let mut parts = tag.split('-').peekable();
-    let primary = parts.next().unwrap_or_default();
-    if primary.eq_ignore_ascii_case("x") {
-        return parts.peek().is_some();
+    let parsed = language_tags::LanguageTag::parse(tag).map_err(|_| invalid())?;
+    let mut variants = std::collections::HashSet::new();
+    let mut singletons = std::collections::HashSet::new();
+    if parsed.variant_subtags().any(|v| !variants.insert(v))
+        || parsed
+            .extension_subtags()
+            .any(|(key, _)| !singletons.insert(key))
+    {
+        return Err(invalid());
     }
-    if primary.len() == 1 && (!primary.eq_ignore_ascii_case("i") || parts.peek().is_none()) {
-        return false;
-    }
-    let mut seen = Vec::new();
-    while let Some(part) = parts.next() {
-        if part.len() != 1 {
-            continue;
-        }
-        if part.eq_ignore_ascii_case("x") {
-            return parts.peek().is_some();
-        }
-        let key = part.as_bytes()[0].to_ascii_lowercase();
-        if seen.contains(&key) || parts.peek().is_none_or(|next| next.len() < 2) {
-            return false;
-        }
-        seen.push(key);
-    }
-    true
+    Ok(())
 }
 
 fn blank(value: &str) -> bool {
@@ -529,11 +508,32 @@ mod tests {
     }
 
     #[test]
-    fn language_extensions_need_content() {
-        for tag in ["en-x", "en-a", "de-U", "en-a-b-abc", "x", "en-a-abc-A-def"] {
+    fn language_tags_follow_subtag_roles_and_order() {
+        for tag in [
+            "en-x",
+            "en-a",
+            "de-U",
+            "en-a-b-abc",
+            "x",
+            "en-a-abc-A-def",
+            "en-12",
+            "en-1234-US",
+            "en-US-Latn",
+            "en-419-GB",
+            "en-abc-def-ghi-jkl",
+            "i-madeup",
+            "x-toolonggg",
+            "de-1901-1901",
+            "sl-rozaj-ROZAJ",
+        ] {
             assert!(check_language(tag).is_err(), "{tag}");
         }
         for tag in [
+            "en-US",
+            "en-001",
+            "zh-cmn-Hans-CN",
+            "sgn-BE-FR",
+            "de-1901",
             "en-x-custom",
             "en-u-ca-gregory",
             "x-a",

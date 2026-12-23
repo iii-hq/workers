@@ -159,24 +159,60 @@ def check_edits(call, url, env, entry, version):
     print("Verified preset notification, stale write refusal, settings save and removal")
 
 
-def check_import(call, url, env, voice, preview):
-    deployment = "test-voice"
+DEPLOYMENT = "test-voice"
+SPEECH = "voice-speech-" + hashlib.sha256(DEPLOYMENT.encode()).hexdigest()[:48]
+PREVIEW = DEPLOYMENT + "-speech"
+NAME = "Voice speech settings"
 
-    def seed(entry, name, version, speed):
-        call(
-            "configuration::ensure",
-            id=entry,
-            name=name,
-            description="Voice import test",
-            schema={"type": "object"},
-            initial_value={"speech": {"version": version, "speed": speed}},
-        )
 
-    seed(deployment, "Voice", 3, 1.1)
-    if preview:
-        seed(f"{deployment}-speech", "Voice speech settings", 7, 1.25)
-    expected = (7, 1.25) if preview else (3, 1.1)
-    with running(voice, "--url", url, home=env["HOME"], env={**env, "III_CONFIG_NAME": deployment}) as worker:
+def seed(call, entry, name, version, speed):
+    call(
+        "configuration::ensure",
+        id=entry,
+        name=name,
+        description="Voice import test",
+        schema={"type": "object"},
+        initial_value={"speech": {"version": version, "speed": speed}},
+    )
+
+
+def check_cold_entry(call, entry):
+    metadata = call("configuration::schema", id=entry)
+    if metadata["name"] != NAME or metadata.get("schema") is not None:
+        raise AssertionError("restart should keep the entry name but drop the schema")
+
+
+def expect_refusal(voice, url, env, detail, *args):
+    result = subprocess.run(
+        [voice, "--url", url, *args],
+        cwd=env["HOME"],
+        env={**env, "III_CONFIG_NAME": DEPLOYMENT},
+        timeout=20,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode == 0 or detail not in result.stderr:
+        raise AssertionError(f"expected a startup refusal naming {detail}: {result.stderr}")
+
+
+def check_repair(binary, home, voice):
+    with isolated_engine(binary, home) as (call, url, env):
+        expect_refusal(voice, url, env, "--config", "--config", "missing.yaml")
+        seed(call, DEPLOYMENT, "Voice", 3, 1.1)
+        seed(call, SPEECH, NAME, 8, 99)
+    with isolated_engine(binary, home) as (call, url, env):
+        check_cold_entry(call, SPEECH)
+        expect_refusal(voice, url, env, SPEECH)
+        previous = call("configuration::set", id=SPEECH, value=record(9))["old_value"]
+        if previous != {"speech": {"version": 8, "speed": 99}}:
+            raise AssertionError("schema repair overwrote the broken value")
+        check_startup(call, url, env, voice, (9, 1.2), "--config", "missing.yaml")
+        print("Verified schema repair and restart without the original seed file")
+
+
+def check_startup(call, url, env, voice, expected, *args, edit=False):
+    worker_env = {**env, "III_CONFIG_NAME": DEPLOYMENT}
+    with running(voice, "--url", url, *args, home=env["HOME"], env=worker_env) as worker:
         deadline = time.monotonic() + 20
         while True:
             if worker.poll() is not None:
@@ -188,15 +224,25 @@ def check_import(call, url, env, voice, preview):
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"Voice unavailable: {exc.stderr}") from exc
                 time.sleep(0.1)
-        entry = "voice-speech-" + hashlib.sha256(deployment.encode()).hexdigest()[:48]
-        stored = call("configuration::get", id=entry, raw=True)["value"]["speech"]
+        stored = call("configuration::get", id=SPEECH, raw=True)["value"]["speech"]
         for source, value in [("live", settings), ("stored", stored)]:
             actual = value["version"], value["speed"]
             if actual != expected:
                 raise AssertionError(f"{source} record has {actual}, expected {expected}")
-        print("Verified preview upgrade" if preview else "Verified inline import")
+        if edit:
+            check_edits(call, url, env, SPEECH, settings["version"])
+
+
+def check_import(binary, home, voice, preview):
+    with isolated_engine(binary, home) as (call, _, _):
+        seed(call, DEPLOYMENT, "Voice", 3, 1.1)
         if preview:
-            check_edits(call, url, env, entry, settings["version"])
+            seed(call, PREVIEW, NAME, 7, 1.25)
+    with isolated_engine(binary, home) as (call, url, env):
+        if preview:
+            check_cold_entry(call, PREVIEW)
+        check_startup(call, url, env, voice, (7, 1.25) if preview else (3, 1.1), edit=preview)
+        print("Verified preview upgrade" if preview else "Verified inline import")
 
 
 if __name__ == "__main__":
@@ -206,5 +252,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2:
         voice = Path(sys.argv[2]).resolve()
         for preview in (False, True):
-            with TemporaryDirectory() as directory, isolated_engine(binary, directory) as args:
-                check_import(*args, voice, preview)
+            with TemporaryDirectory() as directory:
+                check_import(binary, directory, voice, preview)
+        with TemporaryDirectory() as directory:
+            check_repair(binary, directory, voice)

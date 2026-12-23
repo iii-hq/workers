@@ -71,7 +71,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         onStop()
       }
       refresh()
-    }, shown)
+    }, shown, route?.canSpeak === false)
     const replyRef = useRef(lastReply)
     replyRef.current = lastReply
     const hasReply = lastReply !== null

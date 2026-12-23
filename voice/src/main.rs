@@ -141,9 +141,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Validate before connecting. Otherwise the first registration could
-    // permanently seed defaults after a typo in the supplied file.
-    let seed = seed_from(cli.config.as_deref())?;
+    // Never turn a broken file into a default seed, even on reconnect.
+    let seed = match seed_from(cli.config.as_deref()) {
+        Ok(config) => configuration::Seed::Initial(Box::new(config.unwrap_or_default())),
+        Err(error) => {
+            tracing::warn!(%error, "both Voice entries must already be stored");
+            configuration::Seed::StoredOnly
+        }
+    };
     let iii = register_worker(
         &cli.url,
         InitOptions {
@@ -161,7 +166,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     );
     let iii = Arc::new(iii);
 
-    configuration::register_config(&iii, seed.as_ref())
+    configuration::register_config(&iii, &seed)
         .await
         .map_err(|e| anyhow::anyhow!("configuration::register failed: {e}"))?;
     let mut cfg = configuration::fetch_config(&iii)

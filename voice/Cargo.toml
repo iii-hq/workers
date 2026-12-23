@@ -51,6 +51,7 @@ which = "8"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
+language-tags = "0.3.2"
 whatlang = { version = "0.18.0", default-features = false }
 
 [dev-dependencies]

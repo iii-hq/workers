@@ -114,7 +114,7 @@ export function VoicePage({
     void refresh()
     // The choices follow their own event; the rest, and a connection that came back, they do not hear of.
     if (!choice) void refreshChoices(true)
-  })
+  }, true, report !== null && !readingRoute(report.tts).canSpeak)
 
   const choiceChanged = useCallback(async () => {
     await Promise.all([refresh(), refreshChoices()])

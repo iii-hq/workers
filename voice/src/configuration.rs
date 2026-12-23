@@ -56,17 +56,33 @@ const LOOK_LATER: Duration = Duration::from_secs(5);
 /// True when the deployment changed. The speech entry reloads independently.
 pub type OnReload = Arc<dyn Fn(bool) + Send + Sync>;
 
-/// Register the schema without replacing an existing value. The optional seed
-/// or built-in default becomes `initial_value` only on the first registration.
-pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+/// Only an omitted file permits using built-in defaults as the initial value.
+pub enum Seed {
+    Initial(Box<WorkerConfig>),
+    StoredOnly,
+}
+
+/// Register the schemas without replacing an existing value.
+pub async fn register_config(iii: &IIIClient, seed: &Seed) -> Result<(), String> {
     iii_console_ui::register_configuration_identity(iii, "voice", config_id());
     register_entries(iii, seed).await
 }
 
-async fn register_entries(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+async fn register_entries(iii: &IIIClient, seed: &Seed) -> Result<(), String> {
     speech_entry::check_deployment(iii).await?;
-    ensure_configuration(iii, registration(seed)).await?;
-    speech_entry::register_speech(iii, seed.map(|cfg| &cfg.speech)).await
+    let initial = match seed {
+        Seed::Initial(config) => Some(config.as_ref()),
+        Seed::StoredOnly => {
+            if stored(iii).await.unwrap_or_default().is_null() {
+                return Err(
+                    "Cannot load --config and no stored Voice deployment is available".into(),
+                );
+            }
+            None
+        }
+    };
+    ensure_configuration(iii, registration(initial)).await?;
+    speech_entry::register_speech(iii, initial.map(|cfg| &cfg.speech)).await
 }
 
 fn registration(seed: Option<&WorkerConfig>) -> Value {
@@ -77,11 +93,11 @@ fn registration(seed: Option<&WorkerConfig>) -> Value {
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });
-    // The candidate (seed, else the built-in default) is forwarded
-    // unconditionally: `configuration::ensure` installs it atomically ONLY
-    // against an absent/null entry, so a stored operator/Compose override is
-    // preserved without a client-side read-then-register race.
-    payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
+    // Ensure installs the seed atomically only against an absent/null entry.
+    // In stored-only mode never send one, even if storage changes mid-boot.
+    if let Some(config) = seed {
+        payload["initial_value"] = config.to_json();
+    }
     payload
 }
 
@@ -91,7 +107,7 @@ fn registration(seed: Option<&WorkerConfig>) -> Value {
 /// They may have been edited in between, so they are read again too.
 pub async fn register_at_each_return(
     iii: Arc<IIIClient>,
-    seed: Option<WorkerConfig>,
+    seed: Seed,
     cell: ConfigCell,
     on_reload: OnReload,
 ) {
@@ -103,7 +119,7 @@ pub async fn register_at_each_return(
         if !was_away || !is_there {
             continue;
         }
-        if let Err(error) = register_entries(&iii, seed.as_ref()).await {
+        if let Err(error) = register_entries(&iii, &seed).await {
             tracing::warn!(%error, "the engine is back and didn't take the schema of the settings");
             pause = LOOK_LATER;
             continue;
@@ -134,8 +150,7 @@ async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Re
 pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
     let value = get_config_value(iii).await?;
     if value.is_null() {
-        tracing::info!("no configuration value found; using built-in defaults");
-        return Ok(WorkerConfig::default());
+        return Err("Voice deployment is empty after registration".into());
     }
     WorkerConfig::from_json(&value)
 }
