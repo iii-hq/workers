@@ -26,15 +26,29 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use schemars::schema::RootSchema;
+use schemars::schema::{InstanceType, RootSchema, SchemaObject};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::caller::{Caller, SAYS};
 use crate::error::{Res, bad, codes, refuse};
 use crate::worker::Worker;
 
 pub const FILE: &str = "canvas::file";
+
+/// What a person alone does. The gate denies them to agents by
+/// `iii-permissions.yaml`, and this worker to any call that says it is an
+/// agent's, whichever way it came.
+pub const PERSONS: [&str; 7] = [
+    "canvas::delete",
+    "canvas::settings",
+    "canvas::hand",
+    "canvas::notes::edit",
+    "canvas::notes::remove",
+    "canvas::notes::send",
+    "canvas::pictures",
+];
 
 /// Where the functions are written down.
 pub trait Book {
@@ -86,7 +100,7 @@ impl Book for Engine<'_> {
     {
         let worker = self.worker.clone();
         let handler = move |payload: Value| {
-            let answer = answer(worker.clone(), serve, payload);
+            let answer = answer(id, worker.clone(), serve, payload);
             async move { answer.await.map_err(Error::from) }
         };
         self.iii.register_function(
@@ -94,7 +108,7 @@ impl Book for Engine<'_> {
             RegisterFunction::new_async(handler)
                 .description(about)
                 .metadata(json!({ "title": title }))
-                .request_format(json!(schema_of::<Req>()))
+                .request_format(json!(asks::<Req>(id)))
                 .response_format(json!(schema_of::<Resp>())),
         );
     }
@@ -102,16 +116,29 @@ impl Book for Engine<'_> {
 
 /// Serves one call: what came over the wire, and what goes back.
 pub async fn answer<Req, Resp, Fut>(
+    id: &str,
     worker: Arc<Worker>,
     serve: fn(Arc<Worker>, Req) -> Fut,
-    payload: Value,
+    mut payload: Value,
 ) -> Res<Value>
 where
     Req: DeserializeOwned,
     Resp: Serialize,
     Fut: Future<Output = Res<Resp>>,
 {
-    let answer = serve(worker, read(payload)?).await?;
+    let caller = Caller::of_call(&payload)?;
+    if caller.agent && PERSONS.contains(&id) {
+        return Err(refuse(
+            codes::FORBIDDEN,
+            format!("{id} is for a person to do: ask them"),
+        ));
+    }
+    if id != FILE
+        && let Some(fields) = payload.as_object_mut()
+    {
+        fields.remove(SAYS);
+    }
+    let answer = caller.serve(serve(worker, read(payload)?)).await?;
     serde_json::to_value(answer).map_err(|error| refuse(codes::BROKEN, error.to_string()))
 }
 
@@ -143,6 +170,26 @@ fn schema_of<T: JsonSchema>() -> RootSchema {
         .into_root_schema_for::<T>()
 }
 
+/// What a function takes. Each one an agent may call takes its conversation.
+fn asks<Req: JsonSchema>(id: &str) -> RootSchema {
+    let mut schema = schema_of::<Req>();
+    if id != FILE && !PERSONS.contains(&id) {
+        let mut session = SchemaObject {
+            instance_type: Some(vec![InstanceType::String, InstanceType::Null].into()),
+            ..SchemaObject::default()
+        };
+        let about = session.metadata();
+        about.default = Some(Value::Null);
+        about.description = Some(
+            "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out."
+                .to_string(),
+        );
+        let fields = &mut schema.schema.object().properties;
+        fields.insert(SAYS.to_string(), session.into());
+    }
+    schema
+}
+
 /// A function as callers see it.
 pub struct Spec {
     pub function_id: &'static str,
@@ -171,7 +218,7 @@ impl Book for Catalog {
             function_id,
             title,
             description,
-            request_schema: schema_of::<Req>(),
+            request_schema: asks::<Req>(function_id),
             response_schema: schema_of::<Resp>(),
         });
     }

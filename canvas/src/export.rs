@@ -2,7 +2,7 @@
 //! repository, or in one archive.
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Res, bad, codes, disk, refuse};
 use crate::folder::objects::sha256;
 use crate::folder::{Canvas, MAX_FILE, rel};
+use crate::held::{Held, missing};
 use crate::page::walk::{Turn, Use, walk};
 use crate::page::{asset, fonts};
 
@@ -33,48 +34,100 @@ struct Mark {
     files: BTreeMap<String, String>,
 }
 
-/// The folder somebody named. `~/` is the home of who runs the engine.
-pub fn folder(to: &str, canvases: &Path) -> Res<PathBuf> {
+/// The folder of the settings: a person chose it, and it may be behind a link.
+pub fn chosen(folder: &str) -> PathBuf {
+    let folder = iii_worker_paths::resolve_path(folder.trim());
+    // What isn't there yet is made in what is.
+    let there = folder
+        .ancestors()
+        .find_map(|there| Some((there.canonicalize().ok()?, folder.strip_prefix(there).ok()?)));
+    match there {
+        Some((real, rest)) => real.join(rest),
+        None => folder,
+    }
+}
+
+/// The folder somebody named in a call. `~/` is the home of who runs the
+/// engine. A link on the way is refused: who says yes to an export reads where
+/// it goes.
+pub fn folder(to: &str) -> Res<PathBuf> {
     let to = to.trim();
-    if !to.starts_with("~/") && !Path::new(to).is_absolute() {
+    let to = match to.strip_prefix("~/") {
+        Some(rest) => chosen("~/").join(rest),
+        None => PathBuf::from(to),
+    };
+    if !to.is_absolute() {
         return Err(bad("`to` is a full path, such as /home/ana/shop/screens"));
     }
-    let to = iii_worker_paths::resolve_path(to);
     if to.components().any(|part| part == Component::ParentDir) {
         return Err(bad("`to` can't have .. in it"));
     }
-    // What is already there may be a link to somewhere else.
-    let there = to.ancestors().find_map(|folder| folder.canonicalize().ok());
-    if to.starts_with(canvases) || there.is_some_and(|there| there.starts_with(canvases)) {
+    let to: PathBuf = to.components().collect();
+    let above: Vec<&Path> = to.ancestors().collect();
+    let link = above
+        .into_iter()
+        .rev()
+        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()));
+    if let Some(link) = link {
+        let leads = link.canonicalize().map_or_else(
+            |_| "nowhere".to_string(),
+            |real| format!("to {}", real.display()),
+        );
         return Err(refuse(
             codes::FORBIDDEN,
-            "the canvases are there: choose another folder",
+            format!(
+                "{} is a link that leads {leads}, and an export follows none: say the real place",
+                link.display()
+            ),
         ));
     }
     Ok(to)
 }
 
 /// Writes the files. One that is there and isn't as an export left it stops
-/// everything before it begins, unless `replace`.
-pub fn write_out(to: &Path, canvas_id: &str, items: &[Item], replace: bool) -> Res<()> {
-    let mark = to.join(MARK);
-    let old: Mark = std::fs::read(&mark)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+/// everything before it begins, unless `replace`. `to` has no link in it, and
+/// none that is put there meanwhile is followed.
+pub fn write_out(
+    to: &Path,
+    canvases: &Path,
+    canvas_id: &str,
+    items: &[Item],
+    replace: bool,
+) -> Res<()> {
+    if to.starts_with(canvases) {
+        return Err(refuse(
+            codes::FORBIDDEN,
+            "the canvases are there: choose another folder",
+        ));
+    }
+    let place = |name: &str| to.join(name).display().to_string();
+    let mut old = Mark::default();
     let mut theirs = Vec::new();
-    for item in items {
-        let path = to.join(&item.name);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let bytes = match meta.is_file() && meta.len() <= 2 * MAX_FILE {
-            true => std::fs::read(&path).unwrap_or_default(),
-            false => Vec::new(),
-        };
-        let sha = sha256(&bytes);
-        if old.files.get(&item.name) != Some(&sha) && sha != sha256(&item.bytes) {
-            theirs.push(item.name.as_str());
+    if let Some(there) = Held::walk(to, false)? {
+        if let Some((file, _)) = there.file(MARK).map_err(disk(MARK))? {
+            let kept = serde_json::from_reader(file.take(2 * MAX_FILE));
+            old = kept.unwrap_or_default();
+        }
+        for item in items {
+            let (folder, name) = apart(&item.name);
+            let Some(there) = there.down(folder, false)? else {
+                continue;
+            };
+            match there.look(name) {
+                Err(error) if missing(&error) => continue,
+                Err(error) => return Err(disk(&item.name)(error)),
+                Ok(_) => {}
+            }
+            let mut bytes = Vec::new();
+            if let Some((file, _)) = there.file(name).map_err(disk(&item.name))? {
+                file.take(2 * MAX_FILE)
+                    .read_to_end(&mut bytes)
+                    .map_err(disk(&item.name))?;
+            }
+            let sha = sha256(&bytes);
+            if old.files.get(&item.name) != Some(&sha) && sha != sha256(&item.bytes) {
+                theirs.push(item.name.as_str());
+            }
         }
     }
     if !theirs.is_empty() && !replace {
@@ -93,16 +146,14 @@ pub fn write_out(to: &Path, canvas_id: &str, items: &[Item], replace: bool) -> R
         true => old.files,
         false => BTreeMap::new(),
     };
+    let gone = || refuse(codes::DISK, format!("{} went away", to.display()));
+    let there = Held::walk(to, true)?.ok_or_else(gone)?;
     for item in items {
-        let path = to.join(&item.name);
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(disk(&folder.display().to_string()))?;
-        }
-        // Not through a link somebody left in its place.
-        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
-            std::fs::remove_file(&path).map_err(disk(&item.name))?;
-        }
-        std::fs::write(&path, &item.bytes).map_err(disk(&path.display().to_string()))?;
+        let (folder, name) = apart(&item.name);
+        let folder = there.down(folder, true)?.ok_or_else(gone)?;
+        folder
+            .put(name, &item.bytes, false)
+            .map_err(disk(&place(&item.name)))?;
         files.insert(item.name.clone(), sha256(&item.bytes));
     }
     let new = Mark {
@@ -110,7 +161,13 @@ pub fn write_out(to: &Path, canvas_id: &str, items: &[Item], replace: bool) -> R
         files,
     };
     let json = serde_json::to_vec_pretty(&new).expect("a list of files is plain JSON");
-    std::fs::write(&mark, json).map_err(disk(MARK))
+    there.put(MARK, &json, false).map_err(disk(MARK))?;
+    Ok(())
+}
+
+/// A file's folder and its name.
+fn apart(name: &str) -> (&str, &str) {
+    name.rsplit_once('/').unwrap_or(("", name))
 }
 
 pub fn zip(items: &[Item]) -> Res<Vec<u8>> {
@@ -250,18 +307,20 @@ mod tests {
     #[test]
     fn nothing_a_person_wrote_is_written_over() {
         let folder = tempfile::tempdir().unwrap();
-        let to = folder.path().join("new/screens");
+        let folder = folder.path().canonicalize().unwrap();
+        let (to, away) = (folder.join("new/screens"), folder.join("canvas"));
         let read = |name: &str| std::fs::read_to_string(to.join(name)).unwrap();
         write_out(
             &to,
+            &away,
             "c",
             &[item("boards/a.html", "1"), item("b.md", "1")],
             false,
         )
         .unwrap();
-        write_out(&to, "c", &[item("boards/a.html", "2")], false).unwrap();
+        write_out(&to, &away, "c", &[item("boards/a.html", "2")], false).unwrap();
         assert_eq!(read("boards/a.html"), "2", "its own files it changes");
-        write_out(&to, "c", &[item("b.md", "2")], false).unwrap();
+        write_out(&to, &away, "c", &[item("b.md", "2")], false).unwrap();
         std::fs::write(to.join("boards/a.html"), "mine").unwrap();
         std::fs::write(to.join("c.md"), "mine").unwrap();
         let both = [
@@ -269,25 +328,48 @@ mod tests {
             item("boards/a.html", "3"),
             item("c.md", "3"),
         ];
-        let refused = write_out(&to, "c", &both, false).unwrap_err();
+        let refused = write_out(&to, &away, "c", &both, false).unwrap_err();
         assert_eq!(refused.code, codes::CHANGED);
         assert!(refused.message.contains("boards/a.html, c.md"), "{refused}");
         assert_eq!(read("b.md"), "2", "none was");
-        write_out(&to, "c", &both, true).unwrap();
+        write_out(&to, &away, "c", &both, true).unwrap();
         assert_eq!(read("c.md"), "3");
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_in_the_way_is_replaced_and_never_followed() {
-        let folder = tempfile::tempdir().unwrap();
-        let secret = folder.path().join("secret");
-        std::fs::write(&secret, "keep").unwrap();
-        let to = folder.path().join("to");
+    fn a_link_in_the_way_is_never_followed() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (to, away) = (root.join("to"), root.join("canvas"));
+        std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir(&to).unwrap();
-        std::os::unix::fs::symlink(&secret, to.join("a.html")).unwrap();
-        assert!(write_out(&to, "c", &[item("a.html", "x")], false).is_err());
-        write_out(&to, "c", &[item("a.html", "x")], true).unwrap();
+        let secret = root.join("home/a.html");
+        std::fs::write(&secret, "keep").unwrap();
+        // The file itself: it is somebody's, and with a yes the link goes.
+        symlink(&secret, to.join("a.html")).unwrap();
+        let page = [item("a.html", "x")];
+        let refused = write_out(&to, &away, "c", &page, false).unwrap_err();
+        assert_eq!(refused.code, codes::CHANGED);
+        write_out(&to, &away, "c", &page, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+        assert_eq!(std::fs::read_to_string(to.join("a.html")).unwrap(), "x");
+        // A folder in it, whoever said yes.
+        symlink(root.join("home"), to.join("boards")).unwrap();
+        let deep = [item("boards/b.html", "x")];
+        for replace in [false, true] {
+            let refused = write_out(&to, &away, "c", &deep, replace).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN);
+        }
+        assert!(!root.join("home/b.html").exists());
+        // The folder, or one above it, that became a link since it was looked at.
+        symlink(root.join("home"), root.join("later")).unwrap();
+        for late in ["later", "later/screens"] {
+            let refused = write_out(&root.join(late), &away, "c", &page, true).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN);
+        }
+        assert!(!root.join("home/screens").exists());
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
     }
 
@@ -297,21 +379,25 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         let canvases = root.join("canvas");
         std::fs::create_dir(&canvases).unwrap();
-        let of = |to: &str| folder(to, &canvases).map_err(|refusal| refusal.code);
+        let of = |to: &str| folder(to).map_err(|refusal| refusal.code);
         assert_eq!(of("screens"), Err(codes::BAD_REQUEST));
         assert_eq!(of("/tmp/../etc"), Err(codes::BAD_REQUEST));
-        assert_eq!(
-            of(&format!("{}/x/y", canvases.display())),
-            Err(codes::FORBIDDEN)
-        );
-        assert!(of(&format!("{}/new/x", root.display())).is_ok());
+        let new = root.join("new/x");
+        assert_eq!(of(&format!("{}/", new.display())), Ok(new));
+        for inside in [canvases.clone(), canvases.join("x/y")] {
+            let refused = write_out(&inside, &canvases, "c", &[item("a", "x")], true).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN);
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&canvases, root.join("link")).unwrap();
-            assert_eq!(
-                of(&format!("{}/link/x", root.display())),
-                Err(codes::FORBIDDEN)
-            );
+            let refused = folder(&format!("{}/link/x", root.display())).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN);
+            let real = format!("leads to {}", canvases.display());
+            assert!(refused.message.contains(&real), "{refused}");
+            // The settings are a person's: theirs may be behind one.
+            let chosen = chosen(&format!("{}/link/new/x", root.display()));
+            assert_eq!(chosen, canvases.join("new/x"));
         }
     }
 

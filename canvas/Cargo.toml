@@ -59,9 +59,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+# Folders are opened one from the other, so that no link leads outside.
+rustix = { version = "1", features = ["fs", "std"] }
 
 [dev-dependencies]
+# The rules for agents are patterns.
+globset = "0.4"
 iii-function-titles = { path = "../crates/function-titles" }
 tempfile = "3"
 

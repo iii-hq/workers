@@ -249,7 +249,7 @@ fn a_reminder_is_one_message_however_often_it_is_sent() {
     assert!(
         first
             .text
-            .starts_with("1 note waits for you on the canvas \"Checkout")
+            .starts_with(&format!("1 note waits for you on the canvas {}.", box_.id))
     );
     box_.with(|canvas| canvas.reminded(2)).unwrap();
     assert_eq!(reminder(), None);

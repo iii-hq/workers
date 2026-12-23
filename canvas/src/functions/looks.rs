@@ -20,6 +20,7 @@ use crate::folder::model::Board;
 use crate::page::kind;
 use crate::page::version::Source;
 use crate::pictures::Screen;
+use crate::words::named;
 use crate::worker::Worker;
 
 /// Screens in one look: each is a picture a model has to read.
@@ -150,10 +151,10 @@ impl Sight {
 async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
     // A picture with the wrong letters would be judged for them.
     worker.with_fonts(&ask.canvas_id).await?;
-    let named = ask.boards.clone();
+    let only = ask.boards.clone();
     let (sights, more) = worker
         .on(&ask.canvas_id, move |canvas| {
-            let (boards, more) = pick(canvas, &named, AT_ONCE)?;
+            let (boards, more) = pick(canvas, &only, AT_ONCE)?;
             let mut sights = Vec::new();
             for board in boards {
                 let findings = check::of_page(canvas, &board.id)?;
@@ -185,7 +186,13 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
             Err(refusal) => (Err(refusal), Ok(None)),
         };
         let checked = Checked::new(board.id.clone(), board.title.clone(), findings, measured);
-        let mut said = format!("{} ({}), {} by {}", board.title, board.id, board.w, board.h);
+        let mut said = format!(
+            "{} ({}), {} by {}",
+            board.id,
+            named(&board.title),
+            board.w,
+            board.h
+        );
         for finding in &checked.findings {
             said.push_str(&format!("\n- {}", finding.detail));
             if let Some(selector) = &finding.selector {

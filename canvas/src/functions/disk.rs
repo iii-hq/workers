@@ -1,58 +1,60 @@
 //! Pages and pictures that are on this machine already.
 
-use std::path::{Component, Path};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Refusal, Res, bad, codes, not_found, refuse};
 use crate::folder::MAX_FILE;
+use crate::held::{Held, Kind};
 use crate::page::kind;
 
 /// A file somebody named on this machine. It becomes part of the canvas, which
 /// anybody who opens it can read: only pages and pictures are taken, and an
-/// agent that is held to a folder (`within`) gets nothing from outside of it.
-pub fn from_path(path: &str, picture_only: bool, within: Option<&Path>) -> Res<Vec<u8>> {
+/// agent that is held to folders (`within`) gets nothing from outside of any.
+pub fn from_path(path: &str, picture_only: bool, within: &[PathBuf]) -> Res<Vec<u8>> {
     let short: String = path.chars().take(200).collect();
     let cant = |why: &str| -> Refusal { refuse(codes::UNSUPPORTED, format!("{short}: {why}")) };
-    let gone = |error: std::io::Error| not_found(format!("{short}: {error}"));
     let place = Path::new(path);
     if !place.is_absolute() {
         return Err(bad("`path` is a full path, from the root of the disk"));
     }
-    let outside = |folder: &Path| {
-        refuse(
-            codes::FORBIDDEN,
-            format!(
-                "{short} is outside {}, the folder this conversation is held to: use a file in it, or send the bytes",
-                folder.display()
-            ),
-        )
-    };
-    let real = match within {
-        None => place.to_path_buf(),
-        Some(folder) => {
-            // Where it really is, once every link is followed. Outside, what
-            // isn't there says the same as what is.
-            let real = place.canonicalize();
-            let climbs = place.components().any(|part| part == Component::ParentDir);
-            let inside = |real: &Path| {
-                folder
-                    .canonicalize()
-                    .is_ok_and(|folder| real.starts_with(folder))
-            };
-            match real {
-                Ok(real) if inside(&real) => real,
-                Err(error) if place.starts_with(folder) && !climbs => return Err(gone(error)),
-                _ => return Err(outside(folder)),
-            }
+    let climbs = place.components().any(|part| part == Component::ParentDir);
+    // Where it really is, once every link is followed.
+    let real = place.canonicalize();
+    for folder in within {
+        let inside = match &real {
+            Ok(real) => folder
+                .canonicalize()
+                .is_ok_and(|folder| real.starts_with(folder)),
+            // Outside, what isn't there says the same as what is.
+            Err(_) => place.starts_with(folder) && !climbs,
+        };
+        if !inside {
+            return Err(outside(
+                &short,
+                folder,
+                "use a file in it, or send the bytes",
+            ));
         }
+    }
+    let real = real.map_err(|error| not_found(format!("{short}: {error}")))?;
+    let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
+        return Err(cant("this is no file"));
     };
-    let meta = std::fs::metadata(&real).map_err(gone)?;
-    if !meta.is_file() {
+    // That place has no link in it, and none that is put there from now on is
+    // followed: what is opened is what was judged.
+    let gone = || cant("it was moved while it was being read");
+    let folder = Held::walk(folder, false)?.ok_or_else(gone)?;
+    let (file, look) = folder
+        .open(name)
+        .map_err(|error| cant(&error.to_string()))?;
+    if look.kind != Kind::File {
         return Err(cant("this is no file"));
     }
-    if meta.len() > MAX_FILE {
-        return Err(refuse(codes::TOO_BIG, "a file has at most 8 MB"));
-    }
-    let bytes = std::fs::read(&real).map_err(|error| cant(&error.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| cant(&error.to_string()))?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(refuse(codes::TOO_BIG, "a file has at most 8 MB"));
     }
@@ -64,6 +66,17 @@ pub fn from_path(path: &str, picture_only: bool, within: Option<&Path>) -> Res<V
         }));
     }
     Ok(bytes)
+}
+
+/// An agent asked for a place it may not reach.
+pub fn outside(place: &str, folder: &Path, instead: &str) -> Refusal {
+    refuse(
+        codes::FORBIDDEN,
+        format!(
+            "{place} is outside {}, the folder this conversation is held to: {instead}",
+            folder.display()
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -82,7 +95,7 @@ mod tests {
     fn only_pages_and_pictures_come_from_the_disk() {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str, bytes: &[u8]| file(folder.path(), name, bytes);
-        let from_path = |path: &str, picture| from_path(path, picture, None);
+        let from_path = |path: &str, picture| from_path(path, picture, &[]);
         assert!(from_path(&file("a.html", b"<p>x"), false).is_ok());
         assert!(from_path(&file("a", &png(4, 4)), true).is_ok());
         let code = |path: &str, picture| from_path(path, picture).unwrap_err().code;
@@ -106,7 +119,9 @@ mod tests {
         let shop = disk.path().join("shop");
         let inside = file(&shop, "img/mug.png", &png(4, 4));
         let outside = file(disk.path(), "shop-2/plan.png", &png(4, 4));
-        let read = |path: &str| from_path(path, true, Some(&shop)).map_err(|refusal| refusal.code);
+        let read = |path: &str| {
+            from_path(path, true, std::slice::from_ref(&shop)).map_err(|refusal| refusal.code)
+        };
         assert!(read(&inside).is_ok());
         assert_eq!(read(&outside), Err(codes::FORBIDDEN));
         let climbs = shop.join("img/../../shop-2/plan.png");
@@ -129,13 +144,32 @@ mod tests {
         {
             let link = disk.path().join("here");
             std::os::unix::fs::symlink(&shop, &link).unwrap();
-            assert!(from_path(&inside, true, Some(&link)).is_ok());
+            assert!(from_path(&inside, true, &[link]).is_ok());
         }
         // A folder that is gone holds nothing.
         let gone = disk.path().join("gone");
         assert_eq!(
-            from_path(&inside, true, Some(&gone)).unwrap_err().code,
+            from_path(&inside, true, &[gone]).unwrap_err().code,
             codes::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn who_is_held_twice_reads_what_both_allow() {
+        let disk = tempfile::tempdir().unwrap();
+        let shop = disk.path().join("shop");
+        let part = shop.join("cart");
+        let deep = file(&part, "mug.png", &png(4, 4));
+        let high = file(&shop, "plan.png", &png(4, 4));
+        for both in [[part.clone(), shop.clone()], [shop.clone(), part.clone()]] {
+            assert!(from_path(&deep, true, &both).is_ok());
+            let refused = from_path(&high, true, &both).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN);
+        }
+        // A folder chosen outside of the first one gives nothing at all.
+        let far = disk.path().join("far");
+        let other = file(&far, "mug.png", &png(4, 4));
+        let refused = from_path(&other, true, &[far, shop]).unwrap_err();
+        assert_eq!(refused.code, codes::FORBIDDEN);
     }
 }

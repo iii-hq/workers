@@ -64,7 +64,7 @@ async fn five_notes_are_one_round() {
     assert_eq!(taken["details"]["notes"].as_array().unwrap().len(), 5);
     let words = taken["content"][0]["text"].as_str().unwrap();
     assert!(
-        words.contains("> Note 3") && words.contains("on Cart (cart)"),
+        words.contains("> Note 3") && words.contains("on cart (\"Cart\")"),
         "{words}"
     );
     let seen = desk.get(&canvas).await;

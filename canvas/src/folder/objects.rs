@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::dir::Dir;
+use super::dir::{Dir, Stat};
 use super::names::Rel;
 use crate::error::Res;
 
@@ -77,26 +77,27 @@ pub fn find(dir: &Dir, start: &str) -> Res<Option<String>> {
     })
 }
 
-/// Deletes what `kept` doesn't have. How many went.
-pub fn sweep(dir: &Dir, kept: &std::collections::HashSet<String>) -> Res<usize> {
-    let mut swept = 0;
+/// All of them, by their sha256.
+pub fn all(dir: &Dir) -> Res<Vec<(String, Stat)>> {
+    let mut all = Vec::new();
     for shelf in dir.folders("objects")? {
-        for (rest, _) in dir.files(&format!("objects/{shelf}"))? {
+        for (rest, stat) in dir.files(&format!("objects/{shelf}"))? {
             let sha = format!("{shelf}{rest}");
-            if !kept.contains(&sha)
-                && let Some(at) = place(&sha)
-            {
-                swept += usize::from(dir.remove(&at)?);
+            if is_sha(&sha) {
+                all.push((sha, stat));
             }
         }
     }
-    Ok(swept)
+    Ok(all)
+}
+
+/// Whether it was there.
+pub fn remove(dir: &Dir, sha: &str) -> Res<bool> {
+    place(sha).map_or(Ok(false), |at| dir.remove(&at))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     #[test]
@@ -117,7 +118,9 @@ mod tests {
             assert_eq!(get(&dir, bad).unwrap(), None, "{bad:?}");
             assert!(!has(&dir, bad).unwrap());
         }
-        assert_eq!(sweep(&dir, &HashSet::from([other.clone()])).unwrap(), 1);
+        let all = all(&dir).unwrap();
+        assert_eq!(all.iter().map(|(_, stat)| stat.size).sum::<u64>(), 4 + 7);
+        assert!(remove(&dir, &sha).unwrap() && !remove(&dir, &sha).unwrap());
         assert!(has(&dir, &other).unwrap() && !has(&dir, &sha).unwrap());
     }
 }

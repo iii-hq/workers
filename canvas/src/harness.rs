@@ -23,6 +23,8 @@ const DO_MS: u64 = 30_000;
 const NAMES_KEPT: Duration = Duration::from_secs(60);
 /// Conversations read at once: more than anybody scrolls through.
 const MOST_TALKS: usize = 200;
+/// Conversations one above the other: each was started by the next.
+const MOST_ABOVE: usize = 16;
 
 pub struct Harnesses {
     iii: Arc<IIIClient>,
@@ -287,10 +289,31 @@ impl Agents for Harnesses {
         }
     }
 
-    async fn held_to(&self, session_id: &str) -> Res<Option<PathBuf>> {
-        let meta = self.meta(session_id).await?;
-        let root = meta.and_then(|meta| text(&meta["metadata"]["fs_scope"], "root"));
-        Ok(root.map(PathBuf::from))
+    async fn held_to(&self, session_id: &str) -> Res<Vec<PathBuf>> {
+        let (mut folders, mut known) = (Vec::new(), Vec::new());
+        let mut next = Some(session_id.to_string());
+        while let Some(id) = next.take().filter(|id| !known.contains(id)) {
+            if known.len() == MOST_ABOVE {
+                return Err(refuse(
+                    codes::FORBIDDEN,
+                    "too many conversations are above this one to know its folder: send the bytes",
+                ));
+            }
+            let Some(meta) = self.meta(&id).await? else {
+                if known.is_empty() {
+                    break;
+                }
+                return Err(refuse(
+                    codes::FORBIDDEN,
+                    "the conversation this one was started from is gone, and with it what its folder was: send the bytes",
+                ));
+            };
+            let meta = &meta["metadata"];
+            folders.extend(text(&meta["fs_scope"], "root").map(PathBuf::from));
+            next = text(meta, "parent_session_id");
+            known.push(id);
+        }
+        Ok(folders)
     }
 
     async fn harnesses(&self) -> Res<Vec<Harness>> {

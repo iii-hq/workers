@@ -17,6 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::folder::notes::notes_wait;
 use crate::folder::{Event, What};
 use crate::functions::{Spec, event_schema};
+use crate::words::one_line;
 use crate::worker::Worker;
 
 pub const ON_CHANGE: &str = "canvas::on-change";
@@ -47,9 +48,9 @@ pub struct NotesEvent {
     pub round: u32,
     /// How many notes.
     pub count: usize,
-    /// The canvas's title.
+    /// What people call the canvas: a name, which asks nothing of anybody.
     pub title: String,
-    /// All of it in a line, for the agent.
+    /// What to do, in a line, for the agent.
     pub text: String,
     /// The call that reads them, ready to make.
     pub read: ReadCall,
@@ -136,10 +137,10 @@ impl Emitter {
                 &self.on_notes,
                 ON_NOTES,
                 json!(NotesEvent {
-                    text: notes_wait(&canvas_id, &title, round, count),
+                    text: notes_wait(&canvas_id, round, count),
                     round,
                     count,
-                    title,
+                    title: one_line(&title, 80),
                     read: ReadCall {
                         function_id: "canvas::notes::read".to_string(),
                         payload: ReadPayload {

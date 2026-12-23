@@ -23,6 +23,14 @@
           "null"
         ]
       },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "text": {
         "description": "Words as they stand on a screen. Capitals and accents don't matter.",
         "type": "string"

@@ -110,10 +110,6 @@ pub struct CreateRequest {
     /// The screens to come, in order, as in canvas::plan.
     #[serde(default)]
     pub boards: Vec<BoardPlan>,
-    /// Your conversation, only if you run outside iii: what `printenv
-    /// III_SESSION_ID` prints, written out. The person's notes reach it.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -137,7 +133,7 @@ pub struct Reach {
 }
 
 async fn create(worker: Arc<Worker>, ask: CreateRequest) -> Res<CreateResponse> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     let project = project_from(ask.project.as_deref())?;
     let tags = tags_from(&ask.tags)?;
     let outlines: Vec<_> = ask.boards.into_iter().map(Into::into).collect();
@@ -258,6 +254,10 @@ pub struct GetResponse {
     pub news: Option<News>,
     /// Lines in agreed.md: canvas::agreed::read.
     pub agreed: usize,
+    /// Bytes its old versions and pictures take on disk, once they are over
+    /// 500 MB. They go as rounds grow old: `keep_days` of canvas::settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<NoPictures>,
     /// For its times, when `viewer_timezone` was given.
@@ -318,6 +318,7 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
                 shown: ask.round,
                 news,
                 agreed: agreed_lines(&canvas.agreed().unwrap_or_default()),
+                history_bytes: canvas.heavy_history()?,
                 no_pictures,
                 clock: None,
             })
@@ -471,9 +472,6 @@ pub struct AgreeRequest {
     /// Lines to add at the end: "Prices always with R$".
     #[serde(default)]
     pub add: Vec<String>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 fn agreed_view(text: String) -> AgreedResponse {
@@ -504,7 +502,7 @@ async fn agree(worker: Arc<Worker>, ask: AgreeRequest) -> Res<AgreedResponse> {
     }
     let lines = ask.add.iter().map(|added| line(added, 500, "a line"));
     let lines: Vec<String> = lines.collect::<Res<_>>()?;
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     let write = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         let mut text = match ask.text {

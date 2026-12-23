@@ -11,6 +11,7 @@ use crate::folder::Canvas;
 use crate::functions::boards::heavy;
 use crate::functions::view::leads_to;
 use crate::page::has_scheme;
+use crate::words::one_line;
 use measured::Measured;
 
 /// Findings of one screen in an answer.
@@ -137,6 +138,8 @@ impl Checked {
     }
 }
 
+/// Letters of what is said of one thing.
+const DETAIL: usize = 400;
 const WONT_LOAD: &str = " won't load: ";
 
 fn wont_load(address: &str, why: &str) -> Finding {
@@ -146,7 +149,8 @@ fn wont_load(address: &str, why: &str) -> Finding {
 fn finding(what: FindingKind, detail: String) -> Finding {
     Finding {
         what,
-        detail,
+        // An address, or what a script threw, is of the page's writing.
+        detail: one_line(&detail, DETAIL),
         selector: None,
         place: None,
     }

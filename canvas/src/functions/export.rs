@@ -1,14 +1,17 @@
 //! Taking screens somewhere else.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::disk::outside;
 use super::view::{self, FileOf, FileRef};
 use super::{Book, FILE};
+use crate::caller::Caller;
 use crate::error::{Res, bad, codes, refuse};
-use crate::export::{Item, folder, write_out, zip};
+use crate::export::{Item, chosen as chosen_folder, folder, write_out, zip};
 use crate::folder::Canvas;
 use crate::folder::model::{Board, Shown};
 use crate::folder::names::slug;
@@ -40,8 +43,8 @@ pub struct ExportRequest {
     /// Missing: every screen that is drawn.
     #[serde(default)]
     pub boards: Vec<String>,
-    /// A folder on the engine's machine, by its full path; made if it isn't
-    /// there. Missing: the one of the settings for `folder`; for the others
+    /// A folder on the engine's machine, by its full path, with no link on the
+    /// way; made if it isn't there. Missing: the one of the settings for `folder`; for the others
     /// nothing is written, and each `file` is there to fetch.
     #[serde(default)]
     pub to: Option<String>,
@@ -145,13 +148,30 @@ fn refer(canvas_id: &str, board: &Board, kind: As) -> Exported {
     }
 }
 
+/// An agent that is held to folders writes in them, and nowhere else.
+async fn allowed(worker: &Arc<Worker>, to: PathBuf) -> Res<PathBuf> {
+    let Some(session) = Caller::now().session() else {
+        return Ok(to);
+    };
+    for folder in worker.agents.held_to(&session).await? {
+        let inside = folder
+            .canonicalize()
+            .is_ok_and(|folder| to.starts_with(folder));
+        if !inside {
+            let instead = "choose one in it, or let the person export";
+            return Err(outside(&to.display().to_string(), &folder, instead));
+        }
+    }
+    Ok(to)
+}
+
 async fn export(worker: Arc<Worker>, ask: ExportRequest) -> Res<ExportResponse> {
     worker.with_fonts(&ask.canvas_id).await?;
     let id = ask.canvas_id.clone();
     let named = ask.boards.clone();
     let chosen = worker.on(&id, move |canvas| choose(canvas, &named)).await?;
     let to = match (&ask.to, ask.kind) {
-        (Some(to), _) => Some(folder(to, worker.store.folder())?),
+        (Some(to), _) => Some(allowed(&worker, folder(to)?).await?),
         (None, As::Folder) => {
             let Some(root) = worker.settings().exports_folder else {
                 return Err(bad(
@@ -159,7 +179,7 @@ async fn export(worker: Arc<Worker>, ask: ExportRequest) -> Res<ExportResponse> 
                 ));
             };
             let name = slug(&chosen.title, "canvas", 48);
-            Some(folder(&root, worker.store.folder())?.join(name))
+            Some(chosen_folder(&root).join(name))
         }
         _ => None,
     };
@@ -231,7 +251,9 @@ async fn export(worker: Arc<Worker>, ask: ExportRequest) -> Res<ExportResponse> 
     let folder = match to {
         Some(to) => {
             let there = to.display().to_string();
-            let write = move |_: &crate::folder::Store| write_out(&to, &id, &items, ask.replace);
+            let write = move |store: &crate::folder::Store| {
+                write_out(&to, store.folder(), &id, &items, ask.replace)
+            };
             worker.off_thread(write).await?;
             Some(there)
         }

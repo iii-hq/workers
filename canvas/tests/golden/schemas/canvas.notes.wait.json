@@ -8,6 +8,14 @@
       "canvas_id": {
         "type": "string"
       },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "timeout_ms": {
         "default": null,
         "description": "5 minutes; an hour at most.",

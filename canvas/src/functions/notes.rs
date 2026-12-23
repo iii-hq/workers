@@ -202,9 +202,6 @@ async fn send(worker: Arc<Worker>, ask: SendRequest) -> Res<SendResponse> {
 pub struct AnswerRequest {
     pub canvas_id: String,
     pub answers: Vec<Answer>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -226,7 +223,7 @@ pub struct AnswerResponse {
 }
 
 async fn answer(worker: Arc<Worker>, ask: AnswerRequest) -> Res<AnswerResponse> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     if ask.answers.is_empty() {
         return Err(bad("give in `answers` at least one"));
     }
