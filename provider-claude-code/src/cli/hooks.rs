@@ -127,16 +127,16 @@ pub fn for_conversation(settings: &mut Value, session_id: &str, harness_id: &str
 }
 
 /// Writes a settings file, readable by its owner only. One that says the
-/// same already is left alone: a running session reads a changed one again.
+/// same already is left alone: a running session reads a changed one again,
+/// so another is renamed over it, never half written (an empty one would be
+/// a session with no hooks, so no permission gate).
 pub fn write_settings(file: &Path, settings: &Value) -> Result<()> {
     let text = format!("{}\n", serde_json::to_string_pretty(settings)?);
     if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
         return Ok(());
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    write_private(file, text.as_bytes())
+    crate::cli::rules::write_atomic(file, text.as_bytes())
+        .with_context(|| format!("writing {}", file.display()))
 }
 
 /// Writes `bytes` to `file`, readable by its owner only.
@@ -567,19 +567,49 @@ mod tests {
         write_settings(&file, &json!({ "a": 1 })).unwrap();
         let made = std::fs::metadata(&file).unwrap();
         assert_eq!(made.permissions().mode() & 0o777, 0o600);
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
-        // The same again writes nothing: it could not.
+        // The same again is the same file still.
         write_settings(&file, &json!({ "a": 1 })).unwrap();
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().mtime_nsec(),
-            made.mtime_nsec()
-        );
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), made.ino());
         write_settings(&file, &json!({ "a": 2 })).unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "{\n  \"a\": 2\n}\n"
         );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // Prevents: a running session that reads its settings again while they
+    // are written finding none: no hooks, so no permission gate.
+    #[test]
+    fn a_settings_file_is_never_read_half_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude-settings/s_1.json");
+        let at = |n: usize| json!({ "n": n, "hooks": "h".repeat(64 * 1024) });
+        write_settings(&file, &at(0)).unwrap();
+        let written = AtomicBool::new(false);
+        let reads = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut reads = 0;
+                while !written.load(Ordering::SeqCst) {
+                    let read = std::fs::read(&file).unwrap();
+                    let read: Value = serde_json::from_slice(&read)
+                        .unwrap_or_else(|e| panic!("{} bytes read: {e}", read.len()));
+                    assert_eq!(read["hooks"].as_str().map(str::len), Some(64 * 1024));
+                    reads += 1;
+                }
+                reads
+            });
+            for n in 1..=200 {
+                write_settings(&file, &at(n)).unwrap();
+            }
+            written.store(true, Ordering::SeqCst);
+            reader.join().unwrap()
+        });
+        assert!(reads > 0);
+        // Nor anything left beside it.
+        let beside = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(beside, 1);
     }
 
     #[test]
