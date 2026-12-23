@@ -51,7 +51,7 @@ Whether a provider is local is llm-router's word (`locality`, see its README): a
 - No local embedding provider: recall is lexical-only.
 - An llm-router too old to report localities: everything is blocked.
 
-The check comes right before each call, not inside the provider, and with the mode on llm-router does not retry a failed extraction call by itself: the queue does, after a new check. What is left is the time between the check and the provider reading its endpoint: change it from a local endpoint to a remote one right then, and that one call can reach the new endpoint.
+The check comes right before each call, and with the mode on llm-router does not retry a failed extraction call by itself: the queue does, after a new check. The provider checks once more: each call carries `local_only`, and a provider that is about to send it to an endpoint off this machine refuses. An llm-router or a provider worker from before that field ignores it. With one of those, a provider changed from a local endpoint to a remote one between the check and the send can still get that one call.
 
 A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. So does one that Compose stored from a `config_override` before the first start: add `local_only: true` there. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with.
 
