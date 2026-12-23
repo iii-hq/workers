@@ -36,6 +36,7 @@ import {
 import { copy } from '../actions'
 import type { Level } from '../model/api'
 import {
+  ALL,
   type Capped,
   clean,
   type Hole,
@@ -495,7 +496,7 @@ export function NothingSaid(props: { place: LogPlace }) {
           testTag="everything"
           small
           visible={!!(f().search || f().problems || f().worker !== null)}
-          onPress={() => props.place.ask({ search: '', problems: false, worker: null })}
+          onPress={() => props.place.ask(ALL)}
         >
           Show everything
         </Button>

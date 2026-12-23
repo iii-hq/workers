@@ -72,13 +72,13 @@ export function useLogPlace(
   world: World,
   env: Accessor<Env>,
   hue: Accessor<Hue>,
-  first: { window: Window; view: View },
+  first: { window: Window; view: View; version?: string | null },
   /** Whether one is always open beside the others. */
   beside: Accessor<boolean> = () => false,
 ): LogPlace {
   const [view, setView] = createSignal<View>(first.view)
   const [window, setWindow] = createSignal<Window>(first.window)
-  const [filter, setFilter] = createSignal<Filter>(ALL)
+  const [filter, setFilter] = createSignal<Filter>({ ...ALL, version: first.version ?? null })
   const [picked, setOpen] = createSignal<string | null>(null)
   const [line, setLine] = createSignal<LogLine | null>(null)
   const quiet = useQuiet(() => env().id)
@@ -88,14 +88,17 @@ export function useLogPlace(
     () => view() === 'said' || view() === 'both' || picked() !== null || line() !== null || quiet.ids().size > 0,
   )
   const search = () => filter().search
+  const version = () => filter().version
   // Everything first. Where not all of it fits in a reading, what a person asked for is read by itself: it reaches further back.
-  const all = useRead<Told>(() => (wanted() ? saidAsk(env(), window(), { search: search() }) : null))
+  const all = useRead<Told>(() =>
+    wanted() ? saidAsk(env(), window(), { search: search(), version: version() }) : null,
+  )
   const cut = createMemo(() => all().value !== null && all().value?.capped !== null)
   const narrow = useRead<Told>(() => {
     const f = filter()
     const worker = f.worker === null || !names().includes(f.worker) ? null : f.worker
     if (!wanted() || !cut() || (!f.problems && worker === null)) return null
-    return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker })
+    return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker, version: f.version })
   })
   const said = () => (narrow().value ? narrow() : all())
   const names = createMemo<readonly string[]>(() => workersOf(groups().value ?? []), [], { equals: sameList })

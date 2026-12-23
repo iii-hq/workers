@@ -1,6 +1,8 @@
 /** Every line of a log: as it is written, back and forth, narrowed, and one line with what is around it. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { passes } from '../src/model/logs-feed'
+import { type LogLine, readLogLine } from '../src/model/logs-lines'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
 import { answerLog, LOGS } from './logs'
 import { answer, at, iso, type Json, MINUTE, NOW, world } from './world'
@@ -470,5 +472,49 @@ describe('a log that never repeats itself', () => {
       expect(rows().length).toBeLessThan(700)
       if (env !== DESK) host.dispose()
     }
+  })
+})
+
+describe('the log of one version', () => {
+  const ONE = 'dep-cour-prod-57'
+  const params = { id: 'cour-prod', deployment: ONE, from: NOW - 90 * MINUTE, to: NOW - 80 * MINUTE }
+  const opened = async (w = speaking()) => {
+    host = await app(w)
+    await host.mount('logs', params as never)
+    await host.tick(2500)
+  }
+  it('opens on its lines, from its first word, and says that it is only that one', async () => {
+    await opened()
+    expect(host.prop('view', 'selected')).toBe(1)
+    expect(read(host, 'version')).toEqual(['Only #57'])
+    const first = asked().filter((q) => !q.level)[0]
+    expect(first).toMatchObject({ deployment_id: ONE, since: iso(params.from) })
+    // How often each speaks, and the hours above, are of this version too.
+    for (const rest of ['/facets', '/histogram'])
+      expect(asked(rest).every((q) => q.deployment_id === ONE) && asked(rest).length > 0).toBe(true)
+    expect(rows().length).toBeGreaterThan(0)
+  })
+  it('lets go of it with a tap, and keeps the moment', async () => {
+    await opened()
+    const before = asked().length
+    await host.press('version')
+    await host.tick(1500)
+    expect(tagged(host, 'version')).toEqual([])
+    const again = asked().slice(before)
+    expect(again.length).toBeGreaterThan(0)
+    expect(again.some((q) => q.deployment_id)).toBe(false)
+    expect(again.find((q) => !q.level)).toMatchObject({ since: iso(params.from) })
+  })
+  it('tells what is new against it, and not against the one that serves', async () => {
+    await opened()
+    await host.select('view', 0)
+    await host.tick(1000)
+    expect(called(host, 'iii-cloud::logs::said').slice(-1)[0]).toMatchObject({ deployment_id: ONE })
+  })
+  it('lets no line of another in while it is written', async () => {
+    const all = { problems: false, worker: null, search: '', version: ONE }
+    const line = (deployment_id: string) => readLogLine(written(0, 'x', { deployment_id })) as LogLine
+    expect([passes(line(ONE), all), passes(line('dep-cour-prod-56'), all)]).toEqual([true, false])
+    await opened()
   })
 })

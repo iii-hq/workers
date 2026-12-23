@@ -58,9 +58,9 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
   const p = () => props.place
   const all = () => p().deployments()
   const mine = createMemo(() => {
-    const id = p().said().value?.compared?.deployment
+    const id = p().filter().version ?? p().said().value?.compared?.deployment
     return (
-      all().find((d) => d.id === id) ??
+      all().find((d) => d.id === id && d.finishedAt !== null && d.status !== 'failed') ??
       all().find((d) => d.current) ??
       all().find((d) => d.finishedAt !== null && d.status !== 'failed')
     )
@@ -172,7 +172,7 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
         when={d()}
         fallback={
           <Text padding={16} tone="muted">
-            There is no version before this one.
+            {side.only === 'new' ? 'No version is live here yet.' : 'There is no version before this one.'}
           </Text>
         }
       >

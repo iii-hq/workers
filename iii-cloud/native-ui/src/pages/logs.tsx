@@ -43,6 +43,7 @@ export function LogsPage(props: { params: JsonObject }) {
   const env = createMemo(() => world.env(id()))
   const [searching, setSearching] = createSignal(false)
   const [from, to] = [num(props.params.from), num(props.params.to)]
+  const version = typeof props.params.deployment === 'string' ? props.params.deployment : null
   const window: Window = from !== null && to !== null && from < to ? { from, to } : { hours: 3 }
   const [place, setPlace] = createSignal<LogPlace | null>(null)
   let stream: Stream | undefined
@@ -96,7 +97,7 @@ export function LogsPage(props: { params: JsonObject }) {
                   onSelect={(next) => {
                     place()?.setOpen(null)
                     place()?.setLine(null)
-                    place()?.ask({ worker: null })
+                    place()?.ask({ worker: null, version: null })
                     setId(next)
                   }}
                 />
@@ -107,7 +108,9 @@ export function LogsPage(props: { params: JsonObject }) {
                 env={e}
                 hue={() => hue()(e().projectId)}
                 window={window}
-                view={props.params.view === 'lines' ? 'lines' : 'said'}
+                // The log of a version is read from its first word; any other opens on what it says.
+                view={props.params.view === 'lines' || version ? 'lines' : 'said'}
+                version={version}
                 onPlace={(p, s) => {
                   stream = s
                   setPlace(p)
@@ -157,13 +160,14 @@ function Log(props: {
   hue: Accessor<Hue>
   window: Window
   view: View
+  version: string | null
   onPlace: (place: LogPlace, stream: Stream) => void
 }) {
   const p = useLogPlace(
     props.world,
     props.env,
     props.hue,
-    { window: props.window, view: props.view },
+    { window: props.window, view: props.view, version: props.version },
     () => room() === 'desk',
   )
   const stream = useStream(p, isLive(props.window) ? null : props.window.from)

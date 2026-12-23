@@ -37,7 +37,7 @@ import {
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
 import { type Env, iso } from '../model/api'
-import { isFar, seconds, wrong } from '../model/logs'
+import { ALL, isFar, seconds, wrong } from '../model/logs'
 import { type Feed, newest, queryOf, useFeed } from '../model/logs-feed'
 import {
   countsText,
@@ -202,7 +202,8 @@ export function useStream(p: LogPlace, from: number | null): Stream {
   const facets = useRead<Facets>(() => {
     if (p.view() === 'said') return null
     const w = p.window()
-    const q: JsonObject = p.filter().search ? queryOf({ problems: false, worker: null, search: p.filter().search }) : {}
+    // How often each speaks, whoever is asked for.
+    const q = queryOf({ ...p.filter(), problems: false, worker: null })
     const e = p.env()
     return {
       key: `facets ${e.id} ${isLive(w) ? w.hours : `${w.from} ${w.to}`} ${JSON.stringify(q)}`,
@@ -821,12 +822,7 @@ function NoLines(props: { place: LogPlace; stream: Stream }) {
               !narrowed() && f().at().at !== null ? 'No line was written after this moment.' : say().description
             }
             actions={
-              <Button
-                testTag="all-lines"
-                small
-                visible={narrowed()}
-                onPress={() => props.place.ask({ search: '', problems: false, worker: null })}
-              >
+              <Button testTag="all-lines" small visible={narrowed()} onPress={() => props.place.ask(ALL)}>
                 Show everything
               </Button>
             }
@@ -882,6 +878,18 @@ export function Voices(props: { place: LogPlace; stream: Stream }) {
   return (
     <Scroll axis="horizontal" gap={8} testTag="voices" padding={[8, 16]}>
       <Row gap={8} align="center">
+        <Show when={p().filter().version}>
+          {(id) => (
+            <Chip
+              testTag="version"
+              text={`Only ${numbered(p(), id())}`}
+              icon="x"
+              selected
+              a11yLabel={`Only the lines of ${numbered(p(), id())}. Show every version`}
+              onPress={() => p().ask({ version: null })}
+            />
+          )}
+        </Show>
         <Chip
           testTag="problems"
           text={`Problems ${all() ? grouped(all()?.problems ?? 0) : ''}`.trim()}
@@ -906,6 +914,11 @@ export function Voices(props: { place: LogPlace; stream: Stream }) {
       </Row>
     </Scroll>
   )
+}
+
+const numbered = (p: LogPlace, id: string): string => {
+  const n = p.deployments().find((d) => d.id === id)?.number
+  return n ? `#${n}` : 'this version'
 }
 
 /** Whether it follows the present, how, and what waits below. */
