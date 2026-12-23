@@ -874,6 +874,7 @@ so nothing runs in the script while a finger moves.
   onPress={(board) => setSelected(board)}
   onSelect={setSelected}
   onOpen={openNote}
+  onPlay={play}
 />
 ```
 
@@ -894,16 +895,19 @@ so nothing runs in the script while a finger moves.
 - **`onPress(board, x, y)`**: a tap, with the place on the board in fractions
   of it; on no board, `null` and the place in the world. A tap selects nothing
   by itself. `onSelect(id)`: a board's title, an arrow key, or a label;
-  `onOpen(pin)`: a pin; `onLongPress` has `onPress`'s arguments. A double tap
-  goes to the board, or to all, and says its first tap as `onPress`.
+  `onOpen(pin)`: a pin; `onPlay(board)`: the arrow in the title of a
+  `playable` board, for you to set `playing`; without it the arrow is part of
+  the title. `onLongPress` has `onPress`'s arguments. A double tap goes to the
+  board, or to all, and says its first tap as `onPress`.
 - **`view`** asks for a place: `{ all: true }`, `{ boards: ['cart'] }`,
   `{ x, y, w, h }`, each with `pad` in dp (24), or `{ by: 1.35 }`, a step
   larger. It asks each time its signal is set, with the same place too, so a
   button "All" is `setView({ all: true })` and needs nothing else. Make the
   object anew: a signal set to the very same one says nothing. A place made in
   the JSX goes out when it changes. A view holds: until the person moves the
-  surface, "all" stays all as boards come and the window changes. With none, a
-  new Canvas shows all.
+  surface, "all" stays all as boards come and the window changes. One of
+  `boards` that made room for the bar keeps that room when the selection
+  goes, so nothing moves under the finger. With none, a new Canvas shows all.
 - **`onRegion(x, y, w, h, zoom)`** says where it came to rest, whoever moved
   it. `{ x, y, w, h, pad: 0 }` with what it said goes back there: that is how
   to open a drawing where the person left it.
@@ -933,6 +937,7 @@ so nothing runs in the script while a finger moves.
   section's name over its boards, or (`place="below"`, with `hue` and
   `detail`) a drawing's under them. `minZoom` hides one where names would run
   into each other.
+- A pin that is `done` is smaller than the others, and as easy to tap.
 - At most 1,000 boards, 200 labels and 500 pins. `selected` takes an array
   too: one outline around them all, their titles inside.
 
@@ -956,6 +961,13 @@ With `fold`, on a foldable held as a book the hinge is the line: the before
 on one page, the after on the other. `at` (0 to 1) puts the line somewhere
 from the script; no event says where the person left it. `pins` are the notes
 that asked for the change, on either side.
+
+`region={[x, y, w, h]}` shows a part of both, in fractions of a picture: a
+computer's screen says nothing on a phone at a quarter of its size, so begin
+at the place that changed, with a button that sets it to null for all of it.
+The frame takes the part's shape, and the pictures move there; the line stays
+where the person put it. Each picture shows the same fractions of itself, so
+two sizes of one screen show the same place.
 
 **`Blocks`**: one block per thing: done, being done, to come. Its `label`
 says it in words. It draws no more than it has room for, then `+N`.
@@ -1570,6 +1582,7 @@ await host.longPress('canvas', 'cart')             // the same three
 await host.select('canvas', 'cart')                // a board's title, or a label
 await host.arrow('canvas', 'right')                // an arrow key: the board it took, or null
 await host.open('canvas', 'n1')                    // a pin
+await host.play('canvas', 'cart')                  // the arrow in a playable board's title: play [board]
 await host.region('canvas', [900, 300, 480, 360, 1.5]) // it came to rest there: region [x, y, w, h, zoom]
 await host.pageSays('canvas', 'ready')             // the page that plays, or an HtmlView's: ready, or error and why
 await host.link('canvas', 'pay.html')              // a link in it
@@ -1700,8 +1713,8 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog6-gestures.json` | Catalogue 6: buttons held, a page's shortcuts, a Scroll that stops at a child |
 | `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
 | `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
-| `catalog7-surface.json` | Catalogue 7: a Canvas with everything it takes: a tap on a board and beside it, a label, a pin, where it came to rest, the same step asked twice, a page that plays, sends a link and stops, a board whose picture arrives |
-| `catalog7-pieces.json` | Catalogue 7: Compare in its three modes, Blocks and Pin; the same bound to the rows of a List; a widget with a Compare and a Blocks |
+| `catalog7-surface.json` | Catalogue 7: a Canvas with everything it takes: a tap on a board and beside it, a label, a pin, where it came to rest, the same step asked twice, a page that plays, sends a link and stops, the arrow in a title, a board whose picture arrives |
+| `catalog7-pieces.json` | Catalogue 7: Compare in its three modes, once with a part of both, Blocks and Pin; the same bound to the rows of a List; a widget with a Compare and a Blocks |
 | `catalog7-page.json` | Catalogue 7: an HtmlView at a width of its own, its handle dragged to a stop, page set and taken away; the hinge of a Fold that opens |
 | `catalog7-out.json` | Catalogue 7: files copied (as a picture, as words, one that isn't there, two at once), shared and saved |
 
@@ -1714,8 +1727,9 @@ region, scale, x, y, view }]`, where a region puts a picture,
 literal }]`, what goes in the Chat's composer for a stranger's words,
 `chatStart`) and `vectors/surface.json` (the arithmetic of `surface`: a list
 of cases for each of the free area, what is drawn where, `view`, the
-person's moves, the box that changes, taps, the arrows, pictures, the bar,
-and an HtmlView's page and handles; compare within 1e-6).
+person's moves, the box that changes, a view that holds, taps and what they
+meet first, the arrows, pictures, the bar, an HtmlView's page and handles, and
+a Compare's pictures; compare within 1e-6).
 `scripts/gen-vectors.mjs` writes them from its own implementation of the
 rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a

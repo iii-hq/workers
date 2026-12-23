@@ -59,10 +59,15 @@ export declare function goTo(
     from?: Camera
     selected?: readonly string[]
     bar?: number
+    kept?: number
     lines?: Lines
     most?: number
   },
 ): Camera | null
+export declare function barRoom(
+  view: unknown,
+  given: { world: { boards: readonly WorldBoard[] }; selected?: readonly string[]; bar?: number; kept?: number },
+): number
 export declare function pageZoom(board: { w: number }, page?: { w: number; h?: number } | null): number
 export declare function toPlay(
   camera: Camera,
@@ -89,6 +94,15 @@ export declare function pressAt(
   boards: readonly WorldBoard[],
   at: Place,
 ): [board: string | null, x: number, y: number]
+export declare function tapAt(
+  camera: Camera,
+  on: {
+    boards: readonly WorldBoard[]
+    pins?: readonly { id: string; board: string; x: number; y: number }[]
+  },
+  at: Place,
+  given?: { hears?: readonly string[]; playing?: string | null },
+): [event: 'press', board: string | null, x: number, y: number] | [event: 'open' | 'play' | 'select', id: string]
 export declare function nearest(
   boards: readonly WorldBoard[],
   selected: readonly string[],
@@ -121,3 +135,16 @@ export declare function resizeTo(
   moved: number,
   resize: { min: number; max: number; stops?: readonly { w: number; h?: number }[] },
 ): { w: number; h?: number }
+
+export declare const MAX_PICTURE_ZOOM: number
+export declare function readRegion(region: unknown): [x: number, y: number, w: number, h: number] | null
+export declare function placeRegion(
+  box: Size,
+  picture: Size,
+  region: unknown,
+): { scale: number; x: number; y: number; view: [x: number, y: number, w: number, h: number] }
+export declare function placeCompare(
+  box: [w: number, h: number | null],
+  shapes: { before?: number | null; after?: number | null },
+  given?: { region?: unknown; fit?: string | null; aspect?: number | null },
+): { frame: Size; before: Rect | null; after: Rect | null }

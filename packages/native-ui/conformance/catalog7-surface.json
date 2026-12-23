@@ -1,6 +1,6 @@
 {
   "name": "catalog7-surface",
-  "description": "Catalogue 7, Canvas (67) with everything it takes. boards (17): one with two files, one drawing, one planned and dim, and one whose x is null (a number JSON doesn't have), which has no place. A tap is press (1, [board, x, y], in fractions of the board, to 1/10000) and selects; a tap on no board is [null, x, y] in units of the surface; a long press (2), a label (select, 5) and a pin (open, 22) send theirs. view (22) goes out again each time the script sets it: Closer twice is the same {by: 1.35} twice. region (25, [x, y, w, h, zoom]) is where the surface came to rest: the script leaves view, so nothing goes back. Play sets playing (24): ready (13), a link (14) with its address as the page has it, then dismiss (7), Escape or a tap beside it, and the script stops it. It arrives: one board of the list has a file and another state, and boards goes out whole.",
+  "description": "Catalogue 7, Canvas (67) with everything it takes. boards (17): one with two files, one drawing, one planned and dim, and one whose x is null (a number JSON doesn't have), which has no place. A tap is press (1, [board, x, y], in fractions of the board, to 1/10000) and selects; a tap on no board is [null, x, y] in units of the surface; a long press (2), a label (select, 5) and a pin (open, 22) send theirs. view (22) goes out again each time the script sets it: Closer twice is the same {by: 1.35} twice. region (25, [x, y, w, h, zoom]) is where the surface came to rest: the script leaves view, so nothing goes back. Play sets playing (24): ready (13), a link (14) with its address as the page has it, then dismiss (7), Escape or a tap beside it, and the script stops it. The arrow in Cart's title is play (28, [board]), and the script plays it again. It arrives: one board of the list has a file and another state, and boards goes out whole.",
   "catalog": 7,
   "encoding": "json-v0",
   "app": "conformance/apps/catalog7-surface.tsx",
@@ -21,12 +21,13 @@
     "[[2,2,13,[]]]",
     "[[2,2,14,[\"pay.html?from=cart\"]]]",
     "[[2,2,7,[]]]",
+    "[[2,2,28,[\"cart\"]]]",
     "[[2,8,1,[]]]",
     "[[2,2,11,[\"not_found: There is no pay-780.webp\"]]]"
   ],
   "fromVm": [
     "[[23,{\"sdk\":\"0.1.0\",\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
-    "[[1,1,40],[2,1,16,\"Checkout\"],[1,2,67],[2,2,16,\"Checkout, 3 screens\"],[2,2,17,[{\"id\":\"cart\",\"x\":0,\"y\":0,\"w\":390,\"h\":844,\"title\":\"Cart\",\"playable\":true,\"radius\":40,\"files\":[{\"w\":195,\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart-195.webp\"},\"key\":\"c1\"},{\"w\":780,\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart-780.webp\"},\"key\":\"c2\"}]},{\"id\":\"pay\",\"x\":470,\"y\":0,\"w\":390,\"h\":844,\"title\":\"Payment\",\"state\":\"drawing\",\"a11y\":\"Payment, round 4\"},{\"id\":\"done\",\"x\":940,\"y\":-20.5,\"w\":390,\"h\":844,\"state\":\"planned\",\"dim\":true},{\"id\":\"lost\",\"x\":null,\"y\":0,\"w\":390,\"h\":844}]],[2,2,18,[{\"id\":\"way\",\"x\":0,\"y\":0,\"text\":\"The way through\",\"detail\":\"3 screens\"},{\"id\":\"under\",\"x\":470,\"y\":844,\"text\":\"New\",\"role\":\"body\",\"hue\":\"teal\",\"place\":\"below\",\"minZoom\":0.25}]],[2,2,19,[{\"id\":\"n1\",\"board\":\"cart\",\"x\":0.5,\"y\":0.25,\"n\":1,\"state\":\"waiting\",\"active\":true},{\"id\":\"n2\",\"board\":\"pay\",\"x\":1,\"y\":0,\"n\":2,\"state\":\"done\",\"hue\":\"blue\",\"a11y\":\"The price\"}]],[2,2,22,{\"all\":true,\"pad\":16}],[2,2,23,{\"top\":12,\"end\":0,\"bottom\":132,\"start\":8}],[2,2,25,{\"board\":\"pay\",\"x\":0.4,\"y\":0.6,\"label\":\"Claude Code\"}],[2,2,26,false],[2,2,2,37775526],[2,2,3,\"canvas\"],[2,2,5,1],[1,3,21],[2,3,16,\"play\"],[2,3,17,\"Play\"],[2,3,2,2],[2,3,3,\"play\"],[3,2,0,0,3],[3,1,0,0,2],[1,4,10],[2,4,3,\"said\"],[3,1,0,1,4],[1,5,20],[2,5,16,\"Closer\"],[2,5,2,2],[2,5,3,\"closer\"],[3,1,1,0,5],[1,6,20],[2,6,16,\"Point\"],[2,6,2,2],[2,6,3,\"point\"],[3,1,1,1,6],[1,7,20],[2,7,16,\"Both\"],[2,7,2,2],[2,7,3,\"both\"],[3,1,1,2,7],[1,8,20],[2,8,16,\"It arrives\"],[2,8,2,2],[2,8,3,\"arrive\"],[3,1,1,3,8],[7,1,1]]",
+    "[[1,1,40],[2,1,16,\"Checkout\"],[1,2,67],[2,2,16,\"Checkout, 3 screens\"],[2,2,17,[{\"id\":\"cart\",\"x\":0,\"y\":0,\"w\":390,\"h\":844,\"title\":\"Cart\",\"playable\":true,\"radius\":40,\"files\":[{\"w\":195,\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart-195.webp\"},\"key\":\"c1\"},{\"w\":780,\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart-780.webp\"},\"key\":\"c2\"}]},{\"id\":\"pay\",\"x\":470,\"y\":0,\"w\":390,\"h\":844,\"title\":\"Payment\",\"state\":\"drawing\",\"a11y\":\"Payment, round 4\"},{\"id\":\"done\",\"x\":940,\"y\":-20.5,\"w\":390,\"h\":844,\"state\":\"planned\",\"dim\":true},{\"id\":\"lost\",\"x\":null,\"y\":0,\"w\":390,\"h\":844}]],[2,2,18,[{\"id\":\"way\",\"x\":0,\"y\":0,\"text\":\"The way through\",\"detail\":\"3 screens\"},{\"id\":\"under\",\"x\":470,\"y\":844,\"text\":\"New\",\"role\":\"body\",\"hue\":\"teal\",\"place\":\"below\",\"minZoom\":0.25}]],[2,2,19,[{\"id\":\"n1\",\"board\":\"cart\",\"x\":0.5,\"y\":0.25,\"n\":1,\"state\":\"waiting\",\"active\":true},{\"id\":\"n2\",\"board\":\"pay\",\"x\":1,\"y\":0,\"n\":2,\"state\":\"done\",\"hue\":\"blue\",\"a11y\":\"The price\"}]],[2,2,22,{\"all\":true,\"pad\":16}],[2,2,23,{\"top\":12,\"end\":0,\"bottom\":132,\"start\":8}],[2,2,25,{\"board\":\"pay\",\"x\":0.4,\"y\":0.6,\"label\":\"Claude Code\"}],[2,2,26,false],[2,2,2,306210982],[2,2,3,\"canvas\"],[2,2,5,1],[1,3,21],[2,3,16,\"play\"],[2,3,17,\"Play\"],[2,3,2,2],[2,3,3,\"play\"],[3,2,0,0,3],[3,1,0,0,2],[1,4,10],[2,4,3,\"said\"],[3,1,0,1,4],[1,5,20],[2,5,16,\"Closer\"],[2,5,2,2],[2,5,3,\"closer\"],[3,1,1,0,5],[1,6,20],[2,6,16,\"Point\"],[2,6,2,2],[2,6,3,\"point\"],[3,1,1,1,6],[1,7,20],[2,7,16,\"Both\"],[2,7,2,2],[2,7,3,\"both\"],[3,1,1,2,7],[1,8,20],[2,8,16,\"It arrives\"],[2,8,2,2],[2,8,3,\"arrive\"],[3,1,1,3,8],[7,1,1]]",
     "[[2,4,16,\"press cart 0.5 0.25\"],[2,2,20,\"cart\"]]",
     "[[2,4,16,\"press null 430.5 -20\"],[2,2,20,null]]",
     "[[2,4,16,\"longPress pay 0.1234 1\"]]",
@@ -41,10 +42,13 @@
     "[[2,4,16,\"ready\"]]",
     "[[2,4,16,\"link pay.html?from=cart\"]]",
     "[[2,4,16,\"dismiss\"],[2,2,24,null]]",
+    "[[2,4,16,\"play cart\"],[2,2,24,{\"board\":\"cart\",\"src\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart.html\"}},\"page\":{\"w\":390,\"h\":844}}]]",
     "[[2,2,17,[{\"id\":\"cart\",\"x\":0,\"y\":0,\"w\":390,\"h\":844,\"title\":\"Cart\",\"playable\":true,\"radius\":40,\"files\":[{\"w\":195,\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart-195.webp\"},\"key\":\"c1\"},{\"w\":780,\"fn\":\"demo::file\",\"payload\":{\"path\":\"cart-780.webp\"},\"key\":\"c2\"}]},{\"id\":\"pay\",\"x\":470,\"y\":0,\"w\":390,\"h\":844,\"title\":\"Payment\",\"state\":\"ready\",\"a11y\":\"Payment, round 4\",\"files\":[{\"w\":780,\"fn\":\"demo::file\",\"payload\":{\"path\":\"pay-780.webp\"},\"key\":\"p2\"}]},{\"id\":\"done\",\"x\":940,\"y\":-20.5,\"w\":390,\"h\":844,\"state\":\"planned\",\"dim\":true},{\"id\":\"lost\",\"x\":null,\"y\":0,\"w\":390,\"h\":844}]]]",
     "[[2,4,16,\"not_found: There is no pay-780.webp\"]]"
   ],
   "order": [
+    "fromVm",
+    "toVm",
     "fromVm",
     "toVm",
     "fromVm",
@@ -94,7 +98,7 @@
             "type": "Canvas",
             "id": 2,
             "props": {
-              "events": ["press", "longPress", "select", "dismiss", "error", "ready", "link", "open", "region"],
+              "events": ["press", "longPress", "select", "dismiss", "error", "ready", "link", "open", "region", "play"],
               "testTag": "canvas",
               "weight": 1,
               "label": "Checkout, 3 screens",
@@ -214,6 +218,19 @@
                 "end": 0,
                 "bottom": 132,
                 "start": 8
+              },
+              "playing": {
+                "board": "cart",
+                "src": {
+                  "fn": "demo::file",
+                  "payload": {
+                    "path": "cart.html"
+                  }
+                },
+                "page": {
+                  "w": 390,
+                  "h": 844
+                }
               },
               "cursor": {
                 "board": "pay",

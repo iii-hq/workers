@@ -110,6 +110,10 @@ export function CheckoutPage() {
           setSelected(id)
         }}
         onOpen={(pin) => setLast(`open ${pin}`)}
+        onPlay={(board) => {
+          setLast(`play ${board}`)
+          play(board)
+        }}
         onRegion={(...region) => setAt(described(region))}
         onReady={() => setLast('ready')}
         onLink={follow}

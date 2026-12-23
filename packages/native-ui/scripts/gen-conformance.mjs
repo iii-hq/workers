@@ -550,7 +550,7 @@ export const FLOWS = [
     name: 'catalog7-surface',
     app: 'catalog7-surface',
     description:
-      "Catalogue 7, Canvas (67) with everything it takes. boards (17): one with two files, one drawing, one planned and dim, and one whose x is null (a number JSON doesn't have), which has no place. A tap is press (1, [board, x, y], in fractions of the board, to 1/10000) and selects; a tap on no board is [null, x, y] in units of the surface; a long press (2), a label (select, 5) and a pin (open, 22) send theirs. view (22) goes out again each time the script sets it: Closer twice is the same {by: 1.35} twice. region (25, [x, y, w, h, zoom]) is where the surface came to rest: the script leaves view, so nothing goes back. Play sets playing (24): ready (13), a link (14) with its address as the page has it, then dismiss (7), Escape or a tap beside it, and the script stops it. It arrives: one board of the list has a file and another state, and boards goes out whole.",
+      "Catalogue 7, Canvas (67) with everything it takes. boards (17): one with two files, one drawing, one planned and dim, and one whose x is null (a number JSON doesn't have), which has no place. A tap is press (1, [board, x, y], in fractions of the board, to 1/10000) and selects; a tap on no board is [null, x, y] in units of the surface; a long press (2), a label (select, 5) and a pin (open, 22) send theirs. view (22) goes out again each time the script sets it: Closer twice is the same {by: 1.35} twice. region (25, [x, y, w, h, zoom]) is where the surface came to rest: the script leaves view, so nothing goes back. Play sets playing (24): ready (13), a link (14) with its address as the page has it, then dismiss (7), Escape or a tap beside it, and the script stops it. The arrow in Cart's title is play (28, [board]), and the script plays it again. It arrives: one board of the list has a file and another state, and boards goes out whole.",
     host: { ns: 'demo', ...HOST, env: { windowClass: 'wide' } },
     async run(h) {
       await h.mount('root')
@@ -568,6 +568,7 @@ export const FLOWS = [
       await h.pageSays('canvas', 'ready')
       await h.link('canvas', 'pay.html?from=cart')
       await h.escape('canvas')
+      await h.play('canvas', 'cart')
       await h.press('arrive')
       await h.emit('canvas', 'error', ['not_found: There is no pay-780.webp'])
     },
@@ -576,7 +577,7 @@ export const FLOWS = [
     name: 'catalog7-pieces',
     app: 'catalog7-pieces',
     description:
-      "Catalogue 7, Compare (68), Blocks (79) and Pin (88), and the same in a List template and in a widget. Compare: before, after, their labels, aspect, at, fold, fit, height, radius and pins, one of them only on the picture after; Next goes from wipe to side to hold (mode, 22), and at goes back to its default. Blocks: items as they were given, a line then a tile. Pin: a number, a state, a hue. In the List a Pin's n and state, a Blocks' items and a Compare's after are bound to fields; the press of a row changes its state, one listSplice. The widget has a Compare and a Blocks and nothing that takes a touch.",
+      "Catalogue 7, Compare (68), Blocks (79) and Pin (88), and the same in a List template and in a widget. Compare: before, after, their labels, aspect, at, fold, fit, height, radius and pins, one of them only on the picture after; Next goes from wipe to side to hold (mode, 22), at goes back to its default, and region (28) is a part of both in side, then null again. Blocks: items as they were given, a line then a tile. Pin: a number, a state, a hue. In the List a Pin's n and state, a Blocks' items and a Compare's after are bound to fields; the press of a row changes its state, one listSplice. The widget has a Compare and a Blocks and nothing that takes a touch.",
     host: { ns: 'demo', ...HOST },
     async run(h) {
       await h.mount('root')

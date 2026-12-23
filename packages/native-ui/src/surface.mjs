@@ -16,6 +16,7 @@ export const MAX_UNITS = 1_000_000
 const MIN_PAGE = [240, 40]
 const MAX_PAGE = [3840, 16384]
 const MAX_STOPS = 8
+export const MAX_PICTURE_ZOOM = 8
 /** Under it a page that starts to play is too small to read and to touch. */
 const LEAST_SCALE = 0.5
 
@@ -28,6 +29,12 @@ const OVER = 6
 const UNDER = 10
 /** Under this a board has no title. */
 export const TITLED = 64
+/** Under this a board has no pins; and how far from its middle one is tapped. */
+const PINNED = 28
+const NEAR_PIN = 24
+/** The strip over a board that is its title's to tap, and how much of it, from the left, is the arrow's. */
+const STRIP = 32
+const ARROW = 40
 /** Between the bar and its board, and the bar and the edges. */
 const BAR = 12
 /** Beside a page with handles. */
@@ -218,10 +225,10 @@ export function enlarge(camera, n, [px, py], world, free, lines = LINES) {
  * Where `view` takes the camera (surface.view); null when it asks for
  * nothing, or waits for boards that aren't there. `from`: the camera now
  * (for `{by}`). `selected`: the ids, `bar`: its height when there is
- * something in it. `most`: the largest zoom for `{boards}`, of a page that
- * plays (toPlay).
+ * something in it, `kept`: what barRoom said while this view holds. `most`:
+ * the largest zoom for `{boards}`, of a page that plays (toPlay).
  */
-export function goTo(view, { world, free, from, selected = [], bar = 0, lines = LINES, most = MAX_ZOOM }) {
+export function goTo(view, { world, free, from, selected = [], bar = 0, kept = 0, lines = LINES, most = MAX_ZOOM }) {
   if (view === null || typeof view !== 'object') return null
   const { all, boards, by } = view
   const pad = view.pad ?? PAD
@@ -236,7 +243,8 @@ export function goTo(view, { world, free, from, selected = [], bar = 0, lines = 
     const rect = around(there)
     if (!rect) return null
     const top = there.some(titled) ? OVER + lines.smallStrong : 0
-    const bottom = bar && there.some((b) => selected.includes(b.id)) ? BAR + bar : 0
+    const tall = barRoom(view, { world, selected, bar, kept })
+    const bottom = tall ? BAR + tall : 0
     const { room, zoom } = fit(free, rect, { pad, top, bottom })
     return centred(rect, room, Math.min(zoom, most), world, free, lines)
   }
@@ -246,6 +254,17 @@ export function goTo(view, { world, free, from, selected = [], bar = 0, lines = 
   }
   if (by > 0 && from) return enlarge(from, by, [free.x + free.w / 2, free.y + free.h / 2], world, free, lines)
   return null
+}
+
+/**
+ * How tall a bar `view` makes room for (surface.view), 0 for none. While it
+ * holds, give back as `kept` what this said last: once it made room, a bar
+ * that goes, with nothing of the view selected any more, moves nothing.
+ */
+export function barRoom(view, { world, selected = [], bar = 0, kept = 0 }) {
+  if (!Array.isArray(view?.boards)) return 0
+  const stands = placed(world.boards).some((b) => view.boards.includes(b.id) && selected.includes(b.id))
+  return bar && stands ? bar : kept
 }
 
 /** The surface moved by a finger's (dx, dy), or by a wheel's, which goes the other way. */
@@ -313,6 +332,41 @@ export function pressAt(camera, boards, [px, py]) {
   const [x, y] = under(camera, px, py)
   const board = placed(boards).findLast((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)
   return board ? [board.id, clamp((x - board.x) / board.w, 0, 1), clamp((y - board.y) / board.h, 0, 1)] : [null, x, y]
+}
+
+/**
+ * What a tap at a point of the box says (surface.press): the event, of those
+ * in `hears`, and its arguments. No page is over a pin of `playing`, the
+ * board that plays. What this doesn't know goes before or after: the bar and
+ * the map first; a label, whose words only the host can measure, and the page
+ * that plays where this says `press`.
+ */
+export function tapAt(camera, { boards, pins = [] }, [px, py], { hears = ['press'], playing } = {}) {
+  const all = placed(boards)
+  if (hears.includes('open')) {
+    const near = pins
+      .flatMap((pin) => {
+        const board = all.find((b) => b.id === pin.board)
+        const r = board && drawnRect(camera, board)
+        if (!r || r.w < PINNED || board.id === playing) return []
+        const at = [r.x + clamp(pin.x, 0, 1) * r.w, r.y + clamp(pin.y, 0, 1) * r.h]
+        return [{ id: pin.id, far: Math.hypot(at[0] - px, at[1] - py) }]
+      })
+      .filter(({ far }) => far <= NEAR_PIN)
+      .sort((a, b) => a.far - b.far)[0]
+    if (near) return ['open', near.id]
+  }
+  /** The last board whose title is under the point, `wide` of it from the left. */
+  const titleAt = (wide, which) =>
+    all.findLast((b) => {
+      const r = drawnRect(camera, b)
+      return which(b) && r.w >= TITLED && px >= r.x && px <= r.x + Math.min(wide, r.w) && py >= r.y - STRIP && py < r.y
+    })
+  const arrow = hears.includes('play') && titleAt(ARROW, (b) => b.playable === true)
+  if (arrow) return ['play', arrow.id]
+  const title = hears.includes('select') && titleAt(Number.POSITIVE_INFINITY, titled)
+  if (title) return ['select', title.id]
+  return ['press', ...pressAt(camera, boards, [px, py])]
 }
 
 const AXES = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }
@@ -426,4 +480,58 @@ export function resizeTo(page, scale, moved, { min, max, stops = [] }) {
   if (after === 0) return { w, h: tall[0].h }
   const [a, b] = [tall[after - 1], tall[after]]
   return { w, h: Math.round(a.h + ((b.h - a.h) * (w - a.w)) / (b.w - a.w)) }
+}
+
+// ── A part of a picture (media.region), and Compare ─────────────────────────
+
+/** A region as the host reads it: cut to the picture; null when it is not one, or nothing of it is on the picture. */
+export function readRegion(region) {
+  if (!Array.isArray(region) || region.length !== 4) return null
+  if (!region.every(isNumber)) return null
+  const [x, y, w, h] = region
+  if (!(w > 0 && h > 0)) return null
+  const [left, top] = [clamp(x, 0, 1), clamp(y, 0, 1)]
+  const [right, bottom] = [clamp(x + w, 0, 1), clamp(y + h, 0, 1)]
+  return right > left && bottom > top ? [left, top, right - left, bottom - top] : null
+}
+
+/** Where `picture` goes in `box` to show `region`: `media.region`. */
+export function placeRegion(box, picture, region) {
+  const [bw, bh] = box
+  const [pw, ph] = picture
+  const whole = Math.min(bw / pw, bh / ph)
+  const [rx, ry, rw, rh] = readRegion(region) ?? [0, 0, 1, 1]
+  const scale = clamp(Math.min(bw / (rw * pw), bh / (rh * ph)), whole, whole * MAX_PICTURE_ZOOM)
+  /** Along one side: `size` the picture's there, `middle` the region's. */
+  const place = (room, size, middle) =>
+    size > room ? clamp(room / 2 - middle * size, room - size, 0) : (room - size) / 2
+  const x = place(bw, pw * scale, rx + rw / 2)
+  const y = place(bh, ph * scale, ry + rh / 2)
+  const inView = (at, room, size) => (size > room ? [-at / size, room / size] : [0, 1])
+  const [vx, vw] = inView(x, bw, pw * scale)
+  const [vy, vh] = inView(y, bh, ph * scale)
+  return { scale, x, y, view: [vx, vy, vw, vh] }
+}
+
+/**
+ * A Compare's frame in `box` [w, h], h null where nothing gives it a height,
+ * and where its two pictures are in it. `shapes`: {before, after}, each one's
+ * width over height, missing while it isn't there.
+ */
+export function placeCompare([bw, bh], shapes, { region, fit = 'contain', aspect } = {}) {
+  const part = readRegion(region)
+  const shape = (shapes.after || shapes.before || aspect || 1) * (part ? part[2] / part[3] : 1)
+  const covers = fit === 'cover' && bh !== null
+  const w = covers || bh === null ? bw : Math.min(bw, bh * shape)
+  const h = covers ? bh : w / shape
+  const at = (own) => {
+    if (!own) return null
+    if (part) {
+      const { scale, x, y } = placeRegion([w, h], [own, 1], part)
+      return { x, y, w: own * scale, h: scale }
+    }
+    const wide = covers ? Math.max(w, h * own) : w
+    return { x: (w - wide) / 2, y: 0, w: wide, h: wide / own }
+  }
+  return { frame: [w, h], before: at(shapes.before), after: at(shapes.after) }
 }

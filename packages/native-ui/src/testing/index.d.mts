@@ -306,6 +306,8 @@ export interface TestHost {
   filter(target: Target, column: string, value: Json): Promise<void>
   /** A tile of a Treemap opened: `open [id]`. A picture of a Markdown's `images` tapped (catalogue 6): `open [address]`. A pin of a Canvas (catalogue 7): `open [id]`. */
   open(target: Target, id: string): Promise<void>
+  /** The arrow in the title of a playable board of a Canvas tapped (catalogue 7): `play [board]`. */
+  play(target: Target, board: string): Promise<void>
   /**
    * A tap on a link of a Markdown, or of an HtmlView's page (catalogue 6): `link [href]` (`href` must be in its text,
    * before limits.maxMarkdownChars, or in its `html`). Throws at an HtmlView that shows no page, as in a widget. A link

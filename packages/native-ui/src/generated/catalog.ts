@@ -1340,7 +1340,7 @@ export const TYPES = {
       cursor: [25, T_JSON],
       map: [26, T_BOOL, true],
     },
-    events: 37775526, // press, longPress, select, open, region, link, dismiss, ready, error
+    events: 306210982, // press, longPress, select, open, play, region, link, dismiss, ready, error
     slots: { bar: [0, true] },
   },
   Compare: {
@@ -1358,6 +1358,7 @@ export const TYPES = {
       fit: [25, T_ENUM, 0, 'imageFit'],
       radius: [26, T_DP, 14],
       pins: [27, T_JSON],
+      region: [28, T_JSON],
     },
     events: 0,
     slots: {},
