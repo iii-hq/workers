@@ -104,6 +104,30 @@ describe('the list', () => {
     await host.press('newer')
     expect(tagged(host, 'turn:')).toHaveLength(12)
   })
+  it('draws the newest of the weeks first and the others after, and none again', async () => {
+    host = await app(worker(world()), { env: DESK })
+    await host.mount('env', { id: 'shop-prod', tab: 'deploys' } as never)
+    const nodes = () => {
+      const out = new Map<string, unknown>()
+      const walk = (n: ReturnType<TestHost['tree']>) => {
+        const text = String(n?.props?.text ?? '')
+        if (n?.type === 'Text' && n.props?.role === 'codeSmall' && /^\d{3}$/.test(text))
+          out.set(text, (n as { id?: number }).id)
+        for (const c of Object.values(n?.slots ?? {})) for (const x of c) walk(x)
+      }
+      if (there('weeks')) walk(host.find('weeks') as never)
+      return out
+    }
+    await host.tick(300)
+    // How many of them each answer of the app brings: its week has more than come in one.
+    const each = (host.messages as string[]).map((m) => (m.match(/^|,"(1\d\d|20\d|21[0-4])"\]/g) ?? []).length - 1)
+    expect(Math.max(...each)).toBeLessThanOrEqual(8)
+    expect(each.reduce((a, b) => a + b, 0)).toBeGreaterThan(8)
+    const before = nodes()
+    expect(before.has('214')).toBe(true)
+    await host.tick(6 * MINUTE)
+    expect(nodes()).toEqual(before)
+  })
   it('shows four weeks on a desk, each version once, and one person’s alone', async () => {
     await deploys('shop-prod', undefined, { env: DESK })
     expect(tagged(host, 'week')).toHaveLength(4 * 2 + 1)

@@ -7,6 +7,7 @@ import {
   createSignal,
   type Hue,
   IconButton,
+  type IconName,
   iii,
   type JSX,
   ListDetail,
@@ -53,8 +54,10 @@ export function RootPage() {
   }
   const menu = async () => {
     const who = world.look().value?.who
-    const items: readonly [string, string, () => unknown][] = [
-      ...(mayBegin(world) ? [['New project', 'plus', openNew] satisfies [string, string, () => unknown]] : []),
+    type Item = readonly [string, IconName, () => unknown]
+    const items: readonly Item[] = [
+      ...(mayBegin(world) ? [['New project', 'plus', openNew] satisfies Item] : []),
+      ...(world.projects().length ? [['Who changed what', 'history', () => iii.nav.push('activity')] satisfies Item] : []),
       ['Read it again', 'refresh-cw', () => again()],
     ]
     const i = await iii.ui.actionMenu(more, {

@@ -42,6 +42,7 @@ const acts = (...all: [string, string, string, number, string][]): Act[] =>
     id: `a${i}`,
     at: t,
     who,
+    by: 'person',
     person: 'x',
     environmentId,
     type,

@@ -112,8 +112,9 @@ pub struct SaidRequest {
     pub deployment_id: Option<String>,
 }
 
-/// The log of a window as sentences. Warnings and errors are read first, all of them; the other lines whole when
-/// they are few enough, else in pieces spread over the window.
+/// The log of a window as sentences. The lines iii cloud marks as a warning or an error are read first, all of them;
+/// the others whole when they are few enough, else in pieces spread over the window. It marks a line by the level it
+/// starts with, or by `level` in JSON: an error written another way is an `info`, and one of the others.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Said {
     /// Lines in the window, by iii cloud's own count when not all were read; null when it doesn't tell it.
@@ -141,9 +142,9 @@ pub struct Said {
 /// and the numbers in `buckets` are at least that many.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Whole {
-    /// Warnings and errors.
+    /// The lines marked as a warning or an error (`level`).
     pub problems: bool,
-    /// The lines below a warning; true as well when they weren't asked for.
+    /// The lines marked below a warning, an error by its words alone among them; true as well when they weren't asked for.
     pub others: bool,
 }
 
@@ -445,7 +446,7 @@ impl Stop {
         let message = match (self.reason, &self.error) {
             (CapReason::Failed, Some(e)) if e.code == "ASK_AN_OWNER" => e.message.clone(),
             (CapReason::Failed, _) => "iii cloud didn't answer for a part of this time. Try again.".into(),
-            (_, _) if others => "Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.".into(),
+            (_, _) if others => "Every line marked as a warning or an error was read, and a part of the others: there are too many. Pick a shorter time to see them all.".into(),
             (CapReason::Lines, _) => format!("There is more here than is read at once. {less}"),
             (CapReason::Time, _) => format!("Reading the log took too long, so not all of it was read. {less}"),
         };
@@ -1756,7 +1757,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
     };
     let partly = old.as_ref().and_then(|old| match whole(&old.cover) {
         Whole { others: true, problems: true } => None,
-        Whole { problems: true, .. } => Some("Every warning and error from before this version was read, and a part of the other lines: what is unknown may have been said before."),
+        Whole { problems: true, .. } => Some("Every line from before this version marked as a warning or an error was read, and a part of the others: what is unknown may have been said before."),
         _ => Some("The log from before this version was read in part: what is unknown may have been said before."),
     });
     let capped = told.cover.iter().enumerate().find(|(_, c)| !c.whole());

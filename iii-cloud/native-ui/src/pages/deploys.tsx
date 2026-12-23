@@ -5,6 +5,7 @@ import {
   Button,
   Chip,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Divider,
@@ -12,6 +13,7 @@ import {
   type Hue,
   IconButton,
   Match,
+  onCleanup,
   Row,
   Scroll,
   Show,
@@ -31,6 +33,8 @@ import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
 import { WayUp } from '../ui/up'
 import { type History, openBack, openDeploy, useHistory, VersionDetail } from '../ui/version'
 
+/** So many numbers and dots are drawn in one step. */
+const AT_ONCE = 8
 const MOST = { phone: 12, fold: 22, desk: 30 } as const
 
 /** `3 of 14 failed in 30 days, fixed in 5 h 21 min. Usually live in 3:59.` */
@@ -267,21 +271,31 @@ function Weeks(props: {
   const h = () => props.history
   const from = createMemo(() => weeksFrom(h().week(), now()))
   const top = createMemo(() => topOf(props.turns, props.usual))
+  // The newest come with the page, and the others in the steps after it: all in one would be its longest.
+  const [so, setSo] = createSignal(AT_ONCE)
+  createEffect(() => {
+    if (so() >= props.turns.length) return
+    const soon = setTimeout(() => setSo((n) => n + AT_ONCE), 0)
+    onCleanup(() => clearTimeout(soon))
+  })
+  const drawn = createMemo(() => new Set(props.turns.slice(0, so()).map((t) => t.d.id)))
   return (
     <Column gap={20} testTag="weeks">
-      <For each={from()}>
-        {(at, i) => (
+      {/* By their places: when the oldest hour counted moves on, no week is drawn again. */}
+      <For each={from().map((_, i) => i)}>
+        {(i) => (
           <Week
-            from={at}
+            from={from()[i]}
             now={now()}
             turns={props.turns}
-            bars={i() === WEEKS - 1 ? h().week() : null}
+            bars={i === WEEKS - 1 ? h().week() : null}
             usual={props.usual}
             top={top()}
             hue={props.hue}
             selected={props.selected?.d.id ?? null}
             onSelect={props.onSelect}
-            height={i() === WEEKS - 1 ? 148 : 112}
+            height={i === WEEKS - 1 ? 148 : 112}
+            drawn={drawn()}
           />
         )}
       </For>
