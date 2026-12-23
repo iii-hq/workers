@@ -33,6 +33,7 @@ import {
   type Group,
   type Line,
   type Look,
+  list,
   obj,
   type Preview,
   type Project,
@@ -480,7 +481,7 @@ export interface World {
   envs: Accessor<readonly Env[]>
   env: (id: string | null | undefined) => Env | undefined
   agents: Accessor<readonly Hand[]>
-  /** The ones that may act on production now, whichever screen let them. */
+  /** The ones that may act on production, whichever screen let them, then the ones that could in the last day. */
   free: Accessor<readonly Free[]>
   /** The teams that couldn't be read, or whose reading is old. */
   silent: Accessor<readonly { team: Team; at: number | null; error: Error }[]>
@@ -497,6 +498,24 @@ export interface World {
 export function useCanWrite(): () => boolean {
   const look = useRead<Look>(() => lookAsk)
   return () => look().value?.can.has(FN.write) ?? false
+}
+
+/** What this device put away: the newest fifty. While they are being read nothing counts as new; unread, all of it does. */
+const SEEN = 'seen production'
+export function useSeen(): { isNew: (id: string) => boolean; see: (id: string) => void } {
+  const [ids, setIds] = createSignal<readonly string[] | null>(null)
+  void iii.storage
+    .get(SEEN)
+    .then((kept) => setIds(list(kept).flatMap((v) => str(v) ?? [])))
+    .catch(() => setIds([]))
+  return {
+    isNew: (id) => ids()?.includes(id) === false,
+    see: (id) => {
+      const next = [id, ...(ids() ?? [])].slice(0, 50)
+      setIds(next)
+      void iii.storage.set(SEEN, next).catch(() => undefined)
+    },
+  }
 }
 
 /** The environments whose day is read by the quarter of an hour on the first pages; past these, by the hour. */

@@ -7,7 +7,7 @@ import { goingOf, headline, needsOfAll } from '../model/needs'
 import { inOrder } from '../model/versions'
 import { many } from '../model/words'
 import type { World } from '../store'
-import { LooseCards } from '../ui/agent'
+import { LooseCards, WereLoose } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { GoingCard, NeedCard } from '../ui/need'
@@ -51,6 +51,7 @@ export function Home(props: {
           </Each>
         </Column>
         <AgentsRow world={w()} />
+        <WereLoose world={w()} hue={props.hue} />
         <Heading title="PROJECTS" aside="the last 24 hours" />
         <Each of={w().projects()} id={(p) => p.id} first={4} step={2}>
           {(p) => <ProjectBlock project={p()} world={w()} hue={props.hue(p().id)} />}

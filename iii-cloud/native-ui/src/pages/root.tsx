@@ -25,7 +25,7 @@ import { isCounted, lastHours } from '../model/day'
 import { headline, needsOfAll } from '../model/needs'
 import { many } from '../model/words'
 import { again, useWaiting, useWorld, type World } from '../store'
-import { LooseCards } from '../ui/agent'
+import { LooseCards, WereLoose } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { Gate } from '../ui/gate'
@@ -152,6 +152,7 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
             <Column gap={12} padding={[0, 16, 12, 16]}>
               <LooseCards world={w()} hue={props.hue} />
               <AgentsRow world={w()} />
+              <WereLoose world={w()} hue={props.hue} />
             </Column>
             <Each of={envs()} id={(e) => e.id} first={8}>
               {(e) => (

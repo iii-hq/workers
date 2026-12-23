@@ -59,7 +59,7 @@ export interface Look {
   who: string | null
   teams: readonly Team[]
   agents: readonly Hand[]
-  /** Which of them may act on production now. */
+  /** Which of them may act on production, and which could in the last day. */
   free: readonly Free[]
   /** The folders of the projects this computer has, the ones that are gone left out. */
   folders: readonly Folder[]

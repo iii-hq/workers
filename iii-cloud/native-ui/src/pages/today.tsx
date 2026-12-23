@@ -25,7 +25,7 @@ import { failedText, headline, type Need, needsOfAll } from '../model/needs'
 import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
 import { activityAsk, groupsAsk, usageAsk, useCanWrite, useRead, useReads, type World } from '../store'
-import { LooseCards } from '../ui/agent'
+import { LooseCards, WereLoose } from '../ui/agent'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
@@ -112,7 +112,12 @@ export function Today(props: {
             onSelect={(i: number) => setHours(HOURS[i] ?? 24)}
           />
         </Row>
-        <LooseCards world={w()} hue={props.hue} />
+        <Show when={w().free().length}>
+          <Row gap={8} wrap>
+            <LooseCards world={w()} hue={props.hue} />
+            <WereLoose world={w()} hue={props.hue} />
+          </Row>
+        </Show>
         <Each of={groups()} id={(g) => g.key} first={4} step={1}>
           {(g) => (
             <Column gap={10} testTag={`group:${g().key}`}>

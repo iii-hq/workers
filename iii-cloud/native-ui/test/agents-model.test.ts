@@ -305,26 +305,30 @@ describe('who let it act on production', () => {
   })
   const read = (row: Json) => readHand(row) as Hand
   const told = (row: Json) => each(inProduction([row]), readFree)
-  it('is said of one that may act now, and not of one that no longer may', () => {
-    expect(told(hand())).toMatchObject([{ project: 'courier', let: { on: 'on Android' }, hand: { whole: false } }])
-    expect(told(hand({ reach: 'prepare' }))).toEqual([])
-    expect(told(hand({ state: 'stopped', open: false }))).toEqual([])
+  const ids = (all: readonly Free[]) => all.map((f) => [f.hand.handoff, f.now, f.hand.whole])
+  it('is said of one that may act now, and of one that could and no longer may', () => {
+    expect(told(hand())).toMatchObject([{ now: true, project: 'courier', let: { on: 'on Android' } }])
+    expect(told(hand({ reach: 'prepare' }))).toMatchObject([{ now: false, let: { on: 'on Android' } }])
+    expect(told(hand({ state: 'stopped', open: false }))).toMatchObject([{ now: false }])
   })
-  it('is said by either answer, once, with what the list knows of it', () => {
+  it('is said by either answer, once, with what the list knows of it, and the ones that may now first', () => {
     const [mine, other] = [read(hand()), read(hand({ id: 'b' }))]
-    const ids = (all: readonly Free[]) => all.map((f) => [f.hand.handoff, f.hand.whole])
-    expect(ids(freeOf([mine], told(hand())))).toEqual([[mine.handoff, true]])
-    expect(ids(freeOf([], told(hand())))).toEqual([[mine.handoff, false]])
-    expect(ids(freeOf([other], told(hand())))).toEqual([
-      [mine.handoff, false],
-      ['b', true],
+    expect(ids(freeOf([mine], told(hand())))).toEqual([[mine.handoff, true, true]])
+    expect(ids(freeOf([], told(hand())))).toEqual([[mine.handoff, true, false]])
+    expect(ids(freeOf([other], told(hand({ reach: 'prepare' }))))).toEqual([
+      ['b', true, true],
+      [mine.handoff, false, false],
     ])
     expect(freeOf([read(hand({ reach: 'prepare' }))], [])).toEqual([])
   })
-  it('is said while a question holds it back, and never of one that is over', () => {
+  it('is said as going on when the two answers don’t agree', () => {
+    expect(ids(freeOf([read(hand())], told(hand({ reach: 'prepare' }))))).toEqual([[read(hand()).handoff, true, true]])
+  })
+  it('is said while a question holds it back, and is over with the hand-off', () => {
     const held = read(hand({ reach: 'look', state: 'waiting_for_you' }))
-    expect(freeOne(held, told(hand()))?.let).toMatchObject({ on: 'on Android' })
-    expect(freeOne(held, [])).toBeNull()
-    expect(freeOne(read(hand({ state: 'stopped', open: false })), told(hand()))).toBeNull()
+    expect(freeOne(held, told(hand()))).toMatchObject({ now: true, let: { on: 'on Android' } })
+    expect(freeOne(read(hand({ state: 'stopped', open: false })), told(hand()))).toMatchObject({ now: false })
+    expect(freeOne(read(hand({ production: false })), [])).toBeNull()
+    expect(freeOne(read(hand({ given: [], reach: 'prepare' })), [])).toBeNull()
   })
 })

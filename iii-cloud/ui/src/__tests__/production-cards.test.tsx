@@ -68,13 +68,13 @@ describe('an agent that may act on production', () => {
     expect(h.calls.filter((c) => c.id === STOP).map((c) => c.payload)).toEqual([{ id: 'h-1' }])
     push(h, [over])
     expect(text()).toContain('An agent could act on production')
-    expect(text()).toContain('It no longer can.')
+    expect(text()).toContain('The agent no longer can.')
     expect(button('Stop')).toBeUndefined()
   })
 
   it('says that the screen connected after the agent started', async () => {
     await mount([{ ...given, given: { ...given.given, screen: 'android', new_connection: true } }])
-    expect(text()).toContain('Allowed from the iii app on Android. It connected after the agent started.')
+    expect(text()).toContain('Allowed from the iii app on Android. That screen connected after the agent started.')
   })
 
   it('is there for whoever was away, and goes when the person puts it away, each time it was given', async () => {
@@ -111,7 +111,7 @@ describe('an agent that may act on production', () => {
     const h = await mount([])
     push(h, [over], 20)
     push(h, [given], 10)
-    expect(text()).toContain('It no longer can.')
+    expect(text()).toContain('The agent no longer can.')
   })
 
   it('reaches the page’s own status too', () => {

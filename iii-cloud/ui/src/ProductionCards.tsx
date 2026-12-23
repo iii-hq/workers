@@ -40,7 +40,7 @@ export function allowedFrom(p: InProduction): string {
   const place = p.given.screen
     ? `Allowed from ${PLACE[p.given.screen]}.`
     : 'Nobody knows which screen it was allowed from.'
-  return p.given.new_connection ? `${place} It connected after the agent started.` : place
+  return p.given.new_connection ? `${place} That screen connected after the agent started.` : place
 }
 
 /** Every one of them: read once, then pushed, and read again when the page is looked at again. A push wins over a read. */
@@ -114,7 +114,7 @@ function Card({ host, p, phone, onSeen }: { host: Host; p: InProduction; phone: 
         </strong>
         {p.title ? <span className="iii-cloud-alert-detail">{p.title}</span> : null}
         <span className="iii-cloud-alert-detail">
-          {allowedFrom(p)} {p.now ? "If that wasn't you, stop it." : 'It no longer can.'}
+          {allowedFrom(p)} {p.now ? "If that wasn't you, stop it." : 'The agent no longer can.'}
         </span>
         {failed ? (
           <span className="iii-cloud-alert-detail" role="alert">
@@ -171,6 +171,7 @@ export function CloudOverlay({ host }: { host: Host }) {
   const left = all.filter((p) => !away.includes(once(p)))
   const shown = [...left.filter((p) => p.now), ...left.filter((p) => !p.now).slice(0, OVER_MAX)]
   const cards = shown.map((p) => <Card key={once(p)} host={host} p={p} phone={phone} onSeen={() => putAway(p)} />)
-  const first = shown.length === 0 ? null : phone ? cards : <div className="iii-cloud-alertcard">{cards}</div>
+  const first =
+    shown.length === 0 ? null : phone ? cards : <div className="iii-cloud-alertcard iii-cloud-production">{cards}</div>
   return <AlertOverlay host={host} first={first} />
 }

@@ -241,7 +241,7 @@ say that it held.
 When the agent is done, what it could do in production ends. It has it again when the
 problem comes back, within the same 3 deployments, or when you give it again.
 
-Only a chat in iii's own agent can act on production. A chat in Claude Code, or in
+A hand-off acts on production only in a chat of iii's own agent. One in Claude Code, or in
 another agent, does not say which chat a call is from, so there the agent prepares
 everything and production stays yours. The page and the hand-off say so
 (`reach_note`). A pull request into a branch with a merge queue is yours to merge too.
