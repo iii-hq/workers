@@ -286,6 +286,7 @@ export const Unhidden = (props: { text: string | null | undefined }) => (
     {props.text ?? ''}
   </Text>
 )
+const MARKS = 'iii cloud marks a line by the level it starts with, or by “level” in JSON.'
 /** How old it is, and in one line that it wasn't read whole: why, once somebody asks. */
 export function Caveats(props: { place: LogPlace }) {
   const p = () => props.place
@@ -296,7 +297,12 @@ export function Caveats(props: { place: LogPlace }) {
     return l ? partText(l) : null
   })
   const [open, setOpen] = createSignal(false)
-  const whys = () => [log()?.compared?.partly, log()?.unhidden].filter((x): x is string => !!x)
+  const whys = () => {
+    const l = log()
+    // What was read to its last line goes by the mark of each line: an error without one is among the others.
+    const marks = l && (l.capped || l.compared?.partly) ? MARKS : null
+    return [l?.compared?.partly, marks, l?.unhidden].filter((x): x is string => !!x)
+  }
   return (
     <Column gap={6} visible={!!(part() || error())}>
       <Show when={error()}>

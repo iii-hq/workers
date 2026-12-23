@@ -364,7 +364,7 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
   const thin = earlier.length > MOST
   const partly =
     cut || thin
-      ? 'Not every line below a warning was read before the version went live: whether those are new can’t be told.'
+      ? 'Every line from before this version marked as a warning or an error was read, and a part of the others: what is unknown may have been said before.'
       : null
   const of = (all: Written[], spec: number) => all.filter((l) => l.spec === spec)
   const groups = SPECS.flatMap((s, i): Json[] => {
@@ -427,7 +427,7 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
           at: null,
           reason: 'lines',
           message:
-            'Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.',
+            'Every line marked as a warning or an error was read, and a part of the others: there are too many. Pick a shorter time to see them all.',
         }
       : null,
     compared:

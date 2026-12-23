@@ -120,7 +120,7 @@ describe('an answer that isn’t whole', () => {
       read: 40_000,
       total: 412_000,
       whole: { problems: true, others: false },
-      capped: { at: null, reason: 'lines', message: 'Every warning and error was read.' },
+      capped: { at: null, reason: 'lines', message: 'Every line marked as a warning or an error was read.' },
       groups: [
         one('pos503'),
         one('kept', { count: 312, state: 'unknown', buckets: [3, null, ...Array(22).fill(0)], before: undefined }),
@@ -144,6 +144,23 @@ describe('an answer that isn’t whole', () => {
     // Not read is not none.
     expect(kept.buckets.slice(0, 3)).toEqual([3, null, 0])
     expect(l.capped?.at).toBeNull()
+  })
+  it('takes an error that iii cloud keeps as info for one of the others, whatever its words say', () => {
+    const l = part({
+      groups: [
+        one('kept', {
+          say: '{0} ERROR charge refused',
+          count: 1,
+          state: 'unknown',
+          buckets: [1, ...Array(23).fill(0)],
+          before: undefined,
+        }),
+      ],
+    })
+    const [s] = l.sentences
+    expect([s.level, atLeast(l, s), saidText(l, s)]).toEqual(['info', true, 'at least once'])
+    expect(timeText(s, { ...l, from: NOW - 3 * HOUR, to: NOW }, NOW - 3 * HOUR + 60_000)).toBeNull()
+    expect(newsLine(l)).toMatch(/^Nothing new was found since/)
   })
   it('never says which time it was of what wasn’t counted to the last', () => {
     const l = { ...part(), from: NOW - 3 * HOUR, to: NOW }

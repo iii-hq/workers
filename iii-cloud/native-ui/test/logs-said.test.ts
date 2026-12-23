@@ -117,8 +117,9 @@ describe('what it says', () => {
     expect(host.findAll('in-part-why')).toEqual([])
     await host.press('in-part')
     expect(read(host, 'in-part-why')).toEqual([
-      'Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.',
-      'Not every line below a warning was read before the version went live: whether those are new can’t be told.',
+      'Every line marked as a warning or an error was read, and a part of the others: there are too many. Pick a shorter time to see them all.',
+      'Every line from before this version marked as a warning or an error was read, and a part of the others: what is unknown may have been said before.',
+      'iii cloud marks a line by the level it starts with, or by “level” in JSON.',
     ])
     await host.press('in-part')
     expect(host.findAll('in-part-why')).toEqual([])

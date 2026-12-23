@@ -494,6 +494,13 @@ async fn what_went_wrong_is_told_for_sure_in_a_log_too_long_to_be_read() {
                 lines.push(line(ago + 1.0, "error", format!("Parcel {i} refused")));
             }
         }
+        if since {
+            // An error by its words, which iii cloud keeps as `info`: Python writes the date before the level.
+            lines.extend((0..3_000).map(|i| {
+                let text = format!("2026-12-18 14:10:02,417 ERROR van {i} is broken");
+                line(f64::from(i) * 1.1 + 0.3, "info", text)
+            }));
+        }
         let own = if since { "no label" } else { "no ink" };
         lines.push(line(1800.0, "error", format!("print failed: {own}")));
     }
@@ -506,19 +513,15 @@ async fn what_went_wrong_is_told_for_sure_in_a_log_too_long_to_be_read() {
     let compared = said.compared.as_ref().unwrap();
     assert_eq!((said.whole, compared.whole), (part, Some(part)));
     assert_eq!(compared.unknown, None);
-    assert!(
-        compared
-            .partly
-            .as_ref()
-            .unwrap()
-            .starts_with("Every warning and error")
-    );
+    assert!(compared.partly.as_ref().unwrap().starts_with(
+        "Every line from before this version marked as a warning or an error was read"
+    ));
     let capped = said.capped.as_ref().unwrap();
     assert_eq!((capped.reason, &capped.at), (CapReason::Lines, &None));
     assert!(
         capped
             .message
-            .starts_with("Every warning and error was read")
+            .starts_with("Every line marked as a warning or an error was read")
     );
     // An API key isn't told how many there are.
     assert_eq!(said.total, None);
@@ -581,12 +584,21 @@ async fn what_went_wrong_is_told_for_sure_in_a_log_too_long_to_be_read() {
         );
     }
 
+    // An error that isn't marked as one is told as they are: some of it, and nobody says that it is new.
+    let broken = said.groups.iter().find(|g| g.say.contains("is broken"));
+    let broken = broken.unwrap_or_else(|| panic!("{:?}", told(&said)));
+    assert_eq!(
+        (broken.level, broken.state, &broken.before),
+        (LogLevel::Info, SaidState::Unknown, &None)
+    );
+    assert!((1..3_000).contains(&broken.count), "{}", broken.count);
+
     // The same call gives the same answer.
     assert_eq!(w.said(3600.0, 0.0).await, said);
     // To a person iii cloud says how many lines there are.
     w.search.person.store(true, Ordering::SeqCst);
     let counted = w.said(3600.0, 0.0).await;
-    assert_eq!(counted.total, Some(50_000 + 1 + 600 + 1));
+    assert_eq!(counted.total, Some(50_000 + 1 + 600 + 3_000 + 1));
     assert_eq!(counted.groups, said.groups);
 }
 

@@ -174,8 +174,9 @@ pub struct LogSeen {
     pub read: u64,
     /// There was more than was read or told: `unread` says why.
     pub capped: bool,
-    /// Every warning and error was read. When not, a `count` of one is at least that many, and one that isn't here may
-    /// have been said.
+    /// Every line marked as a warning or an error was read. When not, a `count` of one is at least that many, and one
+    /// that isn't here may have been said. With `capped` the same holds for the others, and an error that iii cloud
+    /// keeps as `info` is one of them.
     #[serde(default)]
     pub problems: bool,
 }
