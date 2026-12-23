@@ -164,8 +164,13 @@ describe('the inside of an environment', () => {
             written.filter((p) => p.includes('-prod/') && !DRAFT.test(p)),
             where,
           ).toEqual([])
-          if (scene === 'an old worker') expect(written, where).toEqual([])
-          expect(called(host, 'iii-cloud::values::save'), where).toEqual([])
+          // Where nobody but the team looks, a value is taken away in two taps, and given again in one.
+          const saved = called(host, 'iii-cloud::values::save').map((p) => String(p.environment_id))
+          expect(
+            saved.filter((id) => id.endsWith('-prod')),
+            where,
+          ).toEqual([])
+          if (scene === 'an old worker') expect([written, saved], where).toEqual([[], []])
           expect(
             host.opened.filter((u) => !u.startsWith('https://github.com/') && u !== LINK),
             where,
