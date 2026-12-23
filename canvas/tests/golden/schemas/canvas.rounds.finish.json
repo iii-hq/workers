@@ -144,6 +144,13 @@
         },
         "type": "array"
       },
+      "not_looked_at": {
+        "description": "Screens of this round nobody looked at as they are now: canvas::look at them before you tell the person that it is done.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "round": {
         "format": "uint32",
         "minimum": 0.0,

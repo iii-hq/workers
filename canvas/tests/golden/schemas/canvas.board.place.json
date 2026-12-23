@@ -136,6 +136,7 @@
             "type": "integer"
           },
           "section": {
+            "description": "The title of its section, as the person reads it.",
             "type": [
               "string",
               "null"

@@ -59,10 +59,11 @@ impl Canvas<'_> {
         let who = now.and_then(|agent| agent.title.as_deref());
         Err(refuse(
             codes::NOT_YOURS,
-            match who {
-                Some(title) => format!("this canvas was given to another agent: \"{title}\""),
-                None => "this canvas was given to another agent".to_string(),
-            },
+            format!(
+                "this canvas was given to another agent{}: draw no more on it. Only the person can give it back",
+                who.map(|title| format!(", \"{title}\""))
+                    .unwrap_or_default()
+            ),
         ))
     }
 }

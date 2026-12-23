@@ -9,7 +9,7 @@ use super::Book;
 use super::view::{self, NoteView, PictureRef, RoundHead, notes, round_head};
 use crate::caller::Caller;
 use crate::error::{Res, codes, refuse};
-use crate::folder::model::{ChangeKind, Note, Round, Scene};
+use crate::folder::model::{Board, ChangeKind, Note, Round, Scene};
 use crate::folder::rounds::{Finish, place};
 use crate::folder::{Canvas, line};
 use crate::worker::Worker;
@@ -86,6 +86,10 @@ pub struct FinishResponse {
     /// or take them off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_drawn: Vec<String>,
+    /// Screens of this round nobody looked at as they are now: canvas::look at
+    /// them before you tell the person that it is done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_looked_at: Vec<String>,
     /// Notes came while you were drawing: canvas::notes::read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Next>,
@@ -142,6 +146,8 @@ async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> 
         .transpose()?;
     let summary = summary.filter(|summary| !summary.is_empty());
     let title = title_from(ask.title)?;
+    // Without a browser there is nothing to look at.
+    let can_look = worker.pictures.trouble().is_none();
     let end = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         let (round, already) = match canvas.finish(title, summary)? {
@@ -154,7 +160,12 @@ async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> 
             let board = canvas.board(id);
             board.is_ok_and(|board| board.version.is_none())
         });
+        let drawn = round.changed.iter().filter(|change| {
+            let drawn = matches!(change.what, ChangeKind::New | ChangeKind::Changed);
+            can_look && drawn && canvas.board(&change.board).is_ok_and(Board::is_unseen)
+        });
         Ok(Ok(FinishResponse {
+            not_looked_at: drawn.map(|change| change.board.clone()).collect(),
             round: round.n,
             title: round.title(),
             already,
@@ -336,10 +347,8 @@ async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
     let look = move |canvas: &mut Canvas| {
         let mut round = canvas.round(ask.round)?.clone();
         let before = round.before.clone().unwrap_or_default();
-        if !round.status.is_over() && round.before.is_some() {
-            round.changed = crate::folder::model::compare(&before, &canvas.scene());
-        }
-        let after = round.after.clone().unwrap_or_else(|| canvas.scene());
+        let (after, changed_in_it) = canvas.shown_in(ask.round)?;
+        round.changed = changed_in_it;
         let boards = changed(&round).into_iter().map(|change| BeforeAfter {
             before: side(canvas, &before, &change.board),
             after: side(canvas, &after, &change.board),

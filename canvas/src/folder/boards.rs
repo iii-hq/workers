@@ -113,6 +113,17 @@ impl Canvas<'_> {
         })
     }
 
+    /// Somebody looked at the pictures of these screens, each as it was then.
+    pub fn looked_at(&mut self, seen: &[(String, String)]) {
+        for (id, ink) in seen {
+            let board = self.file.boards.iter_mut().find(|board| board.id == *id);
+            if let Some(board) = board {
+                board.looked = Some(ink.clone());
+                self.touched();
+            }
+        }
+    }
+
     /// The section somebody named, made if there is none like it.
     fn section(&mut self, named: &str) -> Res<Option<String>> {
         let title = line(named, 80, "a section's title")?;
@@ -156,7 +167,11 @@ impl Canvas<'_> {
             .sections
             .iter_mut()
             .find(|section| section.id == id);
-        let section = section.ok_or_else(|| not_found(format!("there is no section {id:?}")))?;
+        let section = section.ok_or_else(|| {
+            not_found(format!(
+                "there is no section {id:?}. canvas::get has them all"
+            ))
+        })?;
         if title.is_empty() {
             return Err(bad("a section needs a title"));
         }
@@ -340,7 +355,11 @@ impl Canvas<'_> {
         }
         let bytes = match &board.seen {
             Some(seen) => objects::get(&self.dir, &seen.sha)?,
-            None => return Err(not_found(format!("{id} isn't drawn yet"))),
+            None => {
+                return Err(not_found(format!(
+                    "{id} isn't drawn yet: canvas::board::write draws it"
+                )));
+            }
         };
         Ok(String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned())
     }

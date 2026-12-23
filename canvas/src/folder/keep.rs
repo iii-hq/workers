@@ -13,8 +13,12 @@ use crate::page::whole::{Whole, whole};
 /// The rounds that keep how they looked, however old.
 const ALWAYS: usize = 20;
 const DAY: i64 = 24 * 60 * 60 * 1_000;
-/// A file half written for this long was left by a crash.
-const LEFT: i64 = 60 * 60 * 1_000_000_000;
+const NANOSECONDS: i64 = 1_000_000;
+/// Whoever asked for an export has fetched it by then.
+const FETCHED: i64 = 60 * 60 * 1_000;
+/// A file is half written for a moment. One that is for this long was left by
+/// a crash.
+pub const HALF_WRITTEN: i64 = 60 * 1_000;
 
 /// A version is a short list of names; this is more than the longest.
 const A_VERSION: u64 = 256 * 1024;
@@ -68,7 +72,9 @@ impl Canvas<'_> {
     /// Deletes the bytes no kept round needs. How many files went.
     pub fn sweep(&mut self, days: u32) -> Res<usize> {
         let numbers = self.round_numbers()?;
-        let lately = self.lately(&numbers)?.saturating_mul(1_000_000);
+        // Of files, whose times are the machine's.
+        let lately = self.lately(&numbers)? - super::clock::ahead();
+        let lately = lately.saturating_mul(NANOSECONDS);
         let last = numbers.len().saturating_sub(ALWAYS);
         let since = self.now - i64::from(days) * DAY;
         let mut versions: HashSet<String> = self
@@ -117,19 +123,29 @@ impl Canvas<'_> {
             }
         }
         kept.extend(versions);
-        let before = super::now() * 1_000_000 - LEFT;
+        let before = files_before(FETCHED);
         for (name, stat) in self.dir.files("exports")? {
-            // Whoever asked for it has fetched it by now.
             if stat.time < before {
                 self.dir.remove(&super::rel(&format!("exports/{name}")))?;
             }
         }
-        for folder in ["", "boards", "assets", "rounds", "shots", "exports"] {
-            self.dir.sweep_halves(folder, before)?;
-        }
+        self.sweep_halves()?;
         let mut swept = 0;
         for (sha, _) in objects.iter().filter(|(sha, _)| !kept.contains(sha)) {
             swept += usize::from(objects::remove(&self.dir, sha)?);
+        }
+        Ok(swept)
+    }
+
+    /// Deletes what a crash left half written. How many files went.
+    fn sweep_halves(&self) -> Res<usize> {
+        let before = files_before(HALF_WRITTEN);
+        let mut swept = 0;
+        for folder in ["", "boards", "assets", "rounds", "shots", "exports"] {
+            swept += self.dir.sweep_halves(folder, before)?;
+        }
+        for shelf in self.dir.folders("objects")? {
+            swept += self.dir.sweep_halves(&format!("objects/{shelf}"), before)?;
         }
         Ok(swept)
     }
@@ -152,7 +168,26 @@ impl Canvas<'_> {
     }
 }
 
+/// The time of a file that is `age` milliseconds old now.
+fn files_before(age: i64) -> i64 {
+    (super::now() - super::clock::ahead() - age).saturating_mul(NANOSECONDS)
+}
+
 impl Store {
+    /// Deletes what a crash of this worker left half written on every canvas.
+    pub fn sweep_halves(&self) -> Res<usize> {
+        let mut swept = 0;
+        for id in self.ids()? {
+            let gate = self.gate(&id)?;
+            let _alone = lock(&gate);
+            match self.open(&id).and_then(|canvas| canvas.sweep_halves()) {
+                Ok(count) => swept += count,
+                Err(refusal) => tracing::warn!(canvas = %id, "{refusal}"),
+            }
+        }
+        Ok(swept)
+    }
+
     /// Goes through every canvas once a day.
     pub fn sweep(&self, days: u32) -> Res<usize> {
         let mut swept = 0;
@@ -249,5 +284,30 @@ mod tests {
         assert!(box_.path(&format!("shots/{version}-320.png")).exists());
         assert!(!box_.path("shots/0000-320.png").exists());
         assert_eq!(box_.with(|canvas| canvas.page("cart")).unwrap(), "<p>1");
+    }
+
+    #[test]
+    fn what_a_crash_left_half_written_goes_and_what_is_being_written_stays() {
+        let box_ = canvas();
+        box_.draw("cart", "<p>1");
+        let shelf = std::fs::read_dir(box_.path("objects")).unwrap().next();
+        let shelf = shelf.unwrap().unwrap().file_name().into_string().unwrap();
+        let shelf = format!("objects/{shelf}/.half-a");
+        let left = ["boards/.half-a", ".half-a", "rounds/.half-a", &shelf];
+        for (at, name) in left.iter().enumerate() {
+            box_.file(name, "half a");
+            let file = std::fs::File::options()
+                .write(true)
+                .open(box_.path(name))
+                .unwrap();
+            let age = std::time::Duration::from_secs(70 + at as u64);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        }
+        box_.file("boards/.half-b", "being written");
+        assert_eq!(box_.store.sweep_halves().unwrap(), left.len());
+        assert!(left.iter().all(|name| !box_.path(name).exists()));
+        assert!(box_.path("boards/.half-b").exists());
+        assert!(box_.path("boards/cart.html").exists());
     }
 }

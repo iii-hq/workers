@@ -10,7 +10,7 @@
       },
       "round": {
         "default": null,
-        "description": "The screens as they were after this round. 0: before the first one.",
+        "description": "The screens as they were after this round, or as they are so far while it is open. 0: before the first one.",
         "format": "uint32",
         "minimum": 0.0,
         "type": [

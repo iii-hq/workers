@@ -308,3 +308,50 @@ fn a_crash_between_the_two_files_loses_no_round() {
     assert_eq!(box_.draw("cart", "<p>2").id, "cart");
     assert_eq!(box_.round(3).status, Status::Drawing);
 }
+
+/// The machine's clock is set back by an hour while the worker is down.
+#[test]
+fn a_moment_still_to_come_counts_as_now() {
+    let box_ = canvas();
+    box_.store.pass(60 * MINUTE);
+    let words = Note {
+        words: "Where is the tip?".into(),
+        ..Note::default()
+    };
+    box_.with(|canvas| canvas.add_note(words)).unwrap();
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
+    box_.store.pass(-60 * MINUTE);
+    // As it was sent now: two minutes go by, and the person is told.
+    assert_eq!(trouble(&box_, 1), None);
+    assert!(box_.round(1).created_at <= box_.store.now());
+    box_.store.pass(3 * MINUTE);
+    assert_eq!(trouble(&box_, 1), Some(Trouble::NoAgent));
+    // One that was drawn in the time to come is still being drawn.
+    box_.store.pass(60 * MINUTE);
+    box_.draw("cart", "<p>1");
+    box_.store.pass(-60 * MINUTE);
+    assert_eq!(trouble(&box_, 1), None);
+    box_.store.pass(16 * MINUTE);
+    assert_eq!(trouble(&box_, 1), Some(Trouble::Stopped));
+}
+
+/// What was asked of an open round is answered with how it is so far.
+#[test]
+fn an_open_round_shows_how_far_it_is() {
+    let box_ = canvas();
+    box_.draw("cart", "<p>1");
+    box_.finish();
+    box_.with(|canvas| canvas.start_round("A tip step", None, None))
+        .unwrap();
+    box_.draw("tip", "<p>Tip");
+    let (scene, changed) = box_.with(|canvas| canvas.shown_in(2)).unwrap();
+    assert_eq!(scene.boards.len(), 2);
+    assert_eq!((changed.len(), changed[0].what), (1, ChangeKind::New));
+    let (scene, changed) = box_.with(|canvas| canvas.shown_in(1)).unwrap();
+    assert_eq!((scene.boards.len(), changed.len()), (1, 1));
+    // To bring it back it has to be over: it is what is there.
+    let back = box_.with(|canvas| canvas.bring_back(2, None, None));
+    let back = back.unwrap_err();
+    assert_eq!(back.code, codes::ROUND_OPEN);
+    assert!(back.message.contains("canvas::rounds::finish"), "{back}");
+}

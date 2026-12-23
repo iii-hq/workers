@@ -23,7 +23,8 @@ pub struct BoardPlan {
     /// What a person calls it. Missing: made from the id.
     #[serde(default)]
     pub title: Option<String>,
-    /// Points. Missing: a phone, 390 by 844.
+    /// Points. Missing: a phone, 390 by 844. A screen that is drawn keeps the
+    /// size it has, whatever is said here.
     #[serde(default)]
     pub w: Option<i32>,
     #[serde(default)]
@@ -68,6 +69,7 @@ pub struct PlanResponse {
 pub struct Placed {
     pub board: String,
     pub title: String,
+    /// The title of its section, as the person reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
     pub x: i32,
@@ -77,12 +79,20 @@ pub struct Placed {
     pub drawn: bool,
 }
 
-impl From<&Board> for Placed {
-    fn from(board: &Board) -> Self {
+impl Placed {
+    fn of(canvas: &Canvas, board: &Board) -> Self {
+        let titled = |id: &String| {
+            let mut sections = canvas.file.sections.iter();
+            sections.find(|section| section.id == *id)
+        };
         Self {
             board: board.id.clone(),
             title: board.title.clone(),
-            section: board.section.clone(),
+            section: board
+                .section
+                .as_ref()
+                .and_then(titled)
+                .map(|section| section.title.clone()),
             x: board.x,
             y: board.y,
             w: board.w,
@@ -102,7 +112,7 @@ async fn plan(worker: Arc<Worker>, ask: PlanRequest) -> Res<PlanResponse> {
         let boards = ids.iter().filter_map(|id| canvas.board(id).ok());
         Ok(PlanResponse {
             round,
-            boards: boards.map(Placed::from).collect(),
+            boards: boards.map(|board| Placed::of(canvas, board)).collect(),
         })
     };
     worker.on(&ask.canvas_id, show).await
@@ -181,7 +191,12 @@ async fn place(worker: Arc<Worker>, ask: PlaceRequest) -> Res<PlaceResponse> {
         }
         canvas.place(outlines, ask.tidy)?;
         Ok(PlaceResponse {
-            boards: canvas.file.boards.iter().map(Placed::from).collect(),
+            boards: canvas
+                .file
+                .boards
+                .iter()
+                .map(|board| Placed::of(canvas, board))
+                .collect(),
             overlaps: layout::overlaps(&canvas.file.boards),
         })
     };

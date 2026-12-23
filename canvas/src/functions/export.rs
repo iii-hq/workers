@@ -97,7 +97,9 @@ fn choose(canvas: &Canvas, named: &[String]) -> Res<Chosen> {
         return Err(bad(format!("{} isn't drawn yet", board.id)));
     }
     if boards.is_empty() {
-        return Err(bad("nothing is drawn yet"));
+        return Err(bad(
+            "nothing is drawn yet: canvas::board::write draws a screen",
+        ));
     }
     Ok(Chosen {
         title: canvas.file.title.clone(),

@@ -39,7 +39,7 @@
           },
           "w": {
             "default": null,
-            "description": "Points. Missing: a phone, 390 by 844.",
+            "description": "Points. Missing: a phone, 390 by 844. A screen that is drawn keeps the size it has, whatever is said here.",
             "format": "int32",
             "type": [
               "integer",
@@ -97,6 +97,7 @@
             "type": "integer"
           },
           "section": {
+            "description": "The title of its section, as the person reads it.",
             "type": [
               "string",
               "null"

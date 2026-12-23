@@ -67,7 +67,9 @@ impl Canvas<'_> {
             let (n, at) = self.find_note(to)?;
             let asked = &self.round(n)?.notes[at];
             if asked.question.is_none() {
-                return Err(bad(format!("the note {to} asked nothing")));
+                return Err(bad(format!(
+                    "the note {to} asked nothing: write this one without `reply_to`"
+                )));
             }
             if note.board.is_none() {
                 (note.board, note.x, note.y) = (asked.board.clone(), asked.x, asked.y);
@@ -128,7 +130,7 @@ impl Canvas<'_> {
     pub fn just_sent(&mut self) -> Option<(u32, usize)> {
         let now = self.now;
         self.last_rounds(|round| {
-            round.kind == Kind::Notes && now.saturating_sub(round.created_at) < JUST_SENT
+            round.kind == Kind::Notes && (0..JUST_SENT).contains(&(now - round.created_at))
         })
     }
 
@@ -149,7 +151,7 @@ impl Canvas<'_> {
         if again.is_some() && again != sent {
             return Err(refuse(
                 codes::BAD_REQUEST,
-                "only a round that no agent has read is sent again",
+                "only a round that no agent has read is sent again: write what is new with canvas::notes::add, and send it",
             ));
         }
         if self.file.notes.is_empty() && again.is_none() {
@@ -274,7 +276,9 @@ impl Canvas<'_> {
                 let open = self.drawing().filter(|round| !round.notes.is_empty());
                 return open
                     .cloned()
-                    .ok_or_else(|| not_found("no notes wait to be read"));
+                    .ok_or_else(|| not_found(
+                        "no notes wait to be read, and there is nothing to do about it: the person sends them when they like",
+                    ));
             }
         };
         if waits == Some(n) {
@@ -297,8 +301,15 @@ impl Canvas<'_> {
                 return Ok((n, at));
             }
         }
+        if self.file.notes.iter().any(|note| note.id == id) {
+            return Err(not_found(format!(
+                "the person hasn't sent the note {id} yet: it comes when they do"
+            )));
+        }
         let id: String = id.chars().take(40).collect();
-        Err(not_found(format!("there is no note {id:?}")))
+        Err(not_found(format!(
+            "there is no note {id:?} in the last {BACK} rounds. canvas::notes::read has the ones to answer, with their ids"
+        )))
     }
 
     /// Says what was done about a note, asks what has to be known, or both:

@@ -6,10 +6,12 @@ use std::time::Duration;
 use iii_native_ui::NativeUiHandle;
 use iii_sdk::IIIClient;
 
+use crate::ahead::Ahead;
 use crate::browser::Chromium;
 use crate::config::Config;
 use crate::configuration::Configuration;
 use crate::error::Res;
+use crate::folder::keep::HALF_WRITTEN;
 use crate::harness::Harnesses;
 use crate::page::fetch::Google;
 use crate::watch::Watch;
@@ -65,11 +67,23 @@ fn keep_up(worker: &Arc<Worker>) {
             }
         }
     });
+    Ahead::follow(worker);
     let mut watch = Watch::new(worker.clone());
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(LOOK).await;
             watch.look().await;
+        }
+    });
+    let cleaning = worker.clone();
+    tokio::spawn(async move {
+        // What the last run left half written when it was killed, once it is
+        // surely nobody's.
+        tokio::time::sleep(Duration::from_millis(HALF_WRITTEN as u64 + 1_000)).await;
+        match cleaning.off_thread(|store| store.sweep_halves()).await {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "half written files of the last run were deleted"),
+            Err(refusal) => tracing::warn!("half written files stay: {refusal}"),
         }
     });
     let sweeping = worker.clone();

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::boards::PHONE;
 use super::dir::Half;
-use super::model::{Board, Brought, By, Kind, Round, Scene, Shown, Status, compare};
+use super::model::{Board, Brought, By, Change, Kind, Round, Scene, Shown, Status, compare};
 use super::names::Rel;
 use super::sync::board_place;
 use super::{Canvas, MAX_FILE, What, objects};
@@ -28,9 +28,28 @@ impl Canvas<'_> {
             Some(scene) => Ok(scene.clone()),
             None => Err(refuse(
                 codes::ROUND_OPEN,
-                format!("round {n} isn't over yet"),
+                format!(
+                    "round {n} isn't over yet: it is what the canvas shows now. canvas::rounds::finish ends it"
+                ),
             )),
         }
+    }
+
+    /// The screens of round `n`, and what is different in them: so far, while
+    /// it isn't over.
+    pub fn shown_in(&mut self, n: u32) -> Res<(Scene, Vec<Change>)> {
+        if n == 0 {
+            return Ok((self.scene_after(0)?, Vec::new()));
+        }
+        let round = self.round(n)?.clone();
+        Ok(match (round.after, &round.before) {
+            (Some(after), _) => (after, round.changed),
+            (None, before) => {
+                let now = self.scene();
+                let changed = before.as_ref().map(|before| compare(before, &now));
+                (now, changed.unwrap_or_default())
+            }
+        })
     }
 
     /// The version a short name means.
@@ -63,7 +82,14 @@ impl Canvas<'_> {
         if let Some(only) = &only {
             for id in only {
                 if !chosen.iter().any(|shown| shown.id == *id) {
-                    return Err(not_found(format!("round {n} has no screen {id:?}")));
+                    let there: Vec<_> = chosen.iter().map(|shown| shown.id.as_str()).collect();
+                    let there = match there.is_empty() {
+                        true => "It had none yet".to_string(),
+                        false => format!("It has {}", there.join(", ")),
+                    };
+                    return Err(not_found(format!(
+                        "round {n} has no screen {id:?}. {there}"
+                    )));
                 }
             }
             chosen.retain(|shown| only.contains(&shown.id));

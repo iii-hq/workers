@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::Book;
 use super::canvases::{Head, NoPictures, STRIP, head, no_pictures};
 use super::view::{self, PictureRef, RoundHead, round_head};
+use crate::caller::Caller;
 use crate::error::{Res, bad};
 use crate::folder::Canvas;
 use crate::folder::library::Unreadable;
@@ -39,6 +40,11 @@ pub struct ListRequest {
     /// `cursor` of the answer before.
     #[serde(default)]
     pub cursor: Option<String>,
+    /// Only what tells one canvas from another: its title, project, tags, times,
+    /// agent, and how many screens it has. An agent gets it so unless it says
+    /// false.
+    #[serde(default)]
+    pub brief: Option<bool>,
     /// Screens shown of each: 12, 300 at most.
     #[serde(default)]
     pub boards: Option<usize>,
@@ -103,7 +109,8 @@ impl From<Unreadable> for UnreadableFolder {
 pub struct Row {
     #[serde(flatten)]
     pub head: Head,
-    /// The first screens, with their smallest picture.
+    /// The first screens, with their smallest picture. None in a brief answer,
+    /// which leaves out `open`, `last` and `news` too.
     pub boards: Vec<BoardSmall>,
     /// How many screens it has.
     pub board_count: usize,
@@ -121,6 +128,18 @@ pub struct Row {
     /// canvas was the last time something could.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_trouble: Option<String>,
+}
+
+impl Row {
+    fn brief(self) -> Self {
+        Self {
+            boards: Vec::new(),
+            open: None,
+            last: None,
+            news: None,
+            ..self
+        }
+    }
 }
 
 /// What the person hasn't seen: canvas::update `{seen_round}` says they did.
@@ -240,6 +259,8 @@ fn count<'a>(names: impl Iterator<Item = &'a String>) -> Vec<Count> {
 
 async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
     let zone = viewer(ask.viewer_timezone.as_deref())?;
+    // What a screen shows is long, and a model reads all of it.
+    let brief = ask.brief.unwrap_or(Caller::now().agent);
     let no_pictures = no_pictures(&worker);
     let most = ask.boards.unwrap_or(12).min(300);
     let limit = ask.limit.unwrap_or(50).clamp(1, 200);
@@ -302,7 +323,10 @@ async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
     });
     Ok(ListResponse {
         cursor: last.map(|row| format!("{}:{}", row.head.updated_at, row.head.canvas_id)),
-        canvases: rows,
+        canvases: match brief {
+            true => rows.into_iter().map(Row::brief).collect(),
+            false => rows,
+        },
         total,
         projects,
         tags,
@@ -419,8 +443,9 @@ pub fn write_down(book: &mut impl Book) {
     book.function(
         "canvas::list",
         "See every canvas",
-        "Every canvas of this engine, the last changed first, with its screens' places and pictures, what is being drawn \
-         and what the person hasn't seen, and how many there are per project and per tag.",
+        "Every canvas of this engine, the last changed first, whoever drew it, and how many there are per project and per \
+         tag. For an agent, one short row each: say `text`, `project` or `tag` to find the one somebody speaks of. For a \
+         screen, also its screens' places and pictures, what is being drawn and what the person hasn't seen.",
         list,
     );
     book.function(

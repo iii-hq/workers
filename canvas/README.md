@@ -79,7 +79,14 @@ A round is what was asked, what was answered and what changed.
 - For something asked in the conversation, `canvas::rounds::start` begins a
   round with the person's words. A change nobody announced opens one by itself,
   and it ends when the conversation goes idle.
-- `canvas::rounds::finish` is refused once while a note has no answer.
+- `canvas::rounds::finish` is refused once while a note has no answer. It names
+  in `not_looked_at` the screens that changed after the last `canvas::look`.
+- **A call whose answer was lost can be made again.** `canvas::notes::add`,
+  `canvas::notes::send` and `canvas::hand` take a `request_id` of up to 64
+  letters: the same one within a day gets the first answer again and does
+  nothing else, also after the worker restarted. `finish` on a round that is
+  done answers with it again (`already`), and `send` with nothing left to send,
+  within a minute, with the batch that went (`nothing_new`).
 - `canvas::rounds::bring-back` makes the screens as they were after an earlier
   round, all or one of them, as a new round: nothing is lost on the way.
 
@@ -89,7 +96,8 @@ The conversation that creates a canvas gets its notes. The worker puts one
 observer on [`canvas::on-notes`](#events) in that conversation, and each batch
 takes one turn.
 
-**No note is lost.** If a round is still unread 20 seconds after it was told
+**No note is lost.** An agent that is busy with something else reads them when
+that ends; after ten minutes the round says since when it is busy. If a round is still unread 20 seconds after it was told
 and the conversation is idle, the worker puts the observer back if it is gone
 and says it once more. If the conversation was deleted, the canvas says so, and
 the person gives it to another one with `canvas::hand`: an open conversation, or
@@ -125,6 +133,12 @@ A round keeps how every screen was when it began and when it ended. What the
 agent drew in between can be gone back to until a day after the round, and then
 it goes. `canvas::get` says how much the history takes once it is over 500 MB.
 
+**With a full disk everything can still be looked at**: the answers show the
+canvas as it was the last time something could be written, and `disk_trouble`
+says so. A change is refused with nothing changed, or answers with what is in
+place and what isn't. A canvas or a round whose file is broken is listed in
+`unreadable`, with the file and what is wrong with it.
+
 In a page, addresses under `assets/` and Google Fonts work, and
 `<a href="payment.html">` goes to that screen while it plays. Nothing else is
 fetched, ever: `canvas::check` says what won't load.
@@ -146,9 +160,14 @@ page:
   script.
 
 What is wrong only if nobody meant it is said apart, in `remarks`: a page that
-goes on below the screen, a lower half with nothing in it.
+goes on below the screen, a list cut there that doesn't scroll, a button whose
+words aren't in its middle, a lower half with nothing in it.
 
 `canvas::check` says the same of up to 40 screens, without the pictures.
+
+When a round ends, the pictures nobody asked for yet are made, one at a time and
+only while nobody waits for another: the canvas opens at once, and they are
+there when the browser isn't.
 
 ## Functions
 
@@ -158,7 +177,7 @@ schema of any of them.
 | Function | What |
 |---|---|
 | `canvas::create`, `canvas::update`, `canvas::delete` | Start a canvas; its title, project and tags; delete it for good |
-| `canvas::list`, `canvas::get`, `canvas::find` | All of them; one as it is now or after a round; the screens that say some words |
+| `canvas::list`, `canvas::get`, `canvas::find` | All of them, in a short row each for an agent; one as it is now or after a round; the screens that say some words |
 | `canvas::plan` | The screens about to be drawn or changed |
 | `canvas::board::write`, `::edit`, `::read` | A whole screen, exact pieces of it, its lines |
 | `canvas::board::place`, `::remove` | Places, sizes, titles and sections, or everything in rows with `tidy` |

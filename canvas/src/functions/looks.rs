@@ -180,7 +180,9 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
         })
         .await?;
     if sights.is_empty() {
-        return Err(bad("nothing is drawn yet"));
+        return Err(bad(
+            "nothing is drawn yet: canvas::board::write draws a screen",
+        ));
     }
     let shots = sights.iter().map(|(sight, _)| {
         let (worker, sight, width) = (worker.clone(), sight.clone(), ask.width);
@@ -191,6 +193,7 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
     if let Some(Err(first)) = shots.iter().find(|_| shots.iter().all(Res::is_err)) {
         return Err(first.clone());
     }
+    remember(&worker, &ask.canvas_id, &sights, &shots).await;
     let (mut content, mut boards) = (Vec::new(), Vec::new());
     content.extend(disk_trouble.clone().map(Block::text));
     for ((sight, findings), shot) in sights.into_iter().zip(shots) {
@@ -266,6 +269,32 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
             more,
         },
     })
+}
+
+/// Writes down which screens were looked at: a round that ends says which ones
+/// weren't. An answer never depends on it.
+async fn remember(
+    worker: &Worker,
+    canvas_id: &str,
+    sights: &[(Arc<Sight>, Vec<Finding>)],
+    shots: &[Res<Seen>],
+) {
+    let seen = sights.iter().zip(shots).filter(|(_, shot)| shot.is_ok());
+    let seen = seen.map(|((sight, _), _)| &sight.board);
+    let seen: Vec<_> = seen
+        .filter(|board| board.is_unseen())
+        .filter_map(|board| Some((board.id.clone(), board.drawn_as()?.to_string())))
+        .collect();
+    if seen.is_empty() {
+        return;
+    }
+    let mark = move |canvas: &mut Canvas| {
+        canvas.looked_at(&seen);
+        Ok(())
+    };
+    if let Err(refusal) = worker.on(canvas_id, mark).await {
+        tracing::debug!(canvas = %canvas_id, "that it was looked at isn't kept: {refusal}");
+    }
 }
 
 pub fn late<T>(answer: Option<Res<T>>) -> Res<T> {

@@ -44,6 +44,7 @@ impl Store {
                 Err(refusal) if refusal.code == codes::DISK => {
                     canvas = self.open(id)?;
                     canvas.heard = self.heard_of(id);
+                    canvas.no_future();
                     canvas.disk_trouble = Some(format!(
                         "The engine's machine can't write to its disk ({}). This is how the canvas was the last time it \
                          could.",
@@ -62,6 +63,7 @@ impl Store {
     /// Takes in what happened since the canvas was last open, and writes it.
     fn catch_up(&self, canvas: &mut Canvas) -> Res<Vec<Event>> {
         canvas.heard = self.heard_of(&canvas.id);
+        canvas.no_future();
         canvas.settle()?;
         canvas.sync()?;
         canvas.save()?;

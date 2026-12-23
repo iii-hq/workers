@@ -320,3 +320,29 @@ async fn a_model_isnt_given_more_pictures_than_it_reads() {
     assert!(taken["details"]["notes"][14]["under"].is_object());
     assert!(words(&taken).contains("Note 15: no picture here"));
 }
+
+/// What an agent reads of a list is short; what a screen gets isn't.
+#[tokio::test]
+async fn an_agent_gets_a_short_list() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    desk.draw(&canvas, "cart", "<p>Cart").await;
+    let list = |ask: serde_json::Value| desk.call("canvas::list", ask);
+    let screen = list(json!({})).await["canvases"][0].clone();
+    assert_eq!(screen["boards"].as_array().unwrap().len(), 1);
+    assert_eq!(screen["open"]["status"], "drawing");
+    let agent = list(json!({ "session_id": "s-1", "text": "check" })).await;
+    let row = agent["canvases"][0].clone();
+    assert_eq!(
+        (&row["title"], &row["board_count"]),
+        (&json!("Checkout"), &json!(1))
+    );
+    assert_eq!(row["agent"]["title"], "The checkout");
+    assert_eq!(row["boards"], json!([]));
+    assert_eq!((row.get("open"), row.get("last")), (None, None));
+    // Each may ask for the other.
+    let whole = list(json!({ "session_id": "s-1", "brief": false })).await;
+    assert_eq!(whole["canvases"][0], screen);
+    let short = list(json!({ "brief": true })).await;
+    assert_eq!(short["canvases"][0], row);
+}

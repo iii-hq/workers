@@ -2,8 +2,8 @@
 name: canvas-craft
 description: >-
   How to draw screens worth looking at on a canvas: what leads, real content,
-  type, colour, space, the states that hurt, the same screen on phone, foldable
-  and computer, and what to look for in the picture before showing it.
+  type, colour, space, the states that hurt, the same screen on phone, foldable,
+  tablet and computer, and what to look for in the picture before showing it.
 type: how-to
 ---
 
@@ -37,6 +37,10 @@ emoji as icons, a big centred welcome over what the person came for.
 - Real, plausible content, in the language of the product: names of different
   lengths, prices that aren't round, dates that make sense today. Never lorem,
   "Item 1" or "John Doe".
+- **When the person gives you a file of theirs, keep its shape and not its
+  people**: as many rows, names as long, somebody as late; but the names,
+  phones, e-mails, addresses and documents on a board are made up. A canvas can
+  be shared. The prices, products and opening hours of the business may stay.
 - Check the weekday of every date you write: "Sat 27 Dec" was a Sunday.
 - Make it agree: the total is the sum, the order of screen two is the one of
   screen three, "4 items" shows four. If numbers come from one rule (a price, a
@@ -76,32 +80,43 @@ screen: beside it, in the same row or the next.
 | Offline, or no permission | What can still be done here |
 | Done | That it worked, and where it went |
 
-## Phone, foldable and computer, one set
+## Phone, foldable, tablet and computer
 
-The same page at three sizes is three boards: `inbox-phone` 390 by 844,
-`inbox-fold` 884 by 1104, `inbox-computer` 1440 by 900. **One section for each
-screen** ("Inbox"), and no other kind: the three sizes first, in this order, so
-that they are compared at a glance, and then its bad states
-(`inbox-empty-phone`). Leave the places to the canvas. If you do
-choose them (`canvas::board::place`), leave 120 between two boards and 300 over
-a row: the names keep their size on the glass, and on a phone they need it.
+A screen at four sizes is four boards: `inbox-phone` 390 by 844, `inbox-fold`
+884 by 1104, `inbox-tablet` 820 by 1180 (lying down, 1180 by 820) and
+`inbox-computer` 1440 by 900. Draw the sizes somebody asked for or will use, not
+all of them because they exist. **One section for each screen** ("Inbox"), and
+no other kind: its sizes first, in this order, so that they are compared at a
+glance, and then its bad states (`inbox-empty-phone`). Leave the places to the
+canvas. If you do choose them (`canvas::board::place`), leave 120 between two
+boards and 300 over a row: the names keep their size on the glass, and on a
+phone they need it.
 
-- What a thing is stays: same words, same order of importance, same colours,
-  and **the same parts**. Something the phone doesn't have is something nobody
-  needed, or it is behind a name the phone shows. What changes is what stands
-  **beside** what.
+- **First ask what the person does with each device**, where they stand, and
+  with which hand. The computer at the desk lends and calls; the tablet at the
+  shelves only takes books back, held in one hand: it is another job.
+- **The same job keeps the same parts at every size**, in the same order of
+  importance. Something the phone doesn't have is something nobody needed, or
+  it is behind a name the phone shows. What changes is what stands **beside**
+  what.
+- **Another job gets a screen of its own**, with only what that job needs, and
+  a section of its own.
+- The facts, the words, the colours and the type are the same everywhere,
+  whatever the job.
 - **Phone**: one thing at a time. The list, then the detail. Things to press
   are 44 or more, the main one at the bottom.
 - **Foldable**: two halves with the crease in the middle, at 442. List on the
   left, detail on the right; no text, button or picture's face across the
   crease. Still a finger: 44.
+- **Tablet**: a finger too, so 44. Standing, one column with more of it, never a
+  phone made wider; lying down, a list and its detail side by side.
 - **Computer**: a mouse, so 32 is enough and rows can be closer. The room goes
   to what people go back and forth to, never to longer lines: text stops at
   about 70 letters. No phone in the middle of an empty page.
 - More room belongs to what leads: it grows, or shows more of itself (three
   days in place of one night). A gap that came with the size is not a decision.
-- Draw the phone first; it decides what matters. Then the computer, which
-  decides what goes beside. The foldable follows from both.
+- Draw the phone first, if there is one; it decides what matters. Then the
+  computer, which decides what goes beside. The ones between follow from both.
 
 ## The page itself
 
@@ -109,8 +124,9 @@ a row: the names keep their size on the glass, and on a phone they need it.
   `width=device-width`, `body { margin: 0 }`.
 - **The board shows one frame, and nobody scrolls a picture.** What is below
   it, or under a bar that stays, isn't seen. If all of it matters, make the
-  board as tall as the page (`h`). If it is a list that goes on, cut a row in
-  half at the bottom, so that it is plain that there is more.
+  board as tall as the page (`h`). If it is a list that goes on, put it in a box
+  with `overflow-y: auto` and let the bottom cut a row in half: it is plain that
+  there is more, and whoever plays it scrolls.
 - Put the colours, sizes and shared parts in one stylesheet: send it once as an
   asset (`assets/ui.css`) with the first board and link it from all of them. A
   note about the colour is then one change. What belongs to one screen stays in
@@ -136,7 +152,10 @@ After `canvas::look`, before you read what it measured:
 4. Read every word aloud. Cut the ones nobody would miss.
 5. Put it beside its neighbours: same bar, same button, same date format, and
    nothing that one size has and another lost.
-6. Would you know this product with the logo covered? If any product could wear
+6. Read side by side the facts that stand on more than one board: names, times,
+   prices, durations, counts. A service of 60 minutes on one and 40 on another
+   is what the person sees first, and nothing measures it.
+7. Would you know this product with the logo covered? If any product could wear
    this screen, go back to the idea.
 
 Then fix what was measured. `check` finds words that are cut, too small, too

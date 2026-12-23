@@ -122,7 +122,7 @@ pub async fn answer<Req, Resp, Fut>(
     mut payload: Value,
 ) -> Res<Value>
 where
-    Req: DeserializeOwned,
+    Req: DeserializeOwned + JsonSchema,
     Resp: Serialize,
     Fut: Future<Output = Res<Resp>>,
 {
@@ -138,7 +138,7 @@ where
     {
         fields.remove(SAYS);
     }
-    let answer = caller.serve(serve(worker, read(payload)?)).await?;
+    let answer = caller.serve(serve(worker, read(id, payload)?)).await?;
     serde_json::to_value(answer).map_err(|error| refuse(codes::BROKEN, error.to_string()))
 }
 
@@ -146,8 +146,8 @@ pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
     every(&mut Engine { iii, worker });
 }
 
-/// The request, or where it is wrong.
-fn read<Req: DeserializeOwned>(mut payload: Value) -> Res<Req> {
+/// The request, or where it is wrong and what goes there.
+fn read<Req: DeserializeOwned + JsonSchema>(id: &str, mut payload: Value) -> Res<Req> {
     match &mut payload {
         Value::Null => payload = json!({}),
         // The engine's own marks, such as `_caller_worker_id`.
@@ -157,11 +157,36 @@ fn read<Req: DeserializeOwned>(mut payload: Value) -> Res<Req> {
     serde_path_to_error::deserialize(payload).map_err(|error| {
         let place = error.path().to_string();
         let why: String = error.inner().to_string().chars().take(300).collect();
-        bad(match place.as_str() {
+        // As serde says it, a number has the name of a Rust type.
+        let why = why
+            .replace("expected u32", "expected a whole number, 0 or more")
+            .replace("expected u64", "expected a whole number, 0 or more")
+            .replace("expected usize", "expected a whole number, 0 or more")
+            .replace("expected i32", "expected a whole number");
+        let missing = why.strip_prefix("missing field `");
+        let missing = missing.and_then(|rest| rest.split('`').next());
+        let meant = match (place.as_str(), missing) {
+            (".", Some(field)) => about::<Req>(field),
+            _ => None,
+        };
+        let why = match place.as_str() {
             "." => why,
             place => format!("`{place}`: {why}"),
-        })
+        };
+        let meant = meant.map(|meant| format!(" ({meant})")).unwrap_or_default();
+        bad(format!(
+            "{why}{meant}. engine::functions::info with {{\"function_id\": \"{id}\"}} says all it takes"
+        ))
     })
+}
+
+/// The first sentence of what a field is for.
+fn about<Req: JsonSchema>(field: &str) -> Option<String> {
+    let schema = schema_of::<Req>().schema;
+    let field = schema.object?.properties.remove(field)?;
+    let about = field.into_object().metadata?.description?;
+    let first = about.split(". ").next()?.trim_end_matches('.');
+    Some(first.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 fn schema_of<T: JsonSchema>() -> RootSchema {
@@ -242,14 +267,16 @@ mod tests {
 
     use super::*;
 
-    #[derive(Debug, Deserialize)]
+    #[derive(Debug, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     struct Ask {
         #[serde(default)]
         edits: Vec<Edit>,
+        /// The round to go back to. To undo one, the one before.
+        round: u32,
     }
 
-    #[derive(Debug, Deserialize)]
+    #[derive(Debug, Deserialize, JsonSchema)]
     struct Edit {
         #[allow(dead_code)]
         old: String,
@@ -257,15 +284,29 @@ mod tests {
 
     #[test]
     fn a_request_says_where_it_is_wrong() {
-        assert!(read::<Ask>(Value::Null).unwrap().edits.is_empty());
-        assert!(read::<Ask>(json!({ "_caller_worker_id": "x" })).is_ok());
-        let wrong = |payload: Value| read::<Ask>(payload).unwrap_err().message;
+        let read = |payload: Value| read::<Ask>("canvas::ask", payload);
+        let good = read(json!({ "round": 2, "_caller_worker_id": "x" })).unwrap();
+        assert!(good.edits.is_empty() && good.round == 2);
+        let wrong = |payload: Value| read(payload).unwrap_err().message;
+        let more =
+            ". engine::functions::info with {\"function_id\": \"canvas::ask\"} says all it takes";
         assert_eq!(
             wrong(json!({ "edits": [{}] })),
-            "`edits[0]`: missing field `old`"
+            format!("`edits[0]`: missing field `old`{more}")
+        );
+        // What is missing is said, and no Rust.
+        assert_eq!(
+            wrong(Value::Null),
+            format!("missing field `round` (The round to go back to){more}")
+        );
+        assert_eq!(
+            wrong(json!({ "round": -1 })),
+            format!(
+                "`round`: invalid value: integer `-1`, expected a whole number, 0 or more{more}"
+            )
         );
         assert!(wrong(json!({ "edit": [] })).contains("unknown field `edit`"));
-        assert!(wrong(json!({ "edits": "x".repeat(9_000) })).len() < 400);
+        assert!(wrong(json!({ "edits": "x".repeat(9_000) })).len() < 500);
         assert!(wrong(json!("text")).contains("invalid type"));
     }
 }
