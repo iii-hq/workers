@@ -76,7 +76,7 @@ export function AgentPage(props: { params: JsonObject }) {
   const all = useRead<readonly Hand[]>(() => (world.can(FN.handoffs) ? allHandoffsAsk : null))
   // One handed over just now isn't in a list read before that: only a newer one can say that it is gone.
   const born = Date.now()
-  const read = () => (all().at ?? 0) >= born || h() !== undefined
+  const gone = () => !!all().value && (all().at ?? 0) >= born
   onMount(() => {
     if (!h()) again((key) => key === allHandoffsAsk.key)
   })
@@ -98,15 +98,15 @@ export function AgentPage(props: { params: JsonObject }) {
       fallback={
         <Page testTag="agent" title="An agent">
           <Show
-            when={(all().value && read()) || all().error || (world.look().value && !world.can(FN.handoffs))}
+            when={gone() || all().error || (world.look().value && !world.can(FN.handoffs))}
             fallback={<Spinner padding={24} />}
           >
             <EmptyState
               testTag="no-hand"
               icon="folder-x"
-              title={all().value ? 'It isn’t here any more' : 'It can’t be read'}
+              title={gone() ? 'It isn’t here any more' : 'It can’t be read'}
               description={
-                all().value
+                gone()
                   ? 'This computer keeps the newest ones only.'
                   : all().error
                     ? why(all().error)

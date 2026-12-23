@@ -464,6 +464,20 @@ describe('handing it over', () => {
     await host.tick(200)
     expect(read(host, 'sentence')).toEqual(['It looks for the cause'])
   })
+  it('says it can’t be read, and not that it is gone, when nobody answers', async () => {
+    const w = await open(
+      'agents',
+      {},
+      withHands(worker(world()), () => [hand({ id: 'older' })]),
+    )
+    await host.tick(2000)
+    w.more['iii-cloud::handoffs'] = () => {
+      throw new HostError('timeout', 'The engine didn’t answer in time')
+    }
+    await host.mount('agent', { id: 'hand-9' })
+    await host.tick(200)
+    expect(read(host, 'no-hand')).toEqual(['It can’t be read', 'iii cloud took too long to answer'])
+  })
   it('leads to the one that is at work there already', async () => {
     const w = withHands(worker(world(), { without: new Set() }), () => [hand()])
     w.more['iii-cloud::handoff'] = () => {
