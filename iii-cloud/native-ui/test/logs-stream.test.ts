@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { passes } from '../src/model/logs-feed'
 import { type LogLine, readLogLine } from '../src/model/logs-lines'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
-import { answerLog, LOGS } from './logs'
+import { answerLog, LOGS, ROLE, show } from './logs'
 import { answer, at, iso, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
@@ -62,11 +62,11 @@ async function open(w: Worker, options: Parameters<typeof app>[1] = {}, params: 
   host = await app(w, options)
   await host.mount('logs', params as never)
   await host.tick(1000)
-  if (tagged(host, 'view').length) await host.select('view', 1)
+  if (!host.findAll('lines').length) await show(host, 'Every line')
   await host.tick(1500)
 }
 const rows = (): Json[] => host.items('lines') as Json[]
-const texts = (): string[] => rows().flatMap((r) => (r.kind === 1 ? [String(r.text)] : []))
+const texts = (): string[] => rows().flatMap((r) => (r.kind === 1 || r.kind === 3 ? [String(r.text)] : []))
 /** The questions to the log search itself. */
 const asked = (rest = ''): Json[] =>
   called(host, 'iii-cloud::api')
@@ -95,7 +95,7 @@ describe('as it is written', () => {
     ])
     expect(host.prop('lines', 'anchor')).toBe('bottom')
     expect(called(host, FOLLOW)).toEqual([{ environment_id: 'cour-prod', follow_id: expect.any(String) }])
-    expect(read(host, 'how')).toEqual(['As it is written'])
+    expect(read(host, 'follows')).toEqual(['Live'])
     await say(written(3000, 'tracker is back', { level: 'warn' }))
     await say(written(3000, 'tracker is back', { level: 'warn' }))
     await host.tick(400)
@@ -118,7 +118,8 @@ describe('as it is written', () => {
     await say(written(3100, 'two'))
     await host.tick(1200)
     expect(rows()).toHaveLength(before)
-    expect(read(host, 'live')).toEqual(['2 new lines'])
+    expect(read(host, 'waits')).toEqual(['2 new lines'])
+    expect(read(host, 'live')).toEqual(['Go live'])
     await host.press('live')
     await host.tick(1500)
     expect(tagged(host, 'pause')).toHaveLength(1)
@@ -130,8 +131,12 @@ describe('as it is written', () => {
     await say(written(3000, 'one'))
     await host.tick(1200)
     expect(texts()).not.toContain('one')
-    expect(read(host, 'how')).toEqual(['It stands still'])
-    expect(read(host, 'live')).toEqual(['1 new line'])
+    expect(read(host, 'follows')).toEqual(['Paused at'])
+    // Since when, by the newest line at hand, whatever comes after it.
+    expect(host.prop('paused-at', 'at')).toBe(rows().slice(-1)[0].at)
+    expect(read(host, 'waits')).toEqual(['1 new line'])
+    expect(read(host, 'live')).toEqual(['Go live'])
+    expect(host.prop('live', 'keys')).toBeUndefined()
   })
   it('says how many were missed on the way', async () => {
     await open(speaking())
@@ -151,7 +156,7 @@ describe('as it is written', () => {
     const w = speaking({}, log)
     w.without = new Set([FOLLOW])
     await open(w)
-    expect(read(host, 'how')).toEqual(['Read every 5 seconds'])
+    expect(read(host, 'follows')).toEqual(['Live, every 5 s'])
     log.more.push(written(4000, 'late but here'))
     await host.tick(6000)
     expect(texts().slice(-1)).toEqual(['late but here'])
@@ -160,14 +165,14 @@ describe('as it is written', () => {
     await open(speaking({}, log))
     await event({ type: 'end', reason: 'too_many' })
     await host.tick(100)
-    expect(read(host, 'how')).toEqual(['Read every 5 seconds'])
+    expect(read(host, 'follows')).toEqual(['Live, every 5 s'])
   })
   it('is opened again when half an hour is over', async () => {
     await open(speaking())
     await event({ type: 'end', reason: 'time_limit' })
     await host.tick(500)
     expect(called(host, FOLLOW)).toHaveLength(2)
-    expect(read(host, 'how')).toEqual(['As it is written'])
+    expect(read(host, 'follows')).toEqual(['Live'])
   })
   it('holds no stream while nobody looks, nor for a stopped one', async () => {
     await open(speaking())
@@ -177,14 +182,46 @@ describe('as it is written', () => {
     await host.env({ visible: true })
     await host.tick(1500)
     expect(called(host, FOLLOW)).toHaveLength(2)
-    await host.select('view', 0)
+    await show(host, 'In short')
     await host.tick(100)
     expect(called(host, UNFOLLOW)).toHaveLength(2)
     host.dispose()
     await open(speaking(), {}, { id: 'cour-stg' })
     expect(called(host, FOLLOW)).toEqual([])
-    expect(read(host, 'how')).toEqual(['It is stopped'])
+    expect(read(host, 'follows')).toEqual(['It is stopped'])
     expect(read(host, 'no-lines')[1]).toBe('It is stopped: nobody is there to speak.')
+  })
+})
+
+describe('what stands between the lines', () => {
+  it('is a bar for what is usual, and words for what happened', async () => {
+    await open(speaking())
+    await host.press('trouble-before')
+    await host.tick(1500)
+    const [usual, quiet] = [rows().filter((r) => r.kind === 2), rows().filter((r) => r.isNote)]
+    expect(quiet.map((r) => String(r.text))).toContain('tracker said nothing for 20 seconds')
+    // Only how many stands beside the bar; its words are for who can't see it.
+    for (const r of usual) {
+      expect(r.times).toMatch(/^[\d,]+$/)
+      expect(r.text).toMatch(/usual lines from/)
+      expect((r.counts as number[]).length).toBe((r.hues as unknown[]).length)
+    }
+    expect(usual.length).toBeGreaterThan(1)
+  })
+  it('is less than the line that broke it, which stands larger on every width', async () => {
+    for (const env of [{}, FOLD, DESK]) {
+      await open(speaking(), { env })
+      await host.press('trouble-before')
+      await host.tick(1500)
+      const big = rows().filter((r) => r.role === ROLE.title || r.kind === 3)
+      expect(big.map((r) => r.text)).toEqual([FATAL])
+      // The catalogue's row has one size: off the desk it has a row of its own.
+      expect(big[0].kind).toBe(env === DESK ? 1 : 3)
+      await host.itemPress('lines', String(big[0].key), 'line-row')
+      await host.tick(500)
+      expect(read(host, 'line-text')).toEqual([FATAL])
+      if (env !== DESK) host.dispose()
+    }
   })
 })
 
@@ -237,14 +274,15 @@ describe('the hours above', () => {
   it('open the log right before what went wrong, and walk from one trouble to the next', async () => {
     await open(speaking())
     expect(read(host, 'standing')).toEqual(['It went wrong 6 times', 'in the last 3 hours'])
+    expect(host.prop('standing-title', 'size')).toBe(28)
     expect((host.prop('hours-above', 'series') as unknown[][])[0]).toHaveLength(72)
     await host.press('trouble-before')
     await host.tick(1500)
-    expect(read(host, 'standing')[0]).toBe(`tracker: ${FATAL}`)
+    expect(read(host, 'standing')[0]).toBe('tracker ran out of memory, the 6th time')
     expect(read(host, 'standing').slice(-1)[0]).toMatch(/^\d+ errors, \d+ warnings? and \d+ other lines$/)
     expect(texts().slice(0, 4)).toContain(FATAL)
     expect(host.prop('lines', 'anchor') ?? 'top').toBe('top')
-    expect(tagged(host, 'live')).toContain('')
+    expect(read(host, 'follows')).toEqual(['Paused at'])
     const stood = host.prop('hours-above', 'selected') as number
     await host.press('trouble-before')
     await host.tick(1500)
@@ -299,14 +337,16 @@ describe('what a person asks for', () => {
     await host.press('search')
     expect(await last(() => host.type('search-field', 'push service'))).toMatchObject({ q: 'push service' })
     // The words stay when the view changes.
-    await host.select('view', 0)
+    await show(host, 'In short')
     await host.tick(500)
-    expect(host.prop('search-field', 'value')).toBe('push service')
+    expect(read(host, 'words')).toEqual(['“push service”'])
     expect(called(host, 'iii-cloud::logs::said').slice(-1)[0]).toMatchObject({ search: 'push service' })
-    await host.select('view', 1)
+    await show(host, 'Every line')
     await host.tick(500)
     expect(texts().every((t) => t.includes('push service'))).toBe(true)
     const id = `${'0'.repeat(31)}7`
+    await host.press('words')
+    await host.press('search')
     const q = await last(() => host.type('search-field', id))
     expect(q).toMatchObject({ trace_id: id })
     expect(q.q).toBeUndefined()
@@ -328,7 +368,7 @@ describe('what a person asks for', () => {
   it('leaves out what was quieted, and counts it', async () => {
     await open(speaking(), { storage: { 'quiet cour-prod': ['slow'] } } as never)
     expect(texts().join()).not.toContain('/route took')
-    expect(read(host, 'hushed')[0]).toMatch(/^\d+ quiet$/)
+    expect(read(host, 'waits')[0]).toMatch(/^\d+ quiet$/)
   })
 })
 
@@ -378,7 +418,7 @@ describe('one line', () => {
   })
   it('of a sentence opens on a phone, and goes to where it stands in the log', async () => {
     await open(speaking())
-    await host.select('view', 0)
+    await show(host, 'In short')
     await host.itemPress('said', 'oom')
     await host.tick(500)
     await host.itemPress('sentence', String((host.items('sentence') as Json[])[0].key), 'sentence-line')
@@ -386,7 +426,7 @@ describe('one line', () => {
     expect(read(host, 'line-text')).toEqual([FATAL])
     await host.press('line-lines')
     await host.tick(1500)
-    expect(host.prop('view', 'selected')).toBe(1)
+    expect(tagged(host, 'in-short')).toHaveLength(1)
     expect(texts().slice(0, 4)).toContain(FATAL)
   })
   it('is walked to with keys on a desk', async () => {
@@ -405,7 +445,7 @@ describe('one line', () => {
     expect(asked().slice(-1)[0]).toMatchObject({ worker: 'tracker' })
     await host.shortcut('l')
     await host.tick(1500)
-    expect(read(host, 'how')).toEqual(['As it is written'])
+    expect(read(host, 'follows')).toEqual(['Live'])
   })
   it('of a stranger is only text', async () => {
     await open(speaking())
@@ -476,18 +516,20 @@ describe('a log that never repeats itself', () => {
 })
 
 describe('a line beside the others', () => {
-  it('opens with a tap and closes with the next, and leaves the views their room', async () => {
+  it('opens with a tap and closes with the next, under the same views', async () => {
     await open(speaking(), { env: FOLD })
     const row = rows().find((r) => r.kind === 1) as Json
-    expect(host.findAll('hours')).toHaveLength(1)
     await host.itemPress('lines', String(row.key), 'line-row')
     await host.tick(500)
     expect(host.findAll('line')).toHaveLength(1)
-    expect(host.findAll('hours')).toEqual([])
+    expect([host.findAll('view'), host.findAll('hours')].map((n) => n.length)).toEqual([1, 1])
+    // Half the width is left to it.
+    expect(host.prop('standing-title', 'size')).toBe(20)
+    expect(host.findAll('search-field')).toEqual([])
     await host.itemPress('lines', String(row.key), 'line-row')
     await host.tick(500)
     expect(host.findAll('line')).toEqual([])
-    expect(host.findAll('hours')).toHaveLength(1)
+    expect(host.prop('standing-title', 'size')).toBe(26)
   })
 })
 
@@ -501,7 +543,7 @@ describe('the log of one version', () => {
   }
   it('opens on its lines, from its first word, and says that it is only that one', async () => {
     await opened()
-    expect(host.prop('view', 'selected')).toBe(1)
+    expect(host.findAll('lines')).toHaveLength(1)
     expect(read(host, 'version')).toEqual(['Only #57'])
     const first = asked().filter((q) => !q.level)[0]
     expect(first).toMatchObject({ deployment_id: ONE, since: iso(params.from) })
@@ -523,7 +565,7 @@ describe('the log of one version', () => {
   })
   it('tells what is new against it, and not against the one that serves', async () => {
     await opened()
-    await host.select('view', 0)
+    await show(host, 'In short')
     await host.tick(1000)
     expect(called(host, 'iii-cloud::logs::said').slice(-1)[0]).toMatchObject({ deployment_id: ONE })
   })

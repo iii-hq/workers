@@ -55,6 +55,8 @@ export interface LogPlace {
   setLine: (line: LogLine | null) => void
   /** The sentence a line says, where the log was read for it. */
   sentenceOf: (line: LogLine) => Sentence | undefined
+  /** A person stands where something went wrong: the sentences say how often it did. */
+  stand: (on: boolean) => void
 }
 
 /** Never the red of an error, and the yellow of a warning last. */
@@ -76,7 +78,7 @@ export function useLogPlace(
   env: Accessor<Env>,
   hue: Accessor<Hue>,
   first: { window: Window; view: View; version?: string | null },
-  /** Whether one is always open beside the others. */
+  /** Whether one of the sentences is always open beside the others. */
   beside: Accessor<boolean> = () => false,
 ): LogPlace {
   const [view, setView] = createSignal<View>(first.view)
@@ -87,8 +89,15 @@ export function useLogPlace(
   const quiet = useQuiet(() => env().id)
   const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
   const deployments = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
+  const [stands, setStands] = createSignal(false)
   const wanted = createMemo(
-    () => view() === 'said' || view() === 'both' || picked() !== null || line() !== null || quiet.ids().size > 0,
+    () =>
+      view() === 'said' ||
+      view() === 'both' ||
+      stands() ||
+      picked() !== null ||
+      line() !== null ||
+      quiet.ids().size > 0,
   )
   const search = () => filter().search
   const version = () => filter().version
@@ -115,7 +124,9 @@ export function useLogPlace(
       equals: sameList,
     },
   )
-  const open = createMemo(() => picked() ?? (beside() ? (sections(shown())[0]?.sentences[0]?.id ?? null) : null))
+  const open = createMemo(
+    () => picked() ?? (beside() && view() === 'said' ? (sections(shown())[0]?.sentences[0]?.id ?? null) : null),
+  )
   return {
     env,
     hue,
@@ -143,6 +154,7 @@ export function useLogPlace(
     sentence: createMemo(() => said().value?.sentences.find((s) => s.id === open())),
     line,
     setLine,
+    stand: setStands,
     sentenceOf: (l) => said().value?.sentences.find((s) => s.who === l.who && s.level === l.level && says(s, l.text)),
   }
 }

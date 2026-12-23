@@ -136,7 +136,14 @@ export function LineView(props: {
           />
           <Show when={r()}>
             {(q: Accessor<Request>) => (
-              <Rails request={q()} hueOf={p().hueOf} open={l().key} onLine={(x) => p().setLine(x)} />
+              <Rails
+                request={q()}
+                hueOf={p().hueOf}
+                width={room() === 'desk' ? 328 : (iii.env.width || 744) / 2}
+                whole={180}
+                open={l().key}
+                onLine={(x) => p().setLine(x)}
+              />
             )}
           </Show>
         </Show>

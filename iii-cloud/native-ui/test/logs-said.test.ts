@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
-import { answerLog, answerSaid, LOGS } from './logs'
+import { answerLog, answerSaid, LOGS, show } from './logs'
 import { answer, HOUR, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
@@ -24,6 +24,45 @@ async function open(w: Worker, options: Parameters<typeof app>[1] = {}, params: 
 const rows = (list = 'said'): Json[] => host.items(list) as Json[]
 const titles = (list = 'said'): string[] => rows(list).map((r) => String(r.title))
 const FATAL = 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory'
+
+describe('its place', () => {
+  it('is a tab of its environment, with the same top and the same way back', async () => {
+    for (const env of [{}, FOLD, DESK]) {
+      host = await app(speaking(), { env })
+      await host.mount('env', { id: 'cour-prod' })
+      await host.tick(1500)
+      const head = read(host, 'how')
+      const tabs = host.prop('tabs', 'options') as string[]
+      expect(head).toContain('production')
+      await host.select('tabs', tabs.indexOf('Logs'))
+      await host.tick(1500)
+      expect(host.deck.map((p) => p.name)).toEqual(['logs'])
+      expect(host.prop('logs', 'title')).toBe('courier')
+      expect([host.prop('tabs', 'options'), host.prop('tabs', 'selected')]).toEqual([tabs, tabs.indexOf('Logs')])
+      expect(read(host, 'how').slice(0, 1)).toEqual(['production'])
+      expect(host.prop('headline', 'size')).toBe(env === DESK || env === FOLD ? 26 : 28)
+      await host.select('tabs', 1)
+      await host.tick(500)
+      expect(host.deck.map((p) => p.name)).toEqual(['env'])
+      if (env !== DESK) host.dispose()
+    }
+  })
+  it('has one row of tabs on a phone: every line is a button at its foot, and so is the way back', async () => {
+    await open(speaking())
+    expect(host.findAll('view')).toEqual([])
+    expect(read(host, 'said-foot').slice(0, 2)).toEqual(['Every line', 'Give the 8 to an agent'])
+    await host.press('every-line')
+    await host.tick(1500)
+    expect(host.findAll('lines')).toHaveLength(1)
+    await host.press('in-short')
+    await host.tick(500)
+    expect(read(host, 'headline')).toHaveLength(1)
+    host.dispose()
+    await open(speaking(), { env: FOLD })
+    expect(host.prop('view', 'options')).toEqual(['In short', 'Every line', 'Two versions'])
+    expect(read(host, 'said-foot')[0]).toBe('Give the 8 new ones to an agent')
+  })
+})
 
 describe('what it says', () => {
   it('is told in a line, and what is new since the version comes first', async () => {
@@ -134,7 +173,7 @@ describe('when it can’t be read', () => {
     }
     const colors = async (list: string, more: Worker['more'] = {}) => {
       await open(speaking(more))
-      if (list === 'lines') await host.select('view', 1)
+      if (list === 'lines') await show(host, 'Every line')
       await host.tick(1500)
       tell()
       await host.tick(500)
@@ -161,7 +200,8 @@ describe('when it can’t be read', () => {
   })
   it('says that nobody spoke: a site of files, a stopped environment', async () => {
     await open(speaking(), {}, { id: 'docs-prod' })
-    expect(read(host, 'headline')).toEqual(['It said nothing'])
+    // Said once: over the page, the same words would only stand twice.
+    expect(read(host).filter((t) => t.startsWith('It said nothing'))).toEqual(['It said nothing in this time'])
     expect(read(host, 'nothing')[1]).toContain('A site of files alone has no worker')
     host.dispose()
     await open(speaking(), {}, { id: 'cour-stg' })
@@ -177,7 +217,7 @@ describe('when it can’t be read', () => {
     const [from, to] = [NOW - 216 * HOUR, NOW - 215 * HOUR]
     await open(speaking(), {}, { id: 'docs-prod', from, to })
     expect(read(host, 'nothing')).toEqual(['It isn’t kept any more', 'iii cloud keeps a log for 7 days.'])
-    await host.select('view', 1)
+    await show(host, 'Every line')
     await host.tick(1500)
     expect(read(host, 'no-lines')).toEqual(['It isn’t kept any more', 'iii cloud keeps a log for 7 days.'])
   })
@@ -287,7 +327,7 @@ describe('an agent', () => {
   it('gets what is new, in the worker’s own words, with the time and the version', async () => {
     const w = speaking()
     await open(w)
-    expect(read(host, 'hand-all')).toEqual(['Give the 8 new ones to an agent'])
+    expect(read(host, 'hand-all')).toEqual(['Give the 8 to an agent'])
     await host.press('hand-all')
     expect(read(host, 'hand-gets')).toEqual(['It gets the 8 things it says, when and what #57 changed.'])
     await host.press('hand:look')
@@ -343,8 +383,7 @@ describe('an agent', () => {
 
 describe('looking for something', () => {
   it('asks once the person stops typing, and says when nothing has it', async () => {
-    await open(speaking())
-    await host.press('search')
+    await open(speaking(), { env: FOLD })
     await host.type('search-field', 'push')
     await host.type('search-field', 'push service')
     expect(called(host, SAID)).toHaveLength(1)

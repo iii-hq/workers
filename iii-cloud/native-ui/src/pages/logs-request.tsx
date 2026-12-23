@@ -20,14 +20,15 @@ import {
 import { copy } from '../actions'
 import { type Env, type Group, num } from '../model/api'
 import { isFar, seconds } from '../model/logs'
+import { wholeLine } from '../model/logs-lines'
 import { type Request, requestSays, requestTitle } from '../model/logs-request'
 import { MINUTE, many, SECOND, why } from '../model/words'
 import { groupsAsk, now, useRead, useWorld } from '../store'
 import { Gate } from '../ui/gate'
 import { HandButton } from '../ui/hand'
 import { huesIn } from '../ui/logplace'
-import { Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
-import { room, Silence } from '../ui/parts'
+import { Near, Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
+import { How, huesOf, room, Silence } from '../ui/parts'
 
 export function RequestPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -48,54 +49,78 @@ export function RequestPage(props: { params: JsonObject }) {
   const first = () => r()?.steps[0].line.at ?? at
   /** A phone's two buttons share its width; elsewhere they are as wide as their words. */
   const share = () => (room() === 'phone' ? 1 : undefined)
+  const wide = () => room() === 'desk'
+  const Story = () => (
+    <Scroll weight={1} padding={wide() ? [20, 24] : 16} gap={12}>
+      <Show when={env()}>
+        {(e: Accessor<Env>) => (
+          <How env={e()} hue={huesOf(world.projects())(e().projectId)} world={world} named>
+            <Show when={r()} fallback={<Text role="codeSmall" tone="muted" maxLines={1} text={trace.slice(0, 8)} />}>
+              {(q: Accessor<Request>) => (
+                <Row gap={6} align="center">
+                  <Timestamp
+                    at={first()}
+                    style={isFar(first(), now()) ? 'dateTime' : 'time'}
+                    role="codeSmall"
+                    tone="muted"
+                  />
+                  <Text role="codeSmall" tone="muted" maxLines={1} testTag="request-facts">
+                    {[
+                      seconds(first()),
+                      trace.slice(0, 8),
+                      many(q().steps.length, 'line'),
+                      q().errors ? many(q().errors, 'error') : null,
+                    ]
+                      .filter((x) => x)
+                      .join(' · ')}
+                  </Text>
+                </Row>
+              )}
+            </Show>
+          </How>
+        )}
+      </Show>
+      <RequestState traced={traced} why={why(traced().error)} />
+      <Show when={r()}>
+        {(q: Accessor<Request>) => (
+          <>
+            <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="request-title">
+              {requestTitle(q())}
+            </Text>
+            <Text role="small" tone="warning" visible={!!traced().value?.cut} testTag="request-cut">
+              It wrote more than this: only its last lines are here.
+            </Text>
+            <Rails
+              request={q()}
+              hueOf={hueOf}
+              width={(iii.env.width || 390) / (wide() ? 2 : 1) - (wide() ? 48 : 32)}
+              whole={room() === 'phone' ? 280 : 320}
+              onLine={(l) => void copy(wholeLine(l))}
+            />
+          </>
+        )}
+      </Show>
+    </Scroll>
+  )
   return (
     <Page
       testTag="request"
       title="One request"
-      subtitle={env() ? `${env()?.project} ${env()?.name}` : null}
       top={<Silence world={world} />}
       actions={<IconButton testTag="copy-id" icon="copy" label="Copy its id" onPress={() => void copy(trace)} />}
     >
       <Gate world={world}>
         <Column weight={1}>
-          <Scroll weight={1} padding={16} gap={12}>
-            <RequestState traced={traced} why={why(traced().error)} />
-            <Show when={r()}>
-              {(q: Accessor<Request>) => (
-                <>
-                  <Text role="title" testTag="request-title">
-                    {requestTitle(q())}
-                  </Text>
-                  <Row gap={6} align="center" wrap>
-                    <Timestamp
-                      at={first()}
-                      style={isFar(first(), now()) ? 'dateTime' : 'time'}
-                      role="codeSmall"
-                      tone="muted"
-                    />
-                    <Text role="codeSmall" tone="muted" maxLines={1} testTag="request-facts">
-                      {[
-                        seconds(first()),
-                        trace.slice(0, 8),
-                        many(q().steps.length, 'line'),
-                        q().errors ? many(q().errors, 'error') : null,
-                      ]
-                        .filter((x) => x)
-                        .join(' · ')}
-                    </Text>
-                  </Row>
-                  <Text role="small" tone="warning" visible={!!traced().value?.cut} testTag="request-cut">
-                    It wrote more than this: only its last lines are here.
-                  </Text>
-                  <Rails
-                    request={q()}
-                    hueOf={hueOf}
-                    onLine={(l) => void copy(l.body ? `${l.text}\n${l.body}` : l.text)}
-                  />
-                </>
-              )}
-            </Show>
-          </Scroll>
+          <Show when={wide() && env() && r()} fallback={<Story />}>
+            <Row weight={1} align="stretch">
+              {/* As wide as each other, whatever is in them. */}
+              <Column width={Math.floor(iii.env.width / 2)}>
+                <Story />
+              </Column>
+              <Divider vertical />
+              <Near env={env() as Env} trace={trace} request={r() as Request} hueOf={hueOf} />
+            </Row>
+          </Show>
           <Divider />
           <Row gap={8} padding={[12, 16]}>
             <Button

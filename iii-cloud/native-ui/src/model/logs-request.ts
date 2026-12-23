@@ -73,7 +73,23 @@ export const requestSays = (r: Request, trace: string): string =>
     r.errors ? `, ${many(r.errors, 'error')} among them` : ''
   }. Its id is ${trace.replace(/[^0-9a-z-]/gi, '').slice(0, 64)}`
 
-/** How far apart two steps stand: ten times longer is a little further, never a page. */
-export const apart = (gap: number): number => Math.min(44, Math.round(6 * Math.log2(1 + gap / 8)))
-/** `+61`, in ms until a second. */
-export const since = (ms: number): string => (ms === 0 ? '0' : ms < 10_000 ? `+${grouped(ms)}` : `+${took(ms)}`)
+/** From the first line a worker wrote to its last, by their places. */
+export interface Span {
+  who: string
+  first: number
+  last: number
+}
+export const spansOf = (r: Pick<Request, 'steps' | 'who'>): Span[] =>
+  r.who.map((who) => {
+    const mine = r.steps.filter((s) => s.line.who === who)
+    return { who, first: mine[0].n, last: mine[mine.length - 1].n }
+  })
+
+/** A wait is as tall as it was long: twice as long, twice as tall. `whole`: all of its time, in dp. */
+export const drawn = (gap: number, total: number, whole: number): number =>
+  total > 0 ? Math.round((gap / total) * whole) : 0
+/** `+61`, in ms until ten seconds; `−1,200` before it began. */
+export const since = (ms: number): string => {
+  const n = Math.abs(ms)
+  return n === 0 ? '0' : `${ms < 0 ? '−' : '+'}${n < 10_000 ? grouped(n) : took(n)}`
+}

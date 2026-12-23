@@ -24,7 +24,6 @@ import {
   ListRow,
   onCleanup,
   Row,
-  Segmented,
   Show,
   Spinner,
   StatusPanel,
@@ -67,6 +66,7 @@ import { grouped, LEVEL, lasting, many, why } from '../model/words'
 import { now, toast } from '../store'
 import { AtMoment } from './clock'
 import { HandButton } from './hand'
+import { Narrowed } from './loghead'
 import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
 import { Heading, room, StateMark, TONE } from './parts'
@@ -321,41 +321,6 @@ export const CappedLine = (props: { capped: Capped }) => (
   </Column>
 )
 
-export const HOURS = [3, 24] as const
-export function WindowPick(props: { place: LogPlace }) {
-  const w = () => props.place.window()
-  return (
-    <Show
-      when={isLive(w())}
-      fallback={
-        <Row gap={4} align="center" testTag="window">
-          <Timestamp at={(w() as { from: number }).from} style="time" role="code" />
-          <Text role="small" tone="muted">
-            to
-          </Text>
-          <Timestamp at={(w() as { to: number }).to} style="time" role="code" />
-          <IconButton
-            testTag="to-now"
-            icon="x"
-            size={28}
-            label="The last hours instead"
-            onPress={() => props.place.setWindow({ hours: 3 })}
-          />
-        </Row>
-      }
-    >
-      <Segmented
-        testTag="hours"
-        compact
-        width={128}
-        options={HOURS.map((h) => `${h} h`)}
-        selected={HOURS.indexOf((w() as { hours: 3 | 24 }).hours)}
-        onSelect={(i: number) => props.place.setWindow({ hours: HOURS[i] ?? 3 })}
-      />
-    </Show>
-  )
-}
-
 /** The version over the charts: where it stands in the time told. */
 function VersionOver(props: { place: LogPlace }) {
   const c = () => props.place.said().value?.compared
@@ -379,16 +344,21 @@ export function SaidHeader(props: { place: LogPlace; over?: boolean }) {
   const p = () => props.place
   const log = () => p().said().value
   const whole = () => !p().filter().problems && p().filter().worker === null
+  const phone = () => room() === 'phone'
+  // With nothing to list the page says so by itself, once.
+  const some = () => p().shown().length > 0
   return (
-    <Column gap={10} padding={[16, 16, 0, 16]} testTag="said-head">
-      <Text role="title" maxLines={3} testTag="headline">
-        {log() ? headline(log() as NonNullable<ReturnType<typeof log>>, p().shown(), whole()) : ''}
-      </Text>
-      <Row gap={12} align="center">
-        <Text tone="secondary" weight={1} testTag="news">
-          {log()?.sentences.length ? (newsLine(log() as never, p().shown()) ?? whyUnknown(log() as never) ?? '') : ''}
+    <Column gap={10} padding={phone() ? [8, 16, 0, 16] : [10, 16, 0, 16]} testTag="said-head">
+      <Column gap={4} visible={some()}>
+        <Text role="title" size={phone() ? 28 : 26} maxLines={3} testTag="headline">
+          {log() ? headline(log() as NonNullable<ReturnType<typeof log>>, p().shown(), whole()) : ''}
         </Text>
-        <WindowPick place={p()} />
+        <Text tone="secondary" testTag="news">
+          {log() ? (newsLine(log() as never, p().shown()) ?? whyUnknown(log() as never) ?? '') : ''}
+        </Text>
+      </Column>
+      <Row gap={8} wrap visible={isNarrow({ ...p().filter(), search: phone() ? p().filter().search : '' })}>
+        <Narrowed place={p()} but={phone() ? [] : ['words']} />
       </Row>
       <Caveats place={p()} />
       <Quieted place={p()} />
@@ -509,7 +479,7 @@ export function NothingSaid(props: { place: LogPlace }) {
 }
 
 /** Everything that is new, or that went wrong, for an agent. */
-export function HandAll(props: { place: LogPlace; weight?: number }) {
+export function HandAll(props: { place: LogPlace; weight?: number; short?: boolean }) {
   const p = () => props.place
   const all = createMemo(() => worst(p().shown()))
   return (
@@ -519,7 +489,7 @@ export function HandAll(props: { place: LogPlace; weight?: number }) {
         label={
           all().length === 1
             ? 'Give it to an agent'
-            : `Give the ${grouped(all().length)} ${all()[0]?.state === 'new' ? 'new ones ' : ''}to an agent`
+            : `Give the ${grouped(all().length)} ${all()[0]?.state === 'new' && !props.short ? 'new ones ' : ''}to an agent`
         }
         env={p().env()}
         world={p().world}

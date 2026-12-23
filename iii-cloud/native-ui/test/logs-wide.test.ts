@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
-import { answerLog, answerSaid, LIVE, LOGS } from './logs'
+import { answerLog, answerSaid, LIVE, LOGS, ROLE, TONES } from './logs'
 import { answer, type Json, MINUTE, world } from './world'
 
 let host: TestHost
@@ -39,32 +39,56 @@ const asked = (rest = ''): Json[] =>
 
 describe('side by side', () => {
   const rows = (): Json[] => host.items('lines') as Json[]
+  /** What is routine, in its column: a bar and how many. */
+  const USUAL = /^▂+ \d+$/
   it('has a column for each voice, with how often it spoke, and reads the causes across', async () => {
     await open(speaking(), DESK)
     expect(host.prop('view', 'options')).toEqual(['In short', 'Every line', 'Side by side'])
     expect(read(host, 'lanes').filter((_, i) => i % 2 === 0)).toEqual(['api', 'notify', 'tracker', 'iii'])
+    // The columns have the whole width until a line is picked.
+    expect(tagged(host, 'panel')).toEqual([])
     await host.press('trouble-before')
     await host.tick(1500)
     const i = rows().findIndex((r) => String(r.t2) === FATAL)
     expect(i).toBeGreaterThan(-1)
+    // The biggest of them, with its silence right under it, in its own column.
+    expect(rows()[i]).toMatchObject({ r2: ROLE.title, r3: ROLE.small })
+    const quiet = rows().find((r) => String(r.t2).startsWith('tracker said nothing for'))
+    expect(quiet).toMatchObject({ r2: ROLE.strong, m2: TONES.secondary })
     // What iii says of it stands on the same row, and what the api says right under or beside it.
     expect(rows()[i]).toMatchObject({ t3: 'tracker left, exit code 134, out of memory. Starting it again' })
     expect(String(rows()[i].t0) + String(rows()[i + 1].t0)).toMatch(/503, tracker sent no reply {2}×\d+/)
     await host.itemPress('lines', String(rows()[i].key), 'lane-2')
     await host.tick(500)
     expect(read(host, 'line-text')).toEqual([FATAL])
+    expect(tagged(host, 'panel')).toHaveLength(1)
+    expect(host.prop('live', 'keys')).toBe('l')
   })
   it('opens what is routine where it stands', async () => {
     await open(speaking(), DESK)
-    const usual = rows().find((r) => /usual lines$/.test(String(r.t0))) as Json
+    const usual = rows().find((r) => USUAL.test(String(r.t0))) as Json
     const before = rows().length
     await host.itemPress('lines', String(usual.key), 'lane-0')
     await host.tick(200)
     expect(rows().length).toBeGreaterThan(before)
   })
   it('has no more columns than fit, says how many voices are left, and reads one alone', async () => {
-    await open(speaking(), { ...DESK, width: 1080 })
-    expect(read(host, 'lanes').filter((_, i) => i % 2 === 0)).toEqual(['api', 'notify', 'tracker'])
+    const cloud = world()
+    await open(
+      speaking({
+        'iii-cloud::api': (p) => {
+          const said =
+            answerLog(String(p.path), (p.query ?? {}) as Json) ??
+            answer(cloud, 'GET', String(p.path), (p.query ?? {}) as Json)
+          if (!String(p.path).endsWith('/facets')) return said
+          const body = (said as { body: { workers: { values: Json[] } } }).body
+          const values = [...body.workers.values, { value: 'maps', count: 9 }]
+          return { ...said, body: { ...body, workers: { ...body.workers, values } } }
+        },
+      }),
+      { ...DESK, width: 1080 },
+    )
+    expect(read(host, 'lanes').filter((_, i) => i % 2 === 0)).toEqual(['api', 'notify', 'tracker', 'maps'])
     expect(read(host, 'more-voices')).toEqual(['1 more voice below: pick one to read it alone'])
     await host.press('voice:iii')
     await host.tick(1500)
@@ -82,7 +106,7 @@ describe('side by side', () => {
 
 describe('two versions', () => {
   const leaf = (side: 'new' | 'gone'): string[] =>
-    (host.items(`leaf-${side}`) as Json[]).filter((r) => r.kind === 1).map((r) => String(r.text))
+    (host.items(`leaf-${side}`) as Json[]).filter((r) => r.kind === 1 || r.kind === 3).map((r) => String(r.text))
   it('stand at the same age, right before this one first went wrong', async () => {
     await open(speaking(), FOLD)
     expect(read(host, 'age')).toEqual(['Both pages 16 minutes after going live'])

@@ -27,6 +27,7 @@ import {
   Row,
   Scroll,
   Show,
+  Spacer,
   Spinner,
   StatusDot,
   Text,
@@ -37,9 +38,10 @@ import {
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
 import { type Env, iso } from '../model/api'
-import { ALL, isFar, isNarrow, seconds, wrong } from '../model/logs'
+import { ALL, isFar, isNarrow, seconds, timeText, wrong } from '../model/logs'
 import { type Feed, newest, queryOf, useFeed } from '../model/logs-feed'
 import {
+  brokeOf,
   countsText,
   type Facets,
   type Hole,
@@ -55,13 +57,15 @@ import {
   tallies,
   troubles,
   wholeLine,
+  wrongText,
 } from '../model/logs-lines'
 import { between, isLive } from '../model/logs-read'
 import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
 import { AtMoment, Axis, type Span } from './clock'
-import { isGone, type LogPlace, numbered } from './logplace'
+import { Narrowed, SearchField, SearchRow } from './loghead'
+import { isGone, type LogPlace } from './logplace'
 import { nothingSaid } from './logsaid'
 import { room, TONE } from './parts'
 import { Release } from './release'
@@ -99,7 +103,7 @@ export const KEYS = [
   { id: 'prior', keys: 'k', label: 'Line before' },
   { id: 'error', keys: 'e', label: 'Next error' },
   { id: 'voice', keys: 's', label: 'Only this voice' },
-  { id: 'live', keys: 'l', label: 'Live' },
+  { id: 'live', keys: 'l', label: 'Pause, or go live' },
 ] as const
 
 /** Right before the first line of a stretch that went wrong; its beginning where that can't be read. */
@@ -165,6 +169,7 @@ export function useStream(p: LogPlace, from: number | null): Stream {
     const t = stood()
     return t === null || t < span.from || t >= span.to ? null : Math.floor((t - span.from) / every)
   })
+  createEffect(() => p.stand(lined() && at() !== null))
   const goTo = (t: number | null) => {
     setStood(t)
     p.setLine(null)
@@ -354,7 +359,7 @@ export function Hours(props: { place: LogPlace; stream: Stream }) {
 }
 
 /** Where a person stands: what went wrong there, and the way to the trouble before and after it. */
-export function Standing(props: { place: LogPlace; stream: Stream }) {
+export function Standing(props: { place: LogPlace; stream: Stream; tight?: boolean }) {
   const s = () => props.stream
   const start = () => {
     const i = s().at()
@@ -370,21 +375,27 @@ export function Standing(props: { place: LogPlace; stream: Stream }) {
     return here.find((l) => l.level === 'error') ?? here[0] ?? null
   })
   const times = createMemo(() => troubles(s().bars().hour).length)
+  const title = createMemo(() => {
+    const at = s().at()
+    if (at === null)
+      return !s().bars().whole
+        ? 'Reading these hours…'
+        : times()
+          ? `It went wrong ${times() === 1 ? 'once' : `${grouped(times())} times`}`
+          : 'Nothing went wrong'
+    const l = first()
+    if (!l) return countsText(s().bars().hour, at)
+    const [sentence, log] = [props.place.sentenceOf(l), props.place.said().value]
+    const time = sentence && log ? timeText(sentence, log, l.at) : null
+    return time ? `${wrongText(l)}, ${time}` : wrongText(l)
+  })
   return (
-    <Row gap={8} align="center" testTag="standing">
-      <Column weight={1} gap={2}>
-        <Text role="strong" maxLines={2}>
-          {start() === null
-            ? !s().bars().whole
-              ? 'Reading these hours…'
-              : times()
-                ? `It went wrong ${times() === 1 ? 'once' : `${grouped(times())} times`}`
-                : 'Nothing went wrong'
-            : first()
-              ? `${first()?.who}: ${first()?.text}`
-              : countsText(s().bars().hour, s().at() as number)}
-        </Text>
-        <Row gap={6} align="center">
+    <Column gap={2} testTag="standing">
+      <Text role="title" size={room() === 'phone' ? 28 : props.tight ? 20 : 26} maxLines={3} testTag="standing-title">
+        {title()}
+      </Text>
+      <Row gap={8} align="center">
+        <Row gap={6} align="center" weight={1}>
           <Timestamp
             visible={start() !== null}
             at={first()?.at ?? start()}
@@ -400,32 +411,35 @@ export function Standing(props: { place: LogPlace; stream: Stream }) {
                 : ''}
           </Text>
         </Row>
-      </Column>
-      <IconButton
-        testTag="trouble-before"
-        icon="chevron-up"
-        label="The trouble before"
-        enabled={s().canStep(-1)}
-        onPress={() => s().step(-1)}
-      />
-      <IconButton
-        testTag="trouble-after"
-        icon="chevron-down"
-        label="The trouble after"
-        enabled={s().canStep(1)}
-        onPress={() => s().step(1)}
-      />
-    </Row>
+        <IconButton
+          testTag="trouble-before"
+          icon="chevron-up"
+          label="The trouble before"
+          enabled={s().canStep(-1)}
+          onPress={() => s().step(-1)}
+        />
+        <IconButton
+          testTag="trouble-after"
+          icon="chevron-down"
+          label="The trouble after"
+          enabled={s().canStep(1)}
+          onPress={() => s().step(1)}
+        />
+      </Row>
+    </Column>
   )
 }
 
 // ── The lines ───────────────────────────────────────────────────────────────
 
-/** A murmur of so many lines or more fills its strip. */
-const WIDE = 60
+/** The bar of a murmur: two dp a line, and no longer than this. */
+const WIDE = 130
+/** What stands between the lines (0: a minute, a silence, what got lost), a line, what is routine, the line that broke it. */
 interface Shown {
   key: string
   kind: 0 | 1 | 2 | 3
+  isMinute: boolean
+  isNote: boolean
   at: number
   style: 'time' | 'dateTime'
   sec: string
@@ -439,12 +453,15 @@ interface Shown {
   times: string
   many: boolean
   selected: boolean
-  role: 'body' | 'strong'
+  role: LineRole
   counts: number[]
   wide: number
   hues: Hue[]
 }
+type LineRole = 'body' | 'strong' | 'title'
 const EMPTY: Omit<Shown, 'key' | 'kind'> = {
+  isMinute: false,
+  isNote: false,
   at: 0,
   style: 'time',
   sec: '',
@@ -462,25 +479,38 @@ const EMPTY: Omit<Shown, 'key' | 'kind'> = {
   wide: WIDE,
   hues: [],
 }
-function shownOf(p: LogPlace, r: LogRow, half: boolean): Shown {
+/** A desk's own row takes any size; elsewhere a line is the catalogue's row, whose title has one. */
+const ownRow = () => room() === 'desk'
+/** What it says is as big as how much it matters: the line that broke it, the one that is open, any other. */
+const roleOf = (r: LogRow | undefined, open: boolean): LineRole =>
+  r?.kind === 'line' && r.broke ? 'title' : open ? 'strong' : 'body'
+function shownOf(p: LogPlace, r: LogRow): Shown {
   if (r.kind === 'minute')
-    return { ...EMPTY, key: r.key, kind: 0, at: r.at, style: isFar(r.at, now()) ? 'dateTime' : 'time' }
-  if (r.kind === 'note') return { ...EMPTY, key: r.key, kind: 3, text: r.text, tone: r.tone }
+    return {
+      ...EMPTY,
+      key: r.key,
+      kind: 0,
+      isMinute: true,
+      at: r.at,
+      style: isFar(r.at, now()) ? 'dateTime' : 'time',
+    }
+  if (r.kind === 'note') return { ...EMPTY, key: r.key, kind: 0, isNote: true, text: r.text, tone: r.tone }
   if (r.kind === 'murmur')
     return {
       ...EMPTY,
       key: r.key,
       kind: 2,
-      text: murmurText(r, half),
+      text: murmurText(r),
+      times: grouped(r.lines),
       counts: r.each,
       hues: r.who.map(p.hueOf),
-      wide: Math.max(WIDE, r.lines),
+      wide: Math.max(4, Math.min(WIDE, r.lines * 2)),
     }
   const l = r.line
   return {
     ...EMPTY,
     key: r.key,
-    kind: 1,
+    kind: r.broke && !ownRow() ? 3 : 1,
     at: l.at,
     sec: seconds(l.at),
     text: r.text,
@@ -492,13 +522,15 @@ function shownOf(p: LogPlace, r: LogRow, half: boolean): Shown {
     times: `×${grouped(r.times)}`,
     many: r.times > 1,
     selected: untrack(p.line)?.key === r.key,
-    role: untrack(p.line)?.key === r.key ? 'strong' : 'body',
+    role: roleOf(r, untrack(p.line)?.key === r.key),
   }
 }
 
 /** The most columns side by side, and the fields of a row each of them reads. */
 const LANES = [0, 1, 2, 3, 4] as const
 type Cells = Record<string, string | boolean>
+/** What is routine, in a column too narrow for a drawing: a bar as long as it is many, and how many. */
+const barOf = (lines: number) => `${'▂'.repeat(Math.max(1, Math.min(10, Math.round(lines / 6))))} ${grouped(lines)}`
 function cellsOf(cells: readonly (LogRow | null)[]): Cells {
   const out: Cells = {}
   for (const i of LANES) {
@@ -509,11 +541,18 @@ function cellsOf(cells: readonly (LogRow | null)[]): Cells {
       : line
         ? `${line.text}${line.times > 1 ? `  ×${grouped(line.times)}` : ''}`
         : r.kind === 'murmur'
-          ? many(r.lines, 'usual line')
+          ? barOf(r.lines)
           : r.kind === 'note'
             ? r.text
             : ''
-    out[`m${i}`] = !line ? 'faint' : wrong(line.line.level) ? TONE[line.line.level] : 'secondary'
+    out[`m${i}`] = line
+      ? wrong(line.line.level)
+        ? TONE[line.line.level]
+        : 'secondary'
+      : r?.kind === 'note'
+        ? r.tone
+        : 'faint'
+    out[`r${i}`] = line?.broke ? 'title' : r?.kind === 'note' ? 'strong' : 'small'
   }
   return out
 }
@@ -526,8 +565,8 @@ export function useRows(
   /** Some of the lines of that time were left out. */
   thinned: Accessor<boolean>,
   lanes: readonly string[] | null = null,
-  /** They stand in half a page. */
-  half = false,
+  /** They begin at a moment a person went to. */
+  opened: Accessor<boolean> = () => true,
 ) {
   const rows = createList<Shown>({ key: 'key', kind: 'kind' })
   const byKey = new Map<string, LogRow>()
@@ -541,8 +580,15 @@ export function useRows(
   createEffect(() => {
     p.names()
     const { search, problems } = p.filter()
-    const opts = { folded: !search, open: open(), holes: holes(), whole: !problems && !thinned() }
     const all = lines()
+    const opts = {
+      folded: !search,
+      open: open(),
+      holes: holes(),
+      whole: !problems && !thinned(),
+      // Told from all the voices: what one says because another fell began nothing.
+      broke: search ? undefined : brokeOf(all, opened()),
+    }
     const made = lanes ? slotsOf(all, lanes, opts) : rowsOf(all, opts)
     untrack(() => {
       byKey.clear()
@@ -550,12 +596,14 @@ export function useRows(
         made.map((r) => {
           if (r.kind !== 'slot') {
             byKey.set(r.key, r)
-            return shownOf(p, r, half)
+            return shownOf(p, r)
           }
           r.cells.forEach((cell, i) => {
             if (cell) byKey.set(`${r.key} ${i}`, cell)
           })
-          return { ...EMPTY, key: r.key, kind: 1, sec: seconds(r.at), ...cellsOf(r.cells) }
+          // A silence has no time of its own.
+          const spoken = r.cells.some((cell) => cell && cell.kind !== 'note')
+          return { ...EMPTY, key: r.key, kind: 1, sec: spoken ? seconds(r.at) : '', ...cellsOf(r.cells) }
         }),
       )
     })
@@ -563,12 +611,12 @@ export function useRows(
   createEffect((had: string | null) => {
     const key = p.line()?.key ?? null
     if (had !== key) {
-      if (had) rows.update(had, { selected: false, role: 'body' })
-      if (key) rows.update(key, { selected: true, role: 'strong' })
+      if (had) rows.update(had, { selected: false, role: roleOf(byKey.get(had), false) })
+      if (key) rows.update(key, { selected: true, role: roleOf(byKey.get(key), true) })
     }
     return key
   }, null)
-  const desk = room() === 'desk'
+  const desk = ownRow()
   const lineAt = (key: string): LogLine | undefined => {
     const r = byKey.get(key)
     return r?.kind === 'line' ? r.line : undefined
@@ -584,6 +632,7 @@ export function useRows(
     <Button
       kind="ghost"
       small
+      testTag="each"
       height={desk ? 22 : undefined}
       visible={at.row.many}
       a11yLabel="Show each of them"
@@ -593,9 +642,19 @@ export function useRows(
   )
   const templates = [
     (row: Bound<Shown>) => (
-      <Row padding={[14, 16, 4, 16]}>
-        <Timestamp at={row.at} style={row.style} role="codeSmall" tone="secondary" />
-      </Row>
+      <Column>
+        <Row padding={[14, 16, 4, 16]} visible={row.isMinute}>
+          <Timestamp at={row.at} style={row.style} role="codeSmall" tone="secondary" />
+        </Row>
+        <Text
+          testTag="between"
+          role="strong"
+          tone={row.tone}
+          text={row.text}
+          visible={row.isNote}
+          padding={[12, 16, 12, desk && !lanes ? 178 : lanes ? 84 : 106]}
+        />
+      </Column>
     ),
     (row: Bound<Shown>) =>
       lanes ? (
@@ -607,8 +666,8 @@ export function useRows(
               <Column weight={1} padding={[4, 10]}>
                 <Text
                   testTag={`lane-${i}`}
-                  role="small"
-                  maxLines={4}
+                  role={(row as unknown as Record<string, Bound<{ x: LineRole }>['x']>)[`r${i}`]}
+                  maxLines={6}
                   tone={(row as unknown as Record<string, Bound<{ x: Tone }>['x']>)[`m${i}`]}
                   text={(row as unknown as Record<string, Bound<{ x: string }>['x']>)[`t${i}`]}
                   onPress={(item: Shown) => pick(`${item.key} ${i}`)}
@@ -659,28 +718,53 @@ export function useRows(
         />
       ),
     (row: Bound<Shown>) => (
-      <Row gap={10} align="center" padding={[2, 16, 2, desk ? 178 : 100]}>
-        <Meter width={90} thickness={5} values={row.counts} hues={row.hues} max={row.wide} />
+      <Row gap={10} align="center" padding={[2, 16, 2, desk ? 178 : 106]}>
+        <Meter width={row.wide} thickness={5} values={row.counts} hues={row.hues} />
+        {/* Only how many: words here would read as something that happened. */}
         <Text
           testTag="murmur"
-          role="small"
-          tone="muted"
+          role="codeSmall"
+          tone="faint"
           weight={1}
-          maxLines={desk ? 1 : 2}
-          text={row.text}
+          align={room() === 'phone' ? 'end' : 'start'}
+          maxLines={1}
+          text={row.times}
+          a11yLabel={row.text}
           onPress={(item: Shown) => pick(item.key)}
         />
       </Row>
     ),
     (row: Bound<Shown>) => (
-      <Text role="small" tone={row.tone} text={row.text} padding={[6, 16, 6, desk && !lanes ? 178 : 100]} />
+      <Row align="start" padding={[10, 16, 10, 14]}>
+        <Column width={16} padding={[4, 0, 0, 0]}>
+          <StatusDot hue={row.hue} />
+        </Column>
+        <Column width={64}>
+          <Text role="codeSmall" tone={row.mark} text={row.sec} />
+          <Text role="codeSmall" tone="muted" maxLines={1} text={row.who} />
+        </Column>
+        <Spacer size={12} />
+        <Text
+          testTag="line-row"
+          weight={1}
+          maxLines={6}
+          role="title"
+          text={row.text}
+          onPress={(item: Shown) => pick(item.key)}
+          onLongPress={(item: Shown) => void lineMenu(p, lineAt(item.key))}
+        />
+        <Many row={row} />
+        <Icon name="chevron-right" tone="muted" size={16} visible={row.selected} />
+      </Row>
     ),
   ]
   return { rows, templates }
 }
 
-/** So wide is a column of a voice at least. */
-const LANE = 160
+/** From so wide on, every environment stands down the side of a log too. */
+export const SIDE = 1280
+/** So wide is a column of a voice at least, with the panel of a line beside them all. */
+const LANE = 130
 /** Every line in its order, or side by side with a column for each voice. */
 export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean }) {
   const p = () => props.place
@@ -691,7 +775,8 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
     () => {
       if (!props.lanes) return []
       const one = p().filter().worker
-      const wide = Math.floor((iii.env.width - (iii.env.width >= 1280 ? 700 : 460)) / LANE)
+      // As many with a line open as without: a column that comes or goes would take the place a person reads at.
+      const wide = Math.floor((iii.env.width - (iii.env.width >= SIDE ? 698 : 450)) / LANE)
       return one !== null
         ? [one]
         : all()
@@ -708,6 +793,7 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
       f().holes,
       () => s().hushed() > 0,
       props.lanes ? voices() : null,
+      () => f().at().at !== null,
     )
     return (
       <List
@@ -869,7 +955,7 @@ async function lineMenu(p: LogPlace, l: LogLine | undefined): Promise<void> {
 // ── Under them ──────────────────────────────────────────────────────────────
 
 /** Who speaks, how often; a tap leaves only that voice, another brings the rest back. */
-export function Voices(props: { place: LogPlace; stream: Stream }) {
+export function Voices(props: { place: LogPlace; stream: Stream; onSearch?: () => void }) {
   const p = () => props.place
   const all = () => props.stream.facets()
   const one = () => p().filter().worker
@@ -881,18 +967,14 @@ export function Voices(props: { place: LogPlace; stream: Stream }) {
   return (
     <Scroll axis="horizontal" gap={8} testTag="voices" padding={[8, 16]}>
       <Row gap={8} align="center">
-        <Show when={p().filter().version}>
-          {(id) => (
-            <Chip
-              testTag="version"
-              text={`Only ${numbered(p(), id())}`}
-              icon="x"
-              selected
-              a11yLabel={`Only the lines of ${numbered(p(), id())}. Show every version`}
-              onPress={() => p().ask({ version: null })}
-            />
+        <Show when={props.onSearch}>
+          {(open) => (
+            <Show when={!p().filter().search}>
+              <Chip testTag="search" text="Search" icon="search" onPress={() => open()()} />
+            </Show>
           )}
         </Show>
+        <Narrowed place={p()} but={props.onSearch ? ['worker', 'problems'] : ['worker', 'problems', 'words']} />
         <Chip
           testTag="problems"
           text={`Problems ${all() ? grouped(all()?.problems ?? 0) : ''}`.trim()}
@@ -919,8 +1001,8 @@ export function Voices(props: { place: LogPlace; stream: Stream }) {
   )
 }
 
-/** Whether it follows the present, how, and what waits below. */
-export function LiveBar(props: { place: LogPlace; stream: Stream }) {
+/** Whether it follows the present, or since when it doesn't, and what waits below. */
+export function LiveBar(props: { place: LogPlace; stream: Stream; tight?: boolean; onShort?: () => void }) {
   const f = () => props.stream.feed
   // What was just written is on its way to the screen: only what stays below for a moment waits.
   const [waits, setWaits] = createSignal(false)
@@ -930,25 +1012,62 @@ export function LiveBar(props: { place: LogPlace; stream: Stream }) {
     onCleanup(() => clearTimeout(soon))
   })
   const stopped = () => props.place.env().status === 'stopped'
+  /** The moment it stands at: the one a person went to, or the newest line when it was paused. */
+  const paused = createMemo(() => {
+    if (stopped() || f().live()) return null
+    const had = untrack(f().lines)
+    return f().at().at ?? had[had.length - 1]?.at ?? now()
+  })
+  /** Beside an open line there is no room to read what one types. */
+  const field = () => room() !== 'phone' && !props.tight
+  const follows = () => f().live() && !(waits() && f().waiting() > 0)
+  const small = () =>
+    [
+      waits() && f().waiting() ? many(f().waiting(), 'new line') : null,
+      props.stream.hushed() ? `${grouped(props.stream.hushed())} quiet` : null,
+    ]
+      .filter((x) => x)
+      .join(' · ')
   return (
-    <Row gap={8} align="center" padding={[8, 16]} testTag="live-bar">
-      <StatusDot tone="ok" visible={f().live() && !!f().how()} />
-      <Text role="small" tone="muted" weight={1} maxLines={1} testTag="how">
-        {stopped()
-          ? 'It is stopped'
-          : !f().live()
-            ? 'It stands still'
-            : f().how() === 'asked'
-              ? 'Read every 5 seconds'
-              : f().how() === 'stream'
-                ? 'As it is written'
-                : 'Connecting…'}
-      </Text>
-      <Text role="small" tone="muted" visible={props.stream.hushed() > 0} testTag="hushed">
-        {`${grouped(props.stream.hushed())} quiet`}
-      </Text>
+    <Row gap={10} align="center" padding={[8, 16]} testTag="live-bar">
+      <Show when={props.onShort}>
+        {(short) => (
+          <Button testTag="in-short" kind="outline" small onPress={() => short()()}>
+            In short
+          </Button>
+        )}
+      </Show>
+      <Column weight={field() ? undefined : 1}>
+        <Row gap={6} align="center">
+          <StatusDot tone="ok" visible={f().live() && !!f().how()} />
+          <Text role="smallStrong" maxLines={1} testTag="follows">
+            {stopped()
+              ? 'It is stopped'
+              : paused() !== null
+                ? 'Paused at'
+                : f().how() === 'asked'
+                  ? 'Live, every 5 s'
+                  : f().how() === 'stream'
+                    ? 'Live'
+                    : 'Connecting…'}
+          </Text>
+          <Timestamp
+            testTag="paused-at"
+            visible={paused() !== null}
+            at={paused()}
+            style={isFar(paused() ?? now(), now()) ? 'dateTime' : 'time'}
+            role="smallStrong"
+          />
+        </Row>
+        <Text role="small" tone="muted" maxLines={1} visible={!!small()} testTag="waits">
+          {small()}
+        </Text>
+      </Column>
+      <Show when={field()}>
+        <SearchField place={props.place} />
+      </Show>
       <Show
-        when={f().live() && !(waits() && f().waiting())}
+        when={follows()}
         fallback={
           <Button
             testTag="live"
@@ -956,34 +1075,61 @@ export function LiveBar(props: { place: LogPlace; stream: Stream }) {
             small
             icon="arrow-down"
             enabled={!stopped()}
-            keys="l"
+            keys={room() === 'desk' ? 'l' : undefined}
             onPress={() => props.stream.key('live')}
           >
-            {f().waiting() ? many(f().waiting(), 'new line') : 'Live'}
+            Go live
           </Button>
         }
       >
-        <Button testTag="pause" kind="outline" small icon="pause" keys="l" onPress={() => f().pause()}>
-          Stand still
+        <Button
+          testTag="pause"
+          kind="outline"
+          small
+          icon="pause"
+          keys={room() === 'desk' ? 'l' : undefined}
+          onPress={() => f().pause()}
+        >
+          Pause
         </Button>
       </Show>
     </Row>
   )
 }
 
-/** A phone and a fold: the hours, the lines, who speaks. */
-export function StreamColumn(props: { place: LogPlace; stream: Stream; lanes?: boolean }) {
+/** The hours, the lines, who speaks. */
+export function StreamColumn(props: {
+  place: LogPlace
+  stream: Stream
+  lanes?: boolean
+  /** A line stands open beside it, and little room is left. */
+  tight?: boolean
+  /** Back to what it says in short, where no tabs offer it. */
+  onShort?: () => void
+}) {
+  const [searching, setSearching] = createSignal(false)
   return (
     <Column weight={1}>
       <Column gap={8} padding={[4, 16, 8, 16]}>
         <Hours place={props.place} stream={props.stream} />
-        <Standing place={props.place} stream={props.stream} />
+        <Standing place={props.place} stream={props.stream} tight={props.tight} />
       </Column>
       <Divider />
       <Lines place={props.place} stream={props.stream} lanes={props.lanes} />
       <Divider />
-      <Voices place={props.place} stream={props.stream} />
-      <LiveBar place={props.place} stream={props.stream} />
+      <Show
+        when={searching()}
+        fallback={
+          <Voices
+            place={props.place}
+            stream={props.stream}
+            onSearch={room() === 'phone' ? () => setSearching(true) : undefined}
+          />
+        }
+      >
+        <SearchRow place={props.place} onDone={() => setSearching(false)} />
+      </Show>
+      <LiveBar place={props.place} stream={props.stream} tight={props.tight} onShort={props.onShort} />
     </Column>
   )
 }

@@ -6,6 +6,7 @@
  * shop waits for its carrier. Everything here is made up.
  */
 
+import type { TestHost } from '@iii-dev/native-ui/testing'
 import { at, DEATHS, HOUR, iso, type Json, MINUTE, NOW } from './world'
 
 const SECOND = 1000
@@ -226,7 +227,11 @@ function shop(): Written[] {
   const r = rand(214)
   for (let i = 0; i < 160; i++)
     one(NOW - 3 * HOUR + i * 66_000 + Math.floor(r() * 30_000), 5000 + i, 60 + Math.floor(r() * 90), hex(9000 + i))
-  one(at(0, 15, 8, 11) + 412, 5120, 634, ORDER)
+  const t = at(0, 15, 8, 11) + 412
+  // Two others at the same time: the carrier was slow for one of the three.
+  one(t - 900, 5118, 88, hex(9998))
+  one(t, 5120, 634, ORDER)
+  one(t + 340, 5121, 71, hex(9999))
   return out.sort((a, b) => a.t - b.t)
 }
 
@@ -450,6 +455,15 @@ export function answerLines(p: Json): Json {
 }
 
 /** The worker of the tests, with a log behind it. */
+/** The places of a text's roles and tones in the catalogue: a row of a list has them as numbers. */
+export const ROLE = { body: 0, strong: 1, small: 3, title: 7 } as const
+export const TONES = { secondary: 1, muted: 2 } as const
+/** To another view of a log: a choice where there is room for one, a button at the foot of a phone. */
+export async function show(host: TestHost, view: 'In short' | 'Every line' | 'Side by side' | 'Two versions') {
+  if (host.findAll('view').length) return host.select('view', (host.prop('view', 'options') as string[]).indexOf(view))
+  return host.press(view === 'In short' ? 'in-short' : 'every-line')
+}
+
 export const LOGS: Record<string, (payload: Json) => unknown> = {
   'iii-cloud::logs::said': (p) => answerSaid(p),
   'iii-cloud::logs::lines': answerLines,

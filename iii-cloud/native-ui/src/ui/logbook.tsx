@@ -162,7 +162,7 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
     const holes = createMemo((): readonly Hole[] =>
       leaf().value?.cut ? [{ at: leaf().value?.lines[0]?.at ?? 0, text: 'There are more lines before these' }] : [],
     )
-    const { rows, templates } = useRows(p(), lines, holes, onlyMine, null, true)
+    const { rows, templates } = useRows(p(), lines, holes, onlyMine)
     const d = side.of
     return (
       <Show
