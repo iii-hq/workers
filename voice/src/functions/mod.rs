@@ -23,9 +23,11 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
 use crate::call::driver::Calls;
+use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::engine::Engine;
 use crate::events::Emitter;
+use crate::problem::Side;
 use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::steps::Steps;
@@ -42,6 +44,35 @@ pub struct AppState {
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
     pub desk: Arc<choices::Desk>,
+    /// Tells a step of a pipe from the other calls.
+    pub steps: Steps,
+}
+
+impl AppState {
+    /// An error when the call being answered is a step and `cfg` gives this
+    /// side to a service or to another server: the sound or the text would
+    /// leave, and be paid, with the yes to the pipe. `cfg` is what the call
+    /// then works with, so a choice made meanwhile changes nothing here.
+    async fn refuse_paid_step(
+        &self,
+        id: &str,
+        cfg: &WorkerConfig,
+        side: Side,
+    ) -> Result<(), String> {
+        let what = match side {
+            Side::Listening if cfg.stt.backend.is_elsewhere() => "sound",
+            Side::Reading if cfg.tts.backend.is_elsewhere() => "text",
+            _ => return Ok(()),
+        };
+        let refused = self.steps.refuse(id).await;
+        refused.map_err(|error| {
+            let why = match error {
+                Error::Handler(why) => why,
+                other => other.to_string(),
+            };
+            format!("The {what} would go to a service or another server, which may charge: {why}")
+        })
+    }
 }
 
 /// One entry of the wire surface: what a caller sees for one function.
@@ -142,16 +173,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 macro_rules! register {
-    ($iii:expr, $state:expr, $steps:expr, $id:expr, $desc:expr, $handler:path, $metadata:expr) => {{
+    ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path, $metadata:expr) => {{
         let state = $state.clone();
-        let steps = NOT_AS_A_STEP.contains(&$id).then(|| $steps.clone());
         $iii.register_function(
             $id,
             RegisterFunction::new_async(move |Checked { request, sent }| {
-                let (state, steps) = (state.clone(), steps.clone());
+                let state = state.clone();
                 async move {
-                    if let Some(steps) = steps {
-                        steps.refuse($id).await?;
+                    if NOT_AS_A_STEP.contains(&$id) {
+                        state.steps.refuse($id).await?;
                     }
                     let answer = $handler(&state, request).await;
                     answer.map_err(|error| Error::Handler(sent.hide(error)))
@@ -166,14 +196,17 @@ macro_rules! register {
 
 /// Who hears the person, what may spend from their account, and what brings or
 /// deletes a model, is theirs to allow one call at a time. A step of a pipe
-/// runs with the yes to the pipe.
-const NOT_AS_A_STEP: [&str; 6] = [
+/// runs with the yes to the pipe. What only spends when a service listens or
+/// reads asks [`AppState::refuse_paid_step`] by itself.
+const NOT_AS_A_STEP: [&str; 7] = [
     choices::SET_ID,
     choices::REMOVE_ID,
     choices::CHECK_ID,
     voices::SAMPLE_ID,
     catalog::DOWNLOAD_ID,
     catalog::REMOVE_ID,
+    // For a microphone and a speaker, which a pipe has not.
+    call::START_ID,
 ];
 
 /// Functions no worker may observe: they get or answer sound, or the token
@@ -203,11 +236,9 @@ fn ten_a_second(title: &str) -> serde_json::Value {
 
 /// Register every public function.
 pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
-    let steps = Steps::new(iii.clone());
     register!(
         iii,
         state,
-        steps,
         dictation::START_ID,
         dictation::START_DESC,
         dictation::start,
@@ -216,7 +247,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         dictation::PUSH_ID,
         dictation::PUSH_DESC,
         dictation::push,
@@ -225,7 +255,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         dictation::STOP_ID,
         dictation::STOP_DESC,
         dictation::stop,
@@ -234,7 +263,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         dictation::LIST_ID,
         dictation::LIST_DESC,
         dictation::list,
@@ -243,7 +271,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         call::START_ID,
         call::START_DESC,
         call::start,
@@ -252,7 +279,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         call::PUSH_ID,
         call::PUSH_DESC,
         call::push,
@@ -261,7 +287,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         call::CUT_ID,
         call::CUT_DESC,
         call::cut,
@@ -270,7 +295,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         call::STOP_ID,
         call::STOP_DESC,
         call::stop,
@@ -279,7 +303,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         transcribe::ID,
         transcribe::DESC,
         transcribe::handle,
@@ -288,7 +311,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         setup::ID,
         setup::DESC,
         setup::detect_language,
@@ -297,7 +319,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         speak::ID,
         speak::DESC,
         speak::handle,
@@ -306,7 +327,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         speech_prepare::ID,
         speech_prepare::DESC,
         speech_prepare::handle,
@@ -315,7 +335,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         speak::STOP_ID,
         speak::STOP_DESC,
         speak::stop,
@@ -324,7 +343,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         catalog::LIST_ID,
         catalog::LIST_DESC,
         catalog::list,
@@ -333,7 +351,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         catalog::INSPECT_CUSTOM_ID,
         catalog::INSPECT_CUSTOM_DESC,
         catalog::inspect_custom,
@@ -342,7 +359,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         catalog::DOWNLOAD_ID,
         catalog::DOWNLOAD_DESC,
         catalog::download,
@@ -351,7 +367,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         catalog::REMOVE_ID,
         catalog::REMOVE_DESC,
         catalog::remove,
@@ -360,7 +375,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         doctor::ID,
         doctor::DESC,
         doctor::handle,
@@ -369,7 +383,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         choices::LIST_ID,
         choices::LIST_DESC,
         choices::list,
@@ -378,7 +391,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         choices::SET_ID,
         choices::SET_DESC,
         choices::set,
@@ -387,7 +399,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         choices::CHECK_ID,
         choices::CHECK_DESC,
         choices::check,
@@ -396,7 +407,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         choices::CANCEL_ID,
         choices::CANCEL_DESC,
         choices::cancel,
@@ -405,7 +415,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         choices::REMOVE_ID,
         choices::REMOVE_DESC,
         choices::remove,
@@ -414,7 +423,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         voices::LIST_ID,
         voices::LIST_DESC,
         voices::list,
@@ -423,7 +431,6 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
-        steps,
         voices::SAMPLE_ID,
         voices::SAMPLE_DESC,
         voices::sample,

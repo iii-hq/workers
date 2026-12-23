@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, catalog};
 use crate::problem::WayOut;
-use crate::{audio, language_choice, memory, models, whisper_cpp};
+use crate::{audio, language_choice, memory, models, screens, whisper_cpp};
 
 pub const ID: &str = "voice::setup::detect_language";
 pub const DESC: &str = "Detect spoken language from a short 16 kHz mono PCM16 sample, with embedded \
@@ -42,7 +42,9 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
     let model = models::find(MODEL).ok_or("Whisper tiny is missing from the model catalog")?;
     let dir = cfg.models_path();
     if !model.is_installed(&dir) {
-        if !req.download {
+        // Whoever else asks brings it with voice::models::download, which has
+        // its size in the call.
+        if !req.download || !screens::is_calling() {
             let mut missing = language_choice::missing("auto", model);
             missing.message = format!(
                 "Finding out your language takes {}, a download of {}.",

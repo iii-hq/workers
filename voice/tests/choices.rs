@@ -9,7 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use common::Bus;
-use iii_sdk::{InitOptions, register_worker};
+use iii_sdk::protocol::Caller;
+use iii_sdk::{InitOptions, InvocationCtx, register_worker};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -18,9 +19,10 @@ use voice::call::driver::Calls;
 use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
-use voice::functions::{AppState, choices, setup, voices};
+use voice::functions::{AppState, catalog, choices, dictation, setup, speak, transcribe, voices};
 use voice::problem::Problem;
 use voice::session::Sessions;
+use voice::steps::Steps;
 use voice::store::Store;
 use voice::tts::Speaker;
 
@@ -100,6 +102,30 @@ impl Downloads {
     }
 }
 
+/// Runs a handler as the engine does for a call of the worker `who`.
+async fn called_by<T>(who: Option<&str>, handler: impl Future<Output = T>) -> T {
+    let caller = who.map(|name| Caller {
+        worker_id: Some(format!("c-{name}")),
+        worker_name: Some(name.to_string()),
+        ..Caller::default()
+    });
+    let invocation = InvocationCtx {
+        function_id: "voice::test".into(),
+        invocation_id: "i-1".into(),
+        caller,
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(invocation, handler).await
+}
+
+/// Who is not one of the person's screens: an agent of the harness, `iii call`,
+/// a machine over the mesh, a call the engine doesn't say whose it is.
+const OTHERS: [Option<&str>; 4] = [Some("harness"), Some("iii-cli:call"), Some("mesh"), None];
+
 /// Waits for `it` for two seconds at most.
 async fn soon(what: &str, it: impl Fn() -> bool) {
     for _ in 0..200 {
@@ -134,6 +160,7 @@ impl World {
         let sessions = Sessions::new(iii.clone(), engine.clone(), emitter.clone(), cfg.clone());
         let state = AppState {
             sessions: Arc::new(sessions),
+            steps: Steps::new(iii.clone()),
             calls: Arc::new(Calls::default()),
             speaker: Arc::new(Speaker::new(emitter.clone())),
             iii,
@@ -192,9 +219,14 @@ impl World {
         serde_json::to_value(listed.unwrap()).unwrap()
     }
 
+    /// As a page of the ADE, where the size is on the button.
     async fn set(&self, request: Value) -> Result<Value, Problem> {
+        self.set_as(Some("browser:387093df"), request).await
+    }
+
+    async fn set_as(&self, who: Option<&str>, request: Value) -> Result<Value, Problem> {
         let request = serde_json::from_value(request).unwrap();
-        match choices::set(&self.state, request).await {
+        match called_by(who, choices::set(&self.state, request)).await {
             Ok(answer) => Ok(serde_json::to_value(answer).unwrap()),
             Err(error) => Err(Problem::of(&error).unwrap_or_else(|| panic!("{error}"))),
         }
@@ -716,16 +748,208 @@ async fn a_language_is_not_found_out_with_a_download_nobody_said_yes_to() {
     *world.state.cfg.write().await = Arc::new(cfg);
     let loud = (0..3 * 16_000).flat_map(|at| (at as i16 % 400 * 20).to_le_bytes());
     let loud: Vec<u8> = loud.collect();
-    let request = setup::Request {
-        pcm16_base64: base64::engine::general_purpose::STANDARD.encode(loud),
-        download: false,
+    let sound = base64::engine::general_purpose::STANDARD.encode(loud);
+    let detect = |who, download| {
+        let pcm16_base64 = sound.clone();
+        let request = setup::Request {
+            pcm16_base64,
+            download,
+        };
+        called_by(who, setup::detect_language(&world.state, request))
     };
-    let refused = setup::detect_language(&world.state, request).await;
-    let refused = refused.expect_err("it has no model");
-    let problem = Problem::of(&refused).unwrap_or_else(|| panic!("{refused}"));
-    assert_eq!(problem.code, "model_missing");
-    assert_eq!(
-        problem.message,
-        "Finding out your language takes Whisper tiny (multilingual), a download of 78 MB."
-    );
+    let page = Some("browser:387093df");
+    let mut refusals = vec![detect(page, false).await];
+    // Nor by who has no button with the size on it.
+    for who in OTHERS {
+        refusals.push(detect(who, true).await);
+    }
+    for refused in refusals {
+        let refused = refused.expect_err("it has no model");
+        let problem = Problem::of(&refused).unwrap_or_else(|| panic!("{refused}"));
+        assert_eq!(problem.code, "model_missing");
+        assert_eq!(
+            problem.message,
+            "Finding out your language takes Whisper tiny (multilingual), a download of 78 MB."
+        );
+    }
+    let tried = detect(page, true)
+        .await
+        .expect_err("nothing can be written");
+    assert!(Problem::of(&tried).is_none(), "{tried}");
+}
+
+#[tokio::test]
+async fn whoever_has_no_button_says_the_size_of_a_download() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let (world, downloads) = World::downloading(json!({ "stt": { "backend": "off" } })).await;
+    let download = |who, request: Value| {
+        let request = serde_json::from_value(request).unwrap();
+        called_by(who, catalog::download(&world.state, request))
+    };
+    let listed = catalog::list(&world.state, Default::default()).await;
+    let listed = serde_json::to_value(listed.unwrap()).unwrap();
+    let mut models = listed["models"].as_array().unwrap().iter();
+    let tiny = models.find(|model| model["id"] == "whisper-tiny").unwrap();
+    assert_eq!(tiny["download_size"], "78 MB");
+    let mut models = listed["models"].as_array().unwrap().iter();
+    let active = models
+        .find(|model| model["id"] == listed["active"])
+        .unwrap();
+
+    // A download fails at once here: what is not refused gets that far.
+    let cfg = WorkerConfig {
+        models_dir: file.path().join("models").to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    let before = std::mem::replace(&mut *world.state.cfg.write().await, Arc::new(cfg));
+    for who in OTHERS {
+        for (request, model) in [
+            (json!({}), "zipformer-en-20m"),
+            // Its own size, and the question would not say of what.
+            (
+                json!({ "size": active["download_size"] }),
+                "zipformer-en-20m",
+            ),
+            (json!({ "id": "whisper-tiny" }), "whisper-tiny"),
+            (
+                json!({ "id": "whisper-tiny", "size": "7 MB" }),
+                "whisper-tiny",
+            ),
+        ] {
+            let refused = download(who, request.clone()).await.expect_err("refused");
+            let problem = Problem::of(&refused).unwrap_or_else(|| panic!("{refused}"));
+            assert_eq!(problem.code, "size_not_said", "{who:?}: {request}");
+            let id = problem.model.unwrap().id;
+            assert!(problem.message.contains(&id), "{}", problem.message);
+            assert!(problem.message.contains("size \""), "{}", problem.message);
+            assert_eq!(id, model);
+        }
+        let said = json!({ "id": "whisper-tiny", "size": "78 MB" });
+        let tried = download(who, said)
+            .await
+            .expect_err("nothing can be written");
+        assert!(Problem::of(&tried).is_none(), "{who:?}: {tried}");
+    }
+    // Its own screens go on as they did, and so do older ones.
+    for screen in [
+        "browser:387093df",
+        "ide-android-1a2b-3c4d5e6f",
+        "iii-desktop-1a2b3c4d",
+    ] {
+        for request in [json!({}), json!({ "id": "whisper-tiny" })] {
+            let tried = download(Some(screen), request).await.expect_err("as above");
+            assert!(Problem::of(&tried).is_none(), "{screen}: {tried}");
+        }
+    }
+
+    // A choice that brings its model is a download too.
+    *world.state.cfg.write().await = before;
+    for who in OTHERS {
+        let refused = world.set_as(who, yes_to(ACCURATE, false)).await;
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "size_not_said", "{who:?}");
+        assert!(refused.message.contains("671 MB"), "{}", refused.message);
+        let mut wrong = yes_to(ACCURATE, false);
+        wrong["size"] = json!("67 MB");
+        let refused = world.set_as(who, wrong).await.unwrap_err();
+        assert_eq!(refused.code, "size_not_said", "{who:?}");
+    }
+    assert!(downloads.begun().is_empty() && world.events().is_empty());
+    let mut said = yes_to(ACCURATE, false);
+    said["size"] = json!("671 MB");
+    let set = world.set_as(Some("harness"), said).await.unwrap();
+    assert_eq!(set["applied"], false);
+    soon("the download", || !downloads.begun().is_empty()).await;
+}
+
+/// Speaks, transcribes and starts a dictation as `who`: what each answered.
+async fn three_calls(world: &World, who: Option<&str>) -> [Option<String>; 3] {
+    let text = json!({ "text": "The order is on its way." });
+    let text = serde_json::from_value(text).unwrap();
+    let file = json!({ "path": "/nowhere/order.wav" });
+    let file = serde_json::from_value(file).unwrap();
+    let start = json!({ "output_function_id": "app::heard" });
+    let start = serde_json::from_value(start).unwrap();
+    [
+        called_by(who, speak::handle(&world.state, text))
+            .await
+            .err(),
+        called_by(who, transcribe::handle(&world.state, file))
+            .await
+            .err(),
+        called_by(who, dictation::start(&world.state, start))
+            .await
+            .err(),
+    ]
+}
+
+#[tokio::test]
+async fn a_step_spends_nothing_at_a_service() {
+    let refused = |answer: &Option<String>| {
+        let error = answer.as_deref().unwrap_or_default();
+        error.contains("may charge") && error.contains("as a step") && error.contains("directly")
+    };
+    let elsewhere = [
+        json!({ "stt": { "backend": "router" }, "tts": { "backend": "router" } }),
+        json!({ "stt": { "backend": "openai" }, "tts": { "backend": "openai" } }),
+    ];
+    let here = [
+        json!({ "stt": { "backend": "local" }, "tts": { "backend": "piper" } }),
+        json!({ "stt": { "backend": "whisper_cpp" }, "tts": { "backend": "host" } }),
+        json!({ "stt": { "backend": "off" }, "tts": { "backend": "off" } }),
+    ];
+    // fp by its name, and under another that a step gave it.
+    let steps = [Some("fp"), Some("helper")];
+    let answers = |world: &World| {
+        world.bus.answer(
+            "engine::workers::info",
+            json!({ "worker": { "id": "c-helper" }, "functions": [{ "function_id": "fp::batch" }] }),
+        );
+    };
+    for settings in elsewhere {
+        let world = World::new(settings.clone()).await;
+        answers(&world);
+        for who in steps {
+            let said = three_calls(&world, who).await;
+            assert!(said.iter().all(refused), "{who:?} {settings}: {said:?}");
+        }
+        // By itself each goes on, and fails only for want of the service.
+        for who in [Some("harness"), Some("iii-cli:call"), None] {
+            world.bus.answer(
+                "engine::workers::info",
+                json!({ "worker": { "id": format!("c-{}", who.unwrap_or("")) }, "functions": [] }),
+            );
+            let said = three_calls(&world, who).await;
+            assert!(!said.iter().any(refused), "{who:?} {settings}: {said:?}");
+        }
+    }
+    for settings in here {
+        let world = World::new(settings.clone()).await;
+        answers(&world);
+        for who in steps {
+            let said = three_calls(&world, who).await;
+            assert!(!said.iter().any(refused), "{who:?} {settings}: {said:?}");
+        }
+    }
+    // One side elsewhere says nothing of the other.
+    let world =
+        World::new(json!({ "stt": { "backend": "local" }, "tts": { "backend": "router" } })).await;
+    let said = three_calls(&world, Some("fp")).await;
+    assert_eq!(said.map(|answer| refused(&answer)), [true, false, false]);
+}
+
+#[tokio::test]
+async fn a_choice_made_while_a_dictation_starts_is_for_the_next_one() {
+    let world = World::new(json!({ "stt": { "backend": "router" } })).await;
+    let local = json!({ "stt": { "backend": "off" } });
+    let local = Arc::new(WorkerConfig::from_json(&local).unwrap());
+    let start = world
+        .state
+        .sessions
+        .start_with(local, "app::heard".into(), None);
+    let refused = start
+        .await
+        .err()
+        .expect("nobody listens in what it was given");
+    assert_eq!(Problem::of(&refused).unwrap().code, "listening_off");
 }

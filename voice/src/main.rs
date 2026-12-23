@@ -31,6 +31,7 @@ use voice::engine::{Engine, LoadKey};
 use voice::events::{self, Emitter, IiiDeliverer};
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
+use voice::steps::Steps;
 use voice::tts::Speaker;
 use voice::{configuration, manifest, ui};
 
@@ -200,6 +201,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         calls: calls.clone(),
         speaker: speaker.clone(),
         emitter,
+        steps: Steps::new(iii.clone()),
         desk: Arc::default(),
     });
 

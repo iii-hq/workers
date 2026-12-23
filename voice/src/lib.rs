@@ -23,6 +23,7 @@ pub mod problem;
 pub mod refusal;
 pub mod rewrite;
 pub mod router;
+pub mod screens;
 pub mod session;
 #[cfg(voice_accelerator)]
 #[doc(hidden)]

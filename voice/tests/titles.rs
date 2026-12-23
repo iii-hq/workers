@@ -10,6 +10,7 @@ use voice::engine::Engine;
 use voice::events::{self, Emitter, IiiDeliverer, ON_CALL_FN};
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
+use voice::steps::Steps;
 use voice::tts::Speaker;
 
 #[tokio::test]
@@ -31,6 +32,7 @@ async fn every_public_function_has_a_title() {
             cfg: cfg.clone(),
             engine,
             emitter,
+            steps: Steps::new(iii.clone()),
             desk: Arc::default(),
         });
         events::register(&iii);

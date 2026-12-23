@@ -83,14 +83,16 @@ each option still `needs`, in order, its size on disk and in memory, and
 
 ```bash
 iii call voice::choices::set for=reading option=service:elevenlabs
-iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 live_words=true download=true
+iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 live_words=true download=true size="715 MB"
 ```
 
 - **`download: true` is the yes to a size.** Without it a choice whose model is
   missing is refused with `model_missing` and the whole size, the graphics
   card's program included. With it the answer is `applied: false`: what was
   chosen before goes on working, and the new one takes its place when its files
-  are here. `voice::choices::cancel` stops it.
+  are here. `voice::choices::cancel` stops it. From anywhere but the person's
+  own screens [the size is said](#functions) in the call too: the one the refusal
+  names, which is more on a computer with a graphics card.
 - **A provider you write appears by itself.** Register
   `provider::<id>::transcribe` or `provider::<id>::speak` with llm-router (see
   its README, "Speech providers") and it is among the options, with nothing to
@@ -222,7 +224,7 @@ stt:
 Download a catalog model before the first transcription:
 
 ```bash
-iii call voice::models::download id=whisper-tiny
+iii call voice::models::download id=whisper-tiny size="78 MB"
 iii call voice::doctor
 iii call voice::transcribe path=./portuguese.wav
 ```
@@ -760,17 +762,36 @@ account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
 them to an agent; the engine does not read that file by itself, and without its
 rules they wait for a yes too.
 
-A step of `fp::pipe` or `fp::batch` runs as `fp` and not as the agent, so a yes
-to the pipe would cover the choice, or a download, as well. This worker refuses
-`voice::choices::set`, `remove`, `check`, `voice::voices::sample`,
-`voice::models::download` and `voice::models::remove` as steps, whatever the
-version of `fp`. It goes by the connection the call came through
-and what that one has registered, not by a name, which a step can change, and
-asks the engine once for each connection. When the engine doesn't
+**Whoever asks for a download says its size**, so that the question the person
+gets about the call holds the model and what it weighs. The person's own screens
+have it on the button and ask nothing more: Voice knows them by the name of
+their connection, `browser:` for the ADE's page and `ide-` and `iii-desktop-` for
+the iii app. Everybody else gives `voice::models::download` the `id` and the
+`size` (`download_size` in `voice::models::list`), and `voice::choices::set` the
+`size` with `download: true`: an agent, the `iii` command, which agents use too,
+another worker, another machine over the mesh, and a call the engine doesn't say
+whose it is. Without it, or with another size, the call brings nothing and
+answers `size_not_said` with what to repeat. `voice::setup::detect_language`
+brings its model for a screen only.
+
+**A step of `fp::pipe` or `fp::batch` runs as `fp`** and not as the agent, so a
+yes to the pipe would cover whatever is in it. This worker refuses these as
+steps, whatever the version of `fp`:
+
+- `voice::choices::set`, `remove` and `check`, `voice::voices::sample`,
+  `voice::models::download` and `remove`, and `voice::call::start`, always;
+- `voice::speak`, `voice::transcribe` and `voice::dictation::start` when a
+  service or another address reads or listens, because the text or the sound
+  would go there and may be charged. With a voice or a model on this engine they
+  run as steps.
+
+Called by itself, each works as before. Voice goes by the connection the call
+came through and what that one has registered, not by a name, which a step can
+change, and asks the engine once for each connection. When the engine doesn't
 say within 5 seconds, the call does nothing and answers an error that says to try
 again. A step that comes over the mesh from another machine comes as the mesh:
-there only that machine's `fp` can refuse it, which it does in every version
-after 0.4.15.
+only that machine's `fp` can refuse it, which every version after 0.4.15 does for
+the first group but `voice::call::start`.
 
 ## What the clean-up may change
 
@@ -793,9 +814,17 @@ or the dictation goes as it was said:
 - **Fewer than four words are not cleaned at all.** There is nothing to compare
   a rewrite of "delete it" with.
 
-It compares words and does not understand them. It can miss a name in place of
-one that looks like it, a few words left out of a long dictation, or something
-lost near a correction, all of which may have been taken back. The words it
+It compares words and does not understand them. What it is
+known to let through:
+
+- a name or a word that looks like yours: "Marcelo" where you said "Marcos",
+  "assassinado" where you said "assinado", "commits" where you said "commit";
+- a request turned into a heading: "Resumo do contrato em duas linhas" where you
+  said "faz um resumo do contrato em duas linhas";
+- a word changed or a few left out in a long dictation, and something lost near
+  a correction, all of which may have been taken back.
+
+"As I said it" is there for these. The words it
 reasons with are Portuguese, English and Spanish; in other languages a good
 reply is refused more often. A reply cut by the model's limit is refused whole.
 
