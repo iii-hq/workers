@@ -7,6 +7,11 @@
 - **A model's own effort is marked.** One of its `reasoning_efforts` may carry
   `default: true`: the level the model runs at when a request names none. The
   model file has it for the Claude models, from Anthropic's documentation.
+- **The model file is downloaded every hour,** so a new model gets its effort
+  choices without a new router. The last good copy is kept for the next start
+  and the built-in one covers a machine that was never online.
+  `settings.model_manifest_url` points the download elsewhere; `""` turns it
+  off.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
