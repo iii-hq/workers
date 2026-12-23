@@ -199,6 +199,20 @@ test "kv refuses an unknown adapter" {
     assert kv_error("{\"adapter\":{\"name\":\"x\"}}")? == "unknown state adapter 'x' (expected 'kv' or 'redis')"
 }
 
+test "tells whether two settings have the same adapter" {
+    let set = "{\"adapter\":{\"name\":\"kv\",\"config\":{\"file_path\":\"/d\",\"save_interval_ms\":750}}}"
+    // The other settings do not count.
+    for same in [
+        ("{}", "{\"max_value_bytes\":1,\"adapter\":null}"),
+        (set.clone(), "{\"save_interval_ms\":100,\"adapter\":{\"config\":{\"save_interval_ms\":750,\"file_path\":\"/d\"},\"name\":\"kv\"}}"),
+        ("{\"adapter\":{\"name\":\"kv\"}}", "{\"adapter\":{\"name\":\"kv\",\"config\":null}}"),
+    ] { assert config.same_adapter(cfg(same.0)?, cfg(same.1)?) }
+    for other in ["{}", "{\"adapter\":{\"name\":\"kv\"}}", set.replace("/d", "/e"), set.replace("750", "751"), set.replace("kv", "redis")] {
+        assert !config.same_adapter(cfg(set)?, cfg(other)?)
+        assert !config.same_adapter(cfg(other)?, cfg(set)?)
+    }
+}
+
 test "relative_path_uses_compose_directory_when_available" {
     assert resolved("data/session-manager") == "/workspace/project/data/session-manager"
 }

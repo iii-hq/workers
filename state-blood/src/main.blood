@@ -17,18 +17,22 @@ priv const TURN_MS: u64 = 250
 /// The same while a save runs: the writer cannot wake the loop.
 priv const SAVING_TURN_MS: u64 = 1
 
-/// save_at is the clock reading of the next save. tickets is the number of the last reply that was held.
+/// entry is the name of the configuration entry, and settings what it says now. kv is from the start and
+/// stays. save_at is the clock reading of the next save. tickets is the number of the last reply that was
+/// held.
 priv struct Worker {
     url: str
+    entry: str
+    settings: config.Config
     kv: config.Kv
-    events_enabled: bool
-    max_value_bytes: Option<u64>
     watchers: observers.Watchers
+    save_ms: u64
     save_at: u64
     store: store.Store
     claims: claims.Claims
     saver: saver.Saver
     calls: calls.Calls
+    reloads: Reloads
     held: Vec<Held>
     tickets: u64
 }
@@ -93,7 +97,9 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     // These before the public ones: who sees that we serve can reach its private scopes too.
     for prefix in w.claims.prefixes() { functions.append_move(specs.accessors(prefix)) }
     functions.append_move(specs.public())
+    functions.push(specs.on_config_change())
     link.register(move functions)
+    follow_settings(mut link, w.entry)
     let dir = w.kv.dir.clone()
     let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
     let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
@@ -155,9 +161,11 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
     loop {
         save(mut w, mut link, writer)
         give_up(mut w, mut link)
+        reload_again(mut w, mut link)
         if stopped(signals, 0) { return .Some(End.Stopped) }
         match link.next(turn_ms(w)) {
             .Call(invoke) if invoke.function_id == claims.CLAIM => begin_claim(mut w, mut link, move invoke),
+            .Call(invoke) if invoke.function_id == specs.ON_CONFIG_CHANGE => begin_reload(mut w, mut link, move invoke),
             .Call(invoke) => {
                 let (reply, change) = answer(mut w, mut invoke, link.v2())
                 if change is .Some(c) { link.emit(specs.ON_CHANGED, handlers.event(c), invoke) }
@@ -208,8 +216,16 @@ priv fn begin_claim(mut w: Worker, mut link: session.Session, move invoke: wire.
 
 /// Does what a call of ours was for, with what the engine answered.
 priv fn finish(mut w: Worker, mut link: session.Session, move why: calls.Why, got: wire.Reply) needs { std.sys.Host } {
-    // Nothing makes a Reload yet.
-    let .Claim { invoke, request } = move why else { return }
+    match move why {
+        .Reload => end_reload(mut w, mut link, got),
+        .Claim { invoke, request } => end_claim(mut w, mut link, invoke, request, got),
+    }
+}
+
+/// Gives the scopes, if the engine says that the worker which claims them has this name.
+priv fn end_claim(mut w: Worker, mut link: session.Session, invoke: wire.Invoke, request: claims.Request, got: wire.Reply)
+    needs { std.sys.Host }
+{
     let id = invoke.invocation_id ?? ""
     let text = try {
         let granted = handlers.claim(mut w.store, mut w.claims, request, got)?
@@ -237,7 +253,8 @@ priv fn answer(mut w: Worker, mut invoke: wire.Invoke, v2: bool) -> (Option<str>
     let id = invoke.invocation_id ?? ""
     // Nothing reads the input after the call.
     let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
-    let rules = handlers.Rules { max_value_bytes: w.max_value_bytes, watched: w.events_enabled && w.watchers.any() }
+    let watched = (w.settings.events_enabled ?? true) && w.watchers.any()
+    let rules = handlers.Rules { max_value_bytes: w.settings.max_value_bytes, watched }
     try {
         let handlers.Outcome { reply, change, durable } = handlers.dispatch(mut w.store, invoke.function_id, w.claims, move data, rules)?
         if durable && !w.kv.in_memory {
@@ -258,11 +275,11 @@ priv fn save(mut w: Worker, mut link: session.Session, writer: Writer) needs { s
     // Not while one runs: between two saves there is a turn for connect, also when each save is slow.
     if !w.saver.busy() && std.sys.Clock.now() >= w.save_at {
         w.saver.request(.None)
-        w.save_at = after(w.kv.save_ms)
+        w.save_at = after(w.save_ms)
     }
     if writer.dones.try_recv() is .Ok(d) { w.saver.finished(mut w.store, d) }
     for b in send_next(mut w, writer) {
-        if b.failed > 0 { note("could not save ${b.failed} scope(s) to ${w.kv.dir}; next try within ${w.kv.save_ms} ms") }
+        if b.failed > 0 { note("could not save ${b.failed} scope(s) to ${w.kv.dir}; next try within ${w.save_ms} ms") }
         if !b.tickets.is_empty() { release(mut w, mut link, b) }
     }
 }

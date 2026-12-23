@@ -42,6 +42,9 @@ pub linear struct Session {
     priv held: std.VecDeque<(str, str)>
     /// What came while call_and_wait waited for its answer.
     priv early: std.VecDeque<Event>
+    priv observers: Vec<state_blood.wire.Wanted>
+    /// What the engine of this connection can do. false until it has said so.
+    priv v1: bool
     priv v2: bool
     priv refused: bool
     /// The clock reading from which connect may try again.
@@ -72,6 +75,8 @@ pub fn Session.new(move cfg: Config) -> Session {
         unsent: std.VecDeque.new(),
         held: std.VecDeque.new(),
         early: std.VecDeque.new(),
+        observers: [],
+        v1: false,
         v2: false,
         refused: false,
         retry_at: 0,
@@ -86,6 +91,15 @@ pub fn Session.register(mut s: Session, move functions: Vec<state_blood.specs.Fu
     s.functions.append_move(functions)
     // If one does not go out, the connection is lost, and the next one gets them all.
     for text in texts { if !s.send(text) { return } }
+}
+
+/// Observes this too, on this connection and on each new one. The target must be registered before.
+pub fn Session.observe(mut s: Session, move wanted: state_blood.wire.Wanted)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    // If it does not go out, the connection is lost, and the next one gets it.
+    if s.v1 { let _ = s.send(wanted.message) }
+    s.observers.push(move wanted)
 }
 
 /// Tries once. Not to be called before retry_at. The engine takes the worker over from the lost
@@ -162,6 +176,9 @@ pub fn Session.refused(s: Session) -> bool { s.refused }
 /// Whether this engine has observe.v2.
 pub fn Session.v2(s: Session) -> bool { s.v2 }
 
+/// The namespace of this worker.
+pub fn Session.ns(s: Session) -> Option<str> { s.cfg.ns.clone() }
+
 pub fn Session.close(move s: Session) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let Session { link, .. } = move s
     if move link is .Some(l) { l.close() }
@@ -194,6 +211,7 @@ priv fn Session.connect_within(mut s: Session, timeout_ms: u64)
     let hello = state_blood.wire.announce(s.cfg.name, s.cfg.version, s.cfg.ns, s.cfg.isolation, std.sys.Process.pid())
     conn.send_text(hello, SEND_TIMEOUT_MS)?
     std.sys.Stdio.eprintln("state-blood: connected to ${s.cfg.url}")
+    s.v1 = false
     s.v2 = false
     let now = std.sys.Clock.now()
     s.keep(Link { conn: move conn, heard: now, pinged: now })
@@ -256,10 +274,15 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
             return .Some(Event.Answer { invocation_id: move invocation_id, reply: move reply })
         },
         .Ping => { let _ = s.send(state_blood.wire.PONG) },
-        .Registered { worker_id, reattach_token, v2, .. } => {
+        .Registered { worker_id, reattach_token, v1, v2 } => {
             s.worker_id = .Some(move worker_id)
             s.reattach_token = move reattach_token
+            s.v1 = v1
             s.v2 = v2
+            if v1 {
+                let texts = [wanted.message.clone() for wanted in s.observers]
+                for text in texts { let _ = s.send(text) }
+            }
         },
         .Rejected { code, function_id } => {
             let .Some(f) = move function_id else {

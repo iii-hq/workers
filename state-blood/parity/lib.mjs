@@ -132,7 +132,7 @@ export async function startEngine() {
       '',
     ].join('\n'),
   )
-  const engine = { url: 'ws://127.0.0.1:' + port }
+  const engine = { url: 'ws://127.0.0.1:' + port, configuration: join(dir, 'configuration') }
   const boot = async () => {
     const run = start(ENGINE, ['--no-update-check', '-c', config])
     engine.stop = run.stop
@@ -181,11 +181,11 @@ export async function startRelay(engineUrl, holdMs = 0) {
   return { url: 'ws://127.0.0.1:' + server.address().port, cut, cutAfter, silence, sent: () => sent, close }
 }
 
-/** An engine that the test plays. link(n) resolves to the connection n when the worker has announced itself on it and
- * registered its functions. After failNext() it reads nothing from the next connection and ends it, and does not count
- * it. stored is the value of the configuration entry. answers changes what a function of the engine does: it takes the
- * data and returns the result, or throws { code, message }; without a result nobody gets an answer. calls lists what
- * the worker called, with its numbers as in exact(). */
+/** An engine that the test plays. link(n) resolves to the connection n when the worker observes its configuration on it,
+ * which it does after it has announced itself and registered its functions. After failNext() it reads nothing from the
+ * next connection and ends it, and does not count it. stored is the value of the configuration entry. answers changes
+ * what a function of the engine does: it takes the data and returns the result, or throws { code, message }; without a
+ * result nobody gets an answer. calls lists what the worker called, with its numbers as in exact(). */
 export async function startFakeEngine({ stored = null, answers = {} } = {}) {
   // A worker that lost its own engine looks for it on port 49134 and must not find this one.
   const server = new WebSocketServer({ host: '127.0.0.1', port: await freePort() })
@@ -232,9 +232,7 @@ export async function startFakeEngine({ stored = null, answers = {} } = {}) {
     links.push(link)
     link.send({ type: 'workerregistered', worker_id: 'w' + n, reattach_token: 't' + n, features: ['observe.v1', 'observe.v2'] })
   })
-  const has = (link, test) => link?.messages.some(test)
-  const announced = (link) => has(link, ({ function_id }) => function_id === 'engine::workers::register')
-  const serves = (link) => announced(link) && has(link, ({ type }) => type === 'registerfunction')
+  const serves = (link) => link?.messages.some(({ type, source }) => type === 'observe' && source.function_id === 'configuration::on-updated')
   return {
     url: 'ws://127.0.0.1:' + server.address().port,
     calls,

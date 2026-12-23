@@ -115,6 +115,11 @@ pub fn adapter_name(c: Config) -> str {
     "kv"
 }
 
+/// Whether both name the same adapter with the same config.
+pub fn same_adapter(a: Config, b: Config) -> bool {
+    state_blood.canon.same(a.adapter ?? std.json.Value.Null, b.adapter ?? std.json.Value.Null)
+}
+
 /// The adapter's config with the top level save_interval_ms folded in.
 pub fn adapter_config(c: Config) -> Option<std.json.Value> {
     let blob: Option<std.json.Value> = .None

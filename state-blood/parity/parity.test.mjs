@@ -418,7 +418,9 @@ test('both refuse bad input', () =>
   }))
 
 /** The functions that both workers have. */
-const FUNCTIONS = ['on-changed', 'claim-namespace', 'set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
+const FUNCTIONS = [
+  'on-changed', 'claim-namespace', 'set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set', 'on-config-change',
+]
 
 test('same registrations', () =>
   withWorkers(pair(), async ({ raw }) => {
@@ -436,6 +438,25 @@ test('same registrations', () =>
     }
   }))
 
+test('same observer of the configuration', () =>
+  withWorkers(pair(), async ({ sdk }) => {
+    const observer = (namespace) =>
+      waitFor(async () => {
+        const { observers } = await sdk.call('engine::observers::list', {})
+        return observers.find(({ function_id, target, state }) =>
+          function_id === 'configuration::on-updated' && target.namespace === namespace && state === 'active')
+      }, 5000)
+    const [rust, blood] = [await observer(NAMESPACES.rust), await observer(NAMESPACES.blood)]
+    for (const one of [rust, blood]) {
+      // These say which one it is.
+      for (const name of ['id', 'created_at_ms']) delete one[name]
+      delete one.worker.worker_id
+      delete one.target.namespace
+    }
+    // Each worker of these tests has a configuration entry of its own.
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(blood).replace('"state-blood"', '"state"')), rust)
+  }))
+
 /** The fields of each function, in the order of the Rust struct. */
 const FIELDS = {
   set: ['scope', 'key', 'value'],
@@ -448,6 +469,7 @@ const FIELDS = {
   'compare-and-set': ['scope', 'key', 'expected', 'value'],
   barrier: ['event', 'condition_config'],
   'claim-namespace': ['functions_prefix', 'scopes'],
+  'on-config-change': [],
 }
 const GOOD = { functions_prefix: 'state-blood-tests', scopes: ['private'], scope: 's', key: 'k', value: 1, ops: [], expected: 1, event: { key: 'a' }, condition_config: { id: 'good', expect: 3 } }
 

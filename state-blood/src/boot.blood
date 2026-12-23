@@ -37,12 +37,12 @@ priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -
     needs { std.sys.Host, http.HostLookup }
     fails { CannotStart }
 {
-    let id = trimmed("III_CONFIG_NAME") ?? "state"
+    let entry = trimmed("III_CONFIG_NAME") ?? "state"
     try {
-        ensure_entry(mut link, id, seed ?? config.defaults())?
-        migrate_entry(mut link, id)?
+        ensure_entry(mut link, entry, seed ?? config.defaults())?
+        migrate_entry(mut link, entry)?
     } catch { e => fail CannotStart { why: "registering state configuration schema: ${e.why}" } }
-    let settings = try { read_entry(mut link, id)? } catch {
+    let settings = try { read_entry(mut link, entry)? } catch {
         e => fail CannotStart { why: "loading state configuration: ${e.why}" },
     }
     refuse_builtin(mut link)?
@@ -55,15 +55,17 @@ priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -
     for line in skipped { note(line) }
     Worker {
         url: url.clone(),
+        entry: move entry,
+        settings: move settings,
+        save_ms: kv.save_ms,
         save_at: after(kv.save_ms),
         kv: move kv,
-        events_enabled: settings.events_enabled ?? true,
-        max_value_bytes: settings.max_value_bytes,
         watchers: observers.Watchers.new(),
         store: move kept,
         claims: move private,
         saver: saver.Saver.new(),
         calls: calls.Calls.new(),
+        reloads: Reloads { calls: std.VecDeque.new(), attempt: 0, again_at: .None },
         held: [],
         tickets: 0,
     }
@@ -116,9 +118,13 @@ priv fn read_entry(mut link: session.Session, id: str) -> config.Config
     needs { std.sys.Host, http.HostLookup }
     fails { CannotStart }
 {
-    if get_entry(mut link, id, false)? is .Some(got) && got.get_view("value") is .Some(value) && !value.is_null() {
-        return try { config.from_json(value)? } catch { e => fail CannotStart { why: e.why.clone() } }
-    }
+    let got = get_entry(mut link, id, false)?
+    try { settings_in(got, id)? } catch { e => fail CannotStart { why: e.why.clone() } }
+}
+
+/// What the entry says, or the defaults when it is not there or has no value.
+priv fn settings_in(got: Option<std.json.Value>, id: str) -> config.Config needs { std.sys.Stdio } fails { config.BadConfig } {
+    if got is .Some(entry) && entry.get_view("value") is .Some(value) && !value.is_null() { return config.from_json(value)? }
     note("no $id configuration value stored; using built-in default")
     config.defaults()
 }
@@ -162,7 +168,7 @@ priv fn ask(mut link: session.Session, function_id: str, data: canon.Json) -> st
     for attempt in 1..=ATTEMPTS {
         try { return ask_once(mut link, function_id, data, CALL_MS)? } catch {
             e => {
-                if e.code == "function_not_found" || e.code == "NOT_FOUND" || link.refused() { fail e }
+                if is_final(e.code) || link.refused() { fail e }
                 last = e.why.clone()
             },
         }
@@ -171,15 +177,20 @@ priv fn ask(mut link: session.Session, function_id: str, data: canon.Json) -> st
     fail CannotStart { why: "$function_id failed after $ATTEMPTS attempts: $last" }
 }
 
+/// Whether another attempt would give the same error.
+priv fn is_final(code: str) -> bool { code == "function_not_found" || code == "NOT_FOUND" }
+
 /// One call. A failure reads as in the Rust SDK.
 priv fn ask_once(mut link: session.Session, function_id: str, data: canon.Json, timeout_ms: u64) -> std.json.Value
     needs { std.sys.Host, http.HostLookup }
     fails { CannotStart }
 {
-    match link.call_and_wait(function_id, data, timeout_ms) {
+    let reply = link.call_and_wait(function_id, data, timeout_ms)
+    let why = reply.why()
+    match move reply {
         .Ok(value) => value,
-        .Failed { code, message } => fail CannotStart { why: "remote error ($code): $message", code },
-        .TimedOut => fail CannotStart { why: "invocation timed out" },
+        .Failed { code, .. } => fail CannotStart { why, code },
+        .TimedOut => fail CannotStart { why },
     }
 }
 

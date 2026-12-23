@@ -13,6 +13,7 @@ pub struct FunctionSpec {
 }
 
 pub const ON_CHANGED: str = "state::on-changed"
+pub const ON_CONFIG_CHANGE: str = "state::on-config-change"
 
 /// Called once for each change, so that others can observe it. Only this worker may call it.
 pub fn on_changed() -> FunctionSpec {
@@ -24,6 +25,18 @@ pub fn on_changed() -> FunctionSpec {
         response_format: move event,
         metadata: .None,
         r#private: true,
+    }
+}
+
+/// Who calls it wants the settings read again. The engine does after each change of them.
+pub fn on_config_change() -> FunctionSpec {
+    FunctionSpec {
+        id: ON_CONFIG_CHANGE,
+        description: r#"Internal: reload state configuration from the authoritative store on change."#,
+        request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","title":"ConfigChangeRequest","type":"object"}"#,
+        response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"ok":{"type":"boolean"}},"required":["ok"],"title":"ConfigChangeAck","type":"object"}"#,
+        metadata: .Some(r#"{"internal":true}"#),
+        r#private: false,
     }
 }
 

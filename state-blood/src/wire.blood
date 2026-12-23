@@ -26,6 +26,18 @@ pub struct Invoke {
 /// How a call of ours ended.
 pub enum Reply { Ok { value: std.json.Value }, Failed { code: str, message: str }, TimedOut }
 
+/// Why there is no value, as the Rust SDK says it.
+pub fn Reply.why(r: Reply) -> str {
+    match r {
+        .Ok(_) => "",
+        .Failed { code, message } => "remote error ($code): $message",
+        .TimedOut => "invocation timed out",
+    }
+}
+
+/// An observer that this worker wants to have: the message that makes it, and its id there.
+pub struct Wanted { pub id: str, pub message: str }
+
 pub enum Inbound {
     Invoke { call: Invoke }
     Result { invocation_id: str, reply: Reply }
@@ -152,16 +164,45 @@ pub fn invoke(
     let out: str = "{\"type\":\"invokefunction\""
     put(mut out, "function_id", function_id)
     if invocation_id is .Some(id) { put(mut out, "invocation_id", id) } else { out.push(",\"action\":{\"type\":\"void\"}") }
-    if function_id.starts_with("engine::") || function_id.starts_with("configuration::") {
-        // The engine's own functions are always there.
-        put(mut out, "namespace", "default")
-    } else if ns is .Some(n) {
-        put(mut out, "namespace", n)
-    }
+    put_namespace(mut out, function_id, ns)
     if from is .Some(f) { put_origin(mut out, f) }
     out.push(",\"data\":")
     out.push(data.text)
     out.push("}")
+    out
+}
+
+/// Asks the engine to call target, a function of ours, after each call of function_id that the filters let
+/// through. ns is the namespace of this worker. args are for who has that function. Without deliver the
+/// target gets all about the call, with "output" only what it returned.
+pub fn observe(
+    id: str,
+    function_id: str,
+    ns: Option<str>,
+    args: Option<std.json.Value>,
+    filters: Option<std.json.Value>,
+    deliver: Option<str>,
+    target: str,
+) -> str {
+    let out: str = "{\"type\":\"observe\""
+    put(mut out, "id", id)
+    out.push(",\"source\":{\"function_id\":")
+    out.push(std.json.encode(function_id))
+    put_namespace(mut out, function_id, ns)
+    if args is .Some(a) {
+        out.push(",\"args\":")
+        out.push(a.encode())
+    }
+    if filters is .Some(f) {
+        out.push(",\"filters\":")
+        out.push(f.encode())
+    }
+    if deliver is .Some(d) { put(mut out, "deliver", d) }
+    out.push("},\"target\":{\"function_id\":")
+    out.push(std.json.encode(target))
+    // Not left out: the engine would look for the target in its default namespace.
+    put_namespace(mut out, target, ns)
+    out.push("}}")
     out
 }
 
@@ -244,6 +285,16 @@ priv fn put_origin(mut out: str, from: Invoke) {
         }
     }
     out.push("}")
+}
+
+/// Adds the namespace of a function that this worker, which is in ns, names.
+priv fn put_namespace(mut out: str, function_id: str, ns: Option<str>) {
+    if function_id.starts_with("engine::") || function_id.starts_with("configuration::") {
+        // The engine's own functions are always there.
+        put(mut out, "namespace", "default")
+    } else if ns is .Some(n) {
+        put(mut out, "namespace", n)
+    }
 }
 
 /// Adds a text member to an object that already has one.

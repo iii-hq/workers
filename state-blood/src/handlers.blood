@@ -24,7 +24,8 @@ pub struct Rules { pub max_value_bytes: Option<u64>, pub watched: bool = true }
 pub struct Granted { pub reply: state_blood.canon.Json, pub claimed: bool, pub new_namespace: bool }
 
 /// Runs one function. What it writes stays written even when its reply is too long to send, as in
-/// the Rust worker. state::claim-namespace is not here: see claim_request and claim.
+/// the Rust worker. Two functions wait for the engine and are not here: state::claim-namespace, see
+/// claim_request and claim, and state::on-config-change, see reload_request.
 pub fn dispatch(
     mut s: state_blood.store.Store,
     function_id: str,
@@ -110,6 +111,12 @@ pub fn claim(
     put(mut out, "functions", state_blood.canon.Json.of(texts([f.id.clone() for f in state_blood.specs.accessors(r.prefix)])))
     put(mut out, "scopes", state_blood.canon.Json.of(texts(scopes)))
     Granted { reply: closed(move out), claimed, new_namespace }
+}
+
+/// Checks the input of state::on-config-change. Nothing in it counts: anybody can call that function.
+pub fn reload_request(mut invoke: state_blood.wire.Invoke) fails { HandlerError } {
+    let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
+    try { let _ = state_blood.input.read(move data, "ConfigChangeRequest", [])? } catch { e => fail malformed(e.why) }
 }
 
 /// The error of a durable call whose save failed. What the call wrote stays in memory.

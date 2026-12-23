@@ -61,6 +61,22 @@ test "a call made in another call says so" {
             "worker_id":"w","worker_name":"n","function_id":"app::save","invocation_id":"i0"}}}"#)?
 }
 
+test "observes a function for one of ours" {
+    let filters = json(r#"{"input.id":{"$eq":"state"}}"#)?
+    let ours = "state::on-config-change"
+    assert json(wire.observe("o1", "configuration::on-updated", .Some("blood"), .None, .Some(filters), .Some("output"), ours))? == json(r#"{
+        "type":"observe","id":"o1","source":{"function_id":"configuration::on-updated","namespace":"default",
+            "filters":{"input.id":{"$eq":"state"}},"deliver":"output"},
+        "target":{"function_id":"state::on-config-change","namespace":"blood"}}"#)?
+    // What is not given is not there.
+    let args = json(r#"{"kind":"script","path":"state/page.js"}"#)?
+    assert json(wire.observe("o2", "ade::ui::asset", .Some("blood"), .Some(args), .None, .None, "state::ui-content"))? == json(r#"{
+        "type":"observe","id":"o2","source":{"function_id":"ade::ui::asset","namespace":"blood","args":{"kind":"script","path":"state/page.js"}},
+        "target":{"function_id":"state::ui-content","namespace":"blood"}}"#)?
+    assert json(wire.observe("o3", "f", .None, .None, .None, .None, "t"))? == json(r#"{
+        "type":"observe","id":"o3","source":{"function_id":"f"},"target":{"function_id":"t"}}"#)?
+}
+
 test "a call from nobody in particular has no parent" {
     for more in ["", ",\"caller\":null", ",\"caller\":{}", ",\"caller\":{\"parent\":{\"worker_id\":\"x\"}}"] {
         let from = received("{\"type\":\"invokefunction\",\"invocation_id\":\"i1\",\"function_id\":\"f\"$more}")?

@@ -6,7 +6,7 @@ test "a call at the start waits for its answer" {
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         scope {
-            let engine = fork { answer_calls(listener, 1) }
+            let engine = fork { answer_calls(listener, 1, "observe.v2") }
             defer engine.join_ok()
             let s = new_session(port)
             defer session.Session.close(move s)
@@ -32,7 +32,7 @@ test "a lost connection does not end the wait" {
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         scope {
-            let engine = fork { answer_calls(listener, 2) }
+            let engine = fork { answer_calls(listener, 2, "observe.v2") }
             defer engine.join_ok()
             let s = new_session(port)
             defer session.Session.close(move s)
@@ -93,13 +93,56 @@ test "an engine that refused this worker is not asked again" {
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         scope {
-            let engine = fork { answer_calls(listener, 1) }
+            let engine = fork { answer_calls(listener, 1, "observe.v2") }
             defer engine.join_ok()
             let s = new_session(port)
             defer session.Session.close(move s)
             assert !s.refused()
             assert said(s.call_and_wait("t::refuse", kept("1")?, 5_000)) == "failed C: the engine refused this worker"
             assert s.refused()
+        }
+    }
+}
+
+test "says on each connection what it observes" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 2, "observe.v1") }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            s.observe(wanted("o1"))
+            // The answer comes after the engine has said what it can do.
+            assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
+            assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"o1\""
+            s.observe(wanted("o2"))
+            assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"o1 o2\""
+            provide { std.sys.Stdio.Capture } {
+                assert said(s.call_and_wait("t::leave", kept("1")?, 500)) == "timed out"
+            }
+            assert said(s.call_and_wait("t::first", kept("1")?, 5_000)) == "ok \"reattach\""
+            assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"o1 o2\""
+        }
+    }
+}
+
+test "says nothing of observers to an engine without them" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 1, "local-dispatch.v1") }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            s.observe(wanted("o1"))
+            assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
+            s.observe(wanted("o2"))
+            assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"\""
         }
     }
 }
@@ -138,6 +181,10 @@ priv fn is_line(text: str, start: str) -> bool {
 
 priv fn new_session(port: u16) -> session.Session {
     session.Session.new(session.Config { url: "ws://127.0.0.1:$port", ns: .None, name: "n", version: "1" })
+}
+
+priv fn wanted(id: str) -> wire.Wanted {
+    wire.Wanted { id: id.clone(), message: wire.observe(id, "f", .None, .None, .None, .None, "t") }
 }
 
 priv fn said(reply: wire.Reply) -> str {
@@ -185,17 +232,17 @@ priv fn drop_client(move fd: std.os.Fd, end: u64)
     std.sys.Clock.sleep(std.time.millis(5))
 }
 
-priv fn answer_calls(listener: std.os.Fd, connections: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn answer_calls(listener: std.os.Fd, connections: u64, feature: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     for _ in 0..connections {
-        try { answer_one_client(listener)? } catch { _ => {} }
+        try { answer_one_client(listener, feature)? } catch { _ => {} }
     }
 }
 
 /// An engine that knows what to do from the name of the function. "t::echo" gives the data back,
 /// "t::fail" fails, "t::quiet" does not answer, "t::busy" answers the quiet one and makes a call before it
-/// gives the data back, "t::first" tells the type of the first message, "t::refuse" refuses the worker,
-/// "t::leave" ends the connection.
-priv fn answer_one_client(listener: std.os.Fd)
+/// gives the data back, "t::first" tells the type of the first message, "t::observed" the ids of the
+/// observers, "t::refuse" refuses the worker, "t::leave" ends the connection.
+priv fn answer_one_client(listener: std.os.Fd, feature: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, canon.BadJson, std.NotFound }
 {
@@ -204,17 +251,19 @@ priv fn answer_one_client(listener: std.os.Fd)
     let sock = http.Socket.from_fd(move fd)?
     defer sock.close_before(end)
     let hello = upgrade(mut sock, end)?
-    push_text(mut hello, r#"{"type":"workerregistered","worker_id":"w","reattach_token":"t","features":["observe.v2"]}"#)
+    push_text(mut hello, "{\"type\":\"workerregistered\",\"worker_id\":\"w\",\"reattach_token\":\"t\",\"features\":[\"$feature\"]}")
     sock.write_all(hello.view_of(), end)?
     let input = std.bytes.Bytes.new()
     let first: str = ""
     let quiet: str = ""
+    let observers: Vec<str> = []
     while sock.read(mut input, 65_536, end)? > 0 {
         while http.ws_decode_frame(input.view_of(), conn.FRAME_MAX) is .Frame { frame, consumed } {
             input.consume(consumed)
             if frame.opcode == http.WS_OPCODE_CLOSE { return }
             let m = canon.parse(frame.payload)?
             let kind = m.get("type")?.as_str() ?? ""
+            if kind == "observe" { observers.push(m.get("id")?.as_str() ?? "") }
             if first.len() == 0 { first = kind }
             if (try m.get("invocation_id")) is .Err(_) { continue }
             let id = m.get("invocation_id")?.encode()
@@ -230,6 +279,7 @@ priv fn answer_one_client(listener: std.os.Fd)
                     push_answer(mut out, id, "\"result\":$data")
                 },
                 "t::first" => push_answer(mut out, id, "\"result\":\"$first\""),
+                "t::observed" => push_answer(mut out, id, "\"result\":\"${std.text.join(observers, " ")}\""),
                 "t::refuse" => push_text(mut out, r#"{"type":"registrationrejected","code":"C"}"#),
                 "t::leave" => return,
                 _ => {},

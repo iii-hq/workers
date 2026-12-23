@@ -156,7 +156,7 @@ test('sends what did not go out between its functions and its announcement', () 
     const offers = (sent) => sent.filter(({ type }) => type === 'registerfunction').map(({ id }) => id)
     const ids = offers(first.messages)
     assert.ok(ids.length > 0)
-    const types = [...ids.map(() => 'registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction']
+    const types = [...ids.map(() => 'registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction', 'observe']
     assert.deepEqual(messages.slice(1).map(({ type }) => type), types)
     assert.deepEqual(offers(messages), ids)
     assert.deepEqual(replies().map((reply) => reply.invocation_id), ['i1', 'i2', 'i3'])
@@ -854,6 +854,265 @@ test('migrates triggers_enabled', async () => {
   })
 })
 
+/** The observer that a worker has on its configuration entry, while it is active. */
+const follower = async (id) => {
+  const { observers } = await c.call('engine::observers::list', {})
+  return observers.find(({ function_id, filters, state }) =>
+    function_id === 'configuration::on-updated' && state === 'active' && JSON.stringify(filters).includes(JSON.stringify(id)))
+}
+
+/** Stores these settings and waits until the worker has them. */
+async function change(worker, id, value) {
+  const reloads = () => worker.logs.split('state configuration reloaded').length
+  await waitFor(() => follower(id), 5000)
+  const before = reloads()
+  await configuration('set', { id, value })
+  await waitFor(() => reloads() > before, 5000)
+}
+
+/** The size limit of the worker in this namespace: it refuses 100 characters. */
+const limit = (namespace = 'blood') =>
+  c.call('state::set', { scope: 'limit', key: 'k', value: 'x'.repeat(100) }, namespace)
+    .then(() => 'none', ({ message }) => Number(message.match(/VALUE_TOO_LARGE: .* limit of (\d+)$/)[1]))
+
+test('applies max_value_bytes live', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir }, async (worker) => {
+    assert.equal(await limit(), 'none')
+    await change(worker, entryOf(dataDir), { ...kv(dataDir), max_value_bytes: 10 })
+    assert.equal(await limit(), 10)
+    await change(worker, entryOf(dataDir), kv(dataDir))
+    assert.equal(await limit(), 'none')
+  })
+})
+
+test('applies events_enabled live', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const set = (key) => call('set', { scope: 's', key, value: 1 })
+  const keys = []
+  await withWorker({ dataDir }, async (worker) => {
+    const observer = c.observe('state::on-changed', 'blood', ({ input }) => keys.push(input.key))
+    try {
+      await waitFor(() => observer.state === 'active', 5000)
+      await change(worker, entryOf(dataDir), { ...kv(dataDir), events_enabled: false })
+      await set('off')
+      await change(worker, entryOf(dataDir), { ...kv(dataDir), events_enabled: true })
+      await set('on')
+      await waitFor(() => keys.includes('on'), 5000)
+      assert.deepEqual(keys, ['on'])
+    } finally {
+      await observer.dispose()
+    }
+  })
+})
+
+test('applies save_interval_ms live', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const set = (scope) => call('set', { scope, key: 'k', value: 1 })
+  const saved = (scope) => existsSync(join(dataDir, scope + '.bin'))
+  await withWorker({ dataDir, saveMs: 3600000 }, async (worker) => {
+    await set('a')
+    await sleep(500)
+    assert.equal(saved('a'), false)
+    await waitFor(() => follower(entryOf(dataDir)), 5000)
+    const from = Date.now()
+    await change(worker, entryOf(dataDir), { ...kv(dataDir, 3600000), save_interval_ms: 100 })
+    await waitFor(() => saved('a'), 2000)
+    assert.ok(Date.now() - from < 2000)
+    // And again after that.
+    await set('b')
+    await waitFor(() => saved('b'), 2000)
+    // Without it, the time that the worker started with counts again.
+    await change(worker, entryOf(dataDir), kv(dataDir, 3600000))
+    await set('c')
+    await sleep(1000)
+    assert.equal(saved('c'), false)
+  })
+})
+
+test('keeps the adapter until the restart', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const other = dataDir + '-other'
+  await withWorker({ dataDir }, async (worker) => {
+    await change(worker, entryOf(dataDir), { ...kv(other), max_value_bytes: 10 })
+    assert.match(worker.logs, /`adapter` changed; restart-tier — applies at the next worker start/)
+    await call('set', { scope: 's', key: 'k', value: 1 })
+    await waitFor(() => existsSync(join(dataDir, 's.bin')), 3000)
+    assert.equal(existsSync(other), false)
+    // The rest of the change does not wait.
+    assert.equal(await limit(), 10)
+  })
+  await withWorker({ dataDir }, async () => {
+    assert.equal(existsSync(other), true)
+    assert.equal(await call('get', { scope: 's', key: 'k' }), null)
+  })
+})
+
+test('keeps the last good configuration', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const id = entryOf(dataDir)
+  await withWorker({ dataDir }, async (worker) => {
+    await change(worker, id, { ...kv(dataDir), max_value_bytes: 10 })
+    const file = join(engine.configuration, id + '.yaml')
+    const text = readFileSync(file, 'utf8')
+    assert.match(text, /max_value_bytes: 10/)
+    writeFileSync(file, text.replace('max_value_bytes: 10', 'max_value_bytes: wrong'))
+    assert.deepEqual(await call('on-config-change', {}), { ok: true })
+    assert.equal(await limit(), 10)
+    // The engine did not take that file. With another schema it takes the value, and the worker gets it.
+    await configuration('register', { id, name: 'State', description: 'Takes anything.', schema: {} })
+    await configuration('set', { id, value: { ...kv(dataDir), max_value_bytes: 'wrong' } })
+    const why = /config-change: fetch failed; keeping previous configuration: invalid state configuration: max_value_bytes must be/
+    await waitFor(() => why.test(worker.logs), 5000)
+    assert.equal(await limit(), 10)
+  })
+})
+
+test('follows the configuration after a reconnection', async () => {
+  for (const [start, namespace] of [[startRust, 'default'], [startBlood, 'blood']]) {
+    const relay = await startRelay(engine.url)
+    const dataDir = join(tempDir(), 'data')
+    const id = entryOf(dataDir)
+    const worker = start({ url: relay.url, dataDir, configName: id })
+    const settings = (max_value_bytes) => ({ ...kv(dataDir), max_value_bytes })
+    try {
+      await ready(c, namespace)
+      await change(worker, id, settings(10))
+      const before = await follower(id)
+      relay.cut()
+      await waitFor(async () => !(await follower(id)), 5000)
+      await configuration('set', { id, value: settings(20) })
+      await ready(c, namespace)
+      assert.equal((await waitFor(() => follower(id), 5000)).id, before.id)
+      // Nobody tells the worker what it missed, also not the Rust worker.
+      await sleep(500)
+      assert.equal(await limit(namespace), 10)
+      await change(worker, id, settings(30))
+      assert.equal(await limit(namespace), 30)
+      // That engine kept the observer for the worker. A new one knows it only from the worker.
+      await engine.restart()
+      await ready(c, namespace)
+      // It also forgot the schema, which each worker registers only when it starts.
+      await configuration('register', { id, name: 'State', description: 'Takes anything.', schema: {} })
+      await waitFor(() => follower(id), 5000)
+      await configuration('set', { id, value: settings(40) })
+      await waitFor(async () => (await limit(namespace)) === 40, 5000)
+    } catch (error) {
+      error.message += '\n--- worker log\n' + worker.logs
+      throw error
+    } finally {
+      await worker.stop()
+      relay.close()
+    }
+  }
+})
+
+/** What the worker asked the engine to know its settings, the start included. */
+const reads = (link) => link.messages.filter(({ function_id, data }) => function_id === 'configuration::get' && !data.raw)
+
+test('reloads like the Rust worker', async () => {
+  const fail = (code) => () => {
+    throw { code, message: 'no' }
+  }
+  const value = (value) => () => ({ id: 'x', value })
+  // What the engine answers, how often the worker asks, and the size limit after that. Before it is 5.
+  const cases = [
+    [value({ max_value_bytes: 50 }), 1, 50],
+    [value({ max_value_bytes: 0 }), 1, 'none'],
+    [value({}), 1, 'none'],
+    [value(null), 1, 'none'],
+    [() => ({ id: 'x' }), 1, 'none'],
+    [fail('NOT_FOUND'), 1, 'none'],
+    [value({ adapter: { name: 'redis' }, max_value_bytes: 50 }), 1, 50],
+    [value({ max_value_bytes: 'x' }), 1, 5],
+    [value({ triggers_enabled: false }), 1, 5],
+    [value(1), 1, 5],
+    [fail('function_not_found'), 1, 5],
+    [fail('SCHEMA_INVALID'), 3, 5],
+  ]
+  const run = async (start) => {
+    let answer
+    const fake = await startFakeEngine({ answers: { 'configuration::get': () => answer() } })
+    answer = value({ max_value_bytes: 5 })
+    const worker = start({ url: fake.url, configName: 'x', seed: {}, env: { III_COMPOSE_DIR: tempDir(), III_NAMESPACE: 'blood' } })
+    try {
+      const link = await fake.link(0)
+      let last = 0
+      const ask = async (function_id, data) => {
+        const invocation_id = '00000000-0000-4000-8000-' + String(++last).padStart(12, '0')
+        link.send({
+          type: 'invokefunction', invocation_id, function_id, data, observe_depth: 1, traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          caller: { worker_id: 'w', worker_name: 'configuration', function_id: 'configuration::on-updated' },
+        })
+        return replyTo(link, invocation_id)
+      }
+      const seen = []
+      for (const [next] of cases) {
+        answer = value({ max_value_bytes: 5 })
+        await ask('state::on-config-change', {})
+        answer = next
+        const before = reads(link).length
+        const reply = await ask('state::on-config-change', { id: 'other' })
+        const sent = reads(link).slice(before).map(({ invocation_id, ...message }) => message)
+        const set = await ask('state::set', { scope: 's', key: 'k', value: 'x'.repeat(100) })
+        seen.push({ reply, sent, limit: set.new_value ? 'none' : Number(set.match(/limit of (\d+)$/)[1]) })
+      }
+      const said = ['keeping previous configuration', 'no `?x`? configuration value stored', '`adapter` changed; restart-tier', 'state configuration reloaded']
+      return { seen, lines: said.map((text) => [text, worker.logs.match(new RegExp(text, 'g'))?.length]) }
+    } catch (error) {
+      error.message += '\n--- worker log\n' + worker.logs
+      throw error
+    } finally {
+      await worker.stop('SIGKILL')
+      fake.close()
+    }
+  }
+  const [rust, blood] = await Promise.all([startRust, startBlood].map(run))
+  assert.deepEqual(rust.seen.map(({ sent, limit }) => [sent.length, limit]), cases.map(([, asks, limit]) => [asks, limit]))
+  assert.deepEqual(rust.lines.map(([, count]) => count), [5, 3, 2, 19])
+  assert.deepEqual(blood, rust)
+})
+
+test('a reload waits for the engine and nobody waits for the reload', () => {
+  let held = false
+  const answers = { 'configuration::get': ({ id }) => (held ? undefined : { id, value: {} }) }
+  return withFakeEngine(async (fake, first) => {
+    held = true
+    const say = (link, n, max_value_bytes) =>
+      link.send({ type: 'invocationresult', invocation_id: reads(link)[n].invocation_id, function_id: 'configuration::get', result: { id: 'x', value: { max_value_bytes } } })
+    const set = (link, id) => {
+      invoke(link, id, 'state::set', { scope: 's', key: 'k', value: 'x'.repeat(100) })
+      return replyTo(link, id)
+    }
+    const replied = (link) => link.replies().map(({ invocation_id }) => invocation_id)
+    for (const id of ['r1', 'r2']) invoke(first, id, 'state::on-config-change', {})
+    invoke(first, 'bad', 'state::on-config-change', null)
+    assert.equal((await set(first, 's1')).old_value, null)
+    assert.deepEqual(replied(first), ['bad', 's1'])
+    // One at the start and one for r1. r2 needs one that starts after r1 has ended.
+    assert.equal(reads(first).length, 2)
+    say(first, 1, 10)
+    assert.deepEqual(await replyTo(first, 'r1'), { ok: true })
+    assert.match(await set(first, 's2'), /limit of 10$/)
+    assert.equal(reads(first).length, 3)
+    assert.deepEqual(replied(first), ['bad', 's1', 'r1', 's2'])
+    say(first, 2, 5)
+    assert.deepEqual(await replyTo(first, 'r2'), { ok: true })
+    assert.match(await set(first, 's3'), /limit of 5$/)
+
+    // The answer to this one goes to a connection that is gone. After 10 s the worker asks again.
+    invoke(first, 'r3', 'state::on-config-change', {})
+    await waitFor(() => reads(first).length === 4, 5000)
+    first.ws.terminate()
+    const link = await fake.link(1)
+    assert.match(await set(link, 's4'), /limit of 5$/)
+    await waitFor(() => reads(link).length === 1, 12000)
+    say(link, 0, 7)
+    assert.deepEqual(await replyTo(link, 'r3'), { ok: true })
+    assert.match(await set(link, 's5'), /limit of 7$/)
+  }, { answers })
+})
+
 test('refuses the redis adapter', async () => {
   const seed = { adapter: { name: 'redis', config: { redis_url: 'redis://127.0.0.1:1' } } }
   const worker = startBlood({ url: engine.url, configName: 'redis', seed })
@@ -886,7 +1145,8 @@ test('uses the connection variables', async () => {
         const { data } = messages.find(({ function_id }) => function_id === 'engine::workers::register')
         assert.equal(data.pid, worker.proc.pid)
         for (const name of ['host', 'sec-websocket-key']) delete headers[name]
-        return { headers, data: { ...data, pid: 0 } }
+        const { id, ...observer } = messages.at(-1)
+        return { headers, data: { ...data, pid: 0 }, observer }
       } finally {
         await worker.stop('SIGKILL')
         fake.close()
@@ -900,6 +1160,8 @@ test('uses the connection variables', async () => {
     const { telemetry, ...data } = rust.data
     const features = data.features.filter((feature) => feature !== 'local-dispatch.v1')
     assert.deepEqual(blood.data, { ...data, runtime: 'blood', features })
+    assert.equal(rust.observer.target.namespace, env.III_NAMESPACE?.trim() || undefined)
+    assert.deepEqual(blood.observer, rust.observer)
   }
 })
 
