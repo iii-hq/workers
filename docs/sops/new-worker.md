@@ -63,10 +63,11 @@ python3 .github/scripts/deployment_compiler.py compile-index \
   --output-dir /tmp/deployment-descriptor-index
 ```
 
-`validate_worker.py` also warns (`::warning::`, never a failure) where
-`skills/SKILL.md` or `README.md` departs from the structure in
-`DOCUMENTATION_GUIDELINES.md` or `worker-readme.md`; `.github/scripts/worker_docs.py`
-lists what it checks. A new worker should have no such warning.
+Check the warnings from `validate_worker.py` against
+[`DOCUMENTATION_GUIDELINES.md`](../../DOCUMENTATION_GUIDELINES.md) for an optional
+`skills/SKILL.md` and [`worker-readme.md`](../../worker-readme.md) for the README.
+These structure checks are advisory. A missing or empty README still fails
+validation when the worker source changes.
 
 Run the language suite that CI will select:
 

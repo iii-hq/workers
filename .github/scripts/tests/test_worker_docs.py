@@ -469,3 +469,43 @@ def test_main_passes_when_the_doc_check_raises(tmp_path: Path, monkeypatch: pyte
     assert (
         "::warning::demo: could not check SKILL.md and README.md: RuntimeError('parser bug')" in capsys.readouterr().out
     )
+
+
+def test_skill_indented_delimiter_in_description_is_content(tmp_path: Path) -> None:
+    text = SKILL.replace("  Greets people when", "  A greeting.\n  ---\n  Greets people when")
+    assert _skill(tmp_path, text) == []
+
+
+def test_skill_indented_title_and_tab_separated_heading(tmp_path: Path) -> None:
+    text = SKILL.replace("# demo", "   # demo ##") + "\n#\tInputs\n"
+    [warning] = _skill(tmp_path, text)
+    assert "besides the title: ['# Inputs']" in warning
+
+
+def test_readme_separate_commands_do_not_make_an_install(tmp_path: Path) -> None:
+    text = README.replace("worker=demo", "worker=other && iii call compose::remove worker=demo")
+    assert _readme(tmp_path, text) == ["demo/README.md ## Install must show `iii call compose::add worker=demo`"]
+
+
+def test_main_preserves_literal_link_in_one_annotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    args = _catalog_worker(tmp_path, monkeypatch)
+    (tmp_path / "demo/README.md").write_text(README + '\n<a href="../one%0A\ntwo">link</a>\n')
+    assert validate_worker.main(args) == 0
+    [line] = capsys.readouterr().out.splitlines()
+    assert line.startswith("::warning::demo/README.md")
+    assert "../one%250A%0Atwo" in line
+
+
+def test_missing_readme_still_fails_for_source_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    args = _catalog_worker(tmp_path, monkeypatch)
+    (tmp_path / "demo/README.md").unlink()
+    assert validate_worker.main(args) == 1
+    assert "::error::demo/README.md is missing" in capsys.readouterr().out
+
+
+def test_sandbox_alias_only_installs_the_default_adapter(tmp_path: Path) -> None:
+    readme = tmp_path / "README.md"
+    text = README.replace("worker=demo", "worker=iii-sandbox")
+    readme.write_text(text.replace("# demo", "# sandbox-libkrun"))
+    assert readme_warnings("sandbox-libkrun", readme) == []
+    assert _readme(tmp_path, text) == ["demo/README.md ## Install must show `iii call compose::add worker=demo`"]

@@ -42,7 +42,7 @@ README_INSTALL_SECTION = "Install"
 README_CONFIGURATION_SECTION = "Configuration"
 README_CONTENTS_SECTION = "Table of contents"
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-HEADING_RE = re.compile(r"^(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?=\s|$)")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 LINK_TARGET_RE = re.compile(
     r"\]\(\s*<?([^)\s>]+)"  # [text](target), ![alt](target)
@@ -80,7 +80,13 @@ def _markdown_lines(text: str) -> list[MarkdownLine]:
 def _heading(line: str) -> tuple[int, str] | None:
     """An ATX heading's level and text, without closing `#`s; None for any other line."""
     match = HEADING_RE.match(line)
-    return (len(match.group(1)), match.group(2) or "") if match else None
+    if not match:
+        return None
+    text = line[match.end() :].rstrip()
+    without_hashes = text.rstrip("#")
+    if without_hashes and without_hashes[-1].isspace():
+        text = without_hashes
+    return len(match.group(1)), text.strip()
 
 
 def _sections(lines: list[MarkdownLine]) -> list[tuple[str, list[str]]]:
@@ -112,7 +118,7 @@ def _front_matter(text: str) -> tuple[dict | None, str, str | None]:
     if not lines or lines[0].strip() != "---":
         return None, text, "must open with YAML front matter (---) declaring name and description"
     for end in range(1, len(lines)):
-        if lines[end].strip() != "---":
+        if lines[end].rstrip() != "---":
             continue
         body = "\n".join(lines[end + 1 :])
         try:
@@ -155,7 +161,7 @@ def skill_doc_warnings(worker: str, skill: pathlib.Path) -> list[str]:
     lines = _markdown_lines(body)
     if _title(lines) != f"# {worker}":
         warnings.append(f"{label} first heading must be '# {worker}', got {_title(lines)!r}")
-    extra = [line.strip() for line, block in lines if block is None and line.startswith("# ")]
+    extra = [f"# {h[1]}" for line, block in lines if block is None and (h := _heading(line)) and h[0] == 1]
     if extra:
         # The title is `# <worker>` when the doc has one, else its first `#` heading.
         extra.remove(f"# {worker}" if f"# {worker}" in extra else extra[0])
@@ -198,15 +204,25 @@ def _leaves_folder(target: str) -> bool:
 
 def _adds_worker(tokens: list[str], worker: str) -> bool:
     """Whether a command line runs `iii call [flags] compose::add ... worker=<worker>[@<range>]`."""
-    for index, token in enumerate(tokens):
-        rest = tokens[index + 2 :]
-        if (
-            token == "iii"
-            and tokens[index + 1 : index + 2] == ["call"]
-            and "compose::add" in rest
-            and any(arg == f"worker={worker}" or arg.startswith(f"worker={worker}@") for arg in rest)
-        ):
-            return True
+    # Keep separate commands on the same line from supplying each other's arguments.
+    # The default sandbox adapter documents Compose's alias for the configured adapter.
+    names = {worker}
+    if worker == "sandbox-libkrun":
+        names.add("iii-sandbox")
+    previous = ""
+    called = adding = False
+    for token in tokens:
+        if token in {"&&", "||", "|", ";"}:
+            called = adding = False
+        elif previous == "iii" and token == "call":
+            called, adding = True, False
+        elif called and token == "compose::add":
+            adding = True
+        elif adding and token.startswith("worker="):
+            name = token.removeprefix("worker=").partition("@")[0]
+            if name in names:
+                return True
+        previous = token
     return False
 
 

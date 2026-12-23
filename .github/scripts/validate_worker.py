@@ -276,7 +276,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as error:  # a bug here must not fail the job
             warnings = [f"{worker}: could not check SKILL.md and README.md: {error!r}"]
         for warning in warnings:
-            print(f"::warning::{warning}")
+            # Preserve literal text in Actions annotations, including multiline links.
+            message = warning.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::warning::{message}")
 
         tags = spec.registry.get("tags")
         if tags is not None and (
