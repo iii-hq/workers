@@ -78,7 +78,10 @@ fn free_under(root: &Path) -> Option<u64> {
         let mut parts = line.splitn(3, ':').skip(1);
         match (parts.next()?, parts.next()?) {
             ("", own) => free_in(&mount, own, &V2),
-            ("memory", own) => free_in(&mount.join("memory"), own, &V1),
+            // One mounted with others has a link of its own name.
+            (controllers, own) if controllers.split(',').any(|c| c == "memory") => {
+                free_in(&mount.join("memory"), own, &V1)
+            }
             _ => None,
         }
     });
@@ -112,7 +115,7 @@ fn free_in(mount: &Path, own: &str, files: &Files) -> Option<u64> {
 
 /// The sum of the lines `names` of a list of names and numbers.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn kept(list: &str, names: &[&str]) -> Option<u64> {
+pub(super) fn kept(list: &str, names: &[&str]) -> Option<u64> {
     list.lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -256,6 +259,8 @@ mod tests {
         assert_eq!(system.free(), Some(3000));
         // The group by its path, where the machine's are seen.
         system.v1("docker/acme", 2000 * MIB, 1500, 100);
+        assert_eq!(system.free(), Some(600));
+        system.file("proc/self/cgroup", "9:cpuset,memory:/docker/acme\n");
         assert_eq!(system.free(), Some(600));
     }
 
