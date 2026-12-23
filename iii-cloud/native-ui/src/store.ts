@@ -63,6 +63,7 @@ import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
 import type { Known } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
+import { readValues, type Values } from './model/values'
 import { aheadOf } from './model/versions'
 import { DAY, isMissing, MINUTE, Refusal, SECOND } from './model/words'
 
@@ -79,6 +80,7 @@ export const FN = {
   said: 'iii-cloud::logs::said',
   changes: 'iii-cloud::version::changes',
   file: 'iii-cloud::version::file',
+  values: 'iii-cloud::values',
   follow: 'iii-cloud::stream::follow',
   unfollow: 'iii-cloud::stream::unfollow',
   onChange: 'iii-cloud::on-change',
@@ -405,6 +407,12 @@ export const commitsAsk = (e: Place): Ask<readonly Commit[]> => ({
   every: 2 * MINUTE,
   run: async () => readCommits(await cloud(`${envPath(e)}/commits`)),
 })
+/** Names, and what a variable is worth; of a secret only whether it is there. The worker reads several things for one answer. */
+export const valuesAsk = (e: Place): Ask<Values> => ({
+  key: `values ${e.id}`,
+  every: 5 * MINUTE,
+  run: async () => sure(readValues, await iii.call(FN.values, { environment_id: e.id }, { timeoutMs: 30_000 })),
+})
 export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act[]> => ({
   key: `activity ${p.id}`,
   every: 2 * MINUTE,
@@ -575,7 +583,7 @@ export function useNews(): void {
     const off = iii.on(FN.onChange, {}, () => {
       // A deploy says every stage: one reading for all of them.
       clearTimeout(soon)
-      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic|changes|file)/.test(k)), 400)
+      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic|changes|file|values)/.test(k)), 400)
     })
     off.ready.catch(() => undefined)
     onCleanup(() => {
