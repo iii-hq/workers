@@ -76,8 +76,12 @@ export async function readConfig(iii: ExtensionIii): Promise<JsonObject> {
 const pendingConfigWrites = new Map<string, Promise<JsonObject>>()
 
 /** Serialize Voice page edits so each patch reads the result of the preceding write. */
-export async function patchConfig(iii: ExtensionIii, patch: (current: JsonObject) => JsonObject): Promise<JsonObject> {
-  const id = await resolveConfigurationId(iii, 'voice')
+export async function patchConfig(
+  iii: ExtensionIii,
+  patch: (current: JsonObject) => JsonObject,
+  worker = 'voice',
+): Promise<JsonObject> {
+  const id = await resolveConfigurationId(iii, worker)
   const applyPatch = async () => {
     const response = await iii.call<{ value?: JsonValue }>('configuration::get', { id, raw: true })
     const next = patch(asObject(response?.value))
@@ -87,7 +91,7 @@ export async function patchConfig(iii: ExtensionIii, patch: (current: JsonObject
 
   // Coordinate same-origin Voice tabs where Web Locks are available.
   const locks = globalThis.navigator?.locks
-  if (locks) return locks.request(`iii:voice:configuration:${id}`, applyPatch)
+  if (locks) return locks.request(`iii:${worker}:configuration:${id}`, applyPatch)
 
   const previous = pendingConfigWrites.get(id)
   const write = previous ? previous.then(applyPatch, applyPatch) : applyPatch()
@@ -129,4 +133,5 @@ export const DEFAULTS = {
   maxAudioBytes: 10 * 1024 * 1024,
   maxSessions: 8,
   sessionIdleSecs: 120,
+  unloadAfterMinutes: 5,
 } as const

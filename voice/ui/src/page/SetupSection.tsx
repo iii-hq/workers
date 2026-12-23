@@ -95,6 +95,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
 
   const record = async () => {
     if (active.current || !models || microphoneBusy) return
+    const needsDetector = models.some((model) => model.id === 'whisper-tiny' && !model.installed)
     const run = new AbortController()
     active.current = run
     setCanFinish(false)
@@ -129,7 +130,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
         try {
           await handle.stop()
           run.signal.throwIfAborted()
-          const result = await detectSetupLanguage(host.iii, base64FromInt16(samples.subarray(0, count)))
+          const result = await detectSetupLanguage(host.iii, base64FromInt16(samples.subarray(0, count)), needsDetector)
           run.signal.throwIfAborted()
           const plan = voiceSetupPlan(result, models, liveModel, navigator.languages, readAloud)
           setStep({ phase: 'recommended', plan })
@@ -169,14 +170,14 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
     : formatBytes(model.size_bytes)
 
   return (
-    <SectionCard title="Set up Voice" description="Say a sentence to get model recommendations for your language.">
+    <SectionCard title="Find a model for your language" description="Say a sentence, and see which models of this engine know your language.">
       {step.phase !== 'recommended' ? <PanelBody>
         <div aria-live="polite" aria-atomic="true">
           {step.phase === 'idle' && setUp ? <StatusPanel variant="success" headline="Voice is already set up"
-            detail="Record a sample only to change the models for another language." /> : null}
+            detail="Record a sample only to look for models of another language." /> : null}
           {step.phase === 'idle' ? <p className="voice-row-hint">
             Say a full sentence when the microphone opens. Voice processes the sample on the worker.
-            {detectionModel && !detectionModel.installed ? ` The first scan downloads ${formatBytes(detectionModel.size_bytes)} for language detection.` : ''}
+            {detectionModel && !detectionModel.installed ? ` Telling the language takes a model of ${formatBytes(detectionModel.size_bytes)}, downloaded the first time.` : ''}
           </p> : null}
           {step.phase === 'opening' ? <p className="voice-row-label">Waiting for the microphone…</p> : null}
           {recording ? <p className="voice-row-label">Listening for up to {RECORDING_SECONDS} seconds…</p> : null}
@@ -230,8 +231,10 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
               <Download /> {needsDownload ? 'Download selected models' : 'Use selected models'}
             </ShadcnButton>
           ) : null}
-          <ShadcnButton variant={plan || setUp ? 'outline' : 'default'} disabled={!models || microphoneBusy} onClick={() => void record()}>
-            <Mic /> {step.phase !== 'idle' ? 'Record again' : setUp ? 'Run setup again' : 'Start microphone'}
+          <ShadcnButton variant="outline" disabled={!models || microphoneBusy} onClick={() => void record()}>
+            <Mic /> {detectionModel && !detectionModel.installed
+              ? `Download ${formatBytes(detectionModel.size_bytes)} and record`
+              : step.phase !== 'idle' ? 'Record again' : 'Record a sentence'}
           </ShadcnButton>
           {microphoneBusy ? <span className="voice-row-hint">Stop dictation before recording a sample.</span> : null}
         </div>

@@ -566,6 +566,26 @@
   accent-color: var(--color-ink);
 }
 
+/* What a key may do: a line and its answer. */
+[data-iii-ui='voice'] .voice-check {
+  display: grid;
+  gap: 8px;
+}
+
+[data-iii-ui='voice'] .voice-check-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: start;
+  padding: 8px 0;
+}
+
+[data-iii-ui='voice'] .voice-voice-picker {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
 /* ── models ──────────────────────────────────────────────────────────── */
 
 [data-iii-ui='voice'] .voice-model-list {

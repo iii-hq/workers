@@ -23,12 +23,13 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useChoices } from '../lib/choices'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { useModelProgress } from '../lib/progress'
-import { voiceIsSetUp } from '../lib/setup'
 import type { DictationListEntry, DoctorResponse, ModelsListResponse } from '../lib/types'
+import { ChoiceSection } from './ChoiceSection'
 import { DictateSection } from './DictateSection'
 import { ModelsSection } from './ModelsSection'
 import { type Notice, Overview } from './Overview'
@@ -65,18 +66,25 @@ export function VoicePage({
   panelContext,
 }: { host: Host; controller: DictationController } & PageRenderProps) {
   const [selectedSection, setSection] = useState<SectionId | null>(null)
-  const section = selectedSection ?? 'setup'
   const [report, setReport] = useState<DoctorResponse | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelsListResponse | null>(null)
   const [sessions, setSessions] = useState<readonly DictationListEntry[]>([])
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<Notice>(null)
-  const [configuring, setConfiguring] = useState(false)
+  const [configuring, setConfiguring] = useState<'voice' | 'llm-router' | null>(null)
   const [focusTranscribe, setFocusTranscribe] = useState(0)
   const [autoDictate, setAutoDictate] = useState(0)
   const appliedContextRef = useRef(0)
   const { state: dictation } = useDictation(controller)
+  const { choices, error: choicesError, refresh: refreshChoices } = useChoices(host)
+  // Somebody who can dictate already lands on the Overview, anybody else where it is set up.
+  const setUp = Boolean(choices?.listening.ready && choices.listening.chosen !== 'off')
+  const landing = choices || choicesError ? (setUp ? 'overview' : 'setup') : null
+  useEffect(() => {
+    if (landing) setSection((selected) => selected ?? landing)
+  }, [landing])
+  const section = selectedSection ?? 'setup'
   const listening = dictation.status === 'listening' || dictation.status === 'starting'
 
   const refresh = useCallback(async () => {
@@ -84,7 +92,6 @@ export function VoicePage({
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
       setReport(nextReport)
-      setSection((selected) => selected ?? (voiceIsSetUp(nextReport) ? 'overview' : 'setup'))
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.
@@ -103,6 +110,10 @@ export function VoicePage({
   useEffect(() => {
     if (dictation.status === 'idle' || dictation.status === 'listening') void refresh()
   }, [dictation.status, refresh])
+
+  const choiceChanged = useCallback(async () => {
+    await Promise.all([refresh(), refreshChoices()])
+  }, [refresh, refreshChoices])
 
   const onProgressDone = useCallback(() => {
     void refresh()
@@ -168,7 +179,7 @@ export function VoicePage({
   }
 
   const content = (() => {
-    if (!report) return reportError ? null : <LoadingRows rows={4} />
+    if (!report || !selectedSection) return reportError ? null : <LoadingRows rows={4} />
     switch (section) {
       case 'overview':
         return (
@@ -182,24 +193,31 @@ export function VoicePage({
               setSection('dictate')
               setAutoDictate((n) => n + 1)
             }}
-            onConfigure={() => setConfiguring(true)}
+            onConfigure={() => setConfiguring('voice')}
             onNotice={setNotice}
             onChanged={() => void refresh()}
           />
         )
       case 'setup':
         return (
-          <SetupSection
-            host={host}
-            models={models?.models ?? null}
-            liveModel={report.stt.live_model}
-            setUp={voiceIsSetUp(report)}
-            readAloud={report.tts.backend}
-            progress={progress}
-            microphoneBusy={listening}
-            onChanged={() => void refresh()}
-            onContinue={() => setSection('dictate')}
-          />
+          <>
+            {choicesError ? <StatusPanel variant="alert" headline="Something failed" detail={choicesError} /> : null}
+            {(['listening', 'reading'] as const).map((side) => (
+              <ChoiceSection key={side} host={host} side={side} data={choices?.[side] ?? null}
+                onChanged={choiceChanged} onConfigureRouter={() => setConfiguring('llm-router')} />
+            ))}
+            <SetupSection
+              host={host}
+              models={models?.models ?? null}
+              liveModel={report.stt.live_model}
+              setUp={setUp}
+              readAloud={report.tts.backend}
+              progress={progress}
+              microphoneBusy={listening}
+              onChanged={() => void choiceChanged()}
+              onContinue={() => setSection('dictate')}
+            />
+          </>
         )
       case 'dictate':
         return <DictateSection host={host} controller={controller} autoStartSignal={autoDictate} />
@@ -230,7 +248,7 @@ export function VoicePage({
         title="Voice"
         description={description}
         actions={
-          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={() => void refresh()}>
+          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={() => void choiceChanged()}>
             <RefreshCw className={refreshing ? host.uiClasses.spin : undefined} />
           </IconButton>
         }
@@ -272,10 +290,11 @@ export function VoicePage({
         </PageMain>
       </PageBody>
       <WorkerConfigurationDialog
-        configurationId={configuring ? 'voice' : null}
+        configurationId={configuring}
         onClose={() => {
-          setConfiguring(false)
+          setConfiguring(null)
           void refresh()
+          void refreshChoices()
         }}
       />
     </PageShell>

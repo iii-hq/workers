@@ -21,11 +21,13 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useState } from 'react'
+import { type Choices, choicesList } from '../lib/choices'
 import { modelsDownload, modelsList } from '../lib/client'
 import { ModelDownload } from '../lib/ModelDownload'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
+import { VoicePicker } from '../lib/VoicePicker'
 import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
@@ -120,6 +122,19 @@ export function createVoiceConfigForm(host: Host) {
     const customWhisper = models !== null && !whisper.some((m) => m.id === whisperModel)
     const routerStt = useRouterSpeechModels(host.iii, 'stt', sttBackend === 'router')
     const routerTts = useRouterSpeechModels(host.iii, 'tts', ttsBackend === 'router')
+    const [choices, setChoices] = useState<Choices | null>(null)
+    useEffect(() => {
+      if (ttsBackend !== 'router') return
+      let cancelled = false
+      choicesList(host.iii).then((next) => { if (!cancelled) setChoices(next) }).catch(() => undefined)
+      return () => { cancelled = true }
+    }, [ttsBackend])
+    // The service that reads with the model of this draft; without a model, the one that reads now.
+    const routerModel = stringAt(value, ['tts', 'router', 'model'])
+    const services = choices?.reading.options.filter((option) => option.kind === 'service' && option.ready) ?? []
+    const routerService = routerModel
+      ? services.find((option) => option.models?.some((model) => routerModel.endsWith(`::${model.id}`)))
+      : (services.find((option) => option.id === choices?.reading.chosen) ?? services[0])
 
     return (
       <>
@@ -558,8 +573,21 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Voice"
-                  description="Voice id or name, like George on ElevenLabs. Empty uses the default."
-                  renderControl={(c) => (
+                  description={routerService?.voices === 'list'
+                    ? 'Your own voices come first. Empty uses the default.'
+                    : 'The id of a voice of this service. Empty uses the default.'}
+                  renderControl={(c) => routerService?.voices === 'list' ? (
+                    <VoicePicker
+                      id={c.id}
+                      iii={host.iii}
+                      option={routerService.id}
+                      service={routerService.name}
+                      model={routerModel.split('::')[1]}
+                      value={stringAt(value, ['tts', 'router', 'voice'])}
+                      name={routerService.voice?.name}
+                      onChange={(voice) => set(['tts', 'router', 'voice'], voice)}
+                    />
+                  ) : (
                     <Input
                       id={c.id}
                       value={stringAt(value, ['tts', 'router', 'voice'])}
@@ -698,6 +726,20 @@ export function createVoiceConfigForm(host: Host) {
                   value={stringAt(value, ['models_dir'], DEFAULTS.modelsDir)}
                   onChange={(raw) => set(['models_dir'], raw)}
                   preserveCase
+                />
+              )}
+            />
+            <SettingsField
+              label="Free the memory of unused models"
+              description="Minutes without use. The next sentence waits for the model to load again. 0 keeps them."
+              controlSize="compact"
+              renderControl={(c) => (
+                <Input
+                  id={c.id}
+                  type="number"
+                  step="1"
+                  min="0"
+                  {...numberField(['unload_after_minutes'], DEFAULTS.unloadAfterMinutes, true, 0)}
                 />
               )}
             />

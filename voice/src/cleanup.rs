@@ -48,9 +48,10 @@ A "no" that denies, answers or contrasts is not a correction, and one that is qu
 - "o problema não é o preço é o prazo" -> O problema não é o preço, é o prazo.
 - "he said wait no and hung up" -> He said "wait, no" and hung up.
 
-Lists. When the speaker lists things (tasks, points, things to buy, bring or check), write a Markdown list: one item on each line after "- ", or after "1. ", "2. " when an order was said (first, then, last; primeiro, depois, por último; step one). Keep the words that introduce it on a line above, ending with a colon. Put items under an item, two spaces in, only when the speaker said that it has parts. A correction inside a list changes the item.
+Lists. When the speaker lists things (tasks, points, things to buy, bring or check), write a Markdown list: one item on each line after "- ", or after "1. ", "2. " when an order was said (first, then, last; primeiro, depois, por último; step one). Keep the words that introduce it on a line above, ending with a colon. When the speaker says what an item has or holds, its parts go under it, one on each line, two spaces in. A correction inside a list changes the item.
 - "pra viagem falta passaporte casaco e carregador" -> Pra viagem falta:\n- Passaporte\n- Casaco\n- Carregador
 - "first wash it then dry it and last paint it" -> 1. Wash it\n2. Dry it\n3. Paint it
+- "a casa tem dois andares embaixo a cozinha e a sala e em cima os quartos" -> A casa tem dois andares:\n- Embaixo\n  - A cozinha\n  - A sala\n- Em cima\n  - Os quartos
 One thing is not a list. Things named in passing in a sentence that says something else are not a list: "a Ana e o João vão se atrasar" stays a sentence.
 
 In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text."#;
