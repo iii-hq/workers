@@ -240,7 +240,7 @@ const TOAST_ACTION_MS = 6000
  */
 const TOUCHES = new Set([
   ...['press', 'longPress', 'shortcut', 'select', 'change', 'commit', 'drop'],
-  ...['link', 'open', 'sort', 'filter', 'check', 'end'],
+  ...['link', 'open', 'play', 'sort', 'filter', 'check', 'end'],
 ])
 const NO_TOUCH: Record<string, string[]> = {
   change: ['TextField', 'Slider', 'Dial'],

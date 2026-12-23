@@ -1,5 +1,6 @@
 /** Catalogue 7's small pieces: Compare, Blocks and Pin, and what a Canvas draws with them (the pin's disc, the hatch). */
 
+import { placeCompare, type Rect, readRegion } from '@iii-dev/native-ui/surface'
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -36,7 +37,8 @@ export interface PinMark {
  */
 export function PinDisc({ n, state, hue, active, on }: PinMark & { on: 'picture' | 'page' }): ReactNode {
   const over = on === 'picture'
-  const across = over ? (active ? 33 : 28) : 24
+  const done = state === 'done'
+  const across = over ? (active ? 33 : done ? 20 : 28) : 24
   const edge = over ? 1.5 : 0
   const size = across + 2 * edge
   const c = size / 2
@@ -44,8 +46,8 @@ export function PinDisc({ n, state, hue, active, on }: PinMark & { on: 'picture'
   const ring = hueColor(hue) ?? (over ? '#ffffff' : 'var(--nui-text)')
   const disc = over ? '#0a0a0a' : 'var(--nui-canvas)'
   const round = 2 * Math.PI * r
-  const done = state === 'done'
   const number = Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 999 ? (n as number) : null
+  const tick = over ? across / 28 : 1
   const font = (over ? 13 : 12) * (number !== null && number > 99 ? 0.78 : 1)
   return (
     <svg
@@ -82,7 +84,7 @@ export function PinDisc({ n, state, hue, active, on }: PinMark & { on: 'picture'
       ) : null}
       {done ? (
         <path
-          d={`M${c - 4.5} ${c + 0.5}l3 3 6-6.5`}
+          d={`M${c - 4.5 * tick} ${c + 0.5 * tick}l${3 * tick} ${3 * tick} ${6 * tick}-${6.5 * tick}`}
           fill="none"
           stroke={disc}
           strokeWidth={2}
@@ -187,28 +189,43 @@ interface ComparePin extends PinMark {
   side?: string
 }
 type Side = 'before' | 'after'
+/** How long the pictures take to another region. */
+const WALK_MS = 300
 
 const pinsOf = (value: Json, side: Side): ComparePin[] =>
   (Array.isArray(value) ? value.slice(0, catalog.limits.maxCanvasPins) : []).filter(
     (n) => ((n as unknown as ComparePin)?.side === 'after' ? 'after' : 'before') === side,
   ) as unknown as ComparePin[]
 
-/** One of the two pictures, as wide as its frame from its top (or covering it), with its notes. */
+/** One of the two pictures, with its notes, `at` its place in the frame: as wide as it from its top until that is known. */
 function Picture({
   picture,
   fit,
+  at,
+  waits,
   pins,
   onShape,
 }: {
   picture: Shown<string>
   fit: string
+  at: Rect | null
+  /** Only a part of it is to be seen: nothing is until its size says where that is. */
+  waits: boolean
   pins: ComparePin[]
   onShape: (aspect: number) => void
 }): ReactNode {
   if (picture.error) return <Failure code={picture.error.code} retry={picture.retry} />
   if (!picture.value) return <span className="nui-still-box" />
   return (
-    <span className="nui-compare-picture" data-fit={fit}>
+    <span
+      className="nui-compare-picture"
+      data-fit={at ? 'placed' : fit}
+      style={
+        at
+          ? { left: at.x, top: at.y, right: 'auto', width: at.w, height: at.h }
+          : { visibility: waits ? 'hidden' : undefined }
+      }
+    >
       <img
         src={picture.value}
         alt=""
@@ -256,8 +273,25 @@ function Compare({ p, parent }: NodeProps): ReactNode {
     setAt(asked ?? 0.5)
   }, [asked])
 
-  const aspect = shapes.after ?? shapes.before ?? (p.num('aspect') || 1)
+  const region = p.raw('region')
   const fit = p.en('fit') ?? 'contain'
+  /** The frame that a box of w by h has room for, and the pictures in it. */
+  const placeIn = (w: number, h: number | null) =>
+    placeCompare([w, h], shapes, { region, fit, aspect: p.num('aspect') })
+  // Another region: the pictures walk to their new places, and only then (a box that grows takes them along).
+  const part = JSON.stringify(region)
+  const [shown, setShown] = useState(part)
+  const [walks, setWalks] = useState(false)
+  if (shown !== part) {
+    setShown(part)
+    setWalks(true)
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another region on the way starts the time again
+  useEffect(() => {
+    if (!walks) return
+    const timer = setTimeout(() => setWalks(false), WALK_MS)
+    return () => clearTimeout(timer)
+  }, [walks, part])
   const height = p.num('height')
   const tall = height !== null || (p.num('weight') ?? 0) > 0
   const radius = p.num('radius') ?? 14
@@ -265,29 +299,29 @@ function Compare({ p, parent }: NodeProps): ReactNode {
   const label = p.text('label')
   const of = { before, after }
 
-  /** The frame that a box of w by h has room for. */
   const frame = (w: number, h: number | null): CSSProperties => {
-    if (!w) return { width: '100%', aspectRatio: tall ? undefined : aspect, height: tall ? '100%' : undefined }
-    if (h === null) return { width: w, height: w / aspect }
-    if (fit === 'cover') return { width: w, height: h }
-    const wide = Math.min(w, h * aspect)
-    return { width: wide, height: wide / aspect }
+    const [width, height] = placeIn(w || 1, w ? h : null).frame
+    if (w) return { width, height }
+    return { width: '100%', aspectRatio: tall ? undefined : width / height, height: tall ? '100%' : undefined }
   }
-  const picture = (side: Side) => (
+  const picture = (side: Side, w: number, h: number | null) => (
     <Picture
       picture={of[side]}
       fit={fit}
+      at={w ? placeIn(w, h)[side] : null}
+      waits={readRegion(region) !== null}
       pins={pinsOf(p.raw('pins'), side)}
       onShape={(shape) => setShapes((s) => (s[side] === shape ? s : { ...s, [side]: shape }))}
     />
   )
-  const attrs = common(p, parent, 'nui-compare')
+  const attrs = { ...common(p, parent, 'nui-compare'), 'data-walks': walks || undefined }
   const room = tall && bh ? bh : null
 
   const named = names.before !== null || names.after !== null
   /** One of the two on its own, its name over it (side, fold); the line of a name that only the other has stays empty. */
   const apart = (side: Side, w: number, style?: CSSProperties) => {
     const name = names[side]
+    const high = room && room - (named ? 26 : 0)
     return (
       <figure key={side} className="nui-compare-apart" style={{ width: w || undefined, ...style }}>
         {named ? (
@@ -295,11 +329,8 @@ function Compare({ p, parent }: NodeProps): ReactNode {
             {name}
           </figcaption>
         ) : null}
-        <div
-          className="nui-compare-frame"
-          style={{ ...frame(w, room && room - (named ? 26 : 0)), borderRadius: radius }}
-        >
-          {picture(side)}
+        <div className="nui-compare-frame" style={{ ...frame(w, high), borderRadius: radius }}>
+          {picture(side, w, high)}
         </div>
       </figure>
     )
@@ -340,8 +371,8 @@ function Compare({ p, parent }: NodeProps): ReactNode {
     return (
       <section ref={setEl} {...attrs} aria-label={label} data-mode="wipe">
         <Wipe at={at} glides={glides} style={style} label={label} names={names} onAt={setAt} onGlide={setGlides}>
-          {picture('before')}
-          {picture('after')}
+          {picture('before', bw, room)}
+          {picture('after', bw, room)}
         </Wipe>
       </section>
     )
@@ -350,7 +381,7 @@ function Compare({ p, parent }: NodeProps): ReactNode {
   return (
     <section ref={setEl} {...attrs} aria-label={label} data-mode={mode}>
       <Held style={style} label={label} onHeld={mode === 'hold' ? setHeld : null}>
-        {picture(side)}
+        {picture(side, bw, room)}
         {names[side] && !item ? <Chip side={side}>{names[side]}</Chip> : null}
       </Held>
     </section>
