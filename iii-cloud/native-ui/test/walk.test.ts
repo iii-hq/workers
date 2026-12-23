@@ -6,7 +6,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, inject, it } from 'vitest'
 import { ENV, giveBegin, put } from './begin'
-import { app, DESK, FOLD, type Worker, worker } from './fake'
+import { app, DESK, FOLD, greedy, type Worker, worker } from './fake'
 import { asked, asking, feed, mended, watching, withHands } from './hands'
 import { type Json, status, world } from './world'
 
@@ -106,6 +106,7 @@ describe('the way out', () => {
           host = await app(w, { env, ui: { actionMenu: () => menu.n } })
           await host.mount(page, params as never)
           await host.tick(300)
+          expect(greedy(host), `${page} ${JSON.stringify(params)}`).toEqual([])
           const pressed = new Set<string>()
           for (let round = 0; round < 60; round++) {
             const next = buttons().find((tag) => !pressed.has(tag))

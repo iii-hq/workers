@@ -56,6 +56,34 @@ export const FOLD = { windowClass: 'wide', width: 851, height: 900 } as const
 export const TURNED = { windowClass: 'wide', width: 844, height: 390 } as const
 export const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
 export const DESK = { windowClass: 'wide', width: 1440, height: 900 } as const
+interface Drawn {
+  type: string
+  props?: Json
+  slots?: Record<string, Drawn[]>
+}
+/**
+ * Columns that take a whole row from what stands after them: on Android one
+ * without a weight or a width, whose own children stretch, is as wide as the
+ * row lets it be, and the words beside it are nowhere.
+ */
+export function greedy(host: TestHost): string[] {
+  const out: string[] = []
+  const walk = (n: Drawn) => {
+    const kids = Object.values(n.slots ?? {})
+      .flat()
+      .filter((c) => c.props?.visible !== false)
+    if (n.type === 'Row' && !n.props?.wrap)
+      for (const c of kids.slice(0, -1)) {
+        const p = c.props ?? {}
+        if (c.type !== 'Column' || p.weight || p.width || (p.align && p.align !== 'stretch')) continue
+        out.push(JSON.stringify(c).slice(0, 300))
+      }
+    kids.forEach(walk)
+  }
+  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
+  return out
+}
+
 /** Every size a page can be turned into, and back to the first. */
 const ROOMS = [FOLD, DESK, TURNED, FOLD, PHONE, DESK, PHONE, TURNED, PHONE] as const
 /** Through every size: what is read there is said to be the same as before. */
