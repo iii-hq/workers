@@ -1194,6 +1194,65 @@ mod tests {
         );
     }
 
+    // Prevents: a finished turn announced with a question still open, as the
+    // harness counts the open cards when the end is reported.
+    #[tokio::test]
+    async fn a_turns_end_is_reported_after_its_cards_are_withdrawn() {
+        use crate::cli::worker::tests_support::reply;
+        use std::sync::Mutex;
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        // A card of this turn that a previous worker opened.
+        reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "entries": [{ "question_id": "cc_p_old", "turn_id": "t3", "state": "open" }] }),
+        );
+        let withdrawn = Arc::new(Mutex::new(Vec::new()));
+        let at_report = Arc::new(Mutex::new(None));
+        let done = withdrawn.clone();
+        reply(&w, "harness::ask::withdraw", move |p| {
+            done.lock().unwrap().push(p["question_id"].clone());
+            json!({})
+        });
+        let (done, seen) = (withdrawn.clone(), at_report.clone());
+        reply(&w, "harness::turn::report", move |p| {
+            if p["turn_id"] == "t3" {
+                *seen.lock().unwrap() = Some(done.lock().unwrap().clone());
+            }
+            json!({})
+        });
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(
+            *at_report.lock().unwrap(),
+            Some(vec![json!("cc_p_r1"), json!("cc_p_old")])
+        );
+    }
+
+    // Prevents: a turn that never ends because the harness refused to list
+    // or withdraw its cards.
+    #[tokio::test]
+    async fn a_turn_ends_when_its_cards_cannot_be_withdrawn() {
+        use crate::cli::worker::tests_support::{reply, turn_reports};
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        for function in ["harness::ask::list", "harness::ask::withdraw"] {
+            reply(&w, function, |_| json!({ "__error": "refused" }));
+        }
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let reports = turn_reports(&w);
+        assert!(
+            reports.contains(&("t3".into(), "completed".into())),
+            "{reports:?}"
+        );
+    }
+
     // Prevents: the Chat's message shown twice, with a second turn, when
     // Claude Code's permission hook beats its transcript: the card ends the
     // asking turn before the prompt's line is read (seen live on tier 2).

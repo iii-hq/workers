@@ -38,6 +38,9 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
 const CANCEL_GRACE_MS: u64 = 8_000;
+/// How long a turn's end waits for its cards to be withdrawn. With
+/// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
+const WITHDRAW_WAIT_MS: u64 = 3_000;
 /// How long apart a turn's end that did not reach the harness is sent
 /// again; the last pause repeats until the harness answers.
 const REPORT_RETRY_MS: [u64; 6] = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
@@ -1982,8 +1985,9 @@ impl Worker {
                 crate::cli::cards::WITHDRAW_TURN_STOPPED
             };
             let stopped = status == "cancelled";
+            let mut questions = Vec::new();
             for (question, mut pending) in asks {
-                self.withdraw_card(id, &question, reason, None);
+                questions.push(question);
                 if let Some(tx) = pending.tx.take() {
                     let _ = tx.send(Some(crate::cli::sess::CardAnswer {
                         cancelled: true,
@@ -1993,18 +1997,37 @@ impl Worker {
                 }
             }
             let (me, sid, tid) = (self.clone(), id.to_string(), turn.id.clone());
-            tokio::spawn(async move {
+            // Awaited before the end is reported: the harness counts the open
+            // cards then. A task, so the withdrawals go on when the wait runs out.
+            let withdrawn = tokio::spawn(async move {
+                let withdraw = async |question: &str| {
+                    let payload =
+                        json!({ "session_id": sid, "question_id": question, "reason": reason });
+                    // An error is a card that closed meanwhile, or no harness.
+                    if let Err(error) = me.call("harness::ask::withdraw", payload, 10_000).await {
+                        tracing::debug!(%error, %question, "a card of the ended turn was not withdrawn");
+                    }
+                };
+                for question in &questions {
+                    withdraw(question).await;
+                }
                 if let Ok(list) = me.open_asks(&sid).await {
                     for e in list["entries"].as_array().into_iter().flatten() {
                         if e["state"] == "open"
                             && e["turn_id"] == tid.as_str()
                             && let Some(q) = e["question_id"].as_str()
                         {
-                            me.withdraw_card(&sid, q, reason, None);
+                            withdraw(q).await;
                         }
                     }
                 }
             });
+            if tokio::time::timeout(Duration::from_millis(WITHDRAW_WAIT_MS), withdrawn)
+                .await
+                .is_err()
+            {
+                tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
+            }
         }
         self.send_end(end_report(id, &turn, status, extra)).await;
     }
