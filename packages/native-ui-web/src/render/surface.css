@@ -44,6 +44,18 @@
   animation: nui-hatch 0.707s linear infinite;
 }
 
+/* On a board the lines are quiet and the edge does the work; 12 px across them are 16.971 along the row. */
+.nui-root .nui-hatch[data-on="board"]::before {
+  --nui-hatch-row: 16.971px;
+  inset: 0 0 0 calc(-1 * var(--nui-hatch-row));
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, currentColor 20%, transparent) 0 1.5px,
+    transparent 1.5px 12px
+  );
+  animation-duration: 1.414s;
+}
+
 .nui-root .nui-hatch::after {
   content: "";
   position: absolute;
@@ -54,7 +66,7 @@
 
 @keyframes nui-hatch {
   to {
-    transform: translateX(8.485px);
+    transform: translateX(var(--nui-hatch-row, 8.485px));
   }
 }
 
@@ -447,6 +459,10 @@
 }
 
 .nui-root .nui-canvas-pin > .nui-pin {
+  /* From the point itself, also where the text runs from the right. */
+  position: absolute;
+  top: 0;
+  left: 0;
   transform: translate(-50%, -50%);
 }
 

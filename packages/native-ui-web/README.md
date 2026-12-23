@@ -80,6 +80,8 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   its sheet is shown, whatever is done there), `unsupported` where it has none (no share sheet in most
   browsers of a computer, no clipboard on a page that isn't https); storage lives in memory with the catalogue's quotas; a fatal
   `reportError` stops the app.
+- **A widget** is mounted in the cell it is given (`WIDGET_BOX`, or `w` and `h`) and hears of its body, what the app's
+  frame leaves: 32 less across, 58 less down.
 
 ## Rendering
 

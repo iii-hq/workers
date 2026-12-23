@@ -11,17 +11,21 @@ const css = ['tokens', 'base', 'surface']
   .map((name) => readFileSync(join(import.meta.dirname, `../src/render/${name}.css`), 'utf8'))
   .join('\n')
 
-/** The ids found at each point of a page with these styles, and the weight of each text role. */
+/** The ids found at each point of a page with these styles, the weight of each text role, and where `[data-box]` are. */
 async function painted(
   body: string,
   points: [number, number][],
-): Promise<{ at: string[]; weights: Record<string, string> }> {
+): Promise<{ at: string[]; weights: Record<string, string>; boxes: Record<string, number[]> }> {
   const said =
     await inChrome(`<!doctype html><style>body { margin: 0 } ${css}</style><div class="nui-root">${body}</div>
     <script>
       const at = ${JSON.stringify(points)}.map(([x, y]) => document.elementFromPoint(x, y)?.closest('[id]')?.id ?? '')
       const weights = Object.fromEntries([...document.querySelectorAll('[class^="nui-t-"]')].map((e) => [e.className.slice(6), getComputedStyle(e).fontWeight]))
-      fetch('/done', { method: 'POST', body: JSON.stringify({ at, weights }) })
+      const boxes = Object.fromEntries([...document.querySelectorAll('[data-box]')].map((e) => {
+        const r = e.getBoundingClientRect()
+        return [e.dataset.box, [r.left, r.top, r.width, r.height]]
+      }))
+      fetch('/done', { method: 'POST', body: JSON.stringify({ at, weights, boxes }) })
     </script>`)
   return JSON.parse(said)
 }
@@ -47,6 +51,31 @@ describe.skipIf(!chrome)('the styles, in Chromium', () => {
       ],
     )
     expect(at).toEqual(['button', 'board', 'board', 'card', 'board'])
+  }, 60_000)
+
+  it('put a pin with its middle on its point, whichever way the text runs', async () => {
+    const pin = (dir: string) =>
+      `<div dir="${dir}" style="position: absolute; inset: 0"><span class="nui-canvas-pin" style="left: 100px; top: 50px"><svg class="nui-pin" data-box="${dir}" width="31" height="31"></svg></span></div>`
+    const { boxes } = await painted(pin('ltr') + pin('rtl'), [])
+    expect(boxes).toEqual({ ltr: [84.5, 34.5, 31, 31], rtl: [84.5, 34.5, 31, 31] })
+  }, 60_000)
+
+  it('leave a widget the body its script was told of, with a subtitle and a badge or without', async () => {
+    const cell = (name: string, head: string) =>
+      `<div class="nui-widget-cell" style="width: 352px; height: 170px"><div class="nui-widget" data-cell="true">
+        <header class="nui-widget-head"><div class="nui-widget-titles">${head}</div></header>
+        <div class="nui-widget-body" data-box="${name}"><div style="height: 400px"></div></div>
+      </div></div>`
+    const line = (role: string, text: string) => `<span class="nui-t-${role} nui-one-line">${text}</span>`
+    const { boxes } = await painted(
+      cell('title', line('strong', 'Load')) +
+        cell('both', line('strong', 'Load') + line('small', 'A name '.repeat(30))),
+      [],
+    )
+    expect(Object.values(boxes).map(([, , w, h]) => [w, h])).toEqual([
+      [320, 112],
+      [320, 112],
+    ])
   }, 60_000)
 
   it('give each text role its weight on a page with none of its own', async () => {

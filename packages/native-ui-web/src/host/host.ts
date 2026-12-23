@@ -48,6 +48,15 @@ export const WIDGET_BOX: Record<WidgetSize, { w: number; h: number }> = {
   XL: { w: 716, h: 352 },
 }
 
+/**
+ * What `mount` and `surface` say of a cell of `w` × `h`: the body under the header (catalog.json › mount). The frame is
+ * the iii app's: 16 at each side, 14 above and below, a header of 20 and 10 under it (base.css › .nui-widget).
+ */
+const bodyBox = (w: number, h: number): { w: number; h: number } => ({
+  w: Math.max(0, Math.round(w - 32)),
+  h: Math.max(0, Math.round(h - 58)),
+})
+
 /** The widget a host mounts instead of the root page: its id, its parameters, and the cell. */
 export interface WidgetMount {
   id: string
@@ -754,7 +763,13 @@ export class WebHost {
       params: mount.params ?? {},
     }
     this.setState({ status: 'running', widget })
-    this.enqueue([6, widget.inst, declaration.id, widget.params, { kind: 'widget', size, w: widget.w, h: widget.h }])
+    this.enqueue([
+      6,
+      widget.inst,
+      declaration.id,
+      widget.params,
+      { kind: 'widget', size, ...bodyBox(widget.w, widget.h) },
+    ])
   }
 
   /** The widget's cell changed (another size, or the same size in another box): `surface`, no remount. */
@@ -764,7 +779,7 @@ export class WebHost {
     const box = WIDGET_BOX[size] ?? WIDGET_BOX.M
     const next = { ...widget, size, w: w ?? box.w, h: h ?? box.h }
     this.setState({ widget: next })
-    this.enqueue([10, widget.inst, { size, w: next.w, h: next.h }], `surface:${widget.inst}`)
+    this.enqueue([10, widget.inst, { size, ...bodyBox(next.w, next.h) }], `surface:${widget.inst}`)
   }
 
   /** The person saved the widget's form: `params`, no remount. */
