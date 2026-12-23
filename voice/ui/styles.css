@@ -1000,6 +1000,11 @@
 }
 
 /* What a dictation came to when no text says it (src/lib/mic-help). */
+/* Above the message box: the mic to try again with is in it. */
+[data-iii-ui='voice'] .voice-notice-bar {
+  bottom: 9rem;
+}
+
 [data-iii-ui='voice'] .voice-said-notice {
   max-width: min(36rem, calc(100vw - 6rem));
   padding-inline: 0.75rem 0.25rem;
