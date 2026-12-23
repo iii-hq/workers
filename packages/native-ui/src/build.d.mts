@@ -60,6 +60,12 @@ export interface BuildOptions {
    * bigger. Default limits.bundleFailBytes; at most limits.maxBundleBytes.
    */
   failBytes?: number
+  /**
+   * Leave `testTag` out of the bundle on the SDK's elements that only show
+   * something and listen to nothing (Text, Row, Column…). Default false:
+   * every tag ships. An app's tests build their own bundle without it.
+   */
+  dropTestTags?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -76,4 +82,4 @@ export declare function checkBundle(
 ): Promise<{ bytes: number; warnings: string[]; ready: ReadyInfo | null }>
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */
-export declare function nativeUiPlugin(): Plugin
+export declare function nativeUiPlugin(options?: Pick<BuildOptions, 'dropTestTags'>): Plugin

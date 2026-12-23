@@ -11,6 +11,9 @@
  *   harness: the bundle evaluates without a DOM, sends `ready` with a `root`
  *   page within the load budget, and mounts `root` without an error.
  *
+ * `dropTestTags: true` leaves the tags of what only shows something out of
+ * the bundle, for an app close to its limit.
+ *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
  * broken or half-written file. `watch: true` keeps rebuilding.
@@ -34,11 +37,70 @@ const catalog = JSON.parse(readFileSync(join(pkgRoot, 'catalog.json'), 'utf8'))
 export const NS_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
 /**
+ * What only shows something: nobody types in it or scrolls it, and a press
+ * needs an `on…`. Not here, so their tags stay: what takes a hand by itself
+ * (Scroll, List, TextField, CodeView, Video…), and what a host may name for
+ * assistive technology by its tag when the app gave it no `a11yLabel`
+ * (Image, the charts and gauges).
+ */
+const SHOWS = new Set([
+  'Badge',
+  'Box',
+  'Card',
+  'Column',
+  'Divider',
+  'EmptyState',
+  'Icon',
+  'Row',
+  'Spacer',
+  'Spinner',
+  'StatusDot',
+  'StatusPanel',
+  'Text',
+  'Timestamp',
+])
+
+/** The SDK's component behind a JSX name, whatever the file calls it; null for the app's own and for a member (`Ui.Text`). */
+function sdkName(path) {
+  const { node } = path.get('name')
+  if (node.type !== 'JSXIdentifier') return null
+  const binding = path.scope.getBinding(node.name)
+  if (!binding?.path.isImportSpecifier() || binding.path.parent.source.value !== '@iii-dev/native-ui') return null
+  const { imported } = binding.path.node
+  return imported.name ?? imported.value
+}
+
+/**
+ * The Babel plugin behind `dropTestTags`: takes `testTag` off an SDK element
+ * of `SHOWS` that listens to nothing. A spread may carry a handler, so an
+ * element with one keeps its tag; so does an app's own component, which
+ * hands it on to an element this plugin sees by itself.
+ */
+function dropTestTagsPlugin() {
+  return {
+    name: 'iii-native-ui-drop-test-tags',
+    visitor: {
+      // All at once, before the preset turns the JSX into calls.
+      Program(program) {
+        program.traverse({
+          JSXOpeningElement(path) {
+            const { attributes } = path.node
+            if (attributes.some((a) => a.type === 'JSXSpreadAttribute' || /^on[A-Z]/.test(a.name.name))) return
+            if (!SHOWS.has(sdkName(path))) return
+            path.node.attributes = attributes.filter((a) => a.name.name !== 'testTag')
+          },
+        })
+      },
+    },
+  }
+}
+
+/**
  * The esbuild plugin of the build: JSX through babel-preset-solid
  * (universal) and the SDK's own modules resolved from this package, so a
  * bundle always holds one renderer and one solid-js.
  */
-export function nativeUiPlugin() {
+export function nativeUiPlugin({ dropTestTags = false } = {}) {
   return {
     name: 'iii-native-ui',
     setup(build) {
@@ -52,6 +114,7 @@ export function nativeUiPlugin() {
           babelrc: false,
           configFile: false,
           sourceMaps: false,
+          plugins: dropTestTags ? [dropTestTagsPlugin] : [],
           presets: [
             [solidPreset, { generate: 'universal', moduleName: '@iii-dev/native-ui/renderer' }],
             [tsPreset, { isTSX: true, allExtensions: true }],
@@ -63,7 +126,7 @@ export function nativeUiPlugin() {
   }
 }
 
-function esbuildOptions({ entry, ns, minify }) {
+function esbuildOptions({ entry, ns, minify, dropTestTags }) {
   return {
     entryPoints: [entry],
     bundle: true,
@@ -78,7 +141,7 @@ function esbuildOptions({ entry, ns, minify }) {
     define: { 'process.env.NODE_ENV': '"production"', __IIIUI_NS__: JSON.stringify(ns) },
     legalComments: 'none',
     logLevel: 'silent',
-    plugins: [nativeUiPlugin()],
+    plugins: [nativeUiPlugin({ dropTestTags })],
   }
 }
 
@@ -154,7 +217,8 @@ export function widgetsFileOf(outfile) {
 
 /**
  * Builds `entry` into `outfile`; `failBytes` is the limit of an app that is
- * really bigger than `limits.bundleFailBytes`. Resolves with
+ * really bigger than `limits.bundleFailBytes`; `dropTestTags` leaves out
+ * the tags of what only shows something. Resolves with
  * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
@@ -169,6 +233,7 @@ export async function buildNativeUi({
   minify = true,
   smoke = true,
   failBytes,
+  dropTestTags = false,
   watch = false,
   log = console,
 }) {
@@ -180,7 +245,7 @@ export async function buildNativeUi({
   }
   failLimit(failBytes)
   const target = resolve(outfile)
-  const options = esbuildOptions({ entry: resolve(entry), ns, minify })
+  const options = esbuildOptions({ entry: resolve(entry), ns, minify, dropTestTags })
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))

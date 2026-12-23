@@ -1154,8 +1154,8 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
 `true`), `smoke` (default `true`), `failBytes` (the size the build fails
-above; default `limits.bundleFailBytes`), `watch` (default `false`), `log`
-(default `console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
+above; default `limits.bundleFailBytes`), `dropTestTags` (default `false`),
+`watch` (default `false`), `log` (default `console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
 and `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
 `@babel/preset-typescript`. `ns` is compiled in, so `iii.call` knows the
@@ -1166,7 +1166,10 @@ namespace before the host's `init`. Then:
   really bigger passes its own `failBytes`, at most the 1 MiB the iii app
   takes (`limits.maxBundleBytes`), and each build says how far over the
   usual limit it is. A bigger bundle takes longer to evaluate on a phone
-  each time the app opens: first look for what is there twice;
+  each time the app opens: first look for what is there twice.
+  `dropTestTags: true` leaves out the `testTag` of what only shows something
+  (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
+  the bundle your tests run on without it;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
