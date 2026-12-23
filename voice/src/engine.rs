@@ -13,7 +13,7 @@
 //! No model is downloaded by being used: a missing one is refused by name and
 //! size. A loaded one leaves memory after a while without use.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use tokio::sync::Mutex;
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{SttBackend, WorkerConfig};
 use crate::language_choice;
+use crate::memory::{self, Kept};
 use crate::models::{self, ModelKind, ModelSpec, ProgressSink};
 use crate::problem::{Problem, Side};
 use crate::utterance::{Detector, Span};
@@ -122,16 +123,23 @@ pub struct Loaded {
 impl Loaded {
     /// A fresh stream, already primed with the preroll.
     pub fn open_stream(self: &Arc<Self>) -> Stream {
-        let inner = self.recognizer.create_stream();
-        inner.accept_waveform(TARGET_SAMPLE_RATE as i32, &preroll());
         Stream {
             loaded: self.clone(),
-            inner,
+            inner: self.primed(),
             segment: 0,
             last_partial: String::new(),
-            fed: PREROLL_SAMPLES,
+            fed: 0,
+            began: 0,
+            quiet_since: 0,
+            tail: VecDeque::with_capacity(TAIL_KEPT),
             length: Length::new(self.key.max_utterance),
         }
+    }
+
+    fn primed(&self) -> OnlineStream {
+        let inner = self.recognizer.create_stream();
+        inner.accept_waveform(TARGET_SAMPLE_RATE as i32, &preroll());
+        inner
     }
 
     /// Transcribe a whole 16 kHz mono buffer with the streaming model only.
@@ -278,68 +286,6 @@ impl FinalLoaded {
             detected_language: None,
         })
     }
-
-    /// Re-decode every segment of a streaming transcript, keeping its
-    /// boundaries and timestamps. Each segment's window runs from the
-    /// previous segment's end to the next segment's start (the whole buffer
-    /// for a lone segment), so audio the streaming model missed at an
-    /// utterance's onset still reaches the second pass.
-    pub async fn refine_transcript(
-        self: &Arc<Self>,
-        samples: &[f32],
-        transcript: Transcript,
-    ) -> Result<Transcript, String> {
-        let to_index = |secs: f32| ((secs * TARGET_SAMPLE_RATE as f32) as usize).min(samples.len());
-        let count = transcript.segments.len();
-        let bounds: Vec<(usize, usize)> = (0..count)
-            .map(|i| {
-                let seg = &transcript.segments[i];
-                let start = if i == 0 {
-                    0
-                } else {
-                    transcript.segments[i - 1]
-                        .end_secs
-                        .map(to_index)
-                        .map(|end| end.saturating_sub(REFINE_PAD_SAMPLES))
-                        .or_else(|| seg.start_secs.map(to_index))
-                        .unwrap_or(0)
-                };
-                let end = if i + 1 == count {
-                    samples.len()
-                } else {
-                    transcript.segments[i + 1]
-                        .start_secs
-                        .map(to_index)
-                        .map(|next| (next + REFINE_PAD_SAMPLES).min(samples.len()))
-                        .or_else(|| seg.end_secs.map(to_index))
-                        .unwrap_or(samples.len())
-                };
-                (start, end)
-            })
-            .collect();
-        let mut segments = Vec::with_capacity(count);
-        for (seg, (start, end)) in transcript.segments.into_iter().zip(bounds) {
-            let refined = if start < end {
-                self.refine(&samples[start..end]).await?
-            } else {
-                String::new()
-            };
-            segments.push(Segment {
-                text: if refined.is_empty() {
-                    seg.text
-                } else {
-                    refined
-                },
-                ..seg
-            });
-        }
-        Ok(Transcript {
-            text: join_segments(&segments),
-            segments,
-            duration_secs: transcript.duration_secs,
-            detected_language: transcript.detected_language,
-        })
-    }
 }
 
 fn online_config(spec: &ModelSpec, dir: &Path, key: &LoadKey) -> OnlineRecognizerConfig {
@@ -437,20 +383,34 @@ impl Length {
     }
 }
 
+/// The live model carries an average of all it heard, and after a minute of
+/// quiet a sentence is not enough to move it: it writes a wrong one, or none.
+/// So it starts afresh after this much without a word.
+const STALE: usize = TARGET_SAMPLE_RATE as usize * 10;
+/// What it hears again when it does: somebody may have just begun.
+const TAIL_KEPT: usize = TARGET_SAMPLE_RATE as usize * 2;
+
 /// One decoding stream over a loaded streaming recognizer.
 pub struct Stream {
     loaded: Arc<Loaded>,
     inner: OnlineStream,
     segment: u32,
     last_partial: String,
+    /// Samples of the person's, the preroll excluded.
     fed: usize,
+    /// Where in them `inner` began.
+    began: usize,
+    /// Where in them the last word was.
+    quiet_since: usize,
+    /// The last of them, for a fresh `inner`.
+    tail: VecDeque<f32>,
     length: Length,
 }
 
 impl Stream {
     /// Seconds of audio fed so far, preroll excluded.
     pub fn fed_secs(&self) -> f32 {
-        self.fed.saturating_sub(PREROLL_SAMPLES) as f32 / TARGET_SAMPLE_RATE as f32
+        self.fed as f32 / TARGET_SAMPLE_RATE as f32
     }
 
     pub fn segment(&self) -> u32 {
@@ -462,7 +422,32 @@ impl Stream {
         self.inner
             .accept_waveform(TARGET_SAMPLE_RATE as i32, samples);
         self.fed += samples.len();
-        self.decode_ready()
+        let kept = &samples[samples.len().saturating_sub(TAIL_KEPT)..];
+        let excess = (self.tail.len() + kept.len()).saturating_sub(TAIL_KEPT);
+        self.tail.drain(..excess);
+        self.tail.extend(kept);
+        let step = self.decode_ready();
+        if !step.finals.is_empty() || self.has_words() {
+            self.quiet_since = self.fed;
+        }
+        if self.fed - self.quiet_since < STALE {
+            return step;
+        }
+        self.start_afresh();
+        let again = self.decode_ready();
+        Step {
+            partial: again.partial.or(step.partial),
+            finals: again.finals,
+        }
+    }
+
+    /// A model that heard nothing but the tail.
+    fn start_afresh(&mut self) {
+        self.inner = self.loaded.primed();
+        let tail = self.tail.make_contiguous();
+        self.inner.accept_waveform(TARGET_SAMPLE_RATE as i32, tail);
+        self.began = self.fed - tail.len();
+        self.quiet_since = self.fed;
     }
 
     /// Words of the sentence in progress were written.
@@ -472,7 +457,8 @@ impl Stream {
 
     /// Drop the sentence in progress: somebody else writes it.
     pub fn forget(&mut self) {
-        self.loaded.recognizer.reset(&self.inner);
+        self.tail.clear();
+        self.start_afresh();
         self.last_partial.clear();
         self.length.since = None;
     }
@@ -521,7 +507,7 @@ impl Stream {
     }
 
     /// The current in-progress text and its token time bounds, in seconds
-    /// relative to the first real sample.
+    /// since the first sample.
     fn current(&self) -> (String, Option<f32>, Option<f32>) {
         let Some(result) = self.loaded.recognizer.get_result(&self.inner) else {
             return (String::new(), None, None);
@@ -530,8 +516,11 @@ impl Stream {
         let bounds = result.timestamps.as_ref().and_then(|ts| {
             let first = *ts.first()?;
             let last = *ts.last()?;
-            let offset = PREROLL_SAMPLES as f32 / TARGET_SAMPLE_RATE as f32;
-            Some(((first - offset).max(0.0), (last - offset + 0.2).max(0.0)))
+            // Tokens count from the last sentence, that from the stream.
+            let secs = |samples: usize| samples as f32 / TARGET_SAMPLE_RATE as f32;
+            let sentence = result.start_time.unwrap_or_default();
+            let offset = secs(self.began) + sentence - secs(PREROLL_SAMPLES);
+            Some(((first + offset).max(0.0), (last + offset + 0.2).max(0.0)))
         });
         match bounds {
             Some((s, e)) => (text, Some(s), Some(e)),
@@ -628,15 +617,12 @@ pub enum FinalState {
 /// changes.
 pub struct Engine {
     pub(crate) whisper: crate::whisper_cpp::Runtime,
-    loaded: Mutex<Option<Arc<Loaded>>>,
-    final_loaded: Mutex<Option<Arc<FinalLoaded>>>,
+    kept: Kept<Loaded, FinalLoaded>,
     #[cfg(voice_accelerator)]
     accelerator: Option<Arc<crate::sherpa_accel::Backend>>,
     load_lock: Mutex<()>,
     /// Models on their way, by id.
     downloading: std::sync::Mutex<HashSet<&'static str>>,
-    /// When a local recognizer was last asked for or still held.
-    used: std::sync::Mutex<Instant>,
 }
 
 /// Takes a model off the list of those on their way, however that ends.
@@ -678,13 +664,11 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             whisper: crate::whisper_cpp::Runtime::new(),
-            loaded: Mutex::new(None),
-            final_loaded: Mutex::new(None),
+            kept: Kept::default(),
             #[cfg(voice_accelerator)]
             accelerator: None,
             load_lock: Mutex::new(()),
             downloading: std::sync::Mutex::default(),
-            used: std::sync::Mutex::new(Instant::now()),
         }
     }
 
@@ -728,7 +712,7 @@ impl Engine {
             let missing = accelerator.missing_bytes(spec, &dir).await.is_some();
             match accelerator.prepare(spec, &dir, progress).await {
                 // The next use loads it again, on the graphics card.
-                Ok(()) if missing => *self.final_loaded.lock().await = None,
+                Ok(()) if missing => self.kept.drop_last().await,
                 Ok(()) => {}
                 Err(error) => {
                     tracing::warn!(model = spec.id, %error, "the speech accelerator did not come; the model runs on the processor");
@@ -744,11 +728,10 @@ impl Engine {
         if let Some(spec) = spec
             && let Some(extra) = self.accelerator_bytes(spec, &spec.dir(models_dir)).await
         {
-            problem.size_bytes = Some(spec.size_bytes() + extra);
-            problem.message.push_str(&format!(
-                ", and {} MB for this computer's graphics card",
-                language_choice::megabytes(extra)
-            ));
+            let whole = spec.size_bytes() + extra;
+            problem.size_bytes = Some(whole);
+            let alone = memory::said(spec.size_bytes());
+            problem.message = problem.message.replace(&alone, &memory::said(whole));
         }
         problem
     }
@@ -768,16 +751,11 @@ impl Engine {
         }
     }
 
-    fn touch(&self) {
-        *locked(&self.used) = Instant::now();
-    }
-
     /// Ids of the models in memory; a Whisper file of the person's own by its
     /// file name.
     pub async fn in_memory(&self) -> Vec<String> {
-        let live = self.current().await.map(|loaded| loaded.key.model.clone());
-        let last = self.current_final().await;
-        let last = last.map(|loaded| loaded.key.model.clone());
+        let live = self.kept.look_live(|live| live.key.model.clone()).await;
+        let last = self.kept.look_last(|last| last.key.model.clone()).await;
         [live, last, self.whisper.in_memory()]
             .into_iter()
             .flatten()
@@ -787,21 +765,15 @@ impl Engine {
     /// Let the models nobody used for `after` leave memory, the accelerator's
     /// helper too. A dictation that is open holds its own.
     pub async fn unload_idle(&self, after: Duration) -> Vec<String> {
-        let mut left: Vec<String> = Vec::new();
-        {
-            let mut live = self.loaded.lock().await;
-            let mut last = self.final_loaded.lock().await;
-            let held = live.as_ref().is_some_and(|m| Arc::strong_count(m) > 1)
-                || last.as_ref().is_some_and(|m| Arc::strong_count(m) > 1);
-            if held {
-                self.touch();
-            } else if locked(&self.used).elapsed() >= after {
-                left.extend(live.as_ref().map(|loaded| loaded.key.model.clone()));
-                left.extend(last.as_ref().map(|loaded| loaded.key.model.clone()));
-                let models = (live.take(), last.take());
-                // Freeing hundreds of megabytes takes a moment.
-                let _ = tokio::task::spawn_blocking(move || drop(models)).await;
-            }
+        let (live, last) = self.kept.take_idle(after).await;
+        let names = [
+            live.as_ref().map(|live| live.key.model.clone()),
+            last.as_ref().map(|last| last.key.model.clone()),
+        ];
+        let mut left: Vec<String> = names.into_iter().flatten().collect();
+        if !left.is_empty() {
+            // Freeing hundreds of megabytes takes a moment.
+            let _ = tokio::task::spawn_blocking(move || drop((live, last))).await;
         }
         left.extend(self.whisper.unload_idle(after).await);
         if !left.is_empty() {
@@ -817,61 +789,87 @@ impl Engine {
         cfg: crate::configuration::ConfigCell,
     ) -> tokio::task::JoinHandle<()> {
         let engine = self.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(10));
-            loop {
-                tick.tick().await;
-                let minutes = cfg.read().await.unload_after_minutes;
-                if minutes > 0 {
-                    engine.unload_idle(Duration::from_secs(minutes * 60)).await;
-                }
+        tokio::spawn(memory::watch(cfg, move |after| {
+            let engine = engine.clone();
+            async move {
+                engine.unload_idle(after).await;
             }
-        })
+        }))
     }
 
-    /// The streaming recognizer if it is loaded for exactly this
+    /// The streaming recognizer to work with, if it is loaded for exactly this
     /// configuration.
-    pub async fn loaded_for(&self, cfg: &WorkerConfig) -> Option<Arc<Loaded>> {
-        self.touch();
+    async fn loaded_for(&self, cfg: &WorkerConfig) -> Option<Arc<Loaded>> {
         let key = LoadKey::from_config(cfg);
-        self.loaded
-            .lock()
-            .await
-            .as_ref()
-            .filter(|l| l.key == key)
-            .cloned()
+        self.kept.use_live(|live| live.key == key).await
     }
 
-    /// The second-pass recognizer if it is loaded for exactly this
-    /// configuration.
-    pub async fn final_loaded_for(&self, cfg: &WorkerConfig) -> Option<Arc<FinalLoaded>> {
+    /// The second-pass recognizer to work with, if it is loaded for exactly
+    /// this configuration.
+    async fn final_loaded_for(&self, cfg: &WorkerConfig) -> Option<Arc<FinalLoaded>> {
         if cfg.stt.final_model.trim().is_empty() {
             return None;
         }
-        self.touch();
         let key = FinalKey::from_config(cfg);
-        self.final_loaded
-            .lock()
-            .await
-            .as_ref()
-            .filter(|l| l.key == key)
-            .cloned()
+        self.kept.use_last(|last| last.key == key).await
     }
 
-    /// Whatever streaming recognizer is loaded, regardless of configuration.
-    pub async fn current(&self) -> Option<Arc<Loaded>> {
-        self.loaded.lock().await.clone()
+    /// Milliseconds the live model of this configuration took to load, when it
+    /// is in memory. A look: it does not keep the model there.
+    pub async fn look(&self, cfg: &WorkerConfig) -> Option<u64> {
+        let key = LoadKey::from_config(cfg);
+        let look = |live: &Loaded| (live.key == key).then_some(live.load_ms as u64);
+        self.kept.look_live(look).await.flatten()
     }
 
-    /// Whatever second-pass recognizer is loaded, regardless of configuration.
-    pub async fn current_final(&self) -> Option<Arc<FinalLoaded>> {
-        self.final_loaded.lock().await.clone()
+    /// The same for the second pass, with where it runs.
+    pub async fn look_final(&self, cfg: &WorkerConfig) -> Option<(u64, &'static str)> {
+        let key = FinalKey::from_config(cfg);
+        let look =
+            |last: &FinalLoaded| (last.key == key).then(|| (last.load_ms as u64, last.device()));
+        self.kept.look_last(look).await.flatten()
+    }
+
+    /// The settings of the live model in memory, whatever they are now.
+    pub async fn live_key(&self) -> Option<LoadKey> {
+        self.kept.look_live(|live| live.key.clone()).await
     }
 
     /// Drop the loaded recognizers so the next call reloads them.
     pub async fn invalidate(&self) {
-        *self.loaded.lock().await = None;
-        *self.final_loaded.lock().await = None;
+        self.kept.drop_both().await;
+    }
+
+    /// Remove, now and every half hour, what a worker that was stopped in the
+    /// middle of a download left in the folders of the models.
+    pub fn spawn_sweep(
+        self: &Arc<Self>,
+        cfg: crate::configuration::ConfigCell,
+    ) -> tokio::task::JoinHandle<()> {
+        const AGAIN: Duration = Duration::from_secs(30 * 60);
+        let engine = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let models_dir = cfg.read().await.models_path();
+                #[cfg_attr(not(voice_accelerator), allow(unused_mut))]
+                let mut dirs: Vec<PathBuf> = models::catalog()
+                    .iter()
+                    .map(|spec| spec.dir(&models_dir))
+                    .collect();
+                #[cfg(voice_accelerator)]
+                dirs.extend(engine.accelerator.as_ref().map(|it| it.cache().to_owned()));
+                let sweep = move || {
+                    dirs.iter()
+                        .map(|dir| models::sweep(dir, models::OVER))
+                        .sum()
+                };
+                let bytes: u64 = tokio::task::spawn_blocking(sweep).await.unwrap_or_default();
+                if bytes > 0 {
+                    tracing::info!(bytes, "removed what a stopped download had left");
+                }
+                tokio::time::sleep(AGAIN).await;
+            }
+        })
     }
 
     /// Where the second-pass model stands right now.
@@ -882,7 +880,7 @@ impl Engine {
         let Some(spec) = models::find(&cfg.stt.final_model) else {
             return FinalState::Unknown;
         };
-        if self.final_loaded_for(cfg).await.is_some() {
+        if self.look_final(cfg).await.is_some() {
             return FinalState::Loaded;
         }
         if spec.is_installed(&cfg.models_path()) {
@@ -920,7 +918,7 @@ impl Engine {
         }
         let models_dir = cfg.models_path();
         if !spec.is_installed(&models_dir) {
-            return Err(language_choice::missing("speech model writes", "en", spec).into());
+            return Err(language_choice::missing("en", spec).into());
         }
         let key = LoadKey::from_config(cfg);
         let model_dir = spec.dir(&models_dir);
@@ -943,8 +941,7 @@ impl Engine {
             model_dir,
             load_ms,
         });
-        self.touch();
-        *self.loaded.lock().await = Some(loaded.clone());
+        self.kept.put_live(loaded.clone()).await;
         Ok(loaded)
     }
 
@@ -1024,13 +1021,12 @@ impl Engine {
             "second-pass speech model loaded"
         );
         let loaded = Arc::new(loaded);
-        self.touch();
-        *self.final_loaded.lock().await = Some(loaded.clone());
+        self.kept.put_last(loaded.clone()).await;
         Ok(Some(loaded))
     }
 
-    /// Transcribe a whole buffer on the configured backend: streaming pass
-    /// for boundaries, second pass for the text when its model is present.
+    /// Transcribe a whole buffer on the configured backend: with the second
+    /// pass when its model is present, else with the live one.
     /// `language` as the caller sent it: with a local model it is a tag, and
     /// picks the model as a dictation does.
     pub async fn transcribe(
@@ -1057,29 +1053,22 @@ impl Engine {
                 let transcript = self.whisper.transcribe(cfg, samples, language).await?;
                 Ok((transcript, "whisper_cpp", cfg.stt.whisper_cpp.model.clone()))
             }
-            SttBackend::Local if !live => {
-                let refiner = self.ensure_final_loaded(cfg).await?;
-                let refiner = refiner.ok_or("the speech model is no longer on disk")?;
-                let transcript = refiner.transcribe(cfg, &samples).await?;
-                Ok((transcript, "local", refiner.key.model.clone()))
-            }
             SttBackend::Local => {
+                // The volume cuts it, as in a dictation without live words: a
+                // stretch around the live model's own cuts holds words of the
+                // sentence before.
+                if let Some(refiner) = self.ensure_final_loaded(cfg).await? {
+                    let transcript = refiner.transcribe(cfg, &samples).await?;
+                    return Ok((transcript, "local", refiner.key.model.clone()));
+                }
+                if !live {
+                    return Err("the speech model is no longer on disk".into());
+                }
                 let loaded = self.ensure_loaded(cfg).await?;
-                let refiner = self.ensure_final_loaded(cfg).await?;
-                let model = match &refiner {
-                    Some(r) => r.key.model.clone(),
-                    None => loaded.key.model.clone(),
-                };
-                let (transcript, samples) = tokio::task::spawn_blocking(move || {
-                    let transcript = loaded.transcribe(&samples);
-                    (transcript, samples)
-                })
-                .await
-                .map_err(|e| format!("transcription task failed: {e}"))?;
-                let transcript = match refiner {
-                    Some(refiner) => refiner.refine_transcript(&samples, transcript).await?,
-                    None => transcript,
-                };
+                let model = loaded.key.model.clone();
+                let transcript = tokio::task::spawn_blocking(move || loaded.transcribe(&samples))
+                    .await
+                    .map_err(|e| format!("transcription task failed: {e}"))?;
                 Ok((transcript, "local", model))
             }
             SttBackend::Openai => {

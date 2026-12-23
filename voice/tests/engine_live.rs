@@ -55,7 +55,7 @@ async fn the_local_engine_loads_and_transcribes() {
         .await
         .expect("model downloads and loads");
     assert!(loaded.load_ms < 30_000);
-    assert!(engine.loaded_for(&cfg).await.is_some());
+    assert!(engine.look(&cfg).await.is_some());
 
     let (transcript, backend, model) = engine
         .transcribe(&cfg, tone_clip(), None)
@@ -87,7 +87,7 @@ async fn the_local_engine_loads_and_transcribes() {
         eprintln!("clip transcript: {:?}", transcript);
         assert!(!transcript.text.is_empty());
         assert!(!transcript.segments.is_empty());
-        if engine.final_loaded_for(&cfg).await.is_some() {
+        if engine.look_final(&cfg).await.is_some() {
             assert!(
                 transcript.text.contains('.') || transcript.text.contains(','),
                 "the second pass should punctuate: {:?}",

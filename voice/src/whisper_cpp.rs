@@ -18,6 +18,7 @@ use whisper_rs::{
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
+use crate::memory::Clock;
 use crate::models::{self, ModelKind};
 
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
@@ -28,7 +29,7 @@ pub(crate) struct Runtime {
     cli_inference: Arc<Semaphore>,
     loaded: Arc<Mutex<Option<LoadedModel>>>,
     /// When a transcription last began or ended.
-    used: Arc<Mutex<Instant>>,
+    used: Arc<Clock>,
 }
 
 struct LoadedModel {
@@ -91,11 +92,11 @@ impl Cancellation {
 }
 
 /// Notes the end of a transcription, however it ends.
-struct Used(Arc<Mutex<Instant>>);
+struct Used(Arc<Clock>);
 
 impl Drop for Used {
     fn drop(&mut self) {
-        Runtime::touch(&self.0);
+        self.0.touch();
     }
 }
 
@@ -112,13 +113,7 @@ impl Runtime {
         Self {
             cli_inference: Arc::new(Semaphore::new(1)),
             loaded: Arc::new(Mutex::new(None)),
-            used: Arc::new(Mutex::new(Instant::now())),
-        }
-    }
-
-    fn touch(used: &Mutex<Instant>) {
-        if let Ok(mut used) = used.lock() {
-            *used = Instant::now();
+            used: Arc::default(),
         }
     }
 
@@ -136,7 +131,7 @@ impl Runtime {
     /// its way holds the slot, and keeps them.
     pub(crate) async fn unload_idle(&self, after: Duration) -> Option<String> {
         let _slot = EMBEDDED_INFERENCE.clone().try_acquire_owned().ok()?;
-        let idle = self.used.lock().ok()?.elapsed() >= after;
+        let idle = self.used.idle(after);
         let model = self.in_memory().filter(|_| idle)?;
         let loaded = self.loaded.lock().ok()?.take();
         // Freeing hundreds of megabytes takes a moment.
@@ -239,7 +234,7 @@ impl Runtime {
             }
             let loaded = self.loaded.clone();
             let used = self.used.clone();
-            Self::touch(&used);
+            used.touch();
             let language = language.to_owned();
             tokio::task::spawn_blocking(move || {
                 // Keep the slot until native code returns, even if the caller times out.

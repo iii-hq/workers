@@ -224,6 +224,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     let sweep = sessions.spawn_sweep();
     let unload = engine.spawn_unload(cell.clone());
+    let leftovers = engine.spawn_sweep(cell.clone());
 
     let options = functions::choices::watch(&iii, &state);
     let reload_engine = engine.clone();
@@ -235,9 +236,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             options.tell();
             let engine = reload_engine.clone();
             tokio::spawn(async move {
-                if let Some(loaded) = engine.current().await
-                    && loaded.key != LoadKey::from_config(&cfg)
-                {
+                let now = LoadKey::from_config(&cfg);
+                if engine.live_key().await.is_some_and(|key| key != now) {
                     tracing::info!(
                         "speech model settings changed; the recognizer reloads on next use"
                     );
@@ -252,6 +252,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     wait_for_shutdown().await?;
     sweep.abort();
     unload.abort();
+    leftovers.abort();
     calls.stop_all().await;
     sessions.stop_all().await;
     speaker.stop(None).await;

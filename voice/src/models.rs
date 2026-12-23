@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
@@ -498,15 +499,55 @@ pub async fn download(
     Ok(written)
 }
 
+/// Longest a download may go without a byte.
+const SILENT: Duration = Duration::from_secs(120);
+
 /// It gives up on a server that says nothing: a person waits for this.
 pub(crate) fn download_client() -> Result<reqwest::Client, reqwest::Error> {
-    use std::time::Duration;
-
     reqwest::Client::builder()
         .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(120))
+        .read_timeout(SILENT)
         .build()
+}
+
+/// Nobody writes a download that stood still for this long.
+pub(crate) const OVER: Duration = Duration::from_secs(SILENT.as_secs() * 5);
+
+/// Removes from `dir` what downloads left when the worker was stopped in the
+/// middle of them, and answers its bytes. One that goes on writes all the
+/// time, here or in another worker that shares the folder: it stays.
+pub(crate) fn sweep(dir: &Path, over: Duration) -> u64 {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    // The bytes of a file, or of all in a folder, once it stood still.
+    fn still(path: &Path, over: Duration) -> Option<u64> {
+        let meta = path.symlink_metadata().ok()?;
+        let quiet = meta.modified().ok()?.elapsed().ok()? >= over;
+        if !quiet || !meta.is_dir() {
+            return quiet.then_some(meta.len());
+        }
+        let inside = std::fs::read_dir(path).ok()?.flatten();
+        inside.map(|entry| still(&entry.path(), over)).sum()
+    }
+    let mut bytes = 0;
+    for entry in entries(dir) {
+        let (path, name) = (entry.path(), entry.file_name());
+        let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let name = name.to_string_lossy();
+        // As `tempfile` names them.
+        if !name.starts_with(".tmp") || !(folder || name.ends_with(".part")) {
+            continue;
+        }
+        let Some(size) = still(&path, over) else {
+            continue;
+        };
+        let gone = match folder {
+            true => std::fs::remove_dir_all(&path),
+            false => std::fs::remove_file(&path),
+        };
+        bytes += gone.map_or(0, |()| size);
+    }
+    bytes
 }
 
 #[cfg(voice_accelerator)]
@@ -774,6 +815,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn what_a_stopped_download_left_goes_and_one_that_goes_on_stays() {
+        let old = std::time::SystemTime::now() - 2 * OVER;
+        let made = |path: PathBuf, bytes: &[u8], when: Option<std::time::SystemTime>| {
+            std::fs::write(&path, bytes).unwrap();
+            if let Some(when) = when {
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(when).unwrap();
+            }
+            path
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let left = made(at(".tmpAbC123.part"), b"half a model", Some(old));
+        let going = made(at(".tmpXyZ789.part"), b"another", None);
+        let model = made(at("encoder.int8.onnx"), b"a model", Some(old));
+        // The program of a graphics card comes in a folder.
+        for name in [".tmpLeft00", ".tmpGoing0"] {
+            std::fs::create_dir(at(name)).unwrap();
+        }
+        made(at(".tmpLeft00/runtime.archive"), b"four", Some(old));
+        made(at(".tmpGoing0/runtime.archive"), b"five", None);
+        for name in [".tmpLeft00", ".tmpGoing0"] {
+            let folder = std::fs::File::open(at(name)).unwrap();
+            folder.set_modified(old).unwrap();
+        }
+
+        assert_eq!(sweep(dir.path(), OVER), 12 + 4);
+        assert!(!left.exists() && !at(".tmpLeft00").exists());
+        assert!(going.exists() && model.exists() && at(".tmpGoing0").exists());
+        assert_eq!(sweep(&at("no such folder"), OVER), 0);
     }
 
     #[test]

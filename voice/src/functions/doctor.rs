@@ -135,11 +135,11 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     let cfg = state.cfg.read().await.clone();
     let dir = cfg.models_path();
     let spec = models::find(&cfg.stt.model);
-    let loaded = state.engine.loaded_for(&cfg).await;
+    let load_ms = state.engine.look(&cfg).await;
     let live_model = cfg.stt.model.clone();
     let live_installed = spec.is_some_and(|s| s.is_installed(&dir));
-    let live_loaded = loaded.is_some();
-    let final_loaded = state.engine.final_loaded_for(&cfg).await;
+    let live_loaded = load_ms.is_some();
+    let last = state.engine.look_final(&cfg).await;
     let stt = match cfg.stt.backend {
         SttBackend::Local => SttReport {
             backend: "local".into(),
@@ -150,15 +150,15 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
-            load_ms: loaded.as_ref().map(|l| l.load_ms as u64),
+            load_ms,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: spec
                 .is_none()
                 .then(|| format!("unknown model `{}`", cfg.stt.model)),
             final_model: cfg.stt.final_model.clone(),
             final_state: state.engine.final_state(&cfg).await,
-            final_device: final_loaded.as_ref().map(|loaded| loaded.device()),
-            final_load_ms: final_loaded.map(|loaded| loaded.load_ms as u64),
+            final_device: last.map(|(_, device)| device),
+            final_load_ms: last.map(|(load_ms, _)| load_ms),
         },
         SttBackend::WhisperCpp => {
             let readiness = state.engine.whisper.readiness(&cfg).await;

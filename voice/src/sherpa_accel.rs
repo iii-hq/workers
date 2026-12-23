@@ -120,6 +120,11 @@ impl Backend {
         }
     }
 
+    /// The folder of the programs for a graphics card.
+    pub(crate) fn cache(&self) -> &Path {
+        &self.runtime_cache
+    }
+
     async fn runtimes(&self) -> Result<&[platform::Runtime]> {
         let runtimes = self
             .runtimes
