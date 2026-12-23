@@ -73,6 +73,14 @@ many waited for the one before and how many went ahead of `/vendor/`, by a few;
 their limits leave room for that. `cold-start.json` in the report folder names
 every file sent, largest first.
 
+A second test opens the console on an engine with 2,000 more functions, where
+one `engine::functions::list` answer is about 435 kB, and counts what the
+engine socket sends: when the page opens, when it is opened again, and for each
+worker that starts meanwhile. Measured: about 1,250 kB to open (two lists and
+375 kB of everything else) and 435 kB per starting worker (one list). The
+limits, `SOCKET_LIMITS`, leave room for less than one more list, so a reader
+that asks for its own copy fails: read it through `src/lib/engine-functions.ts`.
+
 To compare two builds, make both with `cargo build --release`: a debug `ade`
 reads `web/dist` from the checkout when it runs, so two debug builds of one
 checkout serve the same app. Name the older one as well. They are opened in

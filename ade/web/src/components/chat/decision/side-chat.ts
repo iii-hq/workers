@@ -183,7 +183,7 @@ async function allowReads(
 ): Promise<void> {
   const catalog = await iii.call<{ functions?: { function_id?: string }[] }>(
     'engine::functions::list',
-    {},
+    { prefix: 'approval::set-mode' },
   )
   if (
     !catalog.functions?.some(

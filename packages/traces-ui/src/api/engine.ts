@@ -35,13 +35,25 @@ export type EngineConnect = () => EngineClient | Promise<EngineClient>
 /** Connection states that mean the feed is not receiving events. */
 const LOST_STATES = new Set(['disconnected', 'reconnecting', 'failed'])
 
-export function createEngineTraceSource(client: EngineConnect): TraceSource {
+export interface EngineTraceSourceOptions {
+  /**
+   * The answer of `engine::functions::list {include_internal: true}`, for a
+   * host that already has it. Unset, the source asks the engine.
+   */
+  listFunctions?: () => Promise<unknown>
+}
+
+export function createEngineTraceSource(
+  client: EngineConnect,
+  options: EngineTraceSourceOptions = {},
+): TraceSource {
   return {
     listTraces: (options) => fetchTraces(client, options),
     traceSpans: (options) => fetchTraceSpans(client, options),
     groupTraces: (params) => fetchTracesGroupBy(client, params),
     logs: (options) => fetchOtelLogs(client, options),
-    hiddenFunctionIds: () => fetchTraceHiddenFunctionIds(client),
+    hiddenFunctionIds: () =>
+      fetchTraceHiddenFunctionIds(client, options.listFunctions),
     watch(onTraceIds, onResync, onConnection) {
       let stop: (() => void) | undefined
       let active = true

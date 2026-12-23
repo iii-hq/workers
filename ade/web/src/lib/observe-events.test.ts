@@ -44,6 +44,20 @@ describe('subscribeObserved', () => {
     expect(client.offHandler).toHaveBeenCalledTimes(1)
   })
 
+  it('asks for none of the call when the handler does not read it', async () => {
+    const client = fakeClient()
+    await subscribeObserved(
+      'engine::on-functions-changed',
+      { capture: [] },
+      () => {},
+      { client: client as never },
+    )
+    expect(client.observe.mock.calls[0]?.[0]).toEqual({
+      function_id: 'engine::on-functions-changed',
+      capture: [],
+    })
+  })
+
   it('passes args, filters, namespace and observer options through', async () => {
     const client = fakeClient()
     await subscribeObserved(

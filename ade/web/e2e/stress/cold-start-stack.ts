@@ -44,6 +44,10 @@ export interface ColdStartStack {
   dir: string
   /** What was served since the last call. */
   take(): ServedFile[]
+  /** Bytes the engine socket sent to the browser since the last call. */
+  takeSocketBytes(): number
+  /** Register one more function, as a worker that starts does. */
+  registerFunction(id: string): void
   /** Resolves once no file was in flight for `quietMs`. */
   idle(quietMs?: number): Promise<void>
   stop(): Promise<void>
@@ -77,6 +81,7 @@ async function freePort(): Promise<number> {
 
 function recordingProxy(adePort: number) {
   let served: ServedFile[] = []
+  let socketBytes = 0
   let inFlight = 0
   let lastChange = Date.now()
   const sockets = new Set<net.Socket>()
@@ -125,7 +130,7 @@ function recordingProxy(adePort: number) {
     request.pipe(upstream)
   })
 
-  // The engine socket passes through untouched.
+  // The engine socket passes through untouched, and is counted.
   server.on('upgrade', (request, socket, head) => {
     const upstream = net.connect(adePort, '127.0.0.1', () => {
       const lines = [`${request.method} ${request.url} HTTP/1.1`]
@@ -134,6 +139,9 @@ function recordingProxy(adePort: number) {
       }
       upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
       upstream.write(head)
+      upstream.on('data', (chunk: Buffer) => {
+        socketBytes += chunk.length
+      })
       upstream.pipe(socket).pipe(upstream)
     })
     upstream.on('error', () => socket.destroy())
@@ -150,6 +158,11 @@ function recordingProxy(adePort: number) {
       const files = served
       served = []
       return files
+    },
+    takeSocketBytes() {
+      const bytes = socketBytes
+      socketBytes = 0
+      return bytes
     },
     async idle(quietMs = 750) {
       await until('the console to stop asking for files', async () => {
@@ -297,6 +310,12 @@ export async function startColdStartStack(options: {
       url: `http://127.0.0.1:${port}/`,
       dir,
       take: proxy.take,
+      takeSocketBytes: proxy.takeSocketBytes,
+      registerFunction: (id) => {
+        worker.registerFunction(id, async () => ({}), {
+          description: `Made-up function ${id} of the cold start test.`,
+        })
+      },
       idle: proxy.idle,
       stop,
     }

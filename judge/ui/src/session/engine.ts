@@ -111,7 +111,7 @@ export function awaitFunction(
     // Observed before the first read, so nothing registers unseen.
     for (const source of ['engine::on-functions-changed', 'engine::on-workers-changed']) {
       try {
-        offObservers.push(iii.observe({ function_id: source }, `${handlerId}::${iii.browserId}`))
+        offObservers.push(iii.observe({ function_id: source, capture: [] }, `${handlerId}::${iii.browserId}`))
       } catch {
         // An engine without the event: the first read, and the deadline, decide.
       }

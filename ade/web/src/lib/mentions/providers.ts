@@ -1,11 +1,11 @@
 /**
  * The live set of mention providers, shared by every composer, pill and
  * preview in the tab. Loaded lazily (first reader) and refreshed when it
- * is older than the caller allows or a worker joins/leaves.
+ * is older than the caller allows or the engine's functions change.
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
-import { useWorkersChanged } from '@/hooks/use-workers-changed'
+import { onEngineFunctionsChanged } from '@/lib/engine-functions'
 import {
   getMentionRuntime,
   mentionRuntimeGeneration,
@@ -71,7 +71,12 @@ export function loadMentionProviders({
 } = {}): Promise<void> {
   const fresh = snapshot.status === 'ready' && Date.now() - loadedAt < maxAgeMs
   if (!force && fresh) return Promise.resolve()
-  if (inflight) return inflight
+  if (inflight) {
+    // Forced: the load in flight may be from before the change.
+    return force
+      ? inflight.then(() => loadMentionProviders({ force }))
+      : inflight
+  }
   const generation = mentionRuntimeGeneration()
   if (snapshot.status !== 'ready') publish({ ...snapshot, status: 'loading' })
   const request = getMentionRuntime()
@@ -122,15 +127,14 @@ export function useMentionProviders(): MentionProvidersSnapshot {
 }
 
 /**
- * Reload the provider list the moment a worker connects, registers, or
- * leaves, so a freshly added worker's `@name` shows up without a refresh.
+ * Reload the provider list when functions come or go, so a freshly added
+ * worker's `@name` shows up without a refresh.
  */
 export function useMentionProviderRefresh(enabled: boolean): void {
-  useWorkersChanged({
-    enabled,
-    fnId: 'ui::mentions::workers-changed',
-    onChange: () => {
+  useEffect(() => {
+    if (!enabled) return
+    return onEngineFunctionsChanged(() => {
       void loadMentionProviders({ force: true })
-    },
-  })
+    })
+  }, [enabled])
 }

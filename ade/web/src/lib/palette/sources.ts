@@ -14,6 +14,7 @@
 
 import type { LucideIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { readListedFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type PaletteKind =
@@ -175,7 +176,7 @@ export async function readEngine(): Promise<EngineSnapshot> {
     // times out should not also cost you the function list.
     const [workerResult, functionResult] = await Promise.allSettled([
       client.call<{ workers?: unknown }>('engine::workers::list', {}),
-      client.call<{ functions?: unknown }>('engine::functions::list', {}),
+      readListedFunctions(),
     ])
     const failures = [
       workerResult.status === 'rejected'

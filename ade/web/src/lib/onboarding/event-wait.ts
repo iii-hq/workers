@@ -16,6 +16,7 @@
  * Nothing here re-reads on a timer: a quiet system costs no requests.
  */
 
+import type { Capture } from 'iii-browser-sdk'
 import { subscribeObserved } from '@/lib/observe-events'
 
 /** A function whose calls notify the wait, with the observer's args and filters. */
@@ -24,6 +25,8 @@ export interface ObservedSource {
   function_id: string
   args?: Record<string, unknown>
   filters?: Record<string, unknown>
+  /** `[]` when `onEvent` does not read the payload. */
+  capture?: Capture[]
 }
 
 export type WaitCause =
@@ -132,6 +135,7 @@ export function waitForEvents<T>(options: WaitOptions<T>): Promise<T> {
           {
             ...(source.args ? { args: source.args } : {}),
             ...(source.filters ? { filters: source.filters } : {}),
+            ...(source.capture ? { capture: source.capture } : {}),
           },
           (payload) => {
             if (settled) return
