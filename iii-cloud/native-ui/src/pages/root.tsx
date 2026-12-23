@@ -25,7 +25,7 @@ import type { Env } from '../model/api'
 import { isCounted, lastHours } from '../model/day'
 import { needsOfAll } from '../model/needs'
 import { many } from '../model/words'
-import { again, headOf, useWaiting, useWorld, type World } from '../store'
+import { again, headOf, unseenIn, useWaiting, useWorld, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
 import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
@@ -49,7 +49,9 @@ export function RootPage() {
 
   const subtitle = () => {
     if (!world.ready() || !world.projects().length) return null
-    const teams = world.look().value?.teams ?? []
+    // Of the teams that were read: what another one has isn't in the count.
+    const unseen = unseenIn(world)
+    const teams = (world.look().value?.teams ?? []).filter((t) => !unseen.includes(t.name))
     const whose = teams.length === 1 ? teams[0].name : many(teams.length, 'team')
     return `${whose} · ${many(world.projects().length, 'project')}, ${many(world.envs().length, 'environment')}`
   }
