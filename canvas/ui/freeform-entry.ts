@@ -1,7 +1,7 @@
 /**
- * Vendor bundle entry: the excalidraw whiteboard plus the mermaid→excalidraw
- * converter, built by build.mjs into dist/freeform.js and served as the
- * `canvas/freeform.js` `script` asset.
+ * Vendor bundle entry: the excalidraw whiteboard, built by build.mjs into
+ * dist/freeform.js and served as the `canvas/freeform.js` `script` asset. Its
+ * mermaid→excalidraw converter runs in mermaid.js (src/freeform/mermaid.ts).
  *
  * Only the react family stays external — excalidraw must render inside the
  * console's React tree (a second React copy breaks hooks). The excalidraw
@@ -27,6 +27,7 @@ import {
   convertToExcalidrawElements,
   exportToBlob,
   exportToSvg,
+  normalizeLink,
   serializeAsJSON,
 } from '@excalidraw/excalidraw'
 import { parseMermaidToExcalidraw } from '@excalidraw/mermaid-to-excalidraw'
@@ -44,6 +45,7 @@ export {
   excalidrawCss,
   exportToBlob,
   exportToSvg,
+  normalizeLink,
   parseMermaidToExcalidraw,
   serializeAsJSON,
 }

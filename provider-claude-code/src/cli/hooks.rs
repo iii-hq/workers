@@ -17,7 +17,8 @@
 //!   failure ("failed with exit code 144", the stop's SIGTERM). The note
 //!   reaches the model only, never the screen.
 //!
-//! The same file carries the stream proxy in its `env` block. A background
+//! The same file carries the stream proxy and the engine's address
+//! (`III_URL`, for the `iii` tool) in its `env` block. A background
 //! session runs under Claude Code's daemon, whose environment is the one of
 //! whoever started the daemon, not the one of each `claude --bg`: what a
 //! session needs from the worker has to come through its settings.
@@ -70,20 +71,25 @@ pub fn write_settings(
     exe: &Path,
     socket: Option<&Path>,
     proxy: Option<&ProxyEnv>,
+    engine_url: Option<&str>,
 ) -> Result<()> {
     let mut settings = serde_json::Map::new();
+    let mut env = json!({});
     if let Some(proxy) = proxy {
         let no_proxy = "localhost,127.0.0.1,::1";
-        settings.insert(
-            "env".into(),
-            json!({
-                "HTTPS_PROXY": proxy.url,
-                "https_proxy": proxy.url,
-                "NO_PROXY": no_proxy,
-                "no_proxy": no_proxy,
-                "NODE_EXTRA_CA_CERTS": proxy.ca_crt.to_string_lossy(),
-            }),
-        );
+        env = json!({
+            "HTTPS_PROXY": proxy.url,
+            "https_proxy": proxy.url,
+            "NO_PROXY": no_proxy,
+            "no_proxy": no_proxy,
+            "NODE_EXTRA_CA_CERTS": proxy.ca_crt.to_string_lossy(),
+        });
+    }
+    if let Some(url) = engine_url {
+        env["III_URL"] = json!(url);
+    }
+    if env != json!({}) {
+        settings.insert("env".into(), env);
     }
     if let Some(socket) = socket {
         let command = format!(
@@ -475,11 +481,13 @@ mod tests {
             Path::new("/bin/provider-claude-code"),
             Some(Path::new("/s/hook.sock")),
             Some(&proxy),
+            None,
         )
         .unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(v["env"]["HTTPS_PROXY"], "http://127.0.0.1:1");
         assert_eq!(v["env"]["NODE_EXTRA_CA_CERTS"], "/x/ca.crt");
+        assert!(v["env"].get("III_URL").is_none());
         assert_eq!(
             v["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
@@ -502,6 +510,32 @@ mod tests {
             "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
         );
         assert_eq!(prompt["hooks"][0]["timeout"], PROMPT_HOOK_TIMEOUT_S);
+    }
+
+    // Prevents: a session that needs iii starting an engine of its own, since
+    // the daemon it runs under has no III_URL, or another engine's.
+    #[test]
+    fn settings_carry_the_engine_address_with_and_without_the_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        let proxy = ProxyEnv {
+            url: "http://127.0.0.1:1".into(),
+            ca_crt: "/x/ca.crt".into(),
+        };
+        let env = |proxy: Option<&ProxyEnv>, engine_url: Option<&str>| -> Value {
+            write_settings(&file, Path::new("/bin/p"), None, proxy, engine_url).unwrap();
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            v["env"].clone()
+        };
+        let both = env(Some(&proxy), Some("ws://127.0.0.1:2"));
+        assert_eq!(both["III_URL"], "ws://127.0.0.1:2");
+        assert_eq!(both["HTTPS_PROXY"], "http://127.0.0.1:1");
+        assert_eq!(
+            env(None, Some("ws://127.0.0.1:2")),
+            json!({ "III_URL": "ws://127.0.0.1:2" })
+        );
+        assert!(env(Some(&proxy), None).get("III_URL").is_none());
+        assert_eq!(env(None, None), Value::Null);
     }
 
     #[test]

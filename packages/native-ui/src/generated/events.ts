@@ -24,6 +24,11 @@ export const EVENTS = {
   sort: 20,
   filter: 21,
   open: 22,
+  hold: 23,
+  shortcut: 24,
+  region: 25,
+  check: 26,
+  time: 27,
 } as const
 
 export type EventName = keyof typeof EVENTS
@@ -52,4 +57,9 @@ export const EVENT_PROPS: Readonly<Record<string, number>> = {
   onSort: 20,
   onFilter: 21,
   onOpen: 22,
+  onHold: 23,
+  onShortcut: 24,
+  onRegion: 25,
+  onCheck: 26,
+  onTime: 27,
 }

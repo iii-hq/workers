@@ -17,6 +17,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
+import type { AsSaid } from '../lib/as-said'
 import { type DictationController, useDictation } from '../lib/dictation'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
 import { readDictationKey } from '../lib/dictation-key-setting'
@@ -46,7 +47,7 @@ export interface DictationKeys {
   subscribeFn(listener: () => void): () => void
 }
 
-export function installDictationKeys(host: Host, controller: DictationController): DictationKeys & { dispose(): void } {
+export function installDictationKeys(host: Host, controller: DictationController, asSaid: AsSaid): DictationKeys & { dispose(): void } {
   /** The field that had focus when the running dictation began. */
   let target: HTMLElement | null = null
   /** The running dictation came from a key: the pill may show it. */
@@ -69,7 +70,10 @@ export function installDictationKeys(host: Host, controller: DictationController
   const finish = (text: string) => {
     const field = target
     target = null
-    void deliverTranscript(host, text, field)
+    const said = controller.lastSaid()
+    void deliverTranscript(host, text, field, (where, typedInto) => {
+      if (said) asSaid.begin(said, where, typedInto)
+    })
   }
   const keyToggle = () => {
     if (isIdle()) {
@@ -162,7 +166,7 @@ export function installDictationKeys(host: Host, controller: DictationController
       fromKey = false
       // That dictation is over; a later one is not the hold's.
       heldBy = null
-    }
+    } else asSaid.end()
   })
   root.render(<DictationPill controller={controller} fromKey={() => fromKey} />)
 

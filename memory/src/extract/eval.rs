@@ -2103,12 +2103,16 @@ fn line(item: &ExtractedItem, bank: &str, retires: bool) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a live engine with router::complete"]
 async fn extraction_eval() {
-    let url = std::env::var("III_URL").unwrap_or_else(|_| "ws://127.0.0.1:49134".into());
+    // No default: the usual port is somebody's own engine.
+    let Some(url) = std::env::var("III_URL").ok().filter(|url| !url.is_empty()) else {
+        eprintln!("skipping: III_URL names no engine to extract with");
+        return;
+    };
     let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
     let model = match std::env::var("EXTRACTION_MODEL") {
         Ok(m) if !m.is_empty() => m,
         _ => {
-            resolve_model(&iii, "", 5_000)
+            resolve_model(&iii, &WorkerConfig::default(), 5_000)
                 .await
                 .expect("no model (engine up? router running? III_NAMESPACE set?)")
                 .0
@@ -2171,7 +2175,11 @@ async fn extraction_eval() {
         for repeat in 1..=repeats {
             let tag = format!("{}#{repeat}", case.id);
             let items = extract_items(
-                &iii,
+                &ModelCalls {
+                    iii: &iii,
+                    config: None,
+                    local_only: false,
+                },
                 &model,
                 cfg.max_memories_per_turn,
                 120_000,

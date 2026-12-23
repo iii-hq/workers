@@ -566,6 +566,26 @@
   accent-color: var(--color-ink);
 }
 
+/* What a key may do: a line and its answer. */
+[data-iii-ui='voice'] .voice-check {
+  display: grid;
+  gap: 8px;
+}
+
+[data-iii-ui='voice'] .voice-check-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: start;
+  padding: 8px 0;
+}
+
+[data-iii-ui='voice'] .voice-voice-picker {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
 /* ── models ──────────────────────────────────────────────────────────── */
 
 [data-iii-ui='voice'] .voice-model-list {
@@ -975,6 +995,52 @@
 
 [data-iii-ui='voice'] .voice-turn-error {
   color: var(--color-alert);
+}
+
+[data-iii-ui='voice'] .voice-turn-summary[hidden] {
+  display: none;
+}
+
+[data-iii-ui='voice'] .voice-key-field {
+  display: grid;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+[data-iii-ui='voice'] .voice-key-field > button {
+  justify-self: start;
+}
+
+/* The two texts of a dictation typed outside the chat (src/as-said). */
+[data-iii-ui='voice'] .voice-said-bar {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 1.5rem;
+  z-index: 60;
+  width: fit-content;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  padding: 0.25rem;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  pointer-events: auto;
+}
+
+/* What a dictation came to when no text says it (src/lib/mic-help). */
+/* Above the message box: the mic to try again with is in it. */
+[data-iii-ui='voice'] .voice-notice-bar {
+  bottom: 9rem;
+}
+
+[data-iii-ui='voice'] .voice-said-notice {
+  max-width: min(36rem, calc(100vw - 6rem));
+  padding-inline: 0.75rem 0.25rem;
 }
 
 /* ── composer toolbar action (src/composer) ─────────────────────────── */

@@ -1,0 +1,170 @@
+{
+  "description": "Speech to text while it is said, on ElevenLabs realtime Scribe behind router::transcribe_live: a stream of mono pcm16 in, the text so far out as messages, the final text as the reply. ElevenLabs bills all the sound sent, silence too.",
+  "function_id": "provider::elevenlabs::transcribe_live",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "InputStream": {
+        "description": "A stream the function reads: the ref of the read end of an engine pipe ({channel_id, access_key, direction: \"read\"}). The SDK opens it on first read.",
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "const": "read",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "title": "InputStream",
+        "type": "object",
+        "x-iii-stream": "read"
+      },
+      "OutputStream": {
+        "description": "A stream the function writes: the ref of the write end of an engine pipe ({channel_id, access_key, direction: \"write\"}). The SDK opens it on first write.",
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "const": "write",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "title": "OutputStream",
+        "type": "object",
+        "x-iii-stream": "write"
+      }
+    },
+    "properties": {
+      "audio": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/InputStream"
+          }
+        ],
+        "description": "16-bit little-endian mono PCM, while it is said. Its end asks for the final text; aborted, nothing is written."
+      },
+      "language": {
+        "default": null,
+        "description": "Language code; detected when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "default": null,
+        "description": "Speech-to-text model id; `scribe_v3` when omitted. The realtime model of the same version writes.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "partials": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/OutputStream"
+          }
+        ],
+        "description": "Gets `{text}` messages: the text so far, each in place of the one before."
+      },
+      "sample_rate": {
+        "default": null,
+        "description": "Samples a second: 8000, 16000 (default), 22050, 24000, 44100, 48000.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "audio",
+      "partials"
+    ],
+    "title": "TranscribeLiveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TranscriptSegment": {
+        "properties": {
+          "end_secs": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "start_secs": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "duration_secs": {
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "language": {
+        "description": "Language Scribe detected (ISO 639-3, e.g. `eng`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "type": "string"
+      },
+      "segments": {
+        "description": "Sentences, cut at punctuation or a pause, with word timings.",
+        "items": {
+          "$ref": "#/definitions/TranscriptSegment"
+        },
+        "type": "array"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "text"
+    ],
+    "title": "TranscribeResponse",
+    "type": "object"
+  }
+}

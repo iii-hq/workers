@@ -6,15 +6,19 @@
 //! this worker later must not become reachable from inside an investigation
 //! just because nobody thought about it.
 
-use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog};
+use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog, investigation_allow};
 
-fn denied(id: &str) -> bool {
-    INVESTIGATION_DENY
+fn matches(patterns: &[&str], id: &str) -> bool {
+    patterns
         .iter()
         .any(|pattern| match pattern.strip_suffix('*') {
             Some(prefix) => id.starts_with(prefix),
             None => *pattern == id,
         })
+}
+
+fn denied(id: &str) -> bool {
+    matches(&INVESTIGATION_DENY, id)
 }
 
 #[test]
@@ -47,20 +51,54 @@ fn deny_wins_over_allow_so_nothing_allowed_may_also_be_denied() {
 }
 
 #[test]
-fn the_allow_list_is_reads_the_diagnosis_and_the_deliberate_external_reach() {
-    // Everything an investigation may call is a read, this worker's own
-    // record of the diagnosis, or GitHub and the web — allowed on purpose,
-    // writes included, so a new entry has to be one of these on purpose too.
+fn the_allow_list_is_reads_and_its_own_record() {
+    // Everything an investigation may call is a read, or this worker's own
+    // record of the diagnosis and of the notes on the way. A new entry has to
+    // be one of these on purpose. A pattern is none: it lets in what the
+    // other worker adds next.
     for id in INVESTIGATION_ALLOW {
         let is_read = id.starts_with("coder::")
             || id.starts_with("engine::functions::")
             || id == "sentinel::evidence::get"
             || id == "sentinel::trace::get"
-            || id == "sentinel::logs::list";
-        let external = id == "github::*" || id == "web::*";
+            || id == "sentinel::logs::list"
+            || id.starts_with("github::search::");
+        assert!(!id.contains('*'), "{id} is a pattern");
         assert!(
-            is_read || external || id == "sentinel::diagnosis::record",
-            "{id} is neither a read, the diagnosis, nor the external reach"
+            is_read || id == "sentinel::diagnosis::record" || id == "sentinel::diagnosis::note",
+            "{id} is neither a read nor its own record"
+        );
+    }
+}
+
+/// The error text an investigation reads may be a stranger's, and nobody
+/// approves its calls: nothing it could be talked into changes GitHub.
+#[test]
+fn an_investigation_reads_github_and_changes_nothing_there() {
+    for id in [
+        "github::exec",
+        "github::api",
+        "github::pr::merge",
+        "github::pr::create",
+        "github::pr::edit",
+        "github::pr::comment",
+        "github::pr::reply",
+        "github::pr::review",
+        "github::pr::revert",
+        "github::pr::watch",
+        "github::issue::create",
+        "github::issue::edit",
+        "github::issue::comment",
+        "github::issue::close",
+        "github::run::rerun",
+        "github::run::cancel",
+        "github::workflow::run",
+        "github::release::create",
+        "github::setup::enable-webhooks",
+    ] {
+        assert!(
+            !matches(&INVESTIGATION_ALLOW, id),
+            "{id} must not be reachable from an investigation"
         );
     }
 }
@@ -95,6 +133,82 @@ fn an_investigation_cannot_open_or_steer_another_one() {
             "{id} must not be reachable from an investigation"
         );
     }
+}
+
+/// Whatever the evidence says, the agent can't pick the server its words go
+/// to: a GET carries a file in its address as well as a POST does in its body,
+/// and `gh` takes the host from the name of the repository.
+#[test]
+fn nothing_it_can_call_takes_the_address_of_a_server() {
+    let github: Vec<&str> = INVESTIGATION_ALLOW
+        .into_iter()
+        .filter(|id| id.starts_with("github::"))
+        .collect();
+    assert_eq!(
+        github,
+        [
+            "github::search::code",
+            "github::search::issues",
+            "github::search::prs",
+            "github::search::repos",
+        ],
+        "a search takes words, every other read a `repo` or an `owner`"
+    );
+    for id in [
+        "web::fetch",
+        "web::search",
+        "web::anything-new",
+        "github::repo::view",
+        "github::repo::list",
+        "github::pr::view",
+        "github::issue::view",
+        "github::run::view",
+        "github::workflow::list",
+        "github::exec",
+        "github::api",
+        "github::issue::create",
+        "github::issue::comment",
+        "github::pr::create",
+        "github::pr::comment",
+        "github::pr::merge",
+        "github::release::create",
+        "github::workflow::run",
+        "email::send",
+    ] {
+        assert!(!INVESTIGATION_ALLOW.contains(&id), "{id}");
+    }
+    assert!(denied("web::fetch"), "not even by somebody else's list");
+}
+
+/// The list can't say which repository, so a read that takes one reads them all.
+#[test]
+fn of_github_an_investigation_has_the_searches_alone() {
+    for reads_code in [true, false] {
+        let github: Vec<_> = investigation_allow(reads_code)
+            .into_iter()
+            .filter(|id| id.starts_with("github::") || id.contains('*'))
+            .collect();
+        assert_eq!(
+            github,
+            [
+                "github::search::code",
+                "github::search::issues",
+                "github::search::prs",
+                "github::search::repos",
+            ]
+        );
+    }
+}
+
+#[test]
+fn there_is_no_code_to_read_without_a_checkout_to_be_held_to() {
+    let without = investigation_allow(false);
+    assert!(without.iter().all(|id| !id.starts_with("coder::")));
+    let with = investigation_allow(true);
+    assert_eq!(with, INVESTIGATION_ALLOW);
+    let code: Vec<_> = with.iter().filter(|id| !without.contains(id)).collect();
+    assert!(!code.is_empty());
+    assert!(code.iter().all(|id| id.starts_with("coder::")), "{code:?}");
 }
 
 #[test]

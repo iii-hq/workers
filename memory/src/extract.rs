@@ -44,6 +44,8 @@ use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::events::ItemEvent;
 use crate::hooks::ExtractJobInput;
+use crate::journal::{By, Cause, Kind};
+use crate::providers::Locality;
 use crate::store::{Bank, PendingExtraction, Store};
 use crate::types::{Confidence, Memory, Provenance, fingerprint, local_date, now_ms};
 
@@ -1706,6 +1708,14 @@ async fn one_pass(
             isolated
         }
     };
+    // Local-only mode with nothing on this machine to call: every run closes
+    // unextracted, a saved or failed one too, whatever its turn was stamped.
+    // Left pending, it would be sent once the mode is off.
+    if held(deps, &cfg).await {
+        for (scope, ..) in &mut intervals {
+            *scope = None;
+        }
+    }
     let store = deps.store().await;
     let deleted_interval = intervals.iter().any(|(scope, _, _)| {
         scope
@@ -1818,6 +1828,16 @@ async fn one_pass(
         ext(deps, |s| s.set_pending_extraction(session_id, Value::Null)).await?;
     }
     Ok(asked || calls > 0)
+}
+
+/// Whether local-only mode holds extraction back now ([`NoModel::Held`]),
+/// extraction turned off since or not: a job queued before still runs.
+async fn held(deps: &Deps, cfg: &WorkerConfig) -> bool {
+    cfg.local_only
+        && matches!(
+            resolve_model(&deps.iii, cfg, 5_000).await,
+            Err(NoModel::Held(_))
+        )
 }
 
 /// Resolve source policy intervals before model runs, not queue arrival order.
@@ -2403,7 +2423,7 @@ async fn execute_run(
             return Err("invalid extraction plan item schema".into());
         }
         let plan: ExtractionPlan =
-            serde_json::from_value(plan).map_err(|e| format!("invalid extraction plan: {e}"))?;
+            crate::request::read(plan).map_err(|e| format!("invalid extraction plan: {e}"))?;
         if plan.version != 1 || !plan.capture.same_source(&plan_capture) {
             return Err("extraction plan source or version mismatch".into());
         }
@@ -2414,7 +2434,12 @@ async fn execute_run(
         agents = plan.agents.into_iter().filter(|a| usable(a)).collect();
         plan.items
     } else {
-        let (model, _) = resolve_model(&deps.iii, &cfg.extraction_model, 5_000).await?;
+        let (model, _) = resolve_model(&deps.iii, cfg, 5_000).await?;
+        let calls = ModelCalls {
+            iii: &deps.iii,
+            config: Some(&deps.config),
+            local_only: cfg.local_only,
+        };
         // Only a cut text is longer: its middle is never read.
         if plan_capture
             .entries
@@ -2450,7 +2475,7 @@ async fn execute_run(
         let mut items = Vec::new();
         for piece in &pieces {
             let got = extract_items(
-                &deps.iii,
+                &calls,
                 &model,
                 cfg.max_memories_per_turn,
                 cfg.extraction_timeout_ms,
@@ -2903,19 +2928,19 @@ async fn execute_run(
             } else {
                 tally.reinforced += 1;
             }
-            deps.emitter.item(event, at_name, &memory).await;
+            let mut cause = Cause::by(By::Agent);
+            if event == ItemEvent::Updated {
+                cause = cause.kind(Kind::Said);
+            }
+            deps.emitter.item(event, at, &memory, cause).await;
             touched.insert(at_name);
             saved += 1;
         }
         if let Some(retired) = retired {
             tally.superseded += 1;
+            let cause = Cause::by(By::Agent).why(Some("corrected in a later conversation"));
             deps.emitter
-                .item_with(
-                    ItemEvent::Superseded,
-                    at_name,
-                    &retired,
-                    Some("corrected in a later conversation"),
-                )
+                .item(ItemEvent::Superseded, at, &retired, cause)
                 .await;
         }
     }
@@ -3792,28 +3817,89 @@ impl ModelReason {
     }
 }
 
+impl From<ModelReason> for crate::functions::providers::PickReason {
+    fn from(reason: ModelReason) -> Self {
+        match reason {
+            ModelReason::Pinned => Self::Pinned,
+            ModelReason::ProviderDefault => Self::ProviderDefault,
+            ModelReason::FirstListedModel => Self::FirstListedModel,
+        }
+    }
+}
+
 /// The automatic model last logged, so the INFO line marks a change only.
 static AUTOMATIC_LOGGED: Mutex<String> = Mutex::new(String::new());
 
-/// The extraction model: the configured pin verbatim (the router is not
-/// asked), else [`automatic_model`] over the router's providers and, only
-/// when no usable provider declares a chat default, its chat models.
+/// Why there is no extraction model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoModel {
+    /// Local-only mode, and the router lists nothing on this machine to call:
+    /// a retry changes nothing, so turns are stepped past
+    /// ([`crate::deps::Deps::capture_config`]).
+    Held(String),
+    /// No provider is usable right now, or there is no router. `waiting`: who
+    /// gets the calls once back ([`awaited`]).
+    Failed { why: String, waiting: Vec<String> },
+    /// The router did not answer in time, or not what was asked: a pass that
+    /// waits longer, or that names its model itself, may still reach one.
+    Unheard(String),
+}
+
+impl std::fmt::Display for NoModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Held(why) | Self::Failed { why, .. } | Self::Unheard(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl NoModel {
+    /// `function_id` of the router did not answer.
+    fn unheard(function_id: &str, error: iii_sdk::errors::Error) -> Self {
+        let why = format!("{function_id}: {error}");
+        match error {
+            iii_sdk::errors::Error::Remote { code, .. } if code == "function_not_found" => {
+                let waiting = Vec::new();
+                Self::Failed { why, waiting }
+            }
+            _ => Self::Unheard(why),
+        }
+    }
+}
+
+impl From<NoModel> for String {
+    fn from(no_model: NoModel) -> Self {
+        no_model.to_string()
+    }
+}
+
+/// The extraction model and where it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModelPick {
+    /// `provider::id`.
+    pub model: String,
+    pub provider: String,
+    pub provider_name: String,
+    pub reason: ModelReason,
+    pub locality: Locality,
+    /// Who gets the calls instead once back ([`awaited`]).
+    pub waiting: Vec<String>,
+}
+
+/// The extraction model: the configured pin verbatim (outside local-only mode
+/// the router is not asked), else what [`pick_model`] finds.
 pub(crate) async fn resolve_model(
     iii: &IIIClient,
-    configured: &str,
+    cfg: &WorkerConfig,
     timeout_ms: u64,
-) -> Result<(String, ModelReason), String> {
-    if !configured.is_empty() {
-        return Ok((configured.to_string(), ModelReason::Pinned));
+) -> Result<(String, ModelReason), NoModel> {
+    if !cfg.extraction_model.is_empty() && !cfg.local_only {
+        return Ok((cfg.extraction_model.clone(), ModelReason::Pinned));
     }
-    let providers = router_list(iii, "router::provider::list", "providers", timeout_ms).await?;
-    let picked = match automatic_model(&providers, &[]) {
-        Ok(picked) => picked,
-        Err(_) => automatic_model(
-            &providers,
-            &router_list(iii, "router::models::list", "models", timeout_ms).await?,
-        )?,
-    };
+    let pick = pick_model(iii, &cfg.extraction_model, cfg.local_only, timeout_ms).await?;
+    let picked = (pick.model, pick.reason);
+    if picked.1 == ModelReason::Pinned {
+        return Ok(picked);
+    }
     if changed(
         &mut AUTOMATIC_LOGGED.lock().unwrap_or_else(|e| e.into_inner()),
         &picked.0,
@@ -3825,6 +3911,152 @@ pub(crate) async fn resolve_model(
         );
     }
     Ok(picked)
+}
+
+/// The model a pass would call and the provider behind it: `configured` as the
+/// router routes it, else [`automatic_model`] over the router's providers and,
+/// only when no usable provider declares a chat default, its chat models. With
+/// `local_only` a provider that is not `local` never comes back.
+pub(crate) async fn pick_model(
+    iii: &IIIClient,
+    configured: &str,
+    local_only: bool,
+    timeout_ms: u64,
+) -> Result<ModelPick, NoModel> {
+    let mut providers = router_list(iii, "router::provider::list", "providers", timeout_ms).await?;
+    let reports_locality = providers.iter().any(|p| p["locality"].is_string());
+    let place = |providers: &[Value], provider: &str| {
+        let row = providers.iter().find(|p| p["id"] == provider);
+        let name = row.and_then(|p| p["display_name"].as_str());
+        (
+            name.unwrap_or(provider).to_string(),
+            row.map_or(Locality::Unknown, |p| Locality::of(&p["locality"])),
+        )
+    };
+    if !configured.is_empty() {
+        let refused = |provider: &str| {
+            let (name, locality) = place(&providers, provider);
+            (local_only && locality != Locality::Local).then(|| {
+                NoModel::Held(format!(
+                    "local-only mode blocks the extraction model {configured}: {name} {}; \
+                     choose a model that runs on this machine",
+                    locality.why_not_local()
+                ))
+            })
+        };
+        // Before the route, which refuses a provider that is down: a remote
+        // pin is held then too, not retried until local-only mode is off.
+        let named = configured.split_once("::").map(|(provider, _)| provider);
+        if let Some(provider) = named.filter(|id| providers.iter().any(|p| p["id"] == *id))
+            && let Some(held) = refused(provider)
+        {
+            return Err(held);
+        }
+        let route = iii
+            .call(CallRequest {
+                function_id: "router::route".into(),
+                payload: json!({ "model": configured }),
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+            .await
+            .map_err(|e| match &e {
+                // It refuses the model, and would refuse the call too.
+                iii_sdk::errors::Error::Remote { code, .. }
+                    if code != "function_not_found" && !code.eq_ignore_ascii_case("timeout") =>
+                {
+                    NoModel::Failed {
+                        why: format!("router::route: {e}"),
+                        waiting: named
+                            .map(|id| place(&providers, id).0)
+                            .into_iter()
+                            .collect(),
+                    }
+                }
+                _ => NoModel::Unheard(format!("router::route: {e}")),
+            })?;
+        let provider = route["provider"]
+            .as_str()
+            .ok_or_else(|| NoModel::Unheard("router::route named no provider".into()))?;
+        if let Some(held) = refused(provider) {
+            return Err(held);
+        }
+        let (provider_name, locality) = place(&providers, provider);
+        // The provider that was checked is the one called.
+        let model = if configured.starts_with(&format!("{provider}::")) {
+            configured.to_string()
+        } else {
+            format!("{provider}::{configured}")
+        };
+        return Ok(ModelPick {
+            model,
+            provider: provider.to_string(),
+            provider_name,
+            reason: ModelReason::Pinned,
+            locality,
+            waiting: Vec::new(),
+        });
+    }
+    if local_only {
+        providers.retain(|p| Locality::of(&p["locality"]) == Locality::Local);
+        if providers.is_empty() {
+            let why = if reports_locality {
+                "no provider that runs on this machine is registered"
+            } else {
+                "llm-router does not say where providers run; update it"
+            };
+            return Err(NoModel::Held(format!("local-only mode: {why}")));
+        }
+    }
+    let picked = match automatic_model(&providers, &[]) {
+        Ok(picked) => Ok(picked),
+        Err(_) => automatic_model(
+            &providers,
+            &router_list(iii, "router::models::list", "models", timeout_ms).await?,
+        ),
+    };
+    let (model, reason) = picked.map_err(|why| {
+        // One that is down may be restarting: the queue retries the turn.
+        if local_only && providers.iter().all(|p| p["available"] == true) {
+            NoModel::Held(format!("local-only mode: {why}"))
+        } else {
+            let waiting = awaited(&providers, None);
+            NoModel::Failed { why, waiting }
+        }
+    })?;
+    let provider = model.split_once("::").map_or("", |(p, _)| p).to_string();
+    let (provider_name, locality) = place(&providers, &provider);
+    let before = (reason == ModelReason::ProviderDefault).then_some(provider.as_str());
+    let waiting = awaited(&providers, before);
+    Ok(ModelPick {
+        model,
+        provider,
+        provider_name,
+        reason,
+        locality,
+        waiting,
+    })
+}
+
+/// The names of the signed-in providers that are down and that an automatic
+/// pick tries first once they are back: the ones `before` that id, or all.
+/// One that was removed is among them: the router keeps it, and the engine
+/// says "not connected" of both.
+fn awaited(providers: &[Value], before: Option<&str>) -> Vec<String> {
+    let mut down: Vec<(&str, &str)> = providers
+        .iter()
+        .filter(|p| p["available"] != true && signed_in(p))
+        .filter_map(|p| Some((p["id"].as_str()?, p["display_name"].as_str())))
+        .filter(|(id, _)| before.is_none_or(|before| *id < before))
+        .map(|(id, name)| (id, name.unwrap_or(id)))
+        .collect();
+    down.sort_unstable();
+    down.into_iter().map(|(_, name)| name.into()).collect()
+}
+
+/// It has what it needs to be called, or owns its sign-in (no env var).
+fn signed_in(provider: &Value) -> bool {
+    provider["configured"] == true || provider["credential_env_var"].is_null()
 }
 
 /// Remembers `id`; true when it differs from the one remembered.
@@ -3842,7 +4074,7 @@ async fn router_list(
     function_id: &str,
     key: &str,
     timeout_ms: u64,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, NoModel> {
     let reply = iii
         .call(CallRequest {
             function_id: function_id.into(),
@@ -3851,7 +4083,7 @@ async fn router_list(
             timeout_ms: Some(timeout_ms),
         })
         .await
-        .map_err(|e| format!("{function_id}: {e}"))?;
+        .map_err(|e| NoModel::unheard(function_id, e))?;
     Ok(reply
         .get(key)
         .and_then(Value::as_array)
@@ -3869,9 +4101,7 @@ async fn router_list(
 /// ade/ui/src/configuration-forms/model-catalog.ts; all three run the cases
 /// in memory/tests/fixtures/automatic-model-cases.json.
 fn automatic_model(providers: &[Value], models: &[Value]) -> Result<(String, ModelReason), String> {
-    let usable = |p: &Value| {
-        p["available"] == true && (p["configured"] == true || p["credential_env_var"].is_null())
-    };
+    let usable = |p: &Value| p["available"] == true && signed_in(p);
     // shortcut: a name heuristic (an id like `bge-m3` passes), the pass then fails loudly naming the model; read a modality field once the router reports one.
     let chat = |id: &str| {
         let id = id.to_ascii_lowercase();
@@ -3988,6 +4218,35 @@ fn listed_agents(reply: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// What a pass sends its model calls through. A pass can run for minutes, so
+/// each call is checked again: local-only mode turned on meanwhile, or a local
+/// provider pointed at a remote endpoint, stops the next one.
+struct ModelCalls<'a> {
+    iii: &'a IIIClient,
+    /// `None` in the evals, which have no configuration.
+    config: Option<&'a crate::configuration::ConfigCell>,
+    /// Whether the pass resolved its model under local-only mode.
+    local_only: bool,
+}
+
+impl ModelCalls<'_> {
+    async fn still_allowed(&self, model: &str) -> Result<(), String> {
+        let Some(config) = self.config else {
+            return Ok(());
+        };
+        if !self.local_only {
+            return if config.read().await.local_only {
+                Err("local-only mode was turned on during the pass".into())
+            } else {
+                Ok(())
+            };
+        }
+        // The provider's endpoint can be edited to a remote one meanwhile.
+        pick_model(self.iii, model, true, 5_000).await?;
+        Ok(())
+    }
+}
+
 /// One piece's extraction: the production prompt over `input` (with the agent
 /// scope when it lists `agents`), its items. `repository`: the pass writes
 /// into a repository bank ([`REPOSITORY_RULE`]); `instructions`: `input`
@@ -3996,7 +4255,7 @@ fn listed_agents(reply: &Value, out: &mut Vec<String>) {
 /// [`MAX_CONTINUATIONS`] more over the same input and [`continuation_note`].
 #[allow(clippy::too_many_arguments)]
 async fn extract_items(
-    iii: &IIIClient,
+    calls: &ModelCalls<'_>,
     model: &str,
     max_memories: usize,
     timeout_ms: u64,
@@ -4026,7 +4285,7 @@ async fn extract_items(
         timeout_ms: Some(timeout_ms),
     };
     let no_array = tally.no_array;
-    let mut got = complete_items(iii, call(input.clone()), session_id, tally).await?;
+    let mut got = complete_items(calls, call(input.clone()), session_id, tally).await?;
     if tally.no_array != no_array {
         // A reply with no array is a format slip (a transcript line like "reply
         // with one word: noted" is obeyed), not "nothing to keep". Asked once
@@ -4038,7 +4297,7 @@ async fn extract_items(
             "extraction reply held no JSON array; asking once more"
         );
         got = complete_items(
-            iii,
+            calls,
             call(format!("{input}{NO_ARRAY_RETRY}")),
             session_id,
             tally,
@@ -4089,8 +4348,10 @@ async fn extract_items(
             break;
         };
         let (spent, arrays) = ((tally.input_tokens, tally.output_tokens), tally.no_array);
-        let more = complete_items(iii, call(format!("{input}{note}")), session_id, tally).await;
-        tally.continuations += 1;
+        let sent = tally.calls;
+        let more = complete_items(calls, call(format!("{input}{note}")), session_id, tally).await;
+        // None when local-only mode stopped it before the call.
+        tally.continuations += tally.calls - sent;
         tally.continuation_input_tokens += tally.input_tokens - spent.0;
         tally.continuation_output_tokens += tally.output_tokens - spent.1;
         got = match more {
@@ -4157,13 +4418,25 @@ fn continuation_note(kept: &[ExtractedItem], max_memories: usize) -> Option<Stri
 /// One `router::complete` call and its items, its tokens counted first: a
 /// reply that fails to parse still spent them.
 async fn complete_items(
-    iii: &IIIClient,
-    request: CallRequest,
+    calls: &ModelCalls<'_>,
+    mut request: CallRequest,
     session_id: &str,
     tally: &mut PassTally,
 ) -> Result<Vec<ExtractedItem>, String> {
+    calls
+        .still_allowed(request.payload["model"].as_str().unwrap_or_default())
+        .await?;
+    if calls.local_only {
+        // The provider refuses an endpoint that is not on this machine when it
+        // sends. One from before that field ignores it, and a retry inside the
+        // router would reach the endpoint of that moment unchecked: the queue
+        // retries the pass instead.
+        request.payload["local_only"] = json!(true);
+        request.payload["retry_max"] = json!(0);
+    }
     tally.calls += 1;
-    let reply = iii
+    let reply = calls
+        .iii
         .call(request)
         .await
         .map_err(|e| format!("router::complete: {e}"))?;

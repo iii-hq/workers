@@ -437,6 +437,12 @@ fn writer() -> Option<StateWriter> {
     (writer.function_id.is_some() || writer.worker_name.is_some()).then_some(writer)
 }
 
+/// The metadata of a public function: its title, which the iii app and the
+/// registry show a person. The description is for agents.
+pub(crate) fn titled(title: &str) -> Value {
+    serde_json::json!({ "title": title })
+}
+
 pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
     register_claim_namespace(iii, &ctx);
 
@@ -478,7 +484,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             })
             .description(
                 "Store or write a value at a key in a state scope; it persists across sessions",
-            ),
+            )
+            .metadata(titled("Save a value under a key")),
         );
     }
 
@@ -546,7 +553,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                  to mean 'only if absent', which a stored `null` counts as; `create: true` writes \
                  only when the key is not there at all). Returns { swapped, current }; on a miss \
                  `current` is the stored value, so the caller can recompute and retry.",
-            ),
+            )
+            .metadata(titled("Save a value only if it hasn't changed")),
         );
     }
 
@@ -579,7 +587,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 "Fan-in gate for an observer condition: record one arrival and answer `skip` until \
                  the expected set has arrived, then `allow` exactly once carrying every \
                  arrival's payload.",
-            ),
+            )
+            .metadata(titled("Go on only when everything has arrived")),
         );
     }
 
@@ -599,6 +608,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 }
             })
             .description("Read the value stored at a key in a state scope")
+            .metadata(titled("Read one value"))
             .response_format(json_value_or_null_schema(
                 "StateGetResponse",
                 "The raw value stored at scope/key, or null if absent.",
@@ -647,6 +657,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 }
             })
             .description("Delete the value stored at a key in a state scope")
+            .metadata(titled("Delete a key and its value"))
             .response_format(json_value_or_null_schema(
                 "StateDeleteResponse",
                 "The value that was deleted (read before delete), or null if it did not exist.",
@@ -689,7 +700,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             })
             .description(
                 "Update part of a stored value: set, merge, increment, append or remove fields",
-            ),
+            )
+            .metadata(titled("Change part of a value")),
         );
     }
 
@@ -709,6 +721,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 }
             })
             .description("List every value stored in a state scope")
+            .metadata(titled("List every value in a scope"))
             .response_format(json_value_or_null_schema(
                 "StateListResponse",
                 "The values in the given scope, as a JSON array (or null on the \
@@ -734,7 +747,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateListKeysResult { keys })
                 }
             })
-            .description("List the keys stored in a state scope"),
+            .description("List the keys stored in a state scope")
+            .metadata(titled("List every key in a scope")),
         );
     }
 
@@ -759,7 +773,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateListGroupsResult { groups: normalized })
                 }
             })
-            .description("List all state scopes (groups) that hold values"),
+            .description("List all state scopes (groups) that hold values")
+            .metadata(titled("List the names of all scopes")),
         );
     }
 
@@ -800,7 +815,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                  in the scope comes exactly once, whatever is written meanwhile. A page also \
                  ends at about 1 MB; `prefix` selects keys by how they start, `keys` reads \
                  only the ones it names, and `reverse` gives the greatest keys first.",
-            ),
+            )
+            .metadata(titled("Read a scope's keys and their values")),
         );
     }
 
@@ -817,7 +833,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateScopesResult { scopes })
                 }
             })
-            .description("List every state scope with how many keys it holds, in one call"),
+            .description("List every state scope with how many keys it holds, in one call")
+            .metadata(titled("List every scope and count its keys")),
         );
     }
 
@@ -845,7 +862,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                  react, because that depends on how or by whom it is written, on what, or on a \
                  condition it checks itself. Leaves out open screens and observers that are \
                  not delivering, and does not see who polls the key.",
-            ),
+            )
+            .metadata(titled("See who reacts when a key changes")),
         );
     }
 
@@ -1084,7 +1102,8 @@ fn register_claim_namespace(iii: &Arc<IIIClient>, ctx: &Arc<StateCtx>) {
              only): its scopes leave public state::* and state::on-changed, and \
              `<prefix>::state::{get, list, compare-and-set}` accessors are registered. \
              Idempotent.",
-        ),
+        )
+        .metadata(titled("Reserve scopes for one worker")),
     );
 }
 

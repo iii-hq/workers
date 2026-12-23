@@ -14,12 +14,13 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
+use llm_router::provider_scaffold::http::refuse_local_only;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::{call, observe_router_ready, register};
 use llm_router::types::events::{ErrorKind, StopReason};
 use llm_router::types::model::{AgentFunction, Model, ReasoningEffort, ThinkingLevel};
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, ProviderStreamInput,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, ProviderStreamInput,
     ProviderStreamOutput, RefreshModelsRequest, RouterReadyEvent,
 };
 use schemars::JsonSchema;
@@ -650,6 +651,10 @@ impl Provider {
             lock(frames).error(&shutting_down(), ErrorKind::Transient, None);
             return;
         }
+        if let Err(refused) = refuse_local_only(input.local_only) {
+            lock(frames).error(&refused, ErrorKind::Permanent, None);
+            return;
+        }
         let tools: Vec<AgentFunction> = input
             .tools
             .unwrap_or_default()
@@ -858,6 +863,8 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         context_overflow_hint: None,
         // agy owns its login; there is no key for the router to hold.
         credential_optional: Some(true),
+        // Signed in to an account service, whatever `api_url` says.
+        locality: Some(ProviderLocality::Remote),
     }
 }
 
@@ -912,6 +919,7 @@ fn catalog_entry(id: &str, label: &str, model: &AgentModel) -> Model {
         thinking_budgets: None,
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }

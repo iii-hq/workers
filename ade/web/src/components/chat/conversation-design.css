@@ -450,6 +450,15 @@
   white-space: nowrap;
 }
 
+/* Never cut short: the end of a host is the part that says whose it is. Set
+   off by a rule, which the name and the text beside it can't write. */
+.chat-prose-image-chip__host {
+  padding-left: 8px;
+  border-left: 2px solid var(--color-ink);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
 .chat-prose-image-chip-trigger {
   display: inline-block;
   max-width: 100%;

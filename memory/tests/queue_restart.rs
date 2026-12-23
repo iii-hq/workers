@@ -11,11 +11,11 @@
 //!   refused observer's dispose, which resolves at once for an observe the
 //!   engine refused, runs during the wait).
 //!
-//! Runs the `memory` binary against `III_ENGINE_WS_URL` (default
-//! `ws://127.0.0.1:49134`), with a contract mock of the queue worker
-//! (`queue::on-message`, as queue/src/on_message.rs serves it) and
-//! `session::messages` / `state::get` on connections of this test. Skips
-//! when no engine answers; `III_E2E_REQUIRE=1` makes that a failure.
+//! Runs the `memory` binary against `III_ENGINE_WS_URL`, with a contract
+//! mock of the queue worker (`queue::on-message`, as queue/src/on_message.rs
+//! serves it) and `session::messages` / `state::get` on connections of this
+//! test. Skips when it is unset or no engine answers there;
+//! `III_E2E_REQUIRE=1` makes that a failure.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -43,8 +43,19 @@ const HOLDER: &str = "memory-restart-test::held";
 /// name have one live holder each.
 static ONE_WORKER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn ws_url() -> String {
-    std::env::var("III_ENGINE_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:49134".to_string())
+/// The engine to test against; `None` (skip) when `III_ENGINE_WS_URL` names
+/// none. There is no default: the usual port is somebody's own engine.
+fn ws_url() -> Option<String> {
+    let url = std::env::var("III_ENGINE_WS_URL").ok();
+    let url = url.filter(|url| !url.is_empty());
+    if url.is_none() {
+        assert!(
+            std::env::var("III_E2E_REQUIRE").as_deref() != Ok("1"),
+            "III_E2E_REQUIRE=1 but III_ENGINE_WS_URL names no engine"
+        );
+        eprintln!("skipping: III_ENGINE_WS_URL names no engine to test against");
+    }
+    url
 }
 
 /// A client named `<name>-<pid>` once the engine answers, or `None` (skip)
@@ -79,7 +90,7 @@ async fn connect(url: &str, name: &str) -> Option<Arc<IIIClient>> {
         std::env::var("III_E2E_REQUIRE").as_deref() != Ok("1"),
         "III_E2E_REQUIRE=1 but no engine answers at {url}"
     );
-    eprintln!("skipping: no iii engine at {url}; set III_ENGINE_WS_URL");
+    eprintln!("skipping: no iii engine at {url}");
     None
 }
 
@@ -314,6 +325,10 @@ fn register_siblings(iii: &IIIClient) {
         RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null)),
     );
     iii.register_function(
+        "session::get",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null)),
+    );
+    iii.register_function(
         "session::messages",
         RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "messages": [] }))),
     );
@@ -440,7 +455,7 @@ const RECORDED: (&str, &str) = (EXTRACT_JOB_FN, RECORDER);
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_killed_worker_gets_its_unacked_extraction_jobs_once_after_a_restart() {
     let _one = ONE_WORKER.lock().await;
-    let url = ws_url();
+    let Some(url) = ws_url() else { return };
     let Some(host) = connect(&url, "memory-restart-queue").await else {
         return;
     };
@@ -552,7 +567,7 @@ async fn a_killed_worker_gets_its_unacked_extraction_jobs_once_after_a_restart()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_consumer_observes_again_on_its_schedule_until_another_worker_lets_its_id_go() {
     let _one = ONE_WORKER.lock().await;
-    let url = ws_url();
+    let Some(url) = ws_url() else { return };
     let Some(host) = connect(&url, "memory-held-queue").await else {
         return;
     };

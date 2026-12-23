@@ -10,12 +10,23 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
-use crate::cli::config::{NS, PROVIDER};
+use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
+
+/// What a session is told about iii, in its system prompt: adapted from
+/// acp-client's note to its agents.
+const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+The `iii` command line tool is on your PATH, and `III_URL` in your shell points it at this workspace's engine.
+- Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
+- Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
+- See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
+- Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
+Use these only when the person's request is about iii or needs one of its functions."#;
 
 const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
@@ -27,6 +38,9 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
 const CANCEL_GRACE_MS: u64 = 8_000;
+/// How long a turn's end waits for its cards to be withdrawn. With
+/// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
+const WITHDRAW_WAIT_MS: u64 = 3_000;
 /// How long apart a turn's end that did not reach the harness is sent
 /// again; the last pause repeats until the harness answers.
 const REPORT_RETRY_MS: [u64; 6] = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
@@ -70,6 +84,9 @@ pub enum EnsureError {
     /// Code, for the reason it holds: nothing is typed into the process that
     /// refused the sign-in (`accounts.rs`).
     SignInHeld(Held),
+    /// A card opened while the launch waited for the prompt, and the turn's
+    /// message waits behind it (`behind.rs`), the turn with it.
+    Behind,
     /// The turn was stopped (or, for a restart on its sign-in, replaced)
     /// before its launch changed anything: it ends cancelled, if it is
     /// still the running one.
@@ -153,8 +170,58 @@ enum Plan {
     Follow { wake: bool, ended: bool },
     /// Answers the question card Claude Code waits on.
     Answer,
+    /// Its message waits behind a dialog's card, or behind the messages that
+    /// do (`behind.rs`). The card to open again in this turn.
+    Behind(Option<String>),
     /// Types its message.
     Run,
+}
+
+/// Whether `iii` is an executable file on `path`, a PATH. A relative entry is
+/// read from `cwd`, as the session's shell reads it.
+fn iii_on_path(path: &str, cwd: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path).any(|dir| {
+        cwd.join(dir)
+            .join("iii")
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// The PATH the worker gives `claude`.
+fn claude_path(config: &Config) -> String {
+    crate::cli::config::clean_env(config)
+        .into_iter()
+        .find_map(|(k, v)| (k == "PATH").then_some(v))
+        .unwrap_or_default()
+}
+
+/// `flags` with [`III_NOTE`] in the system prompt, for a session that has the
+/// engine's address. The person's own `--append-system-prompt` keeps its text
+/// and gets the note after it, so the flag is passed once; their
+/// `--append-system-prompt-file` stays alone.
+fn with_iii_note(mut flags: Vec<String>, engine_url: Option<&str>) -> Vec<String> {
+    const TEXT: &str = "--append-system-prompt";
+    const FILE: &str = "--append-system-prompt-file";
+    let is = |arg: &str, flag: &str| {
+        arg.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    };
+    if engine_url.is_none() || flags.iter().any(|f| is(f, FILE)) {
+        return flags;
+    }
+    match flags.iter().rposition(|f| is(f, TEXT)) {
+        Some(at) => {
+            // The text is the next argument, unless the flag holds it (`=`).
+            let at = if flags[at] == TEXT { at + 1 } else { at };
+            if let Some(text) = flags.get_mut(at) {
+                text.push_str(&format!("\n\n{III_NOTE}"));
+            }
+        }
+        None => flags.extend([TEXT.to_string(), III_NOTE.to_string()]),
+    }
+    flags
 }
 
 impl Worker {
@@ -181,7 +248,12 @@ impl Worker {
             flags.extend(["--effort".to_string(), effort.to_string()]);
         }
         flags.extend(permission);
-        flags
+        let mut engine_url = self.config.engine_url.as_deref();
+        if engine_url.is_some() && !iii_on_path(&claude_path(target), cwd) {
+            tracing::warn!(session = %id, "iii is not on Claude Code's PATH, so the session is not told how to call iii functions");
+            engine_url = None;
+        }
+        with_iii_note(flags, engine_url)
     }
 
     /// The attach client of a running session, attaching one when needed
@@ -819,6 +891,11 @@ impl Worker {
         // What was on its way to the previous session (stopped above, or
         // exited) never reaches the next one.
         self.give_up_steers(id, "Claude Code starts again").await;
+        // Nor do its calls end, and no answer given there is for a new one.
+        self.with(id, |s| {
+            s.open_calls.clear();
+            s.given.clear();
+        });
         // A Stop (or a limit) while the session stopped: nothing starts.
         // The session is left as one that ended, which the next turn
         // starts again as any.
@@ -1292,6 +1369,7 @@ impl Worker {
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
+            crate::cli::behind::next_turn(s);
             // One waiting to run again after a sign-in error never ended for
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
@@ -1321,10 +1399,16 @@ impl Worker {
                     wake: turn.wake,
                     ended,
                 }
-            } else if !s.asks.is_empty() {
+            } else if !s.asks.is_empty()
+                && !crate::cli::cards::waits_behind(&s.asks, &payload["message"])
+            {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
+            } else if !s.asks.is_empty() || !s.behind.is_empty() {
+                turn.prompt_seen = true;
+                let entry = Some(entry_id).filter(|e| !e.is_empty()).map(str::to_string);
+                Plan::Behind(crate::cli::behind::add(s, &payload, entry, want.clone()))
             } else {
                 Plan::Run
             };
@@ -1375,7 +1459,12 @@ impl Worker {
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
                     tokio::spawn(async move {
                         sleep_ms(300).await;
-                        if me.with(&sid, |s| s.turn_id()).flatten().as_deref() == Some(tid.as_str())
+                        // Not one that got a message of its own to type since
+                        // (`behind.rs`).
+                        if me.with(&sid, |s| {
+                            s.behind.is_empty()
+                                && s.turn.as_ref().is_some_and(|t| t.id == tid && !t.untyped)
+                        }) == Some(true)
                         {
                             me.end_turn(&sid, "completed", json!({}), false).await;
                         }
@@ -1386,6 +1475,13 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn answers a question card");
                 let (me, sid, message) = (self.clone(), session_id.clone(), message.clone());
                 tokio::spawn(async move { me.answer_by_message(&sid, &message).await });
+            }
+            Some(Plan::Behind(card)) => {
+                tracing::info!(turn = %turn_id, "the turn's message waits for Claude Code's question");
+                self.save_state();
+                if let Some(question) = card {
+                    self.ask_below(&session_id, &question);
+                }
             }
             Some(Plan::Run) => {
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
@@ -1437,7 +1533,7 @@ impl Worker {
     /// (after a Stop, say) has a message of its own. `entry`: the transcript
     /// entry of the person's message it types, if it types one. `restart`:
     /// the turn runs again after a sign-in error (`Worker::run_again`).
-    async fn run_turn(
+    pub(crate) async fn run_turn(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -1476,6 +1572,7 @@ impl Worker {
                 .await;
                 return;
             }
+            Err(EnsureError::Behind) => return,
             Err(EnsureError::Refused(reason)) => {
                 tracing::warn!(%reason, "Claude Code cannot run without permission prompts here");
                 self.end_turn_of(id, Some(turn_id), "failed", skip_refused(&reason), false)
@@ -1573,11 +1670,18 @@ impl Worker {
                     if let Some(entry) = &entry {
                         s.typed_entry = Some(entry.clone());
                     }
+                    // A card that opened as it was typed kept it.
+                    s.behind.retain(|b| match &entry {
+                        Some(_) => b.entry != entry,
+                        None => b.entry.is_some() || b.message != *message,
+                    });
                     if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                         turn.untyped = false;
                         turn.recovering = false;
                     }
                 });
+                // One that waited behind a card is saved until now.
+                self.save_state();
                 // A session resumed as another account asks about it once it
                 // takes the message (`owner.rs`).
                 let me = self.clone();
@@ -1603,6 +1707,18 @@ impl Worker {
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
     pub(crate) async fn trust_then_start(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        want: &Want,
+    ) -> Option<String> {
+        self.with(id, |s| s.owes_unsent = Some(want.clone()));
+        let turn = self.trust_and_start(id, turn_id, want).await;
+        self.with(id, |s| s.owes_unsent = None);
+        turn
+    }
+
+    async fn trust_and_start(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -1733,6 +1849,7 @@ impl Worker {
             // Only a run again after a sign-in error asks for a restart on
             // its sign-in, which this start is not.
             Err(EnsureError::SignInHeld(_)) => None,
+            Err(EnsureError::Behind) => None,
             // Stopped while its account's folder was asked: it ends
             // cancelled at once, as in `run_turn` (not after the Stop's
             // grace).
@@ -1844,12 +1961,15 @@ impl Worker {
         } else {
             expected
         };
+        let mut dropped = false;
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
                 let turn = s.turn.take()?;
+                dropped =
+                    status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
                     at: now_ms(),
                     wake: turn.wake,
@@ -1868,6 +1988,14 @@ impl Worker {
         else {
             return;
         };
+        if turn.waited.is_some() {
+            // Stopped or dropped, it is not typed by the next worker.
+            self.save_state();
+        }
+        if dropped {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move { me.notice(&id, crate::cli::steer::LOST).await });
+        }
         // A limit names the account the request went out as; Claude Code's
         // sign-in error says where to sign the account in.
         let failure = match failure {
@@ -1919,29 +2047,51 @@ impl Worker {
                 crate::cli::cards::WITHDRAW_TURN_STOPPED
             };
             let stopped = status == "cancelled";
+            let mut questions = Vec::new();
             for (question, mut pending) in asks {
-                self.withdraw_card(id, &question, reason, None);
+                questions.push(question);
                 if let Some(tx) = pending.tx.take() {
                     let _ = tx.send(Some(crate::cli::sess::CardAnswer {
                         cancelled: true,
                         stopped,
+                        gone,
                         ..Default::default()
                     }));
                 }
             }
             let (me, sid, tid) = (self.clone(), id.to_string(), turn.id.clone());
-            tokio::spawn(async move {
-                if let Ok(list) = me.open_asks(&sid).await {
-                    for e in list["entries"].as_array().into_iter().flatten() {
-                        if e["state"] == "open"
-                            && e["turn_id"] == tid.as_str()
-                            && let Some(q) = e["question_id"].as_str()
-                        {
-                            me.withdraw_card(&sid, q, reason, None);
-                        }
+            // Awaited before the end is reported: the harness counts the open
+            // cards then. A task, so the withdrawals go on when the wait runs out.
+            let withdrawn = tokio::spawn(async move {
+                let withdraw = async |question: &str| {
+                    let payload =
+                        json!({ "session_id": sid, "question_id": question, "reason": reason });
+                    // An error is a card that closed meanwhile, or no harness.
+                    if let Err(error) = me.call("harness::ask::withdraw", payload, 10_000).await {
+                        tracing::debug!(%error, %question, "a card of the ended turn was not withdrawn");
                     }
-                }
+                };
+                // Together: a slow withdrawal does not use up the others' wait.
+                let own = futures::future::join_all(questions.iter().map(|q| withdraw(q)));
+                // An own card still listed is asked for again: its first
+                // withdrawal may have run ahead of the card's opening.
+                let listed = async {
+                    let Ok(list) = me.open_asks(&sid).await else {
+                        return;
+                    };
+                    let left = (list["entries"].as_array().into_iter().flatten())
+                        .filter(|e| e["state"] == "open" && e["turn_id"] == tid.as_str())
+                        .filter_map(|e| e["question_id"].as_str());
+                    futures::future::join_all(left.map(&withdraw)).await;
+                };
+                tokio::join!(own, listed);
             });
+            if tokio::time::timeout(Duration::from_millis(WITHDRAW_WAIT_MS), withdrawn)
+                .await
+                .is_err()
+            {
+                tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
+            }
         }
         self.send_end(end_report(id, &turn, status, extra)).await;
     }
@@ -2521,6 +2671,11 @@ impl Worker {
             let _ = pane.escape();
         }
         let me = self.clone();
+        let dropped = self.forget_behind(&id, "stopped");
+        if dropped > 0 {
+            let (me, id) = (self.clone(), id.clone());
+            tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
+        }
         tokio::spawn(async move {
             sleep_ms(CANCEL_GRACE_MS).await;
             if me.turn_is(&id, &turn_id) {
@@ -2836,6 +2991,12 @@ impl Worker {
                     }
                 }
             };
+            // A message goes into it next (`behind.rs`).
+            if !turn.at_its_own()
+                && self.with(&id, |s| !s.behind.is_empty() && s.steers.is_empty()) == Some(true)
+            {
+                continue;
+            }
             if !turn.prompt_seen && !asking && self.prompt_held(&id, &turn, &pane).await {
                 continue;
             }
@@ -2933,6 +3094,8 @@ impl Worker {
                 // A card may wait on a hook that does not ask again, or a
                 // dialog lost its terminal card above: the terminal card
                 // needs the session's screen (`permit.rs`).
+                // Messages that wait for its question attach it themselves
+                // (`behind.rs`).
                 if (stale || status["open_asks"].as_u64().unwrap_or(0) > 0)
                     && let Some(b) = &bg_id
                     && matches!(bg::find(&self.claude_config(&id), b).await, Ok(Some(_)))
@@ -2946,10 +3109,13 @@ impl Worker {
                     let mut t = Turn::new(turn_id, now_ms());
                     t.prompt_seen = true;
                     s.turn = Some(t);
-                    !s.steers.is_empty()
+                    !s.steers.is_empty() || !s.behind.is_empty()
                 })
                 .unwrap_or(false);
             let running = match &bg_id {
+                Some(b) if self.with(&id, |s| !s.behind.is_empty()) == Some(true) => {
+                    bg::runs_or_asks(&self.claude_config(&id), b).await
+                }
                 Some(b) => bg::find(&self.claude_config(&id), b)
                     .await
                     .map(|row| row.is_some()),
@@ -3137,7 +3303,7 @@ impl Worker {
     /// for no prompts (`expect.asked`, `skip.rs`), at most
     /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
     /// fails the turn, saying what it asks.
-    async fn wait_ready(
+    pub(crate) async fn wait_ready(
         self: &Arc<Self>,
         id: &str,
         pane: &Pane,
@@ -3149,6 +3315,19 @@ impl Worker {
         let mut until = now_ms() + READY_TIMEOUT_MS;
         let mut accepted = 0;
         loop {
+            // Its message waits behind a card now (`behind.rs`).
+            if self.with(id, |s| {
+                s.turn
+                    .as_ref()
+                    .is_some_and(|t| t.behind && Some(t.id.as_str()) == turn)
+            }) == Some(true)
+            {
+                return Err(EnsureError::Behind);
+            }
+            // Stopped, ended (a card opened) or replaced.
+            if turn.is_some_and(|t| !self.turn_runs(id, t)) {
+                return Err(EnsureError::Stopped);
+            }
             if !pane.alive() {
                 // What Claude Code said as it left: its refusal of the flag
                 // (as root, say) is the turn's reason, when the turn wanted
@@ -3212,6 +3391,13 @@ impl Worker {
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
+                        self.need_opened(
+                            id,
+                            &format!("message_{}", crate::cli::util::random_hex(6)),
+                            "message_not_typed",
+                            &text,
+                            Vec::new(),
+                        );
                         let attach = attach_command(
                             self.claude_config(id).config_dir_env.as_deref(),
                             &pane.id,
@@ -3341,7 +3527,7 @@ pub fn card_answer_json(a: &crate::cli::sess::CardAnswer) -> Value {
 /// message is `e_idem_<idempotency key>`, escaped as the harness escapes it.
 /// A wake's marker is its key; a prompt typed in the terminal is marked by
 /// its transcript uuid and sent as `cc_<uuid>` (`mirror.rs`).
-fn marker_entry_id(marker: &str) -> String {
+pub(crate) fn marker_entry_id(marker: &str) -> String {
     let key = if marker.starts_with(WAKE_PREFIX) {
         marker.to_string()
     } else {
@@ -3377,7 +3563,7 @@ fn report_moot(running: Option<Option<String>>, turn_id: &str) -> bool {
 
 /// The `harness::turn::report` that ends `turn` with `status`, and `extra`
 /// (its reason, its failure).
-fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
+pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
     let mut payload =
         json!({ "session_id": id, "turn_id": turn.id, "kind": "completed", "status": status });
     if let Value::Object(extra) = extra {
@@ -3385,7 +3571,7 @@ fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
             payload[k] = v;
         }
     }
-    if status == "failed" && turn.untyped {
+    if status == "failed" && turn.untyped && !turn.borrowed {
         // Failed before Claude Code got the message: the harness's retry
         // hands it over again, even after this worker restarts.
         payload["undelivered"] = json!(true);
@@ -3434,7 +3620,7 @@ fn turn_message(
     }
 }
 
-fn retry_message() -> Value {
+pub(crate) fn retry_message() -> Value {
     json!({ "role": "user", "content": [{ "type": "text", "text": RETRY_PROMPT }] })
 }
 
@@ -3493,6 +3679,121 @@ impl Drop for ReadyWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::config::HarnessFile;
+
+    const URL: Option<&str> = Some("ws://127.0.0.1:49134");
+
+    fn noted(flags: &[&str], engine_url: Option<&str>) -> Vec<String> {
+        with_iii_note(flags.iter().map(|f| f.to_string()).collect(), engine_url)
+    }
+
+    #[test]
+    fn the_iii_note_is_added_to_the_system_prompt() {
+        assert_eq!(
+            noted(&["--verbose"], URL),
+            ["--verbose", "--append-system-prompt", III_NOTE]
+        );
+        assert_eq!(noted(&["--verbose"], None), ["--verbose"]);
+    }
+
+    // Prevents: the flag passed twice, which loses the person's text or the note.
+    #[test]
+    fn the_iii_note_follows_the_persons_own_system_prompt_text() {
+        assert_eq!(
+            noted(&["--append-system-prompt", "Be brief.", "--verbose"], URL),
+            [
+                "--append-system-prompt",
+                &format!("Be brief.\n\n{III_NOTE}"),
+                "--verbose"
+            ]
+        );
+        assert_eq!(
+            noted(&["--append-system-prompt=Be brief.", "--verbose"], URL),
+            [
+                &format!("--append-system-prompt=Be brief.\n\n{III_NOTE}"),
+                "--verbose"
+            ]
+        );
+        let own = ["--append-system-prompt", "Be brief."];
+        assert_eq!(noted(&own, None), own);
+    }
+
+    #[test]
+    fn the_iii_note_stays_out_beside_a_system_prompt_file() {
+        for own in [
+            &["--append-system-prompt-file", "/p.md"][..],
+            &["--append-system-prompt-file=/p.md"][..],
+        ] {
+            assert_eq!(noted(own, URL), own);
+        }
+    }
+
+    #[test]
+    fn iii_is_looked_up_on_the_path_as_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let path = format!("/nowhere:{}", bin.display());
+        assert!(!iii_on_path(&path, dir.path()));
+        let iii = bin.join("iii");
+        std::fs::write(&iii, "").unwrap();
+        std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!iii_on_path(&path, dir.path()));
+        std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(iii_on_path(&path, dir.path()));
+        assert!(iii_on_path("bin", dir.path()));
+    }
+
+    // `Worker::new` starts tasks on the runtime.
+    #[tokio::test]
+    async fn a_session_starts_with_the_iii_note_when_it_has_the_address_and_the_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str = "cli::turns::tests::a_session_starts_with_the_iii_note_when_it_has_the_address_and_the_tool";
+        const TOOL: &str = "III_NOTE_TEST_TOOL";
+        let root = tempfile::tempdir().unwrap();
+        // The PATH comes from the process: each case runs this test again in
+        // a child process with a PATH (and a HOME, for ~/.local/bin) of its own.
+        let Ok(tool) = std::env::var(TOOL) else {
+            let iii = root.path().join("iii");
+            std::fs::write(&iii, "").unwrap();
+            std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for (path, tool) in [
+                (root.path().to_path_buf(), "yes"),
+                (root.path().join("none"), "no"),
+            ] {
+                let out = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST])
+                    .env("PATH", path)
+                    .env("HOME", root.path())
+                    .env(TOOL, tool)
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&out.stdout);
+                // A wrong TEST would run nothing and still exit 0.
+                assert!(out.contains("1 passed"), "iii on the PATH: {tool}\n{out}");
+            }
+            return;
+        };
+        for engine_url in [None, URL] {
+            let mut config = Config::from_file(&HarnessFile::default()).unwrap().unwrap();
+            config.state_dir = root.path().join("state");
+            config.engine_url = engine_url.map(str::to_string);
+            let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+            for delegated in [false, true] {
+                let id = format!("c-{delegated}");
+                let mut sess = crate::cli::sess::Sess::new(&id, "/w");
+                sess.delegated = delegated;
+                w.world().sessions.insert(id.clone(), sess);
+                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, false);
+                assert_eq!(flags[0], "--settings");
+                assert_eq!(
+                    flags.iter().any(|f| f == III_NOTE),
+                    engine_url.is_some() && tool == "yes"
+                );
+            }
+        }
+    }
 
     // Prevents: a retry that types "continue" after a turn failed before
     // Claude Code got the person's message (no proxy for a pinned account,

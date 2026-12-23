@@ -310,7 +310,7 @@ pub async fn pre_generate(
     input: PreGenerateInput,
     observed: bool,
 ) -> Result<HookResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     if input.session_id.is_empty() {
         return Ok(HookResponse::pass());
     }
@@ -658,6 +658,162 @@ pub(crate) async fn injection(
     query: Option<&str>,
     seen: &HashSet<String>,
 ) -> Injection {
+    injection_explained(
+        deps, cfg, bank_name, layers, opening, capture, query, seen, None,
+    )
+    .await
+}
+
+/// Why each recalled line is told, and what came close and is not: filled by
+/// [`injection_explained`] for `memory::preview`.
+#[derive(Default)]
+pub(crate) struct Explained {
+    /// Asked for: look for the question by its words alone, which sends it
+    /// to no embedding model.
+    pub by_words: bool,
+    /// Per told memory, the question's words it was matched by; none for one
+    /// close in meaning alone.
+    pub by: HashMap<String, Vec<Matched>>,
+    /// Best first.
+    pub left_out: Vec<Left>,
+}
+
+/// A memory close to the question that the turn is not given.
+pub(crate) struct Left {
+    pub memory: Memory,
+    /// The bank holding it.
+    pub bank: String,
+    pub why: LeftOut,
+    pub by: Vec<Matched>,
+}
+
+/// A word of the question a memory was matched by.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct Matched {
+    /// As the memory's text writes it, or as the question does with `near`.
+    pub word: String,
+    /// The text does not hold the word: one of its labels, or an earlier
+    /// wording of it, does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub near: bool,
+}
+
+/// Why a memory close to the question is not told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOut {
+    /// It holds one of the question's words, and needs two.
+    OneWord,
+    /// Too far from the question.
+    Weak,
+    /// Its work item ended, or was last stated over 7 days ago.
+    Ended,
+    /// A told memory states the newer value.
+    Newer,
+    /// A told memory says the same.
+    Same,
+    /// It counts, but `recall_limit` better ones are told.
+    Limit,
+    /// It counts, but `recall_budget_tokens` ran out.
+    Budget,
+}
+
+/// How many memories left out an explanation names.
+const LEFT_OUT: usize = 20;
+
+/// The question words `m` was matched by, as its own text writes them.
+fn matched_words(m: &Memory, e: &Evidence) -> Vec<Matched> {
+    let mut words: Vec<Matched> = Vec::new();
+    let mut left: Vec<&String> = e.matched.iter().collect();
+    for word in m.text.split(|c: char| !c.is_alphanumeric()) {
+        let tokens = crate::index::tokenize(word);
+        if tokens.iter().any(|t| left.contains(&t)) {
+            left.retain(|t| !tokens.contains(t));
+            words.push(Matched {
+                word: word.to_string(),
+                near: false,
+            });
+        }
+    }
+    words.extend(left.into_iter().map(|word| Matched {
+        word: word.clone(),
+        near: true,
+    }));
+    words
+}
+
+/// Fills `out` from the `ranked` candidates of a question once what is told
+/// is known: `stood`, the ids past the relevance cut, `ended` those of the
+/// lines told to no one. A pinned line is told to every chat, so it is not
+/// one left out.
+fn explain(
+    out: &mut Explained,
+    ranked: Vec<(Memory, f32)>,
+    evidence: &HashMap<String, Evidence>,
+    held: &HashMap<String, &str>,
+    told: &[(Memory, f32, String)],
+    stood: &HashSet<String>,
+    ended: impl Fn(&Memory) -> bool,
+) {
+    let none = Evidence::default();
+    let ev = |m: &Memory| evidence.get(&m.id).unwrap_or(&none);
+    for (m, _, _) in told.iter().filter(|(m, ..)| !m.pinned) {
+        out.by.insert(m.id.clone(), matched_words(m, ev(m)));
+    }
+    for (m, _) in ranked {
+        if out.left_out.len() == LEFT_OUT {
+            break;
+        }
+        let e = ev(&m);
+        if m.pinned
+            || (e.matched.is_empty() && e.cosine.is_none())
+            || told.iter().any(|(t, ..)| t.id == m.id)
+        {
+            continue;
+        }
+        let on_words = e.matched.len() >= e.terms.min(2) && !e.matched.is_empty();
+        let why = if ended(&m) {
+            LeftOut::Ended
+        } else if stood.contains(&m.id) {
+            LeftOut::Budget
+        } else if told.iter().any(|(t, ..)| {
+            t.last_stated() > m.last_stated() && extract::supersedes(&m.text, &t.text)
+        }) {
+            LeftOut::Newer
+        } else if told
+            .iter()
+            .any(|(t, ..)| extract::same_fact(&t.text, &m.text))
+        {
+            LeftOut::Same
+        } else if on_words {
+            LeftOut::Limit
+        } else if e.matched.is_empty() {
+            LeftOut::Weak
+        } else {
+            LeftOut::OneWord
+        };
+        out.left_out.push(Left {
+            bank: held.get(&m.id).copied().unwrap_or_default().to_string(),
+            by: matched_words(&m, e),
+            why,
+            memory: m,
+        });
+    }
+}
+
+/// [`injection`], saying why when `explained` is given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn injection_explained(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    bank_name: &str,
+    layers: &[String],
+    opening: bool,
+    capture: Capture,
+    query: Option<&str>,
+    seen: &HashSet<String>,
+    explained: Option<&mut Explained>,
+) -> Injection {
     let store = deps.store().await;
     let bank = store.bank(bank_name).await.ok();
     let mut opened = Vec::new();
@@ -733,7 +889,13 @@ pub(crate) async fn injection(
         return out;
     };
     // Fail-soft semantic signal; lexical-only when it misses.
-    let query_vec = crate::embed_client::query_vector(deps, &query).await.ok();
+    let query_vec = match explained.as_deref() {
+        Some(asked) if asked.by_words => None,
+        Some(_) => crate::embed_client::question_vector(deps, &query)
+            .await
+            .ok(),
+        None => crate::embed_client::query_vector(deps, &query).await.ok(),
+    };
     out.retrieval = if query_vec.is_some() {
         "bm25-entity-semantic"
     } else {
@@ -801,13 +963,9 @@ pub(crate) async fn injection(
         .map(|(m, _)| m.id.clone())
         .chain(pinned_ids)
         .collect();
-    let hits = select(
-        merge_ranked(ranked, usize::MAX),
-        &best_evidence,
-        &shown,
-        &hidden,
-        cfg.recall_limit,
-    );
+    let ranked = merge_ranked(ranked, usize::MAX);
+    let candidates = explained.is_some().then(|| ranked.clone());
+    let hits = select(ranked, &best_evidence, &shown, &hidden, cfg.recall_limit);
     // What each source holds on a told line's subject; a memory two hold is the earlier's.
     let linked: HashSet<String> = hits.iter().flat_map(|(m, _)| subjects(m)).collect();
     let mut tagged = Vec::new();
@@ -824,14 +982,27 @@ pub(crate) async fn injection(
     let scores: HashMap<String, f32> = hits.iter().map(|(m, s)| (m.id.clone(), *s)).collect();
     // After `select`, so a slot this frees stays free.
     let memories = unseen(hits.into_iter().map(|(m, _)| m).collect(), &shown);
-    let recalled = memories
+    let recalled: Vec<(Memory, f32, String)> = memories
         .into_iter()
         .map(|m| {
             let (score, holder) = (scores[&m.id], held[&m.id]);
             (m, score, holder.to_string())
         })
         .collect();
+    let stood = recalled.iter().map(|(m, ..)| m.id.clone()).collect();
     tell(&mut out, bank_name, pinned, recalled, cfg, reminder);
+    if let (Some(explained), Some(ranked)) = (explained, candidates) {
+        let ended = |m: &Memory| untold(deps, m, now);
+        explain(
+            explained,
+            ranked,
+            &best_evidence,
+            &held,
+            &out.memories,
+            &stood,
+            ended,
+        );
+    }
     out
 }
 
@@ -1653,7 +1824,7 @@ pub async fn turn_completed(
     deps: &Arc<Deps>,
     input: TurnCompletedInput,
 ) -> Result<AckResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     // The bank the turn was injected with; forgotten either way.
     let bank = input
         .turn_id
@@ -1712,8 +1883,9 @@ fn is_sub_agent(parent: Option<&Value>, parent_session_id: Option<&str>) -> bool
 /// which the next turn's pass would otherwise sweep into ITS bank — is
 /// extracted into the bank it was injected with (`bank`: what the hook
 /// recorded, `None` when this process never saw the turn). A turn that ran
-/// without memory, or with extraction off (`enabled` false: turned back
-/// on, it never reads what was said meanwhile), only steps the cursor past
+/// without memory, or with extraction off or held by local-only mode
+/// (`enabled` false: turned back on, it never reads what was said meanwhile),
+/// only steps the cursor past
 /// itself, which needs its end, or the skip could swallow the next turn too.
 pub(crate) fn plan_extraction(
     input: &TurnCompletedInput,
@@ -5075,6 +5247,8 @@ Formal."
                     entities: None,
                     tags: None,
                     pinned: None,
+                    again: false,
+                    week: None,
                     expected_memory: None,
                     reason: None,
                 },
@@ -5173,6 +5347,8 @@ Formal."
                 entities: None,
                 tags: None,
                 pinned: Some(true),
+                again: false,
+                week: None,
                 expected_memory: None,
                 reason: None,
             },
@@ -5340,6 +5516,8 @@ Formal."
         let preview = crate::functions::preview::preview(
             &deps,
             crate::functions::preview::PreviewRequest {
+                explain: false,
+                by_words: false,
                 bank: Some("main".into()),
                 query: question.into(),
             },
@@ -5358,10 +5536,8 @@ Formal."
             &deps,
             crate::functions::items::ListRequest {
                 bank: Some("main".into()),
-                limit: None,
-                offset: None,
-                include_superseded: None,
                 tag: Some(crate::types::TRANSIENT_TAG.into()),
+                ..Default::default()
             },
         )
         .await
@@ -5537,6 +5713,8 @@ Formal."
         let preview = crate::functions::preview::preview(
             &deps,
             crate::functions::preview::PreviewRequest {
+                explain: false,
+                by_words: false,
                 bank: Some("main".into()),
                 query: question.into(),
             },

@@ -150,6 +150,45 @@ export const SINCE: Readonly<Record<string, number>> = {
   'Chart.live': 5,
   'Meter.selected': 5,
   'Meter.onSelect': 5,
+  Video: 6,
+  HtmlView: 6,
+  'Image.file': 6,
+  'Image.aspect': 6,
+  'Image.region': 6,
+  'Image.point': 6,
+  'Image.zoom': 6,
+  'Image.anchor': 6,
+  'Image.onPress': 6,
+  'Image.onRegion': 6,
+  'Image.onError': 6,
+  'RemoteScreen.zoom': 6,
+  'RemoteScreen.region': 6,
+  'RemoteScreen.point': 6,
+  'RemoteScreen.onRegion': 6,
+  'Scroll.snap': 6,
+  'Scroll.at': 6,
+  'Scroll.onSelect': 6,
+  'Markdown.images': 6,
+  'Markdown.onOpen': 6,
+  'Text.size': 6,
+  'TextField.role': 6,
+  'ListRow.subtitleTone': 6,
+  'ListRow.titleLines': 6,
+  'CodeView.numbers': 6,
+  'Timestamp.size': 6,
+  'DataGrid.checked': 6,
+  'DataGrid.onCheck': 6,
+  'Diff.role': 6,
+  'Chart.ahead': 6,
+  'Chart.zeros': 6,
+  'Meter.tones': 6,
+  'Timeline.nowLabel': 6,
+  'Waveform.source': 6,
+  'Button.onHold': 6,
+  'Button.keys': 6,
+  'IconButton.onHold': 6,
+  'Page.shortcuts': 6,
+  'Page.onShortcut': 6,
 }
 
 export function sinceOf(key: string): number {
@@ -186,7 +225,13 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 5,
     title: 'Time and data',
     added:
-      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws catalogue 4: the pages of catalogue 5's pieces show their source, and the iii app draws them.",
+      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws catalogue 4: the pages of the pieces of catalogues 5 and 6 show their source, and the iii app draws them.",
+  },
+  {
+    version: 6,
+    title: 'Media, gestures, the Chat and the microphone',
+    added:
+      "Video and HtmlView; files the worker has, fetched by the app part by part and never by the script (Image.file, Video, HtmlView, a Markdown's pictures). Image and RemoteScreen show a region, a pointer and a zoom, and an Image says where it was pressed; Markdown draws the pictures it is given; a Scroll stops at a child (snap, at); a DataGrid's rows are marked (checked); a Diff by words; a Chart's bars ahead; a Waveform of the recording that runs; a ListRow's subtitle in a tone, a CodeView's own line numbers, a Timeline's muted track, an elapsed Timestamp of any size. A Text of any size, a TextField in a role with no box, a ListRow's title of up to three lines, an Image cut from its top, a value, a cell, a Meter's segment and a track's detail in a tone, a Chart's zeros, a step's end, the words of a Timeline's now, a Button's key. Buttons held (onHold), a Page's shortcuts for a keyboard, iii.chat and iii.mic, and iii.nav.push from a widget. The events hold, shortcut, region, check and time. Ten icons: arrow-down-to-line, audio-lines, book-open, chart-no-axes-column-increasing, folder-x, message-circle-question-mark, message-square-plus, mic, pen-line, wrench.",
   },
 ]
 
@@ -220,6 +265,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Markdown',
     ],
   },
+  { id: 'media', title: 'Media', types: ['Video', 'HtmlView'] },
   { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
   {
     id: 'input',
@@ -270,7 +316,8 @@ export const SUMMARY: Record<string, string> = {
   Spinner: 'An indeterminate spinner for work in progress, in a tone.',
   Progress: 'A thin bar for progress: a fraction from 0 to 1, or indeterminate.',
   EmptyState: 'What a screen shows when it has nothing yet: an icon in a tile, a title, a line and actions.',
-  Image: 'An image from a data URI (PNG, JPEG or WebP), contained or covering its box, with rounded corners. No URLs.',
+  Image:
+    'A picture from a data URI or a file the worker has, whole or a part of it, with a pointer on it, that the person can enlarge. No URLs.',
   StatusPanel:
     'A tinted panel for a notice: info, success, a warning or an alert, with a headline, a detail and an action.',
   Markdown: 'CommonMark and GFM drawn by the host, never raw HTML; a tapped link is an event, not a navigation.',
@@ -318,9 +365,13 @@ export const SUMMARY: Record<string, string> = {
   HeatGrid: 'Named rows by named columns, a colour per cell (a level, dots of hues, a tone): what starts when.',
   ValueView:
     'Any JSON value as a form: objects and lists open in place, scalars edited in their own type, changes against a base marked.',
-  Diff: 'What changed between two JSON values, found by the host: one line per change, or a block of removed and added lines.',
+  Diff: 'What changed between two JSON values, found by the host: a line per change, a block of removed and added lines, or a text word by word.',
   Treemap: 'An area split into tiles as large as their share, stronger by heat; a second tap goes inside.',
   Flow: 'Two or three columns of nodes joined by ribbons as wide as their value: who writes, where, who listens.',
+  Video:
+    'A recording the worker has, played in the page: a still to tap, a bar with marks at the moments worth going to.',
+  HtmlView:
+    'A page of HTML somebody published, with its own script, in a sealed box: it opens no connection, keeps nothing and sees nothing of the app.',
 }
 
 /** The JSX children that become a type's text. */

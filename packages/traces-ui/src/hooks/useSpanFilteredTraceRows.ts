@@ -343,11 +343,94 @@ export function mergeFetchedVerdicts(
   return undecided
 }
 
+/**
+ * How many listed rows the user's OWN span filters hide — what the list's
+ * "hidden by span filters" notice may claim. Two kinds of hidden row are
+ * not the user's doing and are left out: rows still waiting on a verdict
+ * (no composition read yet, or one in flight or backing off), and rows the
+ * DEFAULT selection would hide anyway (producer-default-hidden bookkeeping,
+ * internal families). The notice used to count both, so it blamed the
+ * user's filters for rows that hide by design and for rows that were only
+ * waiting on a probe. A row counts only when it is decided hidden now and
+ * provably visible by default: its root is, or a feed bar of it is.
+ * Without `defaults` (an older controls object) every decided row counts.
+ * Exported for tests.
+ */
+export function countFilterHiddenRows(
+  rows: readonly TraceListItem[],
+  visible: readonly TraceListItem[],
+  verdicts: ReadonlyMap<string, boolean>,
+  reads: ReadonlyMap<string, CompositionReadState>,
+  bars: readonly TimelineSpan[],
+  defaults: SpanFilterSelection | undefined,
+): number {
+  if (visible.length === rows.length) return 0
+  const shown = new Set(visible.map((r) => r.traceId))
+  let visibleByDefault: Set<string> | null = null
+  let count = 0
+  for (const row of rows) {
+    if (shown.has(row.traceId)) continue
+    if (verdicts.get(row.traceId) !== false) continue
+    if (reads.has(row.traceId)) continue
+    if (!defaults || showsWithoutProbe(row, defaults)) {
+      count++
+      continue
+    }
+    if (visibleByDefault === null) {
+      visibleByDefault = new Set()
+      for (const bar of bars) {
+        if (bar.traceId && !isSpanBarHidden(bar, defaults)) {
+          visibleByDefault.add(bar.traceId)
+        }
+      }
+    }
+    if (visibleByDefault.has(row.traceId)) count++
+  }
+  return count
+}
+
+/**
+ * How many listed rows are hidden only until their verdict lands: no
+ * verdict yet, or a composition read in flight. A freshly paged list
+ * starts with every hidden-rooted row here, and the list read that as
+ * "no traces recorded" for a moment before the rows appeared (QA video).
+ * Exported for tests.
+ */
+export function countWaitingRows(
+  rows: readonly TraceListItem[],
+  visible: readonly TraceListItem[],
+  verdicts: ReadonlyMap<string, boolean>,
+  reads: ReadonlyMap<string, CompositionReadState>,
+): number {
+  if (visible.length === rows.length) return 0
+  const shown = new Set(visible.map((r) => r.traceId))
+  let count = 0
+  for (const row of rows) {
+    if (shown.has(row.traceId)) continue
+    if (
+      !verdicts.has(row.traceId) ||
+      reads.get(row.traceId)?.kind === 'inflight'
+    ) {
+      count++
+    }
+  }
+  return count
+}
+
+export interface SpanFilteredRows {
+  /** the listed rows that still show something under the selection */
+  rows: readonly TraceListItem[]
+  /** rows the user's own filters hide (see `countFilterHiddenRows`) */
+  userHidden: number
+  /** rows hidden only until their verdict lands (see `countWaitingRows`) */
+  waiting: number
+}
+
 export function useSpanFilteredTraceRows(
   rows: readonly TraceListItem[],
   feedSpans: readonly StoredSpan[],
-  selection: SpanFilterSelection,
-): readonly TraceListItem[] {
+  selection: SpanFilterSelection & { defaults?: SpanFilterSelection },
+): SpanFilteredRows {
   const source = useTraceSource()
   // The strip's own mapping (routing wrappers skipped, filter keys
   // resolved) minus engine builtins, run on the UNPRUNED feed so verdicts
@@ -481,5 +564,25 @@ export function useSpanFilteredTraceRows(
     )
   }, [rows, selection, retryTick, source])
 
-  return visibleRows
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fetchTick and retryTick signal that the cache (verdicts, reads) changed
+  const { userHidden, waiting } = useMemo(() => {
+    const cache = cacheRef.current
+    if (!cache) return { userHidden: 0, waiting: 0 }
+    return {
+      userHidden: countFilterHiddenRows(
+        rows,
+        visibleRows,
+        cache.verdicts,
+        cache.reads,
+        bars,
+        selection.defaults,
+      ),
+      waiting: countWaitingRows(rows, visibleRows, cache.verdicts, cache.reads),
+    }
+  }, [rows, visibleRows, bars, selection, fetchTick, retryTick])
+
+  return useMemo(
+    () => ({ rows: visibleRows, userHidden, waiting }),
+    [visibleRows, userHidden, waiting],
+  )
 }

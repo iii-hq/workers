@@ -81,12 +81,16 @@ Consumer-facing:
 
 - `harness::send` — ensure the session, persist the incoming message, and kick
   off a turn; returns fast or merges into a running turn (steering).
-- `harness::stop` — request cancellation of an in-flight turn; cascades to
-  spawned children and kills the `shell::exec_bg` jobs the stopped sessions
-  started through their own function calls (the harness stamps those with the
-  session; jobs started by observer deliveries or `fp::pipe` steps are unowned
-  and survive). It does not end a session that is observing, which ends on its
-  observer's next notification, deadline included. A stop that means no more turns
+- `harness::stop` — request cancellation of an in-flight turn. What already
+  waited in its queue goes to the transcript unanswered; a person's message
+  (sent with an `idempotency_key`) that comes after the stop gets the next turn,
+  and one that came just before it, with its turn not started yet, is stopped
+  too. The stop cascades to spawned children and kills the
+  `shell::exec_bg` jobs the stopped sessions started through their own function
+  calls (the harness stamps those with the session; jobs started by observer
+  deliveries or `fp::pipe` steps are unowned and survive). It does not end a
+  session that is observing, which ends on its observer's next notification,
+  deadline included. A stop that means no more turns
   passes `quiet_deadlines: true`: that observer's deadline then starts no turn, and the session
   ends as cancelled.
 - `harness::status` — read the current turn state for a session; `null` when no
@@ -198,8 +202,23 @@ trusted `fs_scope { root, grants, boundary }` onto every `shell::*` /
 
 The `filesystem_boundary` config picks it: `auto` (the default) is
 `workspace` only while approval-gate's access watch is bound; `workspace` or
-`configured_roots` pins it. `harness::filesystem::info` reports the boundary
-in effect. A sub-agent spawned in a turn into a new session starts with a
+`configured_roots` pins it. A send may ask for `workspace` for its own session
+with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
+configuration is. That only narrows: any other value is ignored, and the
+session, its later turns, its sub-agents, its side chats and a copy of it
+(`session::fork`) keep it. It holds
+the scoped calls named above; what a process started by `shell::exec` reaches is
+not among them, so allow no shell where that matters. Such a session also keeps
+the functions it was opened with: a later message's `options.functions` can
+take some away, never add one, so a client that sends `allow: ["*"]` with
+every message does not undo it. What it may not call is refused with "Open a
+new chat to change things". A later message's `root` is taken when it lies
+inside the folder, and refused otherwise. A send that asks for the hold while a
+turn without it runs is refused too: send it when that turn has ended. With no
+`root` there is no folder to hold it to:
+open it with no function that reaches files.
+`harness::filesystem::info` reports the boundary in effect, and
+`session_boundary: true` when a send may ask. A sub-agent spawned in a turn into a new session starts with a
 copy of its parent's grants; later grants to the parent do not reach it.
 Under `workspace`, an in-turn spawn's `options.filesystem_root` must lie
 inside the parent's root or grants. What an exec'd process itself writes is
@@ -215,7 +234,8 @@ run in the new root, and session metadata gets `fs_scope { root, moved_from }`.
 Under `workspace` an approved `git worktree add` moves the boundary too, for
 sub-agents as well. A send that names a root still wins, so a client must
 adopt the mirrored root. A re-tasked sub-agent keeps its own root unless the
-spawn names one.
+spawn names one; one that a held session re-tasks is held there with it, and
+refused when that root lies outside the session's folder and grants.
 
 ## Attachments
 
@@ -257,7 +277,7 @@ them (see [Agent observers](#agent-observers)).
   in that turn). A turn that ended while observing and was then stopped
   completes twice: `terminal: false`, then `terminal: true` when its last
   observer is gone.
-- `harness::on-message-queued`, `harness::on-observers-changed`,
+- `harness::on-message-queued`, `harness::on-message-returned`, `harness::on-observers-changed`,
   `harness::on-compaction`, `harness::on-session-tree-deletion` and
   `harness::on-ready` — see the worker README for their events.
 - `harness::projects::on-changed` — a chat project was created, updated or

@@ -1,0 +1,359 @@
+{
+  "name": "catalog6-rows",
+  "description": "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series. ListRow subtitleTone (31): danger under a name, and back to the default when the bar is selected; the next row's subtitle is a path, in mono. CodeView numbers (23): a patch of two hunks with the file's own lines, null at the hunks' titles; a tap on its last line selects 6, the position, not the 1039 it shows. Timestamp size (20): 12:34 in digits of 64 dp, counting up. A Timeline track muted: its failed mark tall and not red; the next one's detail in danger (detailTone), and Today in now's chip (nowLabel, 25). With the bar selected the second grid gets a new array of columns: the columns go out as they were, without the function, and only m4's row again, with tones beside its cells. The last ones: Text size (23), Image anchor (24) top, ListRow titleLines (32), TextField role (31), Button keys (23), Meter tones (23), Chart zeros (32) with a tick only in the last slot, a step's end, a hint's tone.",
+  "catalog": 6,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog6-rows.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"wide\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,4,26,[[\"m2\",\"m4\"]]]]",
+    "[[2,4,26,[[\"m1\",\"m2\",\"m4\"]]]]",
+    "[[2,4,26,[[\"m1\",\"m3\",\"m4\",\"m2\"]]]]",
+    "[[2,4,26,[[\"m2\"]]]]",
+    "[[2,5,26,[[\"m3\",\"m4\"]]]]",
+    "[[2,6,5,[4]]]",
+    "[[2,10,5,[6]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Rows\"],[1,2,1],[2,2,16,16],[2,2,5,1],[1,3,85],[2,3,16,[\"warehouse-api is slow at noon.\"]],[2,3,17,[\"warehouse-api is slow around noon on Fridays.\"]],[2,3,18,2],[2,3,21,2],[2,3,3,\"words\"],[3,2,0,0,3],[1,4,34],[2,4,16,[{\"id\":\"to\",\"title\":\"to\"},{\"id\":\"template\",\"title\":\"template\",\"type\":\"choice\"}]],[2,4,19,[\"m2\"]],[2,4,2,67108864],[2,4,3,\"grid\"],[2,4,5,1],[8,4,0,0,[{\"key\":\"m1\",\"cells\":[\"lia@moreira.example\",\"receipt\"]},{\"key\":\"m2\",\"cells\":[\"rui@tavares.example\",\"shipped\"]},{\"key\":\"m3\",\"cells\":[\"davi@rocha.example\",\"receipt\"]},{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"]}]],[3,2,0,1,4],[1,5,34],[2,5,16,[{\"id\":\"to\",\"title\":\"to\"},{\"id\":\"template\",\"title\":\"template\",\"type\":\"choice\"}]],[2,5,19,[\"m3\"]],[2,5,2,67108864],[2,5,3,\"one\"],[8,5,0,0,[{\"key\":\"m1\",\"cells\":[\"lia@moreira.example\",\"receipt\"]},{\"key\":\"m2\",\"cells\":[\"rui@tavares.example\",\"shipped\"]},{\"key\":\"m3\",\"cells\":[\"davi@rocha.example\",\"receipt\"]},{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"]}]],[3,2,0,2,5],[1,6,74],[2,6,16,2],[2,6,17,[3,5,4]],[2,6,19,[\"8h\",\"9h\",\"10h\",\"11h\",\"12h\"]],[2,6,31,[6,2]],[2,6,2,32],[2,6,3,\"hours\"],[3,2,0,3,6],[1,7,10],[2,7,16,\"m2 / none\"],[2,7,3,\"said\"],[3,2,0,4,7],[1,8,31],[2,8,16,\"Count a coupon once\"],[2,8,17,\"Mira approved, 1 check failed\"],[2,8,31,7],[2,8,3,\"reason\"],[3,2,0,5,8],[1,9,31],[2,9,16,\"coupon.ts\"],[2,9,17,\"packages/checkout/src/coupon.ts\"],[2,9,21,true],[2,9,3,\"path\"],[3,2,0,6,9],[1,10,72],[2,10,16,\"@@ -12,2 +12,2 @@\\n let sum = 0\\n-sum -= coupon\\n+sum -= once(coupon)\\n@@ -1038 +1039 @@\\n return sum\"],[2,10,17,\"diff\"],[2,10,18,true],[2,10,23,[null,12,13,13,null,1039]],[2,10,2,32],[2,10,3,\"patch\"],[3,2,0,7,10],[1,11,71],[2,11,16,1797603206000],[2,11,17,2],[2,11,20,64],[2,11,3,\"clock\"],[3,2,0,8,11],[1,12,81],[2,12,16,1797582360000],[2,12,17,1797625560000],[2,12,18,true],[2,12,20,[{\"id\":\"digest\",\"label\":\"digest\",\"detail\":\"switched off\",\"hue\":\"teal\",\"muted\":true,\"marks\":[{\"id\":\"f1\",\"at\":1797596760000,\"state\":\"failed\"}]},{\"id\":\"backup\",\"label\":\"backup\",\"detail\":\"failed twice\",\"detailTone\":\"danger\",\"marks\":[]}]],[2,12,25,\"Today\"],[2,12,3,\"lanes\"],[3,2,0,9,12],[1,13,10],[2,13,16,\"1,204\"],[2,13,17,1],[2,13,23,72],[2,13,3,\"figure\"],[3,2,0,10,13],[1,14,17],[2,14,17,1],[2,14,24,1],[2,14,3,\"phone\"],[2,14,6,96],[2,14,7,64],[3,2,0,11,14],[1,15,31],[2,15,16,\"Count a coupon once, even when the order is split in two\"],[2,15,32,2],[2,15,3,\"long\"],[3,2,0,12,15],[1,16,22],[2,16,17,\"A name for it\"],[2,16,31,7],[2,16,3,\"name\"],[3,2,0,13,16],[1,17,20],[2,17,16,\"Approve\"],[2,17,23,\"mod+enter\"],[2,17,3,\"approve\"],[3,2,0,14,17],[1,18,76],[2,18,16,[9,2,1]],[2,18,17,[\"green\",\"blue\",\"purple\"]],[2,18,23,[\"default\",\"\",\"danger\"]],[2,18,3,\"checks\"],[3,2,0,15,18],[1,19,74],[2,19,16,2],[2,19,17,[[3,0,0],[1,2,0]]],[2,19,29,1],[2,19,32,true],[2,19,3,\"none\"],[3,2,0,16,19],[1,20,77],[2,20,16,[{\"title\":\"Build\",\"state\":\"done\",\"end\":\"14:22\"},{\"title\":\"Test\",\"state\":\"active\"}]],[2,20,3,\"run\"],[3,2,0,17,20],[1,21,84],[2,21,16,[{\"total\":42,\"paid\":40}]],[2,21,19,[{\"path\":[\"paid\"],\"tone\":\"danger\",\"note\":\"2 short\"}]],[2,21,3,\"order\"],[3,2,0,18,21],[3,1,0,0,2],[7,1,1]]",
+    "[[2,4,19,[\"m2\",\"m4\"]],[2,7,16,\"m2 m4 / none\"]]",
+    "[[8,4,1,1,[]],[8,5,1,1,[]],[2,4,19,[\"m1\",\"m2\",\"m4\"]],[2,7,16,\"m1 m2 m4 / none\"]]",
+    "[[2,4,19,[\"m1\",\"m3\",\"m4\",\"m2\"]],[2,7,16,\"m1 m3 m4 m2 / none\"]]",
+    "[[2,4,19,[\"m2\"]],[2,7,16,\"m2 / none\"]]",
+    "[[2,5,19,[\"m3\"]]]",
+    "[[8,5,2,1,[{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"],\"tones\":[\"danger\",null]}]],[2,6,28,4],[2,8,31,0],[2,7,16,\"m2 / 4\"]]",
+    "[[2,6,28,6],[2,7,16,\"m2 / 6\"]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Rows"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "props": {
+              "weight": 1,
+              "gap": 16
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Diff",
+                  "id": 3,
+                  "props": {
+                    "testTag": "words",
+                    "before": ["warehouse-api is slow at noon."],
+                    "after": ["warehouse-api is slow around noon on Fridays."],
+                    "kind": "words",
+                    "role": "large"
+                  }
+                },
+                {
+                  "type": "DataGrid",
+                  "id": 4,
+                  "props": {
+                    "events": ["check"],
+                    "testTag": "grid",
+                    "weight": 1,
+                    "columns": [
+                      {
+                        "id": "to",
+                        "title": "to"
+                      },
+                      {
+                        "id": "template",
+                        "title": "template",
+                        "type": "choice"
+                      }
+                    ],
+                    "checked": ["m2"]
+                  },
+                  "items": [
+                    {
+                      "key": "m1",
+                      "cells": ["lia@moreira.example", "receipt"]
+                    },
+                    {
+                      "key": "m3",
+                      "cells": ["davi@rocha.example", "receipt"]
+                    },
+                    {
+                      "key": "m4",
+                      "cells": ["noa@pires.example", "receipt"]
+                    }
+                  ]
+                },
+                {
+                  "type": "DataGrid",
+                  "id": 5,
+                  "props": {
+                    "events": ["check"],
+                    "testTag": "one",
+                    "columns": [
+                      {
+                        "id": "to",
+                        "title": "to"
+                      },
+                      {
+                        "id": "template",
+                        "title": "template",
+                        "type": "choice"
+                      }
+                    ],
+                    "checked": ["m3"]
+                  },
+                  "items": [
+                    {
+                      "key": "m1",
+                      "cells": ["lia@moreira.example", "receipt"]
+                    },
+                    {
+                      "key": "m3",
+                      "cells": ["davi@rocha.example", "receipt"]
+                    },
+                    {
+                      "key": "m4",
+                      "cells": ["noa@pires.example", "receipt"],
+                      "tones": ["danger", null]
+                    }
+                  ]
+                },
+                {
+                  "type": "Chart",
+                  "id": 6,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "hours",
+                    "kind": "bar",
+                    "series": [3, 5, 4],
+                    "labels": ["8h", "9h", "10h", "11h", "12h"],
+                    "selected": 6,
+                    "ahead": [6, 2]
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 7,
+                  "props": {
+                    "testTag": "said",
+                    "text": "m2 / 6"
+                  }
+                },
+                {
+                  "type": "ListRow",
+                  "id": 8,
+                  "props": {
+                    "testTag": "reason",
+                    "title": "Count a coupon once",
+                    "subtitle": "Mira approved, 1 check failed",
+                    "subtitleTone": "default"
+                  }
+                },
+                {
+                  "type": "ListRow",
+                  "id": 9,
+                  "props": {
+                    "testTag": "path",
+                    "title": "coupon.ts",
+                    "subtitle": "packages/checkout/src/coupon.ts",
+                    "subtitleMono": true
+                  }
+                },
+                {
+                  "type": "CodeView",
+                  "id": 10,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "patch",
+                    "text": "@@ -12,2 +12,2 @@\n let sum = 0\n-sum -= coupon\n+sum -= once(coupon)\n@@ -1038 +1039 @@\n return sum",
+                    "language": "diff",
+                    "lineNumbers": true,
+                    "numbers": [null, 12, 13, 13, null, 1039]
+                  }
+                },
+                {
+                  "type": "Timestamp",
+                  "id": 11,
+                  "props": {
+                    "testTag": "clock",
+                    "at": 1797603206000,
+                    "style": "elapsed",
+                    "size": 64
+                  }
+                },
+                {
+                  "type": "Timeline",
+                  "id": 12,
+                  "props": {
+                    "testTag": "lanes",
+                    "from": 1797582360000,
+                    "to": 1797625560000,
+                    "now": true,
+                    "tracks": [
+                      {
+                        "id": "digest",
+                        "label": "digest",
+                        "detail": "switched off",
+                        "hue": "teal",
+                        "muted": true,
+                        "marks": [
+                          {
+                            "id": "f1",
+                            "at": 1797596760000,
+                            "state": "failed"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "backup",
+                        "label": "backup",
+                        "detail": "failed twice",
+                        "detailTone": "danger",
+                        "marks": []
+                      }
+                    ],
+                    "nowLabel": "Today"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 13,
+                  "props": {
+                    "testTag": "figure",
+                    "text": "1,204",
+                    "role": "strong",
+                    "size": 72
+                  }
+                },
+                {
+                  "type": "Image",
+                  "id": 14,
+                  "props": {
+                    "testTag": "phone",
+                    "width": 96,
+                    "height": 64,
+                    "fit": "cover",
+                    "anchor": "top"
+                  }
+                },
+                {
+                  "type": "ListRow",
+                  "id": 15,
+                  "props": {
+                    "testTag": "long",
+                    "title": "Count a coupon once, even when the order is split in two",
+                    "titleLines": 2
+                  }
+                },
+                {
+                  "type": "TextField",
+                  "id": 16,
+                  "props": {
+                    "testTag": "name",
+                    "placeholder": "A name for it",
+                    "role": "title",
+                    "value": ""
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 17,
+                  "props": {
+                    "testTag": "approve",
+                    "text": "Approve",
+                    "keys": "mod+enter"
+                  }
+                },
+                {
+                  "type": "Meter",
+                  "id": 18,
+                  "props": {
+                    "testTag": "checks",
+                    "values": [9, 2, 1],
+                    "hues": ["green", "blue", "purple"],
+                    "tones": ["default", "", "danger"]
+                  }
+                },
+                {
+                  "type": "Chart",
+                  "id": 19,
+                  "props": {
+                    "testTag": "none",
+                    "kind": "bar",
+                    "series": [[3, 0, 0], [1, 2, 0]],
+                    "stack": "opposed",
+                    "zeros": true
+                  }
+                },
+                {
+                  "type": "Steps",
+                  "id": 20,
+                  "props": {
+                    "testTag": "run",
+                    "items": [
+                      {
+                        "title": "Build",
+                        "state": "done",
+                        "end": "14:22"
+                      },
+                      {
+                        "title": "Test",
+                        "state": "active"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "ValueView",
+                  "id": 21,
+                  "props": {
+                    "testTag": "order",
+                    "value": [
+                      {
+                        "total": 42,
+                        "paid": 40
+                      }
+                    ],
+                    "hints": [
+                      {
+                        "path": ["paid"],
+                        "tone": "danger",
+                        "note": "2 short"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

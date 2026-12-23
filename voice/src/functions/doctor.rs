@@ -29,7 +29,7 @@ pub struct SttReport {
     /// deployment's `stt.router.model`, which a language's own final model in
     /// the speech settings replaces.
     pub model: String,
-    /// On `router`, the model a dictation started now asks for in its second
+    /// On `router`, the model a new dictation without a language asks for in its second
     /// pass, after the speech settings for `stt.router.language`. Sessions
     /// already open keep the one in `voice::dictation::list`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +153,8 @@ pub struct Response {
     pub speech_version: u64,
     /// Pass to voice::speak as if_instance to reject playback after a restart.
     pub worker_instance: String,
+    /// Pass as if_tts_revision to refuse a change to the reading backend.
+    pub tts_revision: u64,
     /// Whether the Voice setup has applied the selected models.
     pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
@@ -171,11 +173,11 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     let cfg = state.cfg.read().await.clone();
     let dir = cfg.models_path();
     let spec = models::find(&cfg.stt.model);
-    let loaded = state.engine.loaded_for(&cfg).await;
+    let load_ms = state.engine.look(&cfg).await;
     let live_model = cfg.stt.model.clone();
     let live_installed = spec.is_some_and(|s| s.is_installed(&dir));
-    let live_loaded = loaded.is_some();
-    let final_loaded = state.engine.final_loaded_for(&cfg).await;
+    let live_loaded = load_ms.is_some();
+    let last = state.engine.look_final(&cfg).await;
     let stt = match cfg.stt.backend {
         SttBackend::Local => SttReport {
             backend: "local".into(),
@@ -187,15 +189,15 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
-            load_ms: loaded.as_ref().map(|l| l.load_ms as u64),
+            load_ms,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: spec
                 .is_none()
                 .then(|| format!("unknown model `{}`", cfg.stt.model)),
             final_model: cfg.stt.final_model.clone(),
             final_state: state.engine.final_state(&cfg).await,
-            final_device: final_loaded.as_ref().map(|loaded| loaded.device()),
-            final_load_ms: final_loaded.map(|loaded| loaded.load_ms as u64),
+            final_device: last.map(|(_, device)| device),
+            final_load_ms: last.map(|(load_ms, _)| load_ms),
         },
         SttBackend::WhisperCpp => {
             let readiness = state.engine.whisper.readiness(&cfg).await;
@@ -235,6 +237,24 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: crate::router::problem(&state.iii, "stt").await,
+            final_model: String::new(),
+            final_state: FinalState::Off,
+            final_device: None,
+            final_load_ms: None,
+        },
+        SttBackend::Off => SttReport {
+            backend: "off".into(),
+            dictation_model: None,
+            model: String::new(),
+            installed: false,
+            loaded: false,
+            whisper_device: None,
+            live_model: live_model.clone(),
+            live_installed,
+            live_loaded,
+            load_ms: None,
+            models_dir: dir.to_string_lossy().into_owned(),
+            problem: None,
             final_model: String::new(),
             final_state: FinalState::Off,
             final_device: None,
@@ -280,7 +300,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             }
         }
         TtsBackend::Piper => {
-            let problem = tts::piper_paths(&cfg).err();
+            let problem = tts::piper_paths(&cfg).err().map(|problem| problem.message);
             TtsReport {
                 backend: "piper".into(),
                 command: Some(cfg.tts.piper.command.clone()),
@@ -332,6 +352,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         stt,
         tts,
         speech_version: cfg.speech.version,
+        tts_revision: cfg.tts_revision,
         worker_instance: super::settings::instance().to_owned(),
         setup_completed: cfg.setup_completed,
         cleanup,

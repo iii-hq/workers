@@ -1160,6 +1160,38 @@ async fn a_policy_narrowed_during_generation_applies_before_dispatch() {
     assert_eq!(turn["functions_acknowledged"], json!([999]));
 }
 
+/// A stop and a message after it can reach the record while its model request
+/// is in flight: the turn ends for the one, and the next answers the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_stop_during_generation_gets_its_own_turn() {
+    for (written_at, continues) in [(6, true), (4, false)] {
+        let stopped = json!({"abort": true, "stopped_at": 5, "written_at": written_at});
+        let (result, calls, _) = generate_observed(
+            text_reply(0.25)["message"].clone(),
+            json!({ "during_generate": stopped }),
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Cancelled);
+        let next = calls
+            .iter()
+            .any(|(function, _)| function == "harness::turn");
+        assert_eq!(next, continues);
+    }
+}
+
+/// So can a send with a key: the turn's own writes keep it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_that_joins_during_generation_stays_known() {
+    let send = json!({"session_id": "s", "turn_id": "t1", "entry_id": "e_idem_k", "ts": 1});
+    let (result, _, turn) = generate_observed(
+        text_reply(0.25)["message"].clone(),
+        json!({ "during_generate": { "sends": [send] } }),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(turn["sends"][0]["entry_id"], "e_idem_k");
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2131,7 +2163,9 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -2300,7 +2334,7 @@ async fn an_interrupted_drain_keeps_the_unappended_message() {
             }
             let remaining = queued_entries(&deps).await;
             let mut delivered = Vec::new();
-            drain_rows(&deps, &deps.session().await, "s", &mut delivered)
+            drain_rows(&deps, &deps.session().await, "s", "t", None, &mut delivered)
                 .await
                 .unwrap();
             let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
@@ -2365,7 +2399,8 @@ async fn a_drain_reports_the_append_even_when_deletion_fails() {
         |deps| async move {
             queue_three_messages(&deps).await;
             let mut delivered = Vec::new();
-            let result = drain_rows(&deps, &deps.session().await, "s", &mut delivered).await;
+            let result =
+                drain_rows(&deps, &deps.session().await, "s", "t", None, &mut delivered).await;
             let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
             (result.is_err(), ids, queued_entries(&deps).await)
         },
@@ -2570,7 +2605,7 @@ async fn a_row_taken_back_for_an_edit_is_not_drained() {
                     .unwrap();
             let session = deps.session().await;
             let mut delivered = Vec::new();
-            drain_rows(&deps, &session, "s", &mut delivered)
+            drain_rows(&deps, &session, "s", "t", None, &mut delivered)
                 .await
                 .unwrap();
             let delivered: Vec<String> = delivered.into_iter().map(|r| r.entry_id).collect();
@@ -2606,7 +2641,9 @@ async fn queue_three_messages(deps: &Deps) {
             entry_id: format!("e_{queued_at}"),
             origin: None,
             channel: None,
+            written_at: None,
             turn_opts: None,
+            voice: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -2695,7 +2732,9 @@ async fn queue_notification_then_message(deps: &Deps) {
             entry_id: entry_id.into(),
             origin,
             channel: None,
+            written_at: None,
             turn_opts: None,
+            voice: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -3168,6 +3207,41 @@ async fn a_stop_that_waited_out_the_reseed_stops_the_turn_it_seeded() {
     );
 }
 
+/// A stopped turn ended promising the turn of a message sent after the stop,
+/// and a second stop came while it ended: that one is about the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
+    for (second_stop, seeded) in [(None, true), (Some(3), false)] {
+        let (_, calls, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let cfg = deps.cfg().await;
+                let mut record =
+                    crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                record.status = TurnStatus::Cancelled;
+                record.abort = true;
+                record.continues = true;
+                (record.stopped_at, record.written_at) = (Some(1), Some(2));
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+                if let Some(asked_at) = second_stop {
+                    deps.cancels.stop("t1", asked_at);
+                }
+                answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
+            })
+            .await;
+        let reseeded = calls
+            .iter()
+            .any(|(function, data)| function == "harness::turn" && reseeds(data));
+        assert_eq!(reseeded, seeded, "{calls:?}");
+        assert_eq!(turn["turn_id"] != "t1", seeded, "{turn}");
+        assert!(turn.get("continues").is_none(), "{turn}");
+    }
+}
+
 /// A store that fails the settling re-read after the reseed failed leaves the
 /// redelivery unacknowledged: it is the only delivery that can still finish the
 /// promised turn, so its retry does.
@@ -3550,8 +3624,10 @@ async fn finalize_t1_after_queueing_a_notification(
         message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
+        voice: None,
         queued_at: 1,
         channel: None,
+        written_at: None,
         turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -4006,6 +4082,86 @@ async fn a_worktree_the_ide_reports_moves_the_session() {
     }
 }
 
+/// A session that asked for the narrow boundary
+/// (`metadata.fs_scope.boundary: "workspace"`) gets it on a stack whose own
+/// boundary is the worker's configured roots (no approval-gate), and keeps it
+/// when its folder moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_is_stamped_workspace_without_approval_gate() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(worktree_reply(false)),
+        moves_to("/repo.feat"),
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            *deps.config.write().await = Arc::new(crate::config::WorkerConfig {
+                filesystem_boundary: crate::filesystem_scope::BoundaryMode::ConfiguredRoots,
+                ..(*cfg).clone()
+            });
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            record.options.metadata =
+                Some(json!({"fs_scope": {"root": "/repo", "boundary": "workspace"}}));
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            step_one(deps).await
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    let scope = |root: &str| json!({"root": root, "grants": [], "boundary": "workspace"});
+    assert_eq!(stamped(&calls, "shell::exec"), &scope("/repo"));
+    assert_eq!(stamped(&calls, "coder::read-file"), &scope("/repo.feat"));
+    assert_eq!(
+        turn["options"]["metadata"]["fs_scope"],
+        json!({"root": "/repo.feat", "boundary": "workspace"})
+    );
+}
+
+/// What it may not call is refused in the words of the person in the chat, who
+/// asked for it, and never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_says_what_does_change_it() {
+    let (result, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(worktree_reply(false)),
+        json!({"turn_functions": {"allow": ["coder::read-file"], "deny": [], "expose": "agent_call"}}),
+        |deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            record.options.metadata =
+                Some(json!({"fs_scope": {"root": "/repo", "boundary": "workspace"}}));
+            crate::state::put_turn(&deps.iii, &record, timeout)
+                .await
+                .unwrap();
+            step_one(deps).await
+        },
+    )
+    .await;
+    result.unwrap();
+    assert!(calls.iter().all(|(function, _)| function != "shell::exec"));
+    let told: Vec<String> = calls
+        .iter()
+        .filter(|(function, _)| function == "session::append")
+        .map(|(_, data)| data.to_string())
+        .filter(|text| text.contains("policy_denied"))
+        .collect();
+    assert_eq!(told.len(), 1, "{calls:?}");
+    assert!(
+        told[0].contains("Open a new chat to change things."),
+        "{told:?}"
+    );
+}
+
 /// No move on a failed call, on an unscoped session, or while another call of
 /// the turn awaits approval; the last one tells the model why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4375,8 +4531,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         "created_at": 1, "updated_at": 1
     })));
     let stored_turn = turn.clone();
-    let generated_turn = turn.clone();
     let narrow_during_generate = hooks["narrow_during_generate"].as_bool() == Some(true);
+    // `during_generate`: fields another call writes on the record meanwhile.
+    let during_generate = hooks["during_generate"].clone();
     // `stream_frames`: content frames the provider streams before its `done`,
     // each one written to the reply (no coalescing).
     let stream_frames: Vec<String> = hooks["stream_frames"]
@@ -4407,13 +4564,6 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 let Ok(mut stream) = tokio_tungstenite::accept_async(tcp).await else {
                     continue;
                 };
-                if narrow_during_generate {
-                    let mut turn = generated_turn.lock().unwrap();
-                    turn["options"]["functions"] = json!({
-                        "allow": ["session::get"], "deny": [], "expose": "agent_call"
-                    });
-                    turn["functions_acknowledged"] = json!([999]);
-                }
                 let frames: Vec<_> = stream_frames
                     .iter()
                     .chain(std::iter::once(&done))
@@ -4479,6 +4629,19 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     format!("metadata of {function}"),
                     message["metadata"].clone(),
                 ));
+            }
+            // Here, not at a dial: one can come before the request is made.
+            if function == "router::chat" {
+                let mut turn = stored_turn.lock().unwrap();
+                if narrow_during_generate {
+                    turn["options"]["functions"] = json!({
+                        "allow": ["session::get"], "deny": [], "expose": "agent_call"
+                    });
+                    turn["functions_acknowledged"] = json!([999]);
+                }
+                for (field, value) in during_generate.as_object().into_iter().flatten() {
+                    turn[field] = value.clone();
+                }
             }
             if refuse(&function, &data) {
                 if lands(&function, &data) {

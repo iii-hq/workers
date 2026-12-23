@@ -19,6 +19,10 @@ use crate::cli::worker::Worker;
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
 
+/// Claude Code's answer to a `/` with no name after it, all of the entry and
+/// with no tag: a person who sends these very words looks the same.
+const USAGE: &str = "Commands are in the form `/command [args]`";
+
 /// Reads `length` bytes of `file` at `position`.
 pub(crate) fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
     let mut f = std::fs::File::open(file)?;
@@ -279,6 +283,15 @@ impl Worker {
         if blocks.is_empty() {
             return;
         }
+        for b in m["content"].as_array().into_iter().flatten() {
+            if let ("tool_use", Some(call), Some(tool)) = (
+                b["type"].as_str().unwrap_or_default(),
+                b["id"].as_str(),
+                b["name"].as_str(),
+            ) {
+                self.call_began(id, call, tool, &b["input"]);
+            }
+        }
         let msg_id = m["id"]
             .as_str()
             .or(entry["uuid"].as_str())
@@ -372,6 +385,7 @@ impl Worker {
                 continue;
             }
             let call = b["tool_use_id"].as_str().unwrap_or_default().to_string();
+            self.call_ended(id, &call);
             let function = self
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
@@ -426,13 +440,21 @@ impl Worker {
         }
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
-            self.with(id, crate::cli::steer::turn_ended);
+            let before = self.with(id, |s| {
+                crate::cli::steer::turn_ended(s);
+                s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
+            });
+            // The work before a message not typed yet: its turn goes on.
+            if before == Some(true) {
+                return;
+            }
             return self.end_turn(id, "cancelled", json!({}), false).await;
         }
         // Messages the Chat sent into the turn, which Claude Code runs as its
         // next prompt: the Chat has them already. Matched before the notes
         // below, which a message may look like; what is left was typed in the
         // terminal.
+        let usage = text == USAGE;
         let Some(text) = self.on_steered_prompt(id, &text).await else {
             return;
         };
@@ -444,7 +466,7 @@ impl Worker {
         if COMMAND.is_match(&text) {
             return self.on_command(id, &text).await;
         }
-        if OUTPUT.is_match(&text) {
+        if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
@@ -551,6 +573,17 @@ impl Worker {
         }
     }
 
+    /// The next prompt in the transcript is words the Chat sent, not a command.
+    fn awaits_words(&self, id: &str) -> bool {
+        self.with(id, |s| {
+            s.turn.as_ref().is_some_and(|t| !t.prompt_seen && !t.slash)
+                || s.prompt_owed.is_some_and(|at| {
+                    now_ms().saturating_sub(at) < crate::cli::sess::PROMPT_OWED_MS
+                })
+        })
+        .unwrap_or(false)
+    }
+
     /// A slash command Claude Code ran: the Chat's own (its prompt), or one typed in the terminal.
     async fn on_command(self: &Arc<Self>, id: &str, text: &str) {
         let handled = self.with(id, |s| {
@@ -627,6 +660,9 @@ impl Worker {
                 .unwrap_or(crate::cli::steer::Idle::NoTurn)
             {
                 crate::cli::steer::Idle::NoTurn => {}
+                crate::cli::steer::Idle::Before => {
+                    tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
+                }
                 crate::cli::steer::Idle::End => {
                     self.end_turn(id, "completed", json!({}), false).await
                 }
@@ -785,6 +821,7 @@ fn assistant_text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::worker::tests_support;
 
     fn running_with_steer(text: &str) -> crate::cli::sess::Sess {
         let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
@@ -807,7 +844,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_that_looks_like_a_note_is_still_matched() {
         let dir = tempfile::tempdir().unwrap();
-        let w = crate::cli::worker::tests_support::worker(dir.path());
+        let w = tests_support::worker(dir.path());
         for text in [
             "<system-reminder>keep it short</system-reminder> and end with KIWI",
             "<task-notification> is the tag to look for",
@@ -823,6 +860,97 @@ mod tests {
 
             assert_eq!(w.with("s1", |s| s.steers.len()), Some(0), "{text}");
             assert_eq!(w.with("s1", |s| s.external.len()), Some(0), "{text}");
+        }
+    }
+
+    // Prevents: Claude Code's own answer to a `/` typed in the terminal with
+    // no name after it shown as the person's words, and a turn for it.
+    #[tokio::test]
+    async fn how_a_command_is_written_is_claude_codes_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), crate::cli::sess::Sess::new("s1", "/tmp"));
+
+        w.on_user("s1", &prompt(USAGE)).await;
+
+        assert_eq!(tests_support::notices(&w), [USAGE]);
+        assert_eq!(w.with("s1", |s| s.external.len()), Some(0));
+        assert!(
+            !tests_support::calls(&w)
+                .iter()
+                .any(|(f, _)| f == "harness::send")
+        );
+    }
+
+    fn prompt(text: &str) -> Value {
+        json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": text } })
+    }
+
+    // Prevents: a person's message that has those words shown again as Claude
+    // Code's, its turn waiting for a prompt that came, or one typed in the
+    // terminal that never reaches the Chat.
+    #[tokio::test]
+    async fn a_persons_words_on_how_a_command_is_written_are_theirs() {
+        let longer = [
+            "Commands are in the form `/deploy staging`: list the ones this repo has".to_string(),
+            format!("{USAGE} what does that mean?"),
+            format!("{USAGE}\nwhat does that mean?"),
+        ];
+        let sent = |w: &Arc<Worker>| {
+            tests_support::calls(w)
+                .into_iter()
+                .filter(|(f, _)| f == "harness::send")
+                .map(|(_, payload)| payload["message"].clone())
+                .collect::<Vec<_>>()
+        };
+        let dir = tempfile::tempdir().unwrap();
+
+        // A Chat turn's own message, these very words alone too.
+        for text in longer.iter().map(String::as_str).chain([USAGE]) {
+            let w = tests_support::worker(dir.path());
+            tests_support::record_calls(&w);
+            let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
+            s.turn = Some(crate::cli::sess::Turn::new("t1", 1));
+            w.world().sessions.insert("s1".into(), s);
+            w.on_user("s1", &prompt(text)).await;
+            let seen = w.with("s1", |s| s.turn.as_ref().map(|t| t.prompt_seen));
+            assert_eq!(seen, Some(Some(true)), "{text:?}");
+            assert!(tests_support::calls(&w).is_empty(), "{text:?}");
+        }
+
+        // The message of a turn that a card ended first.
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
+        s.prompt_owed = Some(now_ms());
+        w.world().sessions.insert("s1".into(), s);
+        w.on_user("s1", &prompt(USAGE)).await;
+        assert_eq!(w.with("s1", |s| s.prompt_owed), Some(None));
+        assert!(tests_support::calls(&w).is_empty());
+
+        // Typed in the terminal beside a message sent into the turn.
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+        w.on_user("s1", &prompt(&format!("end with KIWI\n{USAGE}")))
+            .await;
+        assert_eq!(sent(&w), [json!(USAGE)]);
+        assert!(tests_support::notices(&w).is_empty());
+
+        // Typed in the terminal.
+        for text in &longer {
+            let w = tests_support::worker(dir.path());
+            tests_support::record_calls(&w);
+            let s = crate::cli::sess::Sess::new("s1", "/tmp");
+            w.world().sessions.insert("s1".into(), s);
+            w.on_user("s1", &prompt(text)).await;
+            assert_eq!(sent(&w), [json!(text)]);
+            assert!(tests_support::notices(&w).is_empty(), "{text:?}");
         }
     }
 

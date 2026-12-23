@@ -290,6 +290,17 @@
               }
             ],
             "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SpokenMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap."
           }
         },
         "type": "object"
@@ -310,6 +321,23 @@
               "string",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      },
+      "SpokenMessage": {
+        "description": "The message was said aloud, and its reply will be read aloud.",
+        "properties": {
+          "heard": {
+            "description": "The person cut the last reply short: the end of what they heard of it, empty when they heard nothing. Omit when they heard it all.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returnable": {
+            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "type": "boolean"
           }
         },
         "type": "object"

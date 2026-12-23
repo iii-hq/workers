@@ -150,4 +150,49 @@ describe('createRefetchCoalescer', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(run).toHaveBeenCalledTimes(1)
   })
+
+  it('restart abandons a hung refetch and starts a fresh one at once', async () => {
+    const { run, pending } = makeRun()
+    const c = createRefetchCoalescer({ run, debounceMs: 250, minIntervalMs: 0 })
+    c.request()
+    vi.advanceTimersByTime(250)
+    expect(run).toHaveBeenCalledTimes(1)
+    // the socket dropped: the first call never answers
+    c.request()
+    c.restart()
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(c.inFlight).toBe(true)
+
+    // the abandoned call finally times out: it must not free the new slot
+    pending[0].reject(new Error('timeout'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(c.inFlight).toBe(true)
+    c.request()
+    vi.advanceTimersByTime(1_000)
+    expect(run).toHaveBeenCalledTimes(2)
+
+    // the fresh call settles and the queued rerun follows
+    pending[1].resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    vi.advanceTimersByTime(250)
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
+  it('restart respects the gate', () => {
+    const { run } = makeRun()
+    let open = false
+    const c = createRefetchCoalescer({
+      run,
+      debounceMs: 250,
+      minIntervalMs: 0,
+      shouldRun: () => open,
+    })
+    c.restart()
+    expect(run).not.toHaveBeenCalled()
+    open = true
+    c.restart()
+    expect(run).toHaveBeenCalledTimes(1)
+  })
 })

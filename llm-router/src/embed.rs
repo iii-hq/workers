@@ -20,6 +20,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use futures::future::{BoxFuture, join_all};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
@@ -27,10 +28,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::state::{ConfigCell, snapshot};
-use crate::registry::resolve::unconfigured_for_good;
-use crate::registry::store::RegistryStore;
+use crate::registry::resolve::{
+    ensure_provider_secret, provider_locality, resolve_provider_config, unconfigured_for_good,
+};
+use crate::registry::store::{ProviderRecord, RegistryStore};
 use crate::secrets::SecretCache;
 use crate::types::errors::{is_function_not_found, is_provider_unconfigured};
+use crate::types::router::ProviderLocality;
 
 const EMBED_TIMEOUT_MS: u64 = 30_000;
 /// Bound on the embed-only discovery list, so a slow engine cannot eat
@@ -48,6 +52,11 @@ pub struct RouterEmbedRequest {
     pub provider: Option<String>,
     /// Texts to embed, one vector returned per input, order preserved.
     pub input: Vec<String>,
+    /// Only call a provider whose locality is `local`. A named provider that
+    /// is not is refused, an automatic pick skips it. A router without
+    /// `router::embed::providers` ignores this field.
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -58,6 +67,42 @@ pub struct RouterEmbedResponse {
     pub embeddings: Vec<Vec<f32>>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct EmbedProvidersRequest {
+    /// Pick `automatic` as a `router::embed` call with `local_only` would.
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct EmbedProviderInfo {
+    pub id: String,
+    pub display_name: String,
+    /// False for an embed-only worker, which never declares itself and is
+    /// tried after every registered provider.
+    pub registered: bool,
+    /// Whether a registered provider has what it needs to be called. Always
+    /// true for an embed-only worker: only a call can tell. With `local_only`,
+    /// a provider that is not local is told from what the router already
+    /// knows: its secret is not looked up.
+    pub configured: bool,
+    pub locality: ProviderLocality,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EmbedProvidersResponse {
+    /// Providers with a live embed surface, in the order an automatic pick
+    /// tries them.
+    pub providers: Vec<EmbedProviderInfo>,
+    /// The provider a `router::embed` call that names none reaches now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<String>,
+    /// Providers whose embeddings callers may hold and that are down or
+    /// restarting: until they return, an automatic pick fails instead of
+    /// trying an embed-only worker.
+    pub waiting: Vec<String>,
+}
+
 /// One provider attempt. `Ok(None)` = this provider has no embed surface
 /// (function not found) — try the next.
 async fn try_provider(
@@ -65,11 +110,17 @@ async fn try_provider(
     provider: &str,
     model: &Option<String>,
     input: &[String],
+    local_only: bool,
 ) -> Result<Option<RouterEmbedResponse>, Error> {
+    let mut payload = json!({ "model": model, "input": input });
+    if local_only {
+        // The provider checks the endpoint it is about to call.
+        payload["local_only"] = json!(true);
+    }
     let reply = iii
         .call(CallRequest {
             function_id: format!("provider::{provider}::embed"),
-            payload: json!({ "model": model, "input": input }),
+            payload,
             action: None,
             timeout_ms: Some(EMBED_TIMEOUT_MS),
         })
@@ -133,27 +184,40 @@ pub fn make_embed(
             }
             let explicit = req.provider.filter(|p| !p.trim().is_empty());
             let auto = explicit.is_none();
+            let local_only = req.local_only;
+            let records_now = in_auto_order(registry.list().await);
+            let registered: Vec<String> = records_now
+                .iter()
+                .map(|record| record.declaration.id.clone())
+                .collect();
             let candidates: Vec<String> = match explicit {
-                Some(p) => vec![p],
-                None => {
-                    // Registered providers, `openai` preferred so the
-                    // default choice is deterministic.
-                    let mut ids = registry.ids().await;
-                    ids.sort();
-                    if let Some(pos) = ids.iter().position(|p| p == "openai") {
-                        ids.swap(0, pos);
+                Some(p) => {
+                    if local_only {
+                        let locality = match records_now.iter().find(|r| r.declaration.id == p) {
+                            Some(record) => provider_locality(&config, &record.declaration),
+                            None => embed_only_locality(&iii, &p).await?,
+                        };
+                        require_local(&p, locality)?;
                     }
-                    ids
+                    vec![p]
                 }
+                None => records_now
+                    .iter()
+                    .filter(|record| {
+                        !local_only
+                            || provider_locality(&config, &record.declaration)
+                                == ProviderLocality::Local
+                    })
+                    .map(|record| record.declaration.id.clone())
+                    .collect(),
             };
-            let registered = candidates.clone();
             let (lister, records) = (iii.clone(), registry.clone());
             let resp = first_embedding(
                 candidates,
                 auto,
                 |provider| {
                     let (iii, model, input) = (iii.clone(), req.model.clone(), req.input.clone());
-                    async move { try_provider(&iii, &provider, &model, &input).await }
+                    async move { try_provider(&iii, &provider, &model, &input, local_only).await }
                 },
                 |provider| {
                     let (config, secrets) = (config.clone(), secrets.clone());
@@ -161,16 +225,184 @@ pub fn make_embed(
                 },
                 |not_found| async move {
                     let awaited = records.awaited_embedders().await;
-                    embed_only_ids(&lister, &registered, &awaited, &not_found).await
+                    embed_only_ids(&lister, &registered, &awaited, &not_found, local_only).await
                 },
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                Error::Handler(message)
+                    if local_only && message.starts_with("router/no_embed_provider") =>
+                {
+                    Error::Handler(format!(
+                        "{message} (local_only: only providers that run on this machine count)"
+                    ))
+                }
+                other => other,
+            })?;
             // Off the reply path: the first answer costs one state write.
             let provider = resp.provider.clone();
             tokio::spawn(async move { registry.mark_embeds(&provider).await });
             Ok(resp)
         })
     }
+}
+
+/// Registered providers in the order an automatic pick tries them: by id, with
+/// `openai` swapped to the front so the default choice is deterministic. The
+/// swap is kept as it always was: another order would move callers that name
+/// no provider to a different one.
+fn in_auto_order(mut records: Vec<ProviderRecord>) -> Vec<ProviderRecord> {
+    records.sort_by(|a, b| a.declaration.id.cmp(&b.declaration.id));
+    if let Some(pos) = records.iter().position(|r| r.declaration.id == "openai") {
+        records.swap(0, pos);
+    }
+    records
+}
+
+/// Refuses a named provider a `local_only` call may not reach.
+pub(crate) fn require_local(provider: &str, locality: ProviderLocality) -> Result<(), Error> {
+    match locality {
+        ProviderLocality::Local => Ok(()),
+        ProviderLocality::Remote => Err(Error::Handler(format!(
+            "router/not_local: {provider} is a remote provider and the call is local_only"
+        ))),
+        ProviderLocality::Unknown => Err(Error::Handler(format!(
+            "router/not_local: {provider} does not say where it runs and the call is local_only"
+        ))),
+    }
+}
+
+/// Every live `provider::*` function, embed surfaces included: they are
+/// tagged internal (never agent-discovered), and the default list hides
+/// exactly those.
+async fn list_provider_functions(iii: &IIIClient) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        function_id: "engine::functions::list".into(),
+        payload: json!({ "prefix": "provider::", "include_internal": true }),
+        action: None,
+        timeout_ms: Some(LIST_TIMEOUT_MS),
+    })
+    .await
+}
+
+/// The namespace `provider::<id>::embed` is called in: this worker's own.
+fn own_namespace(iii: &IIIClient) -> String {
+    iii.namespace().unwrap_or_else(|| "default".into())
+}
+
+/// What an embed-only worker says about where it runs.
+async fn embed_only_locality(iii: &IIIClient, id: &str) -> Result<ProviderLocality, Error> {
+    let listed = list_provider_functions(iii).await?;
+    Ok(listed_locality(&listed, &own_namespace(iii), id))
+}
+
+/// The `locality` in the metadata of `provider::<id>::embed`: the only word
+/// of a worker that never declares itself. More than one live registration
+/// counts as its least local one.
+fn listed_locality(listed: &Value, namespace: &str, id: &str) -> ProviderLocality {
+    let function_id = format!("provider::{id}::embed");
+    let mut found = None;
+    for row in rows_in(listed, namespace).filter(|row| row["function_id"] == function_id.as_str()) {
+        let locality = serde_json::from_value(row["metadata"]["locality"].clone())
+            .unwrap_or(ProviderLocality::Unknown);
+        if found.is_none() || locality != ProviderLocality::Local {
+            found = Some(locality);
+        }
+    }
+    found.unwrap_or(ProviderLocality::Unknown)
+}
+
+/// `router::embed::providers`: what an automatic `router::embed` would do,
+/// without calling a provider.
+pub fn make_embed_providers(
+    iii: IIIClient,
+    registry: Arc<RegistryStore>,
+    config: ConfigCell,
+    secrets: Arc<SecretCache>,
+) -> impl Fn(EmbedProvidersRequest) -> BoxFuture<'static, Result<EmbedProvidersResponse, Error>>
++ Send
++ Sync
++ 'static {
+    move |req: EmbedProvidersRequest| {
+        let (iii, registry, secrets) = (iii.clone(), registry.clone(), secrets.clone());
+        let config = snapshot(&config);
+        Box::pin(async move {
+            let listed = list_provider_functions(&iii).await?;
+            let namespace = own_namespace(&iii);
+            let surfaces = provider_surfaces(&listed, &namespace);
+            let live = |id: &str| surfaces.contains(&(id, "embed"));
+            let records = in_auto_order(registry.list().await);
+            let awaited = registry.awaited_embedders().await;
+            let eligible = |locality| !req.local_only || locality == ProviderLocality::Local;
+            // One concurrent round for the secrets of the providers that count.
+            join_all(
+                records
+                    .iter()
+                    .map(|record| &record.declaration)
+                    .filter(|d| live(&d.id) && eligible(provider_locality(&config, d)))
+                    .map(|d| ensure_provider_secret(&config, &d.id, &secrets)),
+            )
+            .await;
+            let mut providers = Vec::new();
+            let mut waiting = Vec::new();
+            for record in &records {
+                let declaration = &record.declaration;
+                let locality = provider_locality(&config, declaration);
+                if !live(&declaration.id) {
+                    if eligible(locality) && awaited.contains(&declaration.id) {
+                        waiting.push(declaration.id.clone());
+                    }
+                    continue;
+                }
+                // As the automatic pick: only a provider that stays without a
+                // credential is passed over, not one whose secret is late.
+                let configured = resolve_provider_config(&config, declaration, &secrets)
+                    .resolved
+                    .configured
+                    || (eligible(locality)
+                        && !unconfigured_for_good(&config, &declaration.id, &secrets).await);
+                providers.push(EmbedProviderInfo {
+                    id: declaration.id.clone(),
+                    display_name: declaration
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| declaration.id.clone()),
+                    registered: true,
+                    configured,
+                    locality,
+                });
+            }
+            let registered: Vec<String> =
+                records.iter().map(|r| r.declaration.id.clone()).collect();
+            for id in embed_only(&surfaces, &registered) {
+                providers.push(EmbedProviderInfo {
+                    locality: listed_locality(&listed, &namespace, &id),
+                    display_name: id.clone(),
+                    id,
+                    registered: false,
+                    configured: true,
+                });
+            }
+            Ok(EmbedProvidersResponse {
+                automatic: automatic_provider(&providers, &waiting, req.local_only),
+                providers,
+                waiting,
+            })
+        })
+    }
+}
+
+/// The first provider an automatic pick may use, `providers` in its order.
+fn automatic_provider(
+    providers: &[EmbedProviderInfo],
+    waiting: &[String],
+    local_only: bool,
+) -> Option<String> {
+    providers
+        .iter()
+        .filter(|p| !local_only || p.locality == ProviderLocality::Local)
+        .find(|p| p.configured && (p.registered || waiting.is_empty()))
+        .map(|p| p.id.clone())
 }
 
 /// Embed-only providers: a live `provider::<id>::embed` whose id never
@@ -185,23 +417,17 @@ async fn embed_only_ids(
     registered: &[String],
     awaited: &[String],
     not_found: &[String],
+    local_only: bool,
 ) -> Result<Vec<String>, Error> {
-    let listed = iii
-        .call(CallRequest {
-            function_id: "engine::functions::list".into(),
-            // Embed surfaces are tagged internal (never agent-discovered),
-            // and the default list hides exactly those.
-            payload: json!({ "prefix": "provider::", "include_internal": true }),
-            action: None,
-            timeout_ms: Some(LIST_TIMEOUT_MS),
-        })
-        .await;
-    match listed {
+    match list_provider_functions(iii).await {
         Ok(value) => {
-            // The engine lists every namespace; `provider::<id>::embed` is
-            // called in this worker's own.
-            let namespace = iii.namespace().unwrap_or_else(|| "default".into());
-            fallback_ids(&value, &namespace, registered, awaited, not_found).map_err(Error::Handler)
+            let namespace = own_namespace(iii);
+            let mut ids = fallback_ids(&value, &namespace, registered, awaited, not_found)
+                .map_err(Error::Handler)?;
+            if local_only {
+                ids.retain(|id| listed_locality(&value, &namespace, id) == ProviderLocality::Local);
+            }
+            Ok(ids)
         }
         Err(e) => {
             tracing::debug!(error = %e, "embed-only provider discovery failed");
@@ -210,21 +436,25 @@ async fn embed_only_ids(
     }
 }
 
-/// `(id, surface)` of every `provider::<id>::<surface>` row of an
-/// `engine::functions::list` reply in `namespace` (a row without one is in
-/// `default`).
-fn provider_surfaces<'a>(listed: &'a Value, namespace: &str) -> Vec<(&'a str, &'a str)> {
+/// The rows of an `engine::functions::list` reply in `namespace` (a row
+/// without one is in `default`). The engine lists every namespace.
+fn rows_in<'a>(listed: &'a Value, namespace: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
     listed
         .get("functions")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|row| {
+        .filter(move |row| {
             row.get("namespace")
                 .and_then(Value::as_str)
                 .unwrap_or("default")
                 == namespace
         })
+}
+
+/// `(id, surface)` of every `provider::<id>::<surface>` row in `namespace`.
+fn provider_surfaces<'a>(listed: &'a Value, namespace: &'a str) -> Vec<(&'a str, &'a str)> {
+    rows_in(listed, namespace)
         .filter_map(|row| {
             row.get("function_id")?
                 .as_str()?
@@ -260,7 +490,15 @@ fn fallback_ids(
             waiting.join(", ")
         ));
     }
-    let surfaces = provider_surfaces(listed, namespace);
+    Ok(embed_only(
+        &provider_surfaces(listed, namespace),
+        registered,
+    ))
+}
+
+/// The ids with a live `embed`, no `on_router_ready` and no registration, by
+/// id.
+fn embed_only(surfaces: &[(&str, &str)], registered: &[String]) -> Vec<String> {
     let has = |id: &str, surface: &str| surfaces.contains(&(id, surface));
     let mut ids: Vec<String> = surfaces
         .iter()
@@ -273,7 +511,7 @@ fn fallback_ids(
         .collect();
     ids.sort();
     ids.dedup();
-    Ok(ids)
+    ids
 }
 
 /// Walk the candidates in order. `Ok(None)` (no embed surface) moves on;
@@ -553,6 +791,99 @@ mod tests {
             "{err}"
         );
         assert_eq!(*tried.lock().unwrap(), candidates(), "minilm never tried");
+    }
+
+    fn info(id: &str, registered: bool, locality: ProviderLocality) -> EmbedProviderInfo {
+        EmbedProviderInfo {
+            id: id.into(),
+            display_name: id.into(),
+            registered,
+            configured: true,
+            locality,
+        }
+    }
+
+    #[test]
+    fn the_preview_picks_what_an_automatic_call_reaches() {
+        use ProviderLocality::{Local, Remote, Unknown};
+        let mut providers = vec![
+            info("openai", true, Remote),
+            info("custom", true, Unknown),
+            info("llamacpp", true, Local),
+            info("minilm", false, Local),
+        ];
+        let pick = |providers: &[EmbedProviderInfo], waiting: &[String], local_only| {
+            automatic_provider(providers, waiting, local_only)
+        };
+        assert_eq!(pick(&providers, &[], false).as_deref(), Some("openai"));
+        // Neither a remote provider nor one that does not say is local.
+        assert_eq!(pick(&providers, &[], true).as_deref(), Some("llamacpp"));
+
+        providers[0].configured = false;
+        assert_eq!(pick(&providers, &[], false).as_deref(), Some("custom"));
+
+        let fallback = [info("minilm", false, Local)];
+        assert_eq!(pick(&fallback, &[], true).as_deref(), Some("minilm"));
+        assert_eq!(pick(&fallback, &ids(&["openai"]), false), None);
+        assert_eq!(pick(&providers[..2], &[], true), None);
+    }
+
+    #[test]
+    fn an_embed_only_worker_is_local_only_when_it_says_so() {
+        let embed = |id: &str, metadata: Value| json!({ "function_id": format!("provider::{id}::embed"), "metadata": metadata });
+        let listed = json!({ "functions": [
+            embed("minilm", json!({ "internal": true, "locality": "local" })),
+            embed("silent", json!({ "internal": true })),
+            embed("cloud", json!({ "locality": "remote" })),
+            embed("odd", json!({ "locality": "lan" })),
+            embed("twice", json!({ "locality": "local" })),
+            embed("twice", json!({ "locality": "remote" })),
+        ]});
+        for (id, want) in [
+            ("minilm", ProviderLocality::Local),
+            ("silent", ProviderLocality::Unknown),
+            ("cloud", ProviderLocality::Remote),
+            ("odd", ProviderLocality::Unknown),
+            ("twice", ProviderLocality::Remote),
+            ("absent", ProviderLocality::Unknown),
+        ] {
+            assert_eq!(listed_locality(&listed, "default", id), want, "{id}");
+        }
+        assert_eq!(
+            listed_locality(&listed, "other", "minilm"),
+            ProviderLocality::Unknown
+        );
+    }
+
+    #[test]
+    fn the_automatic_order_swaps_openai_to_the_front() {
+        let record = |id: &str| -> ProviderRecord {
+            serde_json::from_value(json!({
+                "declaration": { "id": id }, "token_hash": "", "worker_id": null,
+                "available": true, "registered_at": 0,
+            }))
+            .unwrap()
+        };
+        let order = |list: &[&str]| -> Vec<String> {
+            in_auto_order(list.iter().map(|id| record(id)).collect())
+                .into_iter()
+                .map(|r| r.declaration.id)
+                .collect()
+        };
+        assert_eq!(
+            order(&["xai", "openai", "llamacpp", "custom"]),
+            ["openai", "llamacpp", "custom", "xai"]
+        );
+        assert_eq!(order(&["xai", "custom"]), ["custom", "xai"]);
+    }
+
+    #[test]
+    fn a_named_provider_that_is_not_local_is_refused() {
+        assert!(require_local("minilm", ProviderLocality::Local).is_ok());
+        for locality in [ProviderLocality::Remote, ProviderLocality::Unknown] {
+            let error = require_local("openai", locality).unwrap_err().to_string();
+            assert!(error.contains("router/not_local: openai"), "{error}");
+        }
     }
 
     fn row(function_id: &str) -> Value {

@@ -28,6 +28,11 @@ rules:
   - '!github::on-secret-change'
   - '!github::on-called'
   - '!github::pr::on-event'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
+  - github::info
   - github::pr::list
   - github::pr::view
   - github::pr::diff
@@ -46,3 +51,16 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind the native UI (src/reads). Its writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log

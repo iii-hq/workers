@@ -77,6 +77,8 @@ export interface ProviderRow {
   credentialEnvVar: string | null
   /** Empty when the provider declares none or its catalog holds none of them. */
   defaultModel: string
+  /** The router reports that it runs on this machine. */
+  local: boolean
 }
 
 export function providerRowsFromList(response: unknown): ProviderRow[] {
@@ -94,6 +96,7 @@ export function providerRowsFromList(response: unknown): ProviderRow[] {
         configured: row.configured === true,
         credentialEnvVar: typeof row.credential_env_var === 'string' ? row.credential_env_var : null,
         defaultModel: trimmed(row.default_model),
+        local: row.locality === 'local',
       },
     ]
   })
