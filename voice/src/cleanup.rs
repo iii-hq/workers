@@ -17,8 +17,12 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::agreed::Agreed;
+use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
+use crate::problem::{Problem, Service};
 use crate::rewrite::accept;
+use crate::router::{self, RouterProvider};
 
 /// What the model is asked to do. The rules are the ones a human editor
 /// applies to a dictation: keep the speaker's words and meaning, fix what
@@ -61,6 +65,110 @@ pub const MAX_HINTS: usize = 40;
 /// Longest name or term, in characters; a longer one is a sentence.
 pub const MAX_HINT_CHARS: usize = 80;
 
+/// The chat model that tidies a dictation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tidier {
+    /// Its provider; empty when nobody can tell whose the model is.
+    pub id: String,
+    pub name: String,
+    /// The model as its provider knows it.
+    pub model: String,
+    /// It runs on the engine's own machine, so nothing leaves.
+    pub local: bool,
+}
+
+impl Tidier {
+    /// `pinned`, else the default model of the first provider that is
+    /// configured and available. `owner` has the model of a `pinned` without a
+    /// provider.
+    fn of(listed: &[RouterProvider], pinned: &str, owner: Option<&str>) -> Option<Self> {
+        let (id, model) = match pinned.trim() {
+            "" => listed
+                .iter()
+                .filter(|it| it.configured && it.available)
+                .find_map(|it| Some((it.id.as_str(), it.default_model.as_deref()?)))?,
+            pinned => pinned
+                .split_once("::")
+                .unwrap_or((owner.unwrap_or_default(), pinned)),
+        };
+        let known = listed.iter().find(|it| it.id == id);
+        let name = known
+            .map(|it| it.display_name.clone())
+            .filter(|name| !name.is_empty());
+        Some(Self {
+            id: id.to_string(),
+            name: name.unwrap_or_else(|| Service::of(id).name),
+            model: bare(id, model).to_string(),
+            local: known.is_some_and(RouterProvider::is_local),
+        })
+    }
+
+    /// The same, asking the router whose a `pinned` without a provider is.
+    pub async fn among(iii: &IIIClient, listed: &[RouterProvider], pinned: &str) -> Option<Self> {
+        let pinned = pinned.trim();
+        if pinned.is_empty() || pinned.contains("::") {
+            return Self::of(listed, pinned, None);
+        }
+        let models = router::models(iii, "chat").await.unwrap_or_default();
+        let owner = owner_of(pinned, &models).map(|model| model.provider.as_str());
+        Self::of(listed, pinned, owner)
+    }
+
+    /// As the router takes it.
+    fn model(&self) -> String {
+        match self.id.is_empty() {
+            true => self.model.clone(),
+            false => format!("{}::{}", self.id, self.model),
+        }
+    }
+}
+
+/// Who may get the text of a dictation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Leave {
+    /// Who its person said yes to.
+    pub agreed: Agreed,
+    /// A step of a pipe opened or ends it: the yes was to the pipe, and a
+    /// model on the engine is all it covers.
+    pub by_a_step: bool,
+}
+
+const BY_A_STEP: &str = "the text of a dictation that a step opened, or that the engine cannot \
+                         tell from one, goes to no model outside the engine";
+
+impl Leave {
+    /// The model that may tidy, named so that the router finds no other.
+    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<String, String> {
+        if !self.by_a_step && !self.agreed.is_told() {
+            return resolve_model(iii, pinned).await;
+        }
+        let listed = router::providers(iii).await.unwrap_or_default();
+        let tidier = Tidier::among(iii, &listed, pinned)
+            .await
+            .ok_or(NOBODY_TIDIES)?;
+        if tidier.local {
+            return Ok(tidier.model());
+        }
+        if self.by_a_step {
+            return Err(BY_A_STEP.into());
+        }
+        if tidier.id.is_empty() {
+            return Err(format!(
+                "nobody can tell whose model {} is; set stt.cleanup.model to provider::model",
+                tidier.model
+            ));
+        }
+        if !self.agreed.to(&tidier.id) {
+            let service = Service {
+                name: tidier.name,
+                ..Service::of(&tidier.id)
+            };
+            return Err(Problem::not_agreed_to_tidy(service).into());
+        }
+        Ok(tidier.model())
+    }
+}
+
 /// The cleaned text and the model that produced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polished {
@@ -69,12 +177,14 @@ pub struct Polished {
 }
 
 /// Clean `raw` up with the configured model, within `cfg.stt.cleanup.timeout_ms`.
-/// `hints` are names and terms the speaker may have said ([`hints`]).
+/// `hints` are names and terms the speaker may have said ([`hints`]); `leave`
+/// says who may get the text.
 pub async fn polish(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     raw: &str,
     hints: &[String],
+    leave: &Leave,
 ) -> Result<Polished, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -82,7 +192,7 @@ pub async fn polish(
     }
     let budget = std::time::Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let model = resolve_model(iii, &cfg.stt.cleanup.model).await?;
+    let model = leave.model(iii, &cfg.stt.cleanup.model).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
@@ -220,12 +330,11 @@ async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, Stri
         })
         .await
         .map_err(|e| describe(&e))?;
-    default_model_from(&reply).ok_or_else(|| {
-        "no llm-router provider is configured; add a provider key in Settings or set \
-         stt.cleanup.model"
-            .to_string()
-    })
+    default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
 }
+
+const NOBODY_TIDIES: &str = "no llm-router provider is configured; add a provider key in Settings \
+                             or set stt.cleanup.model";
 
 /// Pick the clean-up model from a `router::provider::list` reply.
 pub fn default_model_from(reply: &Value) -> Option<String> {

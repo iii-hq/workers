@@ -133,6 +133,12 @@ pub struct RouterProvider {
     pub default_model: Option<String>,
 }
 
+impl RouterProvider {
+    pub fn is_local(&self) -> bool {
+        self.locality.as_deref() == Some("local")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct WireProviders {
     #[serde(default)]
@@ -599,7 +605,13 @@ pub async fn voices(
 ) -> Result<(Vec<RouterVoice>, bool), Problem> {
     const FUNCTION: &str = "router::voices::list";
     let composite = format!("{provider}::{}", model.unwrap_or_default());
-    let failed = |e: &Error| problem_of(Side::Reading, &composite, FUNCTION, e);
+    let failed = |e: &Error| {
+        let problem = problem_of(Side::Reading, &composite, FUNCTION, e);
+        match problem.code == "key_permission" {
+            true => problem.about_the_list(),
+            false => problem,
+        }
+    };
     let mut payload = json!({ "provider": provider, "model": model });
     if let Some(search) = search {
         payload["search"] = json!(search);

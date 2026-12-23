@@ -150,6 +150,13 @@ pub fn free() -> Option<u64> {
 /// by with it loaded and one sentence written (`README.md`, "Memory"). Only
 /// what was measured is here.
 pub fn taken_by(model: &str) -> Option<u64> {
+    // Piper is a program of its own for each text, and its voices of one
+    // quality are the same network with other weights.
+    if model.starts_with("piper-") {
+        let quality = model.rsplit('-').next()?;
+        let of = PIPER.iter().find(|(name, _)| *name == quality);
+        return of.map(|(_, megabytes)| megabytes * 1_000_000);
+    }
     MEASURED
         .iter()
         .find(|(id, _)| *id == model)
@@ -163,6 +170,8 @@ const MEASURED: [(&str, u64); 5] = [
     ("whisper-tiny", 250),
     ("zipformer-en-20m", 90),
 ];
+
+const PIPER: [(&str, u64); 3] = [("low", 170), ("medium", 200), ("high", 270)];
 
 /// `1.2 GB`, `640 MB`.
 pub fn said(bytes: u64) -> String {

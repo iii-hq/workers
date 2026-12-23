@@ -23,8 +23,9 @@ use crate::choices::{
     self, Choice, Facts, Getting, MemoryReport, Named, Pick, Provider, Removal, SideChoices,
     Voices, Wish,
 };
+use crate::cleanup::Tidier;
 use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
-use crate::events::{ChoiceEvent, ChoiceState, EventKind, now_ms};
+use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
 use crate::models::{self, ModelKind, ModelSpec, Progress, ProgressSink};
 use crate::problem::{Fault, Problem, Side, WayOut};
@@ -204,14 +205,12 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         faster,
         in_time(state.engine.in_memory()),
     );
+    let pinned = &cfg.stt.cleanup.model;
+    let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
+    let tidies = in_time(tidies).await;
     let whisper = cfg.stt.whisper_cpp.clone();
     let custom_whisper = tokio::task::spawn_blocking(move || {
         whisper_cpp::custom_model_size(whisper.model.trim()).is_ok()
-    });
-    let tidies = listed.iter().flatten().find_map(|provider| {
-        let model = provider.default_model.clone()?;
-        let answers = provider.configured && provider.available;
-        answers.then(|| (provider.display_name.clone(), model))
     });
     Facts {
         installed: models::catalog()
@@ -251,9 +250,9 @@ fn providers(listed: Vec<router::RouterProvider>, functions: &[(String, String)]
             Provider {
                 id: id.clone(),
                 registered: !known.id.is_empty(),
+                local: known.is_local(),
                 name: known.display_name,
                 configured: known.configured,
-                local: known.locality.as_deref() == Some("local"),
                 key_name: known.credential_env_var,
                 icon_svg: known.icon_svg,
                 listens: serves("transcribe"),
@@ -1154,6 +1153,20 @@ pub struct ChangedResponse {
     pub ok: bool,
 }
 
+/// Says that there is something else to choose from.
+pub(super) async fn say_options(emitter: &Emitter) {
+    let event = ChoiceEvent {
+        side: None,
+        option: None,
+        state: ChoiceState::Options,
+        received_bytes: None,
+        total_bytes: None,
+        problem: None,
+        timestamp_ms: now_ms(),
+    };
+    emitter.emit(EventKind::Choice, &event).await;
+}
+
 /// Follow the router: a provider that came, went or got its key changes the
 /// list. The observers stay pending while there is no router.
 pub fn watch(iii: &IIIClient, state: &AppState) -> OptionsChanged {
@@ -1163,16 +1176,7 @@ pub fn watch(iii: &IIIClient, state: &AppState) -> OptionsChanged {
         loop {
             heard.0.notified().await;
             tokio::time::sleep(SETTLE).await;
-            let event = ChoiceEvent {
-                side: None,
-                option: None,
-                state: ChoiceState::Options,
-                received_bytes: None,
-                total_bytes: None,
-                problem: None,
-                timestamp_ms: now_ms(),
-            };
-            emitter.emit(EventKind::Choice, &event).await;
+            say_options(&emitter).await;
         }
     });
     let told = changed.clone();

@@ -16,6 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::problem::Side;
+
 /// The longest a model may wait unused, in minutes.
 pub const MAX_UNLOAD_MINUTES: u64 = 1_440;
 
@@ -686,6 +688,15 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
+    /// The sound, or the text, of this side goes to a service or to another
+    /// server.
+    pub fn goes_elsewhere(&self, side: Side) -> bool {
+        match side {
+            Side::Listening => self.stt.backend.is_elsewhere(),
+            Side::Reading => self.tts.backend.is_elsewhere(),
+        }
+    }
+
     /// The provider that shows words as they are said: the one that listens,
     /// when it was asked to.
     pub fn live_service(&self) -> Option<&str> {

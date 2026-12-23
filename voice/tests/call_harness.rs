@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -22,6 +23,8 @@ const RETURNED: &str = "harness::on-message-returned";
 
 #[derive(Default)]
 struct Seen {
+    /// The settings of the worker.
+    configuration: Value,
     registered: Vec<String>,
     /// The frames that ask for an observer.
     observers: Vec<Value>,
@@ -49,7 +52,10 @@ impl Harness {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (to_worker, mut from_test) = mpsc::unbounded_channel::<Value>();
-        let seen = Arc::<Mutex<Seen>>::default();
+        let seen = Arc::new(Mutex::new(Seen {
+            configuration,
+            ..Seen::default()
+        }));
         let shared = seen.clone();
         tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
@@ -69,7 +75,7 @@ impl Harness {
                 let Ok(frame) = serde_json::from_slice::<Value>(&frame.into_data()) else {
                     continue;
                 };
-                let answer = shared.lock().unwrap().read(frame, &configuration);
+                let answer = shared.lock().unwrap().read(frame);
                 if let Some(answer) = answer {
                     let _ = ws.send(text(&answer)).await;
                 }
@@ -94,18 +100,21 @@ impl Harness {
 
     /// Calls the worker as its app does.
     async fn call(&self, function_id: &str, data: Value) -> Value {
+        let answer = self.ask(function_id, data).await;
+        assert!(answer["error"].is_null(), "{function_id}: {answer}");
+        answer["result"].clone()
+    }
+
+    async fn ask(&self, function_id: &str, data: Value) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
         let call = json!({ "type": "invokefunction", "invocation_id": id,
             "function_id": function_id, "data": data });
         self.to_worker.send(call).unwrap();
-        let answer = self
-            .until(function_id, |seen| {
-                let mut answers = seen.answers.iter();
-                answers.find(|a| a["invocation_id"] == id).cloned()
-            })
-            .await;
-        assert!(answer["error"].is_null(), "{function_id}: {answer}");
-        answer["result"].clone()
+        self.until(function_id, |seen| {
+            let mut answers = seen.answers.iter();
+            answers.find(|a| a["invocation_id"] == id).cloned()
+        })
+        .await
     }
 
     /// An event of the harness, as iii delivers it to whoever observes it.
@@ -138,7 +147,7 @@ fn text(frame: &Value) -> WsMessage {
 }
 
 impl Seen {
-    fn read(&mut self, frame: Value, configuration: &Value) -> Option<Value> {
+    fn read(&mut self, frame: Value) -> Option<Value> {
         match frame["type"].as_str()? {
             "registerfunction" => {
                 self.registered.push(frame["id"].as_str()?.to_string());
@@ -154,7 +163,7 @@ impl Seen {
             }
             "invokefunction" => {
                 let function_id = frame["function_id"].as_str()?;
-                let result = self.answer(function_id, &frame["data"], configuration);
+                let result = self.answer(function_id, &frame["data"]);
                 let mut answer = json!({ "type": "invocationresult",
                     "invocation_id": frame["invocation_id"], "function_id": function_id });
                 match result {
@@ -170,7 +179,7 @@ impl Seen {
         }
     }
 
-    fn answer(&mut self, id: &str, data: &Value, configuration: &Value) -> Result<Value, Value> {
+    fn answer(&mut self, id: &str, data: &Value) -> Result<Value, Value> {
         Ok(match id {
             "engine::functions::info" => json!({ "request_schema": { "properties": {
                 "options": { "properties": { "voice": {
@@ -197,7 +206,7 @@ impl Seen {
                 self.events.push(data.clone());
                 Value::Null
             }
-            _ => json!({ "value": configuration }),
+            _ => json!({ "value": self.configuration }),
         })
     }
 }
@@ -251,6 +260,12 @@ struct Talk {
 }
 
 async fn talk() -> Talk {
+    // Nobody listens there: the call goes on without a voice.
+    talk_read_at("http://127.0.0.1:9/v1", Value::Null).await
+}
+
+/// With this server reading, and these yeses of its person.
+async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.bin");
     std::fs::write(&model, b"custom weights").unwrap();
@@ -258,8 +273,7 @@ async fn talk() -> Talk {
     let harness = Harness::start(json!({
         "stt": { "backend": "whisper_cpp",
                  "whisper_cpp": { "model": model, "command": whisper } },
-        // Nobody listens there: the call goes on without a voice.
-        "tts": { "backend": "openai", "openai": { "base_url": "http://127.0.0.1:9/v1" } },
+        "tts": { "backend": "openai", "openai": { "base_url": reads } },
     }))
     .await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
@@ -278,7 +292,8 @@ async fn talk() -> Talk {
             seen.registered.iter().any(ready).then_some(())
         })
         .await;
-    let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR" });
+    let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR",
+                        "agreed": agreed });
     let call = harness.call("voice::call::start", start).await;
     Talk {
         harness,
@@ -361,4 +376,90 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
     assert_eq!(back["words"]["entry_id"], Value::Null, "{back}");
     assert_eq!(back["words"]["not_sent"], "waited-for-tap", "{back}");
     assert_eq!(&back["words"]["takes_back"], entry_id, "{back}");
+}
+
+/// A server that reads aloud: the host it was called by, and the text.
+async fn reader() -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::<Mutex<Vec<(String, String)>>>::default();
+    let log = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") {
+                let mut part = [0; 4096];
+                match tcp.read(&mut part).await {
+                    Ok(read) if read > 0 => request.extend_from_slice(&part[..read]),
+                    _ => break,
+                }
+            }
+            let request = String::from_utf8_lossy(&request);
+            let (head, body) = request.split_once("\r\n\r\n").unwrap_or_default();
+            let host = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(": ")?;
+                let name = name.eq_ignore_ascii_case("host");
+                name.then(|| value.split(':').next().unwrap_or_default().to_string())
+            });
+            let body: Value = serde_json::from_str(body).unwrap_or_default();
+            let text = body["input"].as_str().unwrap_or_default().to_string();
+            log.lock().unwrap().push((host.unwrap_or_default(), text));
+            let wav = b"RIFF a sentence";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                wav.len()
+            );
+            let _ = tcp.write_all(head.as_bytes()).await;
+            let _ = tcp.write_all(wav).await;
+        }
+    });
+    (port, asked)
+}
+
+/// Another server is chosen for the engine in the middle of a call. It reads
+/// the next sentence only if its person had said yes to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answers_of_a_call_go_to_no_server_there_was_no_yes_to() {
+    let (port, asked) = reader().await;
+    let at = |host: &str| format!("http://{host}:{port}/v1");
+    let one = json!(["address:127.0.0.1"]);
+    let both = json!(["address:127.0.0.1", "address:localhost"]);
+    for (agreed, then) in [(one, "127.0.0.1"), (both, "localhost")] {
+        asked.lock().unwrap().clear();
+        let mut talk = talk_read_at(&at("127.0.0.1"), agreed).await;
+        // One more call, of somebody who said yes to nobody.
+        let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "agreed": [] });
+        let refused = talk.harness.ask("voice::call::start", start).await;
+        let refused = refused["error"]["message"].as_str().unwrap().to_string();
+        assert!(refused.contains("not_agreed"), "{refused}");
+        assert!(refused.contains("address:127.0.0.1"), "{refused}");
+
+        talk.microphone.says_something(&talk.harness).await;
+        talk.harness.words(0).await;
+        let says = async |number: usize, text: &str| {
+            let turn = json!({ "session_id": SIDE_CHAT, "turn_id": "t_1" });
+            talk.harness.tells("harness::on-turn-started", turn).await;
+            let message = json!({ "session_id": SIDE_CHAT, "entry_id": format!("e_{number}"),
+                "origin": { "turn_id": "t_1" },
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } });
+            talk.harness
+                .tells("session::on-message-added", message)
+                .await;
+            for _ in 0..200 {
+                if let Some(read) = asked.lock().unwrap().get(number) {
+                    return read.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("nobody read {text}");
+        };
+        let first = says(0, "Two runs passed.").await;
+        assert_eq!(first, ("127.0.0.1".into(), "Two runs passed.".into()));
+        talk.harness.seen.lock().unwrap().configuration["tts"]["openai"]["base_url"] =
+            json!(at("localhost"));
+        let changed = json!({ "id": "voice" });
+        talk.harness.call("voice::on-config-change", changed).await;
+        let second = says(1, "One is still running.").await;
+        assert_eq!(second, (then.into(), "One is still running.".into()));
+    }
 }

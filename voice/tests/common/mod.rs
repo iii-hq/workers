@@ -38,6 +38,22 @@ impl Bus {
         answers.insert(function_id.to_string(), answer);
     }
 
+    /// The functions that were given `word`, anywhere in what they were asked.
+    pub fn given(&self, word: &str) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        let with_it = asked
+            .iter()
+            .filter(|(_, data)| data.to_string().contains(word));
+        with_it
+            .map(|(function_id, _)| function_id.clone())
+            .collect()
+    }
+
+    /// From now on it fails with what a handler said.
+    pub fn fail(&self, function_id: &str, why: &str) {
+        self.answer(function_id, json!({ "fails": why }));
+    }
+
     pub fn asked(&self, function_id: &str) -> Vec<Value> {
         let asked = self.asked.lock().unwrap();
         let of = asked.iter().filter(|(id, _)| id == function_id);
@@ -123,6 +139,10 @@ impl Bus {
             _ => {
                 let answers = self.answers.lock().unwrap();
                 let answer = answers.get(function_id).cloned();
+                if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
+                    let message = format!("handler error: {why}");
+                    return Err(json!({ "code": "invocation_failed", "message": message }));
+                }
                 answer.ok_or_else(|| json!({ "code": "function_not_found", "message": "nobody" }))
             }
         }

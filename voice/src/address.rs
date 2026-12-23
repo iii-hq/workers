@@ -15,8 +15,11 @@ use crate::choices::Named;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::problem::{Fault, Problem, Service, Side, WayOut};
 
-/// The id of the option, and of the service in its problems.
+/// The id of the option.
 pub const ID: &str = "address";
+/// How the id of its service begins; the host follows, since a yes is for one
+/// host and no other.
+const AT: &str = "address:";
 const RESOLVE_TIMEOUT_MS: u64 = 3_000;
 const LOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// OpenAI's own voices. Another server may have others, and none lists them.
@@ -78,13 +81,18 @@ fn host(base_url: &str) -> Option<String> {
 
 /// What a person calls it: OpenAI, or the host they typed.
 pub fn service(base_url: &str) -> Service {
-    let name = match host(base_url) {
-        Some(host) if host == "api.openai.com" => "OpenAI".to_string(),
-        Some(host) => host,
-        None => "Your server".to_string(),
+    let (id, name) = match host(base_url) {
+        Some(host) => (
+            format!("{AT}{host}"),
+            match host == "api.openai.com" {
+                true => "OpenAI".to_string(),
+                false => host,
+            },
+        ),
+        None => (ID.to_string(), "Your server".to_string()),
     };
     Service {
-        id: ID.to_string(),
+        id,
         name,
         url: None,
     }

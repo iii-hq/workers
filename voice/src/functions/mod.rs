@@ -25,6 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agreed::{self, Agreed};
 use crate::call::driver::Calls;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
@@ -35,6 +36,18 @@ use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::steps::Steps;
 use crate::tts::Speaker;
+
+/// The settings for one call, once its person said yes to who gets the sound
+/// or the text; the refusal says who that is.
+async fn agreed_to(
+    state: &AppState,
+    cfg: Arc<WorkerConfig>,
+    side: Side,
+    agreed: &Agreed,
+) -> Result<Arc<WorkerConfig>, String> {
+    let held = agreed::held(&state.iii, cfg, side, agreed).await;
+    held.map_err(String::from)
+}
 
 /// Everything a handler can reach.
 #[derive(Clone)]
@@ -62,10 +75,12 @@ impl AppState {
         cfg: &WorkerConfig,
         side: Side,
     ) -> Result<(), String> {
+        if !cfg.goes_elsewhere(side) {
+            return Ok(());
+        }
         let what = match side {
-            Side::Listening if cfg.stt.backend.is_elsewhere() => "sound",
-            Side::Reading if cfg.tts.backend.is_elsewhere() => "text",
-            _ => return Ok(()),
+            Side::Listening => "sound",
+            Side::Reading => "text",
         };
         match self.steps.is_step().await {
             Some(false) => Ok(()),
