@@ -99,7 +99,7 @@ export const hand = (more: Json = {}): Json => ({
   last_activity_at: iso(at(0, 15, 8)),
   question: null,
   reach: 'production',
-  given: [{ at: iso(GIVEN_AT), reach: 'production', by: 'iii-app-ios' }],
+  given: [{ at: iso(GIVEN_AT), reach: 'production', by: 'ide-android-4f2a9c1e7b30-0a1b2c3d' }],
   acts: [],
   changed: null,
   measure: null,

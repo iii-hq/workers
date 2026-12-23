@@ -175,6 +175,8 @@ function Work(props: Shared) {
       {(m) => <Measured of={m()} hue={props.hue()} picked={picked()} height={desk() ? 240 : undefined} />}
     </Show>
   )
+  /** A desk has a third part for what it changed and measured, once there is any. */
+  const third = () => desk() && !!(h().changed || h().measure)
   const After = () => (
     <>
       <Its {...props} />
@@ -221,12 +223,12 @@ function Work(props: Shared) {
             </Show>
           </Side>
           <Divider vertical />
-          <Side part={desk() ? 0.31 : 0.5}>
+          <Side part={third() ? 0.31 : 0.5}>
             <Asks />
             <Did />
             <Then />
           </Side>
-          <Show when={desk()}>
+          <Show when={third()}>
             <Divider vertical />
             <Side part={0.31}>
               <After />

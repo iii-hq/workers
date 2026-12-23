@@ -72,7 +72,7 @@ import { FN, feedAsk, now, useRead, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Each, Heading, HoldButton, Small } from './parts'
+import { Each, Heading, HoldButton, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -174,7 +174,11 @@ export function LooseCards(props: { world: World; hue: (projectId: string) => Hu
       <Column gap={8} testTag="loose-ones">
         <Each of={all()} id={(h) => h.handoff}>
           {(h) => (
-            <Card padding={[12, 14]} tone={h().let?.stranger ? 'attention' : undefined}>
+            <Card
+              padding={[12, 14]}
+              width={room() === 'desk' ? 420 : undefined}
+              tone={h().let?.stranger ? 'attention' : undefined}
+            >
               <Row gap={12} align="center">
                 <Column weight={1} gap={6}>
                   <Show when={props.world.env(h().environmentId)}>
