@@ -1458,6 +1458,148 @@ pub async fn handoff_worktree(
     })
 }
 
+/// The worktree of work about what runs now: it starts at the head of the environment's branch on origin, and has
+/// nothing else in it. Never the person's own commits (`handoff_worktree` takes them) and never an earlier try's: what
+/// it changes may go live by itself. Its branch is its own (`tag`); its folder is the environment's, used again while
+/// nothing in it is uncommitted.
+pub async fn live_worktree(
+    ctx: &Ctx,
+    top: &Path,
+    env: &EnvironmentInfo,
+    tag: &str,
+) -> Res<HandoffWorktree> {
+    if env.branch.is_empty() {
+        return Err(CloudError::invalid(format!(
+            "{} has no branch in iii cloud yet, so there is no code to start from.",
+            env.name
+        )));
+    }
+    let tracking = format!("refs/remotes/origin/{}", env.branch);
+    git(
+        top,
+        &[
+            "fetch",
+            "origin",
+            &format!("+refs/heads/{}:{tracking}", env.branch),
+        ],
+    )
+    .await?;
+    let base = git(
+        top,
+        &["rev-parse", "--verify", &format!("{tracking}^{{commit}}")],
+    )
+    .await?
+    .trim()
+    .to_string();
+    exclude_run_files(top).await?;
+    let _ = git(top, &["worktree", "prune"]).await;
+    let list = parse_worktrees(&git(top, &["worktree", "list", "--porcelain"]).await?);
+    let branch = format!("{LIVE_PREFIX}{tag}");
+    let folder = top
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".into());
+    // The environment's name is iii cloud's: only a plain one names a folder.
+    let plain = !env.name.is_empty()
+        && env
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let name = match plain {
+        true => format!("{folder}-iii-cloud-live-{}", env.name),
+        false => format!("{folder}-iii-cloud-live"),
+    };
+    let parent = top.parent().unwrap_or(top);
+    let mut n = 1;
+    let (path, created) = loop {
+        let path = match n {
+            1 => parent.join(&name),
+            n => parent.join(format!("{name}-{n}")),
+        };
+        n += 1;
+        let ours = list.iter().find(|w| {
+            same_path(Path::new(&w.path), &path)
+                && w.branch
+                    .as_deref()
+                    .is_some_and(|b| b.starts_with(LIVE_PREFIX))
+        });
+        if ours.is_some() {
+            let busy = ctx
+                .runs
+                .lock()
+                .unwrap()
+                .contains_key(&path.to_string_lossy().into_owned());
+            let clean = git(&path, &["status", "--porcelain"])
+                .await
+                .is_ok_and(|s| s.trim().is_empty());
+            if clean && !busy {
+                break (path, false);
+            }
+        } else if !path.exists() {
+            break (path, true);
+        }
+        if n > 20 {
+            return Err(worktree_failed(CloudError::new(
+                "GIT_FAILED",
+                format!(
+                    "{} and the ones after it are in use.",
+                    parent.join(&name).display()
+                ),
+            )));
+        }
+    };
+    let target = path.to_string_lossy().into_owned();
+    if created {
+        git(
+            top,
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-b",
+                &branch,
+                &target,
+                &base,
+            ],
+        )
+        .await
+        .map_err(worktree_failed)?;
+    } else {
+        git(
+            &path,
+            &["checkout", "--no-track", "-q", "-b", &branch, &base],
+        )
+        .await
+        .map_err(worktree_failed)?;
+    }
+    let base = (env.branch.clone(), base);
+    ctx.store.update(|s| {
+        let w = Workspace {
+            mode: WorkspaceMode::Worktree,
+            path: target.clone(),
+            branch: branch.clone(),
+            from_head: None,
+            source: None,
+            source_sha: None,
+        };
+        remember_worktree(s, &w, Start::Fresh, Some(base.clone()));
+    });
+    Ok(HandoffWorktree {
+        path: target,
+        branch,
+        base: Some(BriefBase {
+            branch: base.0,
+            sha: base.1,
+        }),
+        created,
+        merged_from: None,
+        conflict: None,
+    })
+}
+
+/// The branches of `live_worktree`: fix branches like the others (`iii-cloud/ready-`), one per hand-off.
+const LIVE_PREFIX: &str = "iii-cloud/ready-live-";
+
 /// The repository's default branch: the cloud's word, else what origin's HEAD points at.
 pub async fn default_branch_of(top: &Path, known: Option<&str>) -> Option<String> {
     if let Some(k) = known.filter(|k| !k.is_empty()) {

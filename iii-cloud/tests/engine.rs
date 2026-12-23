@@ -549,6 +549,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             person_check_told: None,
             person_check_sent: None,
             bound_session: None,
+            live: Default::default(),
         });
     });
     let state = iii_cloud::handoff::poll_now(&ctx, "probe")
@@ -650,6 +651,7 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
             person_check_told: None,
             person_check_sent: None,
             bound_session: None,
+            live: Default::default(),
         });
     });
     register_all(&iii, &ctx);
@@ -683,4 +685,78 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
     assert!(req["options"].get("agent").is_none());
     let status = call(&probe, "iii-cloud::status", json!({})).await.unwrap();
     assert_eq!(status["agent"]["kind"], "pull_request");
+}
+
+/// Who calls crosses a real engine: the harness's mark on an agent's call keeps it from the person's functions, and
+/// tells one chat's hand-off from another's. A payload that carries the mark is only a payload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_call_is_told_from_the_persons_through_a_real_engine() {
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
+        return;
+    };
+    let s = support::live::setup().await;
+    let (id, chat) = s.trusted().await;
+    let iii = engine.client("iii-cloud").await;
+    register_all(&iii, &s.h.ctx);
+    let probe = engine.client("probe").await;
+    for id in ["iii-cloud::handoff::reach", "iii-cloud::auto::rollback"] {
+        engine.function(&probe, id).await;
+    }
+    let ask = |function: &str, payload: Value, session: Option<&str>| {
+        let request = iii_sdk::CallRequest {
+            function_id: function.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(10_000),
+        };
+        let mark = session.map_or(Value::Null, |s| json!({"__harness_session": s}));
+        let probe = probe.clone();
+        async move { probe.call(request.metadata(mark)).await }
+    };
+    // The person said `production`, then takes it back. The agent can't have it again, whatever it writes.
+    let reach = |to: &str| json!({"handoff_id": id, "reach": to});
+    ask("iii-cloud::handoff::reach", reach("prepare"), None)
+        .await
+        .unwrap();
+    let e = ask(
+        "iii-cloud::handoff::reach",
+        reach("production"),
+        Some(&chat),
+    )
+    .await;
+    assert_eq!(remote_code(e.unwrap_err()), "PERSON_ONLY");
+    assert_eq!(
+        s.handoff(&id).live.reach,
+        Some(iii_cloud::power::Reach::Prepare)
+    );
+    ask("iii-cloud::handoff::reach", reach("production"), None)
+        .await
+        .unwrap();
+    let back = |forged: Option<&str>| {
+        let mut r = json!({"handoff_id": id, "deployment_id": support::live::V1, "why": "It broke orders.",
+            "expected_serving": support::live::V2});
+        if let Some(chat) = forged {
+            r["metadata"] = json!({"__harness_session": chat});
+        }
+        r
+    };
+    for (payload, session, code) in [
+        (back(None), None, "NOT_YOUR_HANDOFF"),
+        (back(None), Some("chat-of-another"), "NOT_YOUR_HANDOFF"),
+        (
+            back(Some(&chat)),
+            Some("chat-of-another"),
+            "INVALID_REQUEST",
+        ),
+    ] {
+        let e = ask("iii-cloud::auto::rollback", payload, session).await;
+        assert_eq!(remote_code(e.unwrap_err()), code);
+    }
+    assert!(s.handoff(&id).live.acts.is_empty());
+    let d = ask("iii-cloud::auto::rollback", back(None), Some(&chat))
+        .await
+        .unwrap();
+    assert_eq!(d["commit"]["sha"], json!(s.v1));
+    assert_eq!(s.handoff(&id).live.acts.len(), 1);
 }

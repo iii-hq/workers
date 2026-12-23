@@ -71,12 +71,19 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
             .or_else(|| {
                 key.filter(|k| k.environment_id == environment)
                     .map(|k| k.team_id.clone())
-            });
+            })
+            .or_else(|| {
+                let mut worked = s.handoffs.iter().rev();
+                worked
+                    .find(|h| h.environment_id == environment)
+                    .map(|h| h.team_id.clone())
+            })
+            .filter(|team| plain(team));
         let mut teams: Vec<String> = Vec::new();
         let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
         let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
         for team in mine.chain(key.map(|k| &k.team_id)).chain(recent) {
-            if !teams.contains(team) {
+            if plain(team) && !teams.contains(team) {
                 teams.push(team.clone());
             }
         }
@@ -103,6 +110,13 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
     Err(no_environment())
 }
 
+fn unreadable() -> CloudError {
+    CloudError::new(
+        "CLOUD_UNREADABLE",
+        "iii cloud's answer about that environment can't be read.",
+    )
+}
+
 fn no_environment() -> CloudError {
     CloudError::new("NO_ENVIRONMENT", "None of your teams has that environment.")
 }
@@ -112,6 +126,15 @@ fn no_environment() -> CloudError {
 pub async fn environment(ctx: &Ctx, place: &Place) -> Res<Value> {
     match ctx.call(&Req::get(place.route(""))).await.map_err(owner) {
         Ok(found) if crate::project::is_removed(&found) => Err(no_environment()),
+        // Another one's answer is none.
+        Ok(found)
+            if found
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != place.environment) =>
+        {
+            Err(unreadable())
+        }
         Err(e) if matches!(e.status, Some(403 | 404)) => Err(no_environment()),
         answer => answer,
     }
@@ -133,6 +156,11 @@ pub struct Chosen {
 }
 
 impl Chosen {
+    /// Its project's id in iii cloud.
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
     /// Where its compose file is read: where it runs, else the person's folder.
     pub fn compose_dir(&self) -> Option<&Path> {
         let run = Some(self.sel.workspace.as_path()).filter(|w| !w.as_os_str().is_empty());
@@ -199,12 +227,7 @@ pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
     if found.get("branch").is_none_or(Value::is_null) {
         found["branch"] = Value::from("");
     }
-    let env = crate::project::env_info(&found).ok_or_else(|| {
-        CloudError::new(
-            "CLOUD_UNREADABLE",
-            "iii cloud's answer about that environment can't be read.",
-        )
-    })?;
+    let env = crate::project::env_info(&found).ok_or_else(unreadable)?;
     let project = found
         .get("project_id")
         .and_then(Value::as_str)

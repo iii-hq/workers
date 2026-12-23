@@ -192,7 +192,7 @@ pub struct Before {
     pub buckets: Vec<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaidState {
     /// Never said in the window before the deployment.
@@ -752,6 +752,33 @@ pub async fn said(ctx: &Arc<Ctx>, request: SaidRequest) -> Res<Said> {
 
 /// `said`, reading for at most `limit`.
 pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Res<Said> {
+    read_said(ctx, request, limit, true).await
+}
+
+/// `said` of the window alone: nothing before the version is read, and every `state` is `unknown`.
+pub(crate) async fn said_since(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Res<Said> {
+    read_said(ctx, request, limit, false).await
+}
+
+/// The sentence one line says, as `SaidGroup::say` tells it.
+pub(crate) fn sentence_of(text: &str) -> String {
+    let line = Line {
+        at: 0,
+        source: "worker".into(),
+        worker: None,
+        group: None,
+        deployment: None,
+        level: Level::Info,
+        text: text.into(),
+        trace: None,
+    };
+    crate::fold::entry::entries(&[line], true)
+        .first()
+        .map(|e| Sentence::say(&e.sentence.template))
+        .unwrap_or_default()
+}
+
+async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bool) -> Res<Said> {
     let until = Instant::now() + limit;
     let (window, query) = asked(
         &request.from,
@@ -773,10 +800,12 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
         until,
     };
     let now = Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
-    let (read, compared) = tokio::join!(
-        reader.window(window, MAX_LINES),
-        before(&reader, window, now, request.deployment_id.as_deref()),
-    );
+    let (read, compared) = tokio::join!(reader.window(window, MAX_LINES), async {
+        match compare {
+            true => before(&reader, window, now, request.deployment_id.as_deref()).await,
+            false => Ok(Compare::default()),
+        }
+    },);
     let read = read?;
     let compared = compared?;
     let loose = request.search.is_some();
@@ -787,6 +816,7 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
 }
 
 /// The version, and its window before.
+#[derive(Default)]
 struct Compare {
     version: Option<Version>,
     window: Option<Window>,
@@ -803,13 +833,7 @@ async fn before(
     now: i64,
     wanted: Option<&str>,
 ) -> Res<Compare> {
-    let mut out = Compare {
-        version: None,
-        window: None,
-        lines: Vec::new(),
-        read: 0,
-        unknown: None,
-    };
+    let mut out = Compare::default();
     let found =
         tokio::time::timeout_at(reader.until, version(reader.ctx, reader.place, wanted)).await;
     let version = match found {
@@ -897,7 +921,7 @@ fn tell(read: Read, mut compared: Compare, window: Window, now: i64, loose: bool
     earlier.retain(|l| !ours(l));
     earlier.reverse();
     group::in_order(&mut earlier);
-    let known = compared.unknown.is_none();
+    let known = compared.version.is_some() && compared.unknown.is_none();
     let whole = compared.window.unwrap_or(window);
     let (old_entries, old) = if known {
         group::groups(&earlier, whole, loose, |_| false)

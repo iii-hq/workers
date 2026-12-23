@@ -156,6 +156,7 @@ pub fn to_deploy(
         console_url: console_url(cloud_url, names.0, names.1, names.2, number),
         from_console: false,
         check_id: prev.and_then(|p| p.check_id.clone()),
+        by: prev.and_then(|p| p.by.clone()),
         stages,
         status,
     })
@@ -277,7 +278,7 @@ fn set_origin(
 
 /// The console's names for a deploy's URL: where it was made from, else the selection when the deployment is one of
 /// the selected project's environments (never for another project's).
-fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
+pub(crate) fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
     // An origin learned without its slugs gets them once its project is the selected one.
     let env = ctx.store.read(|st| {
         st.deploys
@@ -340,14 +341,14 @@ fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
 /// ends (`terminal: true`), and one that starts waiting for action (once).
 /// `replaced` is not terminal: the confirmed deployment that replaced it is
 /// the one to follow.
-pub fn record(ctx: &Ctx, deploy: &Deploy) {
+pub fn record(ctx: &Arc<Ctx>, deploy: &Deploy) {
     record_with(ctx, deploy, false, None);
 }
 
 /// `only_new`: only when the store has no record of it yet, checked in the same store update, so a discovery
 /// (`learn`) never replaces what another writer stored after it looked.
 fn record_with(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     deploy: &Deploy,
     only_new: bool,
     at: Option<(&str, &crate::alerts::Place)>,
@@ -415,6 +416,8 @@ fn record_with(
     let mut event = deploy.clone();
     event.from_console = ctx.store.read(|s| s.from_console(deploy));
     ctx.emit(EventKind::Deploy, &deploy.id, terminal, summary, &event);
+    crate::power::deployment_moved(ctx, deploy);
+    crate::verify::landed(ctx, deploy);
 }
 
 /// The last 20 log lines of a deployment, oldest first.
@@ -888,6 +891,15 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
     };
     let cfg = ctx.config().await;
     let (team, project) = ctx.store.read(|st| {
+        // An environment a hand-off works on may be of another project than the selected one.
+        let own = st
+            .handoffs
+            .iter()
+            .find(|h| h.environment_id == env_id && h.live.home.is_some())
+            .and_then(|h| crate::home::origin(st, h));
+        if let Some(o) = own {
+            return (o.team_slug, o.project_slug);
+        }
         let p = st.project.as_ref();
         (
             p.and_then(|p| p.team.as_ref()).map(|t| t.slug.clone()),
@@ -959,9 +971,51 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
     }
 }
 
+/// A deployment iii cloud just made for an agent: recorded as that agent's, of its own project, and followed.
+pub(crate) async fn made(
+    ctx: &Arc<Ctx>,
+    permit: &crate::power::Permit,
+    body: &Value,
+) -> Res<Deploy> {
+    let unread = || {
+        CloudError::new(
+            "CLOUD_ERROR",
+            "iii cloud made the deployment, and answered with one this worker can't read. See Deployments.",
+        )
+    };
+    let id = s(body, "id").ok_or_else(unread)?;
+    let sel = &permit.sel;
+    crate::home::keep_origin(ctx, Some(&permit.handoff.id), &id);
+    let n = names_for(ctx, &id);
+    let cfg = ctx.config().await;
+    let mut deploy = to_deploy(
+        &cfg.cloud_url,
+        (n.0.as_deref(), n.1.as_deref(), &n.2),
+        body,
+        None,
+        has_release(ctx, &sel.team_id, &sel.env.id).await,
+    )
+    .ok_or_else(unread)?;
+    deploy.by = Some(permit.by());
+    if deploy.environment_id.is_empty() {
+        deploy.environment_id = sel.env.id.clone();
+    }
+    deploy.checked_ready = checked_ready(ctx, &deploy.environment_id, &deploy.commit.sha);
+    ctx.store.update(|st| {
+        if !st.worker_deploys.contains(&deploy.id) {
+            st.worker_deploys.push(deploy.id.clone());
+        }
+    });
+    record(ctx, &deploy);
+    if !is_terminal(&deploy.status) {
+        follow(ctx, deploy.id.clone());
+    }
+    Ok(deploy)
+}
+
 /// `iii-cloud::watch`.
 pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
-    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
+    let sel = crate::home::to_read(ctx, request.handoff_id.as_deref()).await?;
     let cfg = ctx.config().await;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
@@ -988,7 +1042,9 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
         .store
         .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
     let release = has_release(ctx, &sel.team_id, &sel.env.id).await;
-    let n = names(ctx);
+    // A hand-off's deployment is of its own project, whatever is selected.
+    crate::home::keep_origin(ctx, request.handoff_id.as_deref(), &id);
+    let n = names_for(ctx, &id);
     let mut deploy = to_deploy(
         &cfg.cloud_url,
         (n.0.as_deref(), n.1.as_deref(), &n.2),

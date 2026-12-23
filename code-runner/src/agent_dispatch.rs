@@ -15,6 +15,58 @@ const SECRETS_READS: &[&str] = &[
     "secrets::detect",
 ];
 
+/// What only the person does in iii cloud: give an agent its work, its words or its power there, deploy, and write.
+/// A guest's call carries no agent's mark, so iii-cloud would take it for a screen's. `PERSONS` of
+/// `iii-cloud/src/power.rs` without its events, which a guest may observe; iii-cloud's tests compare them.
+const IIICLOUD_PERSONS: &[&str] = &[
+    "iii-cloud::handoff",
+    "iii-cloud::handoff::reach",
+    "iii-cloud::handoff::bind",
+    "iii-cloud::handoff::stop",
+    "iii-cloud::agent::feed",
+    "iii-cloud::agent::send",
+    "iii-cloud::agent::answer",
+    "iii-cloud::deploy",
+    "iii-cloud::promote",
+    "iii-cloud::api::write",
+    "iii-cloud::secret::provide",
+    "iii-cloud::secret::generate",
+    "iii-cloud::values::save",
+    "iii-cloud::values::skip",
+    "iii-cloud::problem::skip",
+    "iii-cloud::config::import",
+    "iii-cloud::override::choose",
+    "iii-cloud::project::create",
+    "iii-cloud::project::create_environment",
+    "iii-cloud::folders",
+    "iii-cloud::clone",
+    "iii-cloud::project::forget",
+    "iii-cloud::disconnect",
+    "iii-cloud::check::cancel",
+    "iii-cloud::logs::follow",
+    "iii-cloud::logs::unfollow",
+    "iii-cloud::stream::follow",
+    "iii-cloud::stream::unfollow",
+    "iii-cloud::alerts::dismiss",
+    "iii-cloud::state::reset::dismiss",
+    "iii-cloud::ui-content",
+    "iii-cloud::native-ui",
+];
+
+/// What calls a function later, or somewhere else, in its own name. A guest's calls carry no mark that says an agent
+/// asked, and what these call carries none either: through them a guest would reach every function refused below. A
+/// schedule made from here would read as the person's.
+const LATER: [&str; 8] = [
+    "engine::queue::enqueue",
+    "iii::durable::publish",
+    "iii::queue::redrive",
+    "iii::queue::redrive_message",
+    "cron::schedules::create",
+    "cron::schedules::update",
+    "cron::schedules::resume",
+    "cron::schedules::run",
+];
+
 fn validate_function(function_id: &str) -> Result<(), String> {
     // Match the harness agent-call boundary. Scope guards on private state do
     // not authenticate the caller, and `internal` metadata is not authorization.
@@ -27,6 +79,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
+        || IIICLOUD_PERSONS.contains(&function_id)
         // Another harness's turn controls (a message typed into its running
         // turn included), release, the adoption of a session and the list of
         // its agent's sessions, its background shells and monitors (read and
@@ -100,7 +153,7 @@ pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String>
 /// in the namespace the observer's creator chose and does not disclose, so a
 /// `session::get` from here could read the wrong store.
 pub fn validate_observer_call(target: &str) -> Result<(), String> {
-    validate_function(target)?;
+    validate_call(target)?;
     // A target receives what its source captured, which a guest that owns the
     // source chooses and this worker never sees: no send check could run.
     if target == SEND_ID {
@@ -121,6 +174,12 @@ pub fn validate_observer_call(target: &str) -> Result<(), String> {
 }
 
 pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
+    if LATER.contains(&function_id) {
+        return Err(format!(
+            "`{function_id}` is not available through code-runner: it would call a function later \
+             with nothing that says an agent asked. Call it from the turn"
+        ));
+    }
     validate_function(function_id)
 }
 

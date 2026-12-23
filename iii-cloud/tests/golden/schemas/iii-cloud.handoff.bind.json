@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. ALREADY_BOUND when the hand-off has another chat. Agents never call it.",
+  "description": "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. It takes the place of a chat that was only found by its marker; ALREADY_BOUND when the hand-off has another of its own. `note`: this chat can't act on production, so the hand-off prepares only. Agents never call it.",
   "function_id": "iii-cloud::handoff::bind",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -62,6 +62,13 @@
           }
         ],
         "description": "`send`: what the turn may do, as the worker decided it."
+      },
+      "note": {
+        "description": "`bind`: this chat can't act on production, so the hand-off prepares only. Why, in words.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

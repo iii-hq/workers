@@ -44,6 +44,19 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "DeployBy": {
+        "description": "Who made a deployment, when it was an agent.",
+        "properties": {
+          "agent": {
+            "description": "The hand-off's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
       "DeployCommit": {
         "properties": {
           "message": {
@@ -256,6 +269,17 @@
     "properties": {
       "approved_by_worker": {
         "type": "boolean"
+      },
+      "by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DeployBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "An agent made it, in this hand-off. Absent: a person did."
       },
       "check_id": {
         "default": null,
