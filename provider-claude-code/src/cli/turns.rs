@@ -82,6 +82,9 @@ pub enum EnsureError {
     /// Code, for the reason it holds: nothing is typed into the process that
     /// refused the sign-in (`accounts.rs`).
     SignInHeld(Held),
+    /// A card opened while the launch waited for the prompt, and the turn's
+    /// message waits behind it (`behind.rs`), the turn with it.
+    Behind,
     /// The turn was stopped (or, for a restart on its sign-in, replaced)
     /// before its launch changed anything: it ends cancelled, if it is
     /// still the running one.
@@ -165,6 +168,9 @@ enum Plan {
     Follow { wake: bool, ended: bool },
     /// Answers the question card Claude Code waits on.
     Answer,
+    /// Its message waits behind a dialog's card, or behind the messages that
+    /// do (`behind.rs`). The card to open again in this turn.
+    Behind(Option<String>),
     /// Types its message.
     Run,
 }
@@ -883,6 +889,11 @@ impl Worker {
         // What was on its way to the previous session (stopped above, or
         // exited) never reaches the next one.
         self.give_up_steers(id, "Claude Code starts again").await;
+        // Nor do its calls end, and no answer given there is for a new one.
+        self.with(id, |s| {
+            s.open_calls.clear();
+            s.given.clear();
+        });
         // A Stop (or a limit) while the session stopped: nothing starts.
         // The session is left as one that ended, which the next turn
         // starts again as any.
@@ -1386,6 +1397,7 @@ impl Worker {
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
+            crate::cli::behind::next_turn(s);
             // One waiting to run again after a sign-in error never ended for
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
@@ -1415,10 +1427,16 @@ impl Worker {
                     wake: turn.wake,
                     ended,
                 }
-            } else if !s.asks.is_empty() {
+            } else if !s.asks.is_empty()
+                && !crate::cli::cards::waits_behind(&s.asks, &payload["message"])
+            {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
+            } else if !s.asks.is_empty() || !s.behind.is_empty() {
+                turn.prompt_seen = true;
+                let entry = Some(entry_id).filter(|e| !e.is_empty()).map(str::to_string);
+                Plan::Behind(crate::cli::behind::add(s, &payload, entry, want.clone()))
             } else {
                 Plan::Run
             };
@@ -1469,7 +1487,12 @@ impl Worker {
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
                     tokio::spawn(async move {
                         sleep_ms(300).await;
-                        if me.with(&sid, |s| s.turn_id()).flatten().as_deref() == Some(tid.as_str())
+                        // Not one that got a message of its own to type since
+                        // (`behind.rs`).
+                        if me.with(&sid, |s| {
+                            s.behind.is_empty()
+                                && s.turn.as_ref().is_some_and(|t| t.id == tid && !t.untyped)
+                        }) == Some(true)
                         {
                             me.end_turn(&sid, "completed", json!({}), false).await;
                         }
@@ -1480,6 +1503,13 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn answers a question card");
                 let (me, sid, message) = (self.clone(), session_id.clone(), message.clone());
                 tokio::spawn(async move { me.answer_by_message(&sid, &message).await });
+            }
+            Some(Plan::Behind(card)) => {
+                tracing::info!(turn = %turn_id, "the turn's message waits for Claude Code's question");
+                self.save_state();
+                if let Some(question) = card {
+                    self.ask_below(&session_id, &question);
+                }
             }
             Some(Plan::Run) => {
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
@@ -1531,7 +1561,7 @@ impl Worker {
     /// (after a Stop, say) has a message of its own. `entry`: the transcript
     /// entry of the person's message it types, if it types one. `restart`:
     /// the turn runs again after a sign-in error (`Worker::run_again`).
-    async fn run_turn(
+    pub(crate) async fn run_turn(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -1570,6 +1600,7 @@ impl Worker {
                 .await;
                 return;
             }
+            Err(EnsureError::Behind) => return,
             Err(EnsureError::Refused(reason)) => {
                 tracing::warn!(%reason, "Claude Code cannot run without permission prompts here");
                 self.end_turn_of(id, Some(turn_id), "failed", skip_refused(&reason), false)
@@ -1667,11 +1698,18 @@ impl Worker {
                     if let Some(entry) = &entry {
                         s.typed_entry = Some(entry.clone());
                     }
+                    // A card that opened as it was typed kept it.
+                    s.behind.retain(|b| match &entry {
+                        Some(_) => b.entry != entry,
+                        None => b.entry.is_some() || b.message != *message,
+                    });
                     if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                         turn.untyped = false;
                         turn.recovering = false;
                     }
                 });
+                // One that waited behind a card is saved until now.
+                self.save_state();
                 // A session resumed as another account asks about it once it
                 // takes the message (`owner.rs`).
                 let me = self.clone();
@@ -1697,6 +1735,18 @@ impl Worker {
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
     pub(crate) async fn trust_then_start(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        want: &Want,
+    ) -> Option<String> {
+        self.with(id, |s| s.owes_unsent = Some(want.clone()));
+        let turn = self.trust_and_start(id, turn_id, want).await;
+        self.with(id, |s| s.owes_unsent = None);
+        turn
+    }
+
+    async fn trust_and_start(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -1827,6 +1877,7 @@ impl Worker {
             // Only a run again after a sign-in error asks for a restart on
             // its sign-in, which this start is not.
             Err(EnsureError::SignInHeld(_)) => None,
+            Err(EnsureError::Behind) => None,
             // Stopped while its account's folder was asked: it ends
             // cancelled at once, as in `run_turn` (not after the Stop's
             // grace).
@@ -1938,12 +1989,15 @@ impl Worker {
         } else {
             expected
         };
+        let mut dropped = false;
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
                 let turn = s.turn.take()?;
+                dropped =
+                    status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
                     at: now_ms(),
                     wake: turn.wake,
@@ -1962,6 +2016,14 @@ impl Worker {
         else {
             return;
         };
+        if turn.waited.is_some() {
+            // Stopped or dropped, it is not typed by the next worker.
+            self.save_state();
+        }
+        if dropped {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move { me.notice(&id, crate::cli::steer::LOST).await });
+        }
         // A limit names the account the request went out as; Claude Code's
         // sign-in error says where to sign the account in.
         let failure = match failure {
@@ -2615,6 +2677,11 @@ impl Worker {
             let _ = pane.escape();
         }
         let me = self.clone();
+        let dropped = self.forget_behind(&id, "stopped");
+        if dropped > 0 {
+            let (me, id) = (self.clone(), id.clone());
+            tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
+        }
         tokio::spawn(async move {
             sleep_ms(CANCEL_GRACE_MS).await;
             if me.turn_is(&id, &turn_id) {
@@ -2930,6 +2997,12 @@ impl Worker {
                     }
                 }
             };
+            // A message goes into it next (`behind.rs`).
+            if !turn.at_its_own()
+                && self.with(&id, |s| !s.behind.is_empty() && s.steers.is_empty()) == Some(true)
+            {
+                continue;
+            }
             if !turn.prompt_seen && !asking && self.prompt_held(&id, &turn, &pane).await {
                 continue;
             }
@@ -3027,6 +3100,8 @@ impl Worker {
                 // A card may wait on a hook that does not ask again, or a
                 // dialog lost its terminal card above: the terminal card
                 // needs the session's screen (`permit.rs`).
+                // Messages that wait for its question attach it themselves
+                // (`behind.rs`).
                 if (stale || status["open_asks"].as_u64().unwrap_or(0) > 0)
                     && let Some(b) = &bg_id
                     && matches!(bg::find(&self.claude_config(&id), b).await, Ok(Some(_)))
@@ -3040,10 +3115,13 @@ impl Worker {
                     let mut t = Turn::new(turn_id, now_ms());
                     t.prompt_seen = true;
                     s.turn = Some(t);
-                    !s.steers.is_empty()
+                    !s.steers.is_empty() || !s.behind.is_empty()
                 })
                 .unwrap_or(false);
             let running = match &bg_id {
+                Some(b) if self.with(&id, |s| !s.behind.is_empty()) == Some(true) => {
+                    bg::runs_or_asks(&self.claude_config(&id), b).await
+                }
                 Some(b) => bg::find(&self.claude_config(&id), b)
                     .await
                     .map(|row| row.is_some()),
@@ -3238,7 +3316,7 @@ impl Worker {
     /// for no prompts (`expect.asked`, `skip.rs`), at most
     /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
     /// fails the turn, saying what it asks.
-    async fn wait_ready(
+    pub(crate) async fn wait_ready(
         self: &Arc<Self>,
         id: &str,
         pane: &Pane,
@@ -3250,6 +3328,19 @@ impl Worker {
         let mut until = now_ms() + READY_TIMEOUT_MS;
         let mut accepted = 0;
         loop {
+            // Its message waits behind a card now (`behind.rs`).
+            if self.with(id, |s| {
+                s.turn
+                    .as_ref()
+                    .is_some_and(|t| t.behind && Some(t.id.as_str()) == turn)
+            }) == Some(true)
+            {
+                return Err(EnsureError::Behind);
+            }
+            // Stopped, ended (a card opened) or replaced.
+            if turn.is_some_and(|t| !self.turn_runs(id, t)) {
+                return Err(EnsureError::Stopped);
+            }
             if !pane.alive() {
                 // What Claude Code said as it left: its refusal of the flag
                 // (as root, say) is the turn's reason, when the turn wanted
@@ -3313,6 +3404,13 @@ impl Worker {
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
+                        self.need_opened(
+                            id,
+                            &format!("message_{}", crate::cli::util::random_hex(6)),
+                            "message_not_typed",
+                            &text,
+                            Vec::new(),
+                        );
                         let attach = attach_command(
                             self.claude_config(id).config_dir_env.as_deref(),
                             &pane.id,
@@ -3442,7 +3540,7 @@ pub fn card_answer_json(a: &crate::cli::sess::CardAnswer) -> Value {
 /// message is `e_idem_<idempotency key>`, escaped as the harness escapes it.
 /// A wake's marker is its key; a prompt typed in the terminal is marked by
 /// its transcript uuid and sent as `cc_<uuid>` (`mirror.rs`).
-fn marker_entry_id(marker: &str) -> String {
+pub(crate) fn marker_entry_id(marker: &str) -> String {
     let key = if marker.starts_with(WAKE_PREFIX) {
         marker.to_string()
     } else {
@@ -3478,7 +3576,7 @@ fn report_moot(running: Option<Option<String>>, turn_id: &str) -> bool {
 
 /// The `harness::turn::report` that ends `turn` with `status`, and `extra`
 /// (its reason, its failure).
-fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
+pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
     let mut payload =
         json!({ "session_id": id, "turn_id": turn.id, "kind": "completed", "status": status });
     if let Value::Object(extra) = extra {
@@ -3486,7 +3584,7 @@ fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
             payload[k] = v;
         }
     }
-    if status == "failed" && turn.untyped {
+    if status == "failed" && turn.untyped && !turn.borrowed {
         // Failed before Claude Code got the message: the harness's retry
         // hands it over again, even after this worker restarts.
         payload["undelivered"] = json!(true);
@@ -3535,7 +3633,7 @@ fn turn_message(
     }
 }
 
-fn retry_message() -> Value {
+pub(crate) fn retry_message() -> Value {
     json!({ "role": "user", "content": [{ "type": "text", "text": RETRY_PROMPT }] })
 }
 

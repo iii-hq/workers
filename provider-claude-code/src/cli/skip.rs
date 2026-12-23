@@ -741,6 +741,7 @@ mod tests {
             EnsureError::Refused(reason) => (true, reason),
             EnsureError::Failed(reason) => (false, reason),
             EnsureError::NotTrusted => panic!("not trusted"),
+            EnsureError::Behind => panic!("behind a card"),
             EnsureError::SignInHeld(_) | EnsureError::Stopped | EnsureError::SignInEnded(_) => {
                 panic!("a restart on a sign-in")
             }
