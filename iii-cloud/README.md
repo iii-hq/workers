@@ -215,31 +215,33 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   inside it and where the environment runs. A file deeper than that isn't read, and neither is a value that was only
   typed in iii cloud: such a value is hidden only when its name or its look tells. A value with an ordinary name and
   look (`COLOR=blue`) is shown, or it would hide that word everywhere.
-- **In the log, each secret it can tell by its name, its place or its look is hidden where it is answered**: in a
-  sentence, its values, its sample and its lines. A value that is a secret and new is told as a new one, hidden. The
-  ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers, `token expired`, the name
-  of a setting that is missing (`Missing required secret: S3_SECRET_KEY`) and that one is empty (`DB_PASSWORD= PORT=80`)
-  stay readable. What an ordinary log loses is the id after `token`, `session` or `auth`, with a `=`, with a colon or in
-  JSON (`session: 57ab99c2`), each value of a cookie, a quoted value under a name such as `password`, `secret` or
-  `token`, the random part of an address with `hook` in it, a line of nothing but 60 to 76 signs of Base64, and the
-  smallest and the largest number of a place where one of them is hidden. Shown are: a password of letters only or in
-  capitals with a `_` after a colon with no quotes (`password: natal`), one of several words, one with no name beside
-  it, one under a name in another language, and a token whose beginning it doesn't know.
-- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line,
-  in strings that are joined, in a comment, or in the log line by line, each a record of its own with something before
-  it. So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----`) loses
-  what is between them, up to 200 lines. Of a key with no last line, what looks like Base64 after its first one is
-  hidden, but not one whose pieces are shorter than 24 signs and have no line breaks. Shown are: one with neither line
-  around it (a JWK, its text alone in a string), a last line of less than 24 signs, and one that was logged line by
-  line when neither its first nor its last line was read, as in the sample of a busy log or in the answer to a search.
+- **In the log, each secret it can tell by a part of its name (`apiKeys.acme`), its place or its look is hidden where it
+  is answered**: in a sentence, its values, its sample and its lines. A value that is a secret and new is told as a new
+  one, hidden. The ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers, how many
+  tokens a model used, `token expired`, the name of a setting that is missing (`Missing required secret: S3_SECRET_KEY`)
+  and that one is empty (`DB_PASSWORD= PORT=80`) stay readable. What an ordinary log loses is the id after `token`,
+  `session` or `auth`, with a `=`, with a colon or in JSON (`session: 57ab99c2`), each value of a cookie, a quoted value
+  under a name such as `password`, `secret` or `token`, a number of four digits or more under `pin` or `password`, the
+  random part of an address with `hook` in it, a line of nothing but 60 to 76 signs of Base64, a value of 24 signs or
+  more that nobody writes by hand under a name that isn't an id's (`req_…` and `msg_…` stay), and the smallest and the
+  largest number of a place where one of them is hidden. Shown are: a password of letters only or in capitals with a `_`
+  after a colon with no quotes (`password: natal`), one of several words, one with no name beside it, one under a name
+  in another language, and a short token whose beginning it doesn't know.
+- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line, in
+  strings that are joined, in a comment, or in the log line by line, each a record of its own with something before it.
+  So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----`) loses what is
+  between them, up to 200 lines. Of a key with no last line, what looks like Base64 after its first one is hidden, but
+  not one whose pieces are shorter than 24 signs and have no line breaks. Shown are: one in short pieces or in hex with
+  neither line around it, a last line of less than 24 signs, and one that was logged line by line when neither its first
+  nor its last line was read, as in the sample of a busy log or in the answer to a search.
 - **In a file, each secret it can tell in the same way is hidden, and no other**. Shown are: a password in the values
   of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters only and a short one;
-  the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token whose beginning it
+  the words of a wallet; one under a name in another language (`senha`, `contraseña`); a short token whose beginning it
   doesn't know.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
-- **Code that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make a
-  secret is refused, and `code-runner` refuses the last two to the code it runs. That code can still deploy and
-  promote, and reach all four through `engine::queue::enqueue` or a schedule.
+- **An agent can still get round it to deploy, promote or clone.** Its own call to any of these or to make a secret is
+  refused, and so is a call it puts in a queue. The code it runs with `code-runner` can still deploy and promote, and a
+  schedule it saves can clone too. Making a secret is refused by the worker itself, whoever calls for an agent.
 
 ## Automatic mode
 
