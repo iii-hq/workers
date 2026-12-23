@@ -85,6 +85,8 @@ describe('the computers', () => {
     const failure = { code: 'COMPUTER_START_FAILED', message: 'It did not come up in time.', fix: 'Start it again.' }
     const w = await open({ computers: [computer('studio', { state: 'failed', failure })] })
     expect(read(host, 'failure')).toEqual(['It did not come up in time.'])
+    // It may never have been on: nothing is promised of its files.
+    expect(texts('studio')).not.toContain('Its files are there.')
     await host.press('on:pc-studio')
     await host.tick(200)
     expect(writes(w)).toHaveLength(1)
@@ -112,6 +114,14 @@ describe('the computers', () => {
     await open({ computers: [], most: 0 })
     expect(read(host, 'none').join()).toContain('Ask an owner of the team')
     expect(there('first')).toBe(false)
+  })
+  it('has no way to one more where the team has all it may have, and says so', async () => {
+    await open()
+    expect([there('new'), there('no-more')]).toEqual([true, false])
+    host.dispose()
+    await open({ most: 2 })
+    expect(there('new')).toBe(false)
+    expect(read(host, 'no-more')).toEqual(['Acme has all 2 computers it may have. Ask an owner of the team.'])
   })
   it('says that this iii cloud has none, or that it couldn’t be read', async () => {
     const w = worker(world())

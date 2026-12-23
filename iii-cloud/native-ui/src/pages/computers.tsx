@@ -72,6 +72,9 @@ const hasNone = (e: unknown): boolean => {
 }
 const makes = (t: Team): boolean => t.role !== 'viewer'
 
+/** One more would fit: where it wouldn't there is no button, and the page says why. */
+const hasRoom = (have: Computers | null | undefined, team: string): boolean => !!have && !fullText(have, team)
+
 export function ComputersPage() {
   const world = useWorld()
   const teams = createMemo<readonly Team[]>(() => world.look().value?.teams ?? [], [], {
@@ -86,7 +89,7 @@ export function ComputersPage() {
       title="Computers"
       subtitle={only() && first().value ? `${only()?.name} · ${countText(first().value?.all ?? [])}` : null}
       actions={
-        <Show when={can() && only() && makes(only() as Team) && first().value}>
+        <Show when={can() && only() && makes(only() as Team) && hasRoom(first().value, only()?.name ?? '')}>
           <IconButton
             testTag="new"
             icon="plus"
@@ -142,7 +145,7 @@ function OfTeam(props: { team: Team; named: boolean; can: boolean }) {
           <Column weight={1}>
             <Heading title={t().name.toUpperCase()} aside={read().value ? countText(all()) : undefined} />
           </Column>
-          <Show when={props.can && makes(t()) && read().value}>
+          <Show when={props.can && makes(t()) && hasRoom(read().value, t().name)}>
             <IconButton testTag={`new:${t().id}`} icon="plus" label={`A new computer of ${t().name}`} onPress={add} />
           </Show>
         </Row>
@@ -202,6 +205,9 @@ function OfTeam(props: { team: Team; named: boolean; can: boolean }) {
               {(c) => <Unit c={c()} team={t()} sizes={sizes().value} width={wide()} can={props.can} />}
             </Each>
           </Row>
+          <Show when={props.can && makes(t()) && read().value && fullText(read().value as Computers, t().name)}>
+            {(text) => <Small testTag="no-more">{text()}</Small>}
+          </Show>
           <Small testTag="about">
             The taller, the more memory. Files stay when one is off, open programs don’t. Its size, who goes in and
             deleting it are changed at iii cloud, under Computers.
@@ -279,7 +285,7 @@ function Unit(props: { c: Computer; team: Team; sizes: Sizes | null | undefined;
       <Show when={props.can && c().turns}>
         <Show when={off()}>
           <Row gap={12} align="center">
-            <Small weight={1}>Its files are there.</Small>
+            <Small weight={1}>{c().power === 'off' ? 'Its files are there.' : ''}</Small>
             <Button
               testTag={`on:${c().id}`}
               kind="primary"
