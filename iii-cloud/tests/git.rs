@@ -1190,6 +1190,7 @@ fn waits_in(environment: &str) -> QueuedFix {
         id: format!("fix-{environment}"),
         environment_id: environment.into(),
         request: HandoffRequest::default(),
+        deployment_number: None,
         why: None,
         leave: Leave::default(),
         left_at_ms: None,

@@ -124,15 +124,14 @@ pub(crate) async fn start(
     let env = sel.env.id.clone();
     if !queued && ctx.store.read(|s| queue::waiting(s, &env).next().is_some()) {
         // The ones that wait were asked for before it, or are it.
-        let mine = ctx
-            .store
-            .update(|s| queue::put(s, &env, &id, &request, &press));
+        let what = (&request, read_number(ctx, &sel, &request).await);
+        let mine = ctx.store.update(|s| queue::put(s, &env, &id, what, &press));
         queue::follow(ctx, &env);
         let tried = Box::pin(queue::begin(ctx, &env)).await;
         let came = tried.into_iter().find(|(id, _)| *id == mine);
         return came.map_or_else(|| Ok(waits(ctx, &env, &mine)), |(_, answer)| answer);
     }
-    let (evidence, title) = evidence_of(ctx, &sel, &request).await?;
+    let (evidence, title, deployment_number) = evidence_of(ctx, &sel, &request).await?;
     let mut project = *sel.project.take().ok_or_else(CloudError::no_project)?;
     // One that is ready waits for the person, however long: this one goes on from its commit.
     let ready = crate::kept::begins_over(ctx, &env).await;
@@ -187,6 +186,7 @@ pub(crate) async fn start(
     handoff.fix = Some(Box::new(Fix {
         project,
         project_id: target.project_id,
+        deployment_number,
         incident_id: request.incident_id.clone(),
         errors_since: request.errors_since.clone(),
         worker: request.worker.clone(),
@@ -619,6 +619,7 @@ async fn join(
             let fix = Fix {
                 project,
                 project_id: target.project_id.clone(),
+                deployment_number: None,
                 incident_id: request.incident_id.clone(),
                 errors_since: request.errors_since.clone(),
                 worker: request.worker.clone(),
@@ -658,7 +659,8 @@ async fn join(
         // Its turn may change things, and this one starts by only reading: it waits for the turn to
         // end, and for the person's answer before that.
         let env = &h.environment_id;
-        let id = ctx.store.update(|s| queue::put(s, env, id, request, press));
+        let what = (request, read_number(ctx, sel, request).await);
+        let id = ctx.store.update(|s| queue::put(s, env, id, what, press));
         queue::follow(ctx, env);
         queue::tell(ctx, env);
         return Ok(Joined::Answer(waits(ctx, env, &id)));
@@ -694,13 +696,15 @@ async fn evidence_of(
     ctx: &Arc<Ctx>,
     sel: &Selected,
     request: &HandoffRequest,
-) -> Res<(Vec<String>, String)> {
+) -> Res<(Vec<String>, String, Option<u64>)> {
     let env = &sel.env.name;
     let secrets = crate::handoff::values_at(ctx, sel);
+    let mut of = None;
     let (lines, title) = match request.kind {
         HandoffKind::DeployFix => {
             let id = request.deployment_id.as_deref().unwrap_or_default();
             let (lines, number) = of_deployment(ctx, sel, id, request.worker.as_deref()).await?;
+            of = Some(number);
             (lines, format!("Fix #{number} · {env}"))
         }
         HandoffKind::LiveFix => {
@@ -712,7 +716,28 @@ async fn evidence_of(
         }
         _ => (vec![], format!("Publish commits · {env}")),
     };
-    Ok((lines.iter().map(|l| clean(l, &secrets)).collect(), title))
+    let lines = lines.iter().map(|l| clean(l, &secrets)).collect();
+    Ok((lines, title, of))
+}
+
+/// The number of the deployment a request is about, for who reads that it waits. None: it is about
+/// none, or iii cloud does not say it now, and the fix waits all the same.
+async fn read_number(ctx: &Ctx, sel: &Selected, request: &HandoffRequest) -> Option<u64> {
+    let id = request.deployment_id.as_deref()?;
+    if let Some(number) = ctx.store.read(|s| s.deployment_number(id)) {
+        return Some(number);
+    }
+    let (team, env) = (&sel.team_id, &sel.env.id);
+    let route = format!("/teams/{team}/environments/{env}/deployments/{id}");
+    ctx.call(&Req::get(route)).await.ok()?["number"].as_u64()
+}
+
+/// The number of the deployment a hand-off fixes.
+pub(crate) fn number_of(s: &crate::store::State, h: &Handoff) -> Option<u64> {
+    let known = || s.deployment_number(h.deployment_id.as_deref()?);
+    let of = h.fix.as_ref().and_then(|fix| fix.deployment_number);
+    of.or_else(known)
+        .filter(|_| h.kind == HandoffKind::DeployFix)
 }
 
 /// One line of text from outside: no secret this machine knows, no control character, cut.
@@ -1528,6 +1553,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             session_id: session,
             environment_id: h.environment_id.clone(),
             deployment_id: h.deployment_id.clone(),
+            deployment_number: ctx.store.read(|s| number_of(s, &h)),
             incident_id: fix.incident_id.clone(),
             state,
             why: why.map(str::to_owned),
@@ -1574,6 +1600,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         session_id: if waits { chat } else { q.chat.clone() }.unwrap_or_default(),
         environment_id: q.environment_id.clone(),
         deployment_id: q.request.deployment_id.clone(),
+        deployment_number: queue::number_of(s, q),
         incident_id: q.request.incident_id.clone(),
         state: match (why.as_deref(), &waits_for) {
             (None, _) if !waits => FixState::Stopped,

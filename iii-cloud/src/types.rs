@@ -352,6 +352,9 @@ pub struct FixStatus {
     pub environment_id: String,
     /// The deployment that failed, when it is about one.
     pub deployment_id: Option<String>,
+    /// Its number, as the person knows it. Absent: it is about no deployment, or iii cloud did not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_number: Option<u64>,
     /// The incident it is about, as it was given: the worker does not read it.
     pub incident_id: Option<String>,
     pub state: FixState,
@@ -416,6 +419,10 @@ pub struct WaitsFor {
     /// the person to send it. After 30 minutes the queue goes on without it. Absent: false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draft: bool,
+    /// The number of the deployment that agent fixes. Absent: it fixes no deployment, or its number is
+    /// not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_number: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1500,6 +1507,9 @@ pub struct Fix {
     pub project: Project,
     /// The machine's id of that project.
     pub project_id: Option<String>,
+    /// The number of the deployment it fixes.
+    #[serde(default)]
+    pub deployment_number: Option<u64>,
     pub incident_id: Option<String>,
     pub errors_since: Option<String>,
     pub worker: Option<String>,
@@ -1585,6 +1595,9 @@ pub struct QueuedFix {
     #[serde(default)]
     pub environment_id: String,
     pub request: HandoffRequest,
+    /// The number of the deployment it is about, when iii cloud said it.
+    #[serde(default)]
+    pub deployment_number: Option<u64>,
     /// Why it could not start, once it was tried.
     pub why: Option<String>,
     #[serde(default)]

@@ -241,6 +241,9 @@ pub struct WaitsFor {
     /// Nobody sent that agent its message yet: it is a draft in a chat of this machine.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     draft: bool,
+    /// Of the deployment that agent fixes, when it fixes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment_number: Option<u64>,
 }
 
 impl WaitsFor {
@@ -263,6 +266,8 @@ pub struct Told {
     pub session_id: String,
     pub environment_id: String,
     pub deployment_id: Option<String>,
+    /// Absent when it is about no deployment, or the worker does not know it.
+    pub deployment_number: Option<u64>,
     pub incident_id: Option<String>,
     pub about: String,
     pub state: String,
@@ -290,6 +295,7 @@ pub struct Told {
 #[serde(default)]
 struct Last {
     handoff_id: String,
+    deployment_number: Option<u64>,
     state: String,
     why: Option<String>,
     files: u32,
@@ -448,6 +454,9 @@ pub(super) fn keep(
         carries.retain(|id| !is_closed(conn, id).unwrap_or_default());
         let last = Last {
             handoff_id: fix.handoff_id.clone(),
+            deployment_number: fix
+                .deployment_number
+                .or_else(|| before.and_then(|b| b.last.deployment_number)),
             state: fix.state.clone(),
             why: fix.why.as_deref().map(code_of),
             files: fix.files,
@@ -560,6 +569,9 @@ pub(super) struct Entry {
     handoff_id: String,
     environment_id: String,
     deployment_id: Option<String>,
+    /// The number of that deployment, for a browser that no longer lists it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment_number: Option<u64>,
     incident_id: Option<String>,
     /// `errors` or `unpublished`, when it is about neither of the two.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -640,6 +652,7 @@ pub(super) fn shown(
             environment_id: row.environment,
             about: (deployment_id.is_none() && incident_id.is_none()).then_some(about),
             deployment_id,
+            deployment_number: last.deployment_number,
             incident_id,
             state: last.state,
             why: last.why,
@@ -1055,6 +1068,7 @@ mod tests {
                     asks,
                     risk: risk.map(str::to_owned),
                     draft: false,
+                    deployment_number: None,
                 };
                 let errors = |handoff: &str, worker: &str, position: u32| Told {
                     deployment_id: None,
@@ -1127,6 +1141,48 @@ mod tests {
                     (&gone["state"], gone.get("waits_for")),
                     (&json!("stopped"), None)
                 );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// D-120: a browser that does not list a deployment still says it by its number, and a worker that
+    /// stops saying it takes nothing back.
+    #[test]
+    fn a_fix_says_the_number_of_its_deployment_and_of_the_one_ahead() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let second = Told {
+                    deployment_number: Some(42),
+                    waits_for: Some(WaitsFor {
+                        handoff_id: "h1".into(),
+                        position: 1,
+                        deployment_number: Some(41),
+                        ..WaitsFor::default()
+                    }),
+                    ..told("h2", "s1", "starting")
+                };
+                assert!(keep(c, std::slice::from_ref(&second), &none, now)?);
+                let said = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (
+                        &said["deployment_number"],
+                        &said["waits_for"]["deployment_number"]
+                    ),
+                    (&json!(42), &json!(41))
+                );
+                let without = Told {
+                    deployment_number: None,
+                    ..second
+                };
+                keep(c, &[without], &none, now)?;
+                assert_eq!(all(c)["s1"][0]["deployment_number"], 42);
+                // A worker of an earlier version never says it: the field is not there at all.
+                agent(c, "s2", "p1");
+                keep(c, &[told("h3", "s2", "fixing")], &none, now)?;
+                assert_eq!(all(c)["s2"][0].get("deployment_number"), None);
                 Ok(())
             })
             .unwrap();
@@ -1343,6 +1399,7 @@ mod tests {
             let said = json!(Entry {
                 environment_id: ENV.into(),
                 deployment_id: None,
+                deployment_number: None,
                 incident_id: None,
                 handoff_id: "h1".into(),
                 about: entry["about"].as_str().map(str::to_owned),

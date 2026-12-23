@@ -175,6 +175,9 @@ answer. `iii-cloud::handoff` then answers `waits`, with `asks` while the answer 
 otherwise. `draft: true` says that the agent has not begun: its message is a draft in a chat, and the queue waits for the
 person to send it (30 minutes at most). With no `waits_for`, it is its turn.
 
+`deployment_number`, of each fix and in `waits_for`, is the number of the deployment as the person knows it, also of one
+that is no longer among the last ones. It is absent when the fix is about no deployment, or iii cloud did not say it.
+
 The fixes that wait are a queue of the environment, in the order they were asked for, however many. Asked for again, a fix
 keeps its place. They begin by themselves, one after the other, when the agent that is there ends or is stopped. On its
 turn a fix with nothing left to fix leaves without beginning, and `iii-cloud::project::status` says why for 14 days: a newer

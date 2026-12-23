@@ -31,11 +31,12 @@ pub(crate) fn waiting<'a>(s: &'a State, env: &'a str) -> impl Iterator<Item = &'
 }
 
 /// Puts a fix behind the ones that wait. Asked for again, it is the one that is there, in its place.
+/// `number` is of the deployment it is about.
 pub(crate) fn put(
     s: &mut State,
     env: &str,
     id: &str,
-    request: &HandoffRequest,
+    (request, number): (&HandoffRequest, Option<u64>),
     press: &Leave,
 ) -> String {
     let same = |q: &QueuedFix| q.environment_id == env && is_it(request, &q.request);
@@ -61,6 +62,7 @@ pub(crate) fn put(
             there.request = request.clone();
         }
         there.leave.said |= words(&there.request);
+        there.deployment_number = there.deployment_number.or(number);
         return there.id.clone();
     }
     // One that left before says nothing any more: this is what the person hears of it.
@@ -69,6 +71,7 @@ pub(crate) fn put(
         id: id.to_owned(),
         environment_id: env.to_owned(),
         request: request.clone(),
+        deployment_number: number,
         why: None,
         leave: press.clone(),
         left_at_ms: None,
@@ -151,6 +154,12 @@ pub(crate) fn adopt(s: &mut State) {
     }
 }
 
+/// The number of the deployment that a fix of the queue is about.
+pub(crate) fn number_of(s: &State, q: &QueuedFix) -> Option<u64> {
+    let known = || s.deployment_number(q.request.deployment_id.as_deref()?);
+    q.deployment_number.or_else(known)
+}
+
 /// The agent the queue of an environment waits for: it works there, or waits for the person.
 fn ahead<'a>(s: &'a State, env: &str) -> Option<&'a Handoff> {
     let first = waiting(s, env).next()?;
@@ -176,6 +185,7 @@ pub(crate) fn waits_for(s: &State, env: &str, id: &str) -> Option<WaitsFor> {
             asks: false,
             risk: None,
             draft: false,
+            deployment_number: number_of(s, first),
         });
     };
     let asks = asks_the_person(agent);
@@ -185,6 +195,7 @@ pub(crate) fn waits_for(s: &State, env: &str, id: &str) -> Option<WaitsFor> {
         asks,
         risk: risk_of(agent).filter(|_| asks),
         draft: agent.agent.draft,
+        deployment_number: crate::fix::number_of(s, agent),
     })
 }
 

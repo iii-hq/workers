@@ -4117,6 +4117,7 @@ async fn another_request_reaches_the_agent_whose_question_is_about_the_check() {
             id: "the-one-that-waits".into(),
             environment_id: s.handoffs[0].environment_id.clone(),
             request: ready_req(),
+            deployment_number: None,
             why: None,
             leave: Leave::default(),
             left_at_ms: None,

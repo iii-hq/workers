@@ -780,6 +780,7 @@ async fn a_fix_that_waits_says_for_whom_and_in_which_place() {
         asks,
         risk: risk.map(str::to_owned),
         draft: false,
+        deployment_number: Some(if ahead == first { 41 } else { 42 }),
     };
     let told = async || {
         let all = w.fixes().await;
@@ -795,6 +796,19 @@ async fn a_fix_that_waits_says_for_whom_and_in_which_place() {
     let ours: Vec<_> = w.fixes().await.into_iter().map(|f| f.worker).collect();
     let of = |worker: &str| Some(worker.to_owned());
     assert_eq!(ours, [None, None, of("api"), of("web")]);
+    // Each deployment by its number, also one that is not among the last ones the worker read.
+    assert_eq!(
+        w.h.ctx.store.read(|s| s.deployment_number(OTHER_FAILED)),
+        None
+    );
+    let numbers = async || {
+        let all = w.fixes().await.into_iter();
+        all.map(|f| f.deployment_number).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers().await, [Some(41), Some(42), None, None]);
+    w.h.ctx.store.update(|s| s.deploys.clear());
+    assert_eq!(numbers().await, [Some(41), Some(42), None, None]);
+    assert_eq!(told().await, behind(false, None));
     let again = w.press(asked[2].clone()).await;
     assert_eq!(again.waits_for, Some(waits(&first, 3, false, None)));
 
@@ -842,6 +856,18 @@ async fn a_fix_that_waits_says_for_whom_and_in_which_place() {
 
 /// The page left a message in a chat, and the person did not send it yet: nobody asks them anything, and
 /// the queue says that it is what it waits for.
+/// iii cloud does not say the number of a deployment: the fix waits all the same, and nothing is made up.
+#[tokio::test]
+async fn a_fix_whose_number_is_not_known_waits_with_none() {
+    let w = world(&["boom"]).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    let gone = w.deploy_fix("d0000000-0000-4000-8000-000000000099");
+    let id = w.ask(gone).await.id;
+    let told = serde_json::to_value(w.fix(&id).await).unwrap();
+    assert!(told.get("deployment_number").is_none(), "{told}");
+    assert_eq!(told["waits_for"]["deployment_number"], 41);
+}
+
 #[tokio::test]
 async fn a_queue_says_that_it_waits_for_the_person_to_send_a_draft() {
     let w = world(&["boom"]).await;
@@ -858,6 +884,7 @@ async fn a_queue_says_that_it_waits_for_the_person_to_send_a_draft() {
         asks: false,
         risk: None,
         draft: true,
+        deployment_number: None,
     };
     let told = w.fixes().await;
     for (n, id) in (1..).zip(&queue) {

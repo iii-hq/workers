@@ -358,6 +358,15 @@
             "description": "That agent waits for the person's answer, and the queue with it.",
             "type": "boolean"
           },
+          "deployment_number": {
+            "description": "The number of the deployment that agent fixes. Absent: it fixes no deployment, or its number is not known.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "draft": {
             "description": "That agent has not begun: its message is a draft in a chat of this machine, and the queue waits for the person to send it. After 30 minutes the queue goes on without it. Absent: false.",
             "type": "boolean"

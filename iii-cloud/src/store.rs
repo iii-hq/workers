@@ -415,6 +415,12 @@ impl State {
             .retain(|id, _| ids.contains(id.as_str()));
     }
 
+    /// The number of a deployment, when it is one of the last ones read.
+    pub fn deployment_number(&self, id: &str) -> Option<u64> {
+        let deploy = self.deploys.iter().find(|d| d.id == id)?;
+        Some(deploy.number)
+    }
+
     pub fn environment_id(&self) -> Option<&str> {
         self.project
             .as_ref()

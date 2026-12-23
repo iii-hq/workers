@@ -630,6 +630,8 @@ export type WaitsFor = {
   risk?: string | null
   /** That agent has not begun: its message is a draft, and the queue waits for the person to send it. */
   draft?: boolean
+  /** The deployment that agent fixes, when it fixes one. */
+  deployment_number?: number
 }
 
 export type BriefProblem = {
