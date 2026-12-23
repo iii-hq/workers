@@ -25,18 +25,23 @@ use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, s
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput};
 
+/// On Chat Completions, GPT-6 Sol and the Luna models call functions only with
+/// `none`, so it is sent also when no effort was named: their own default is
+/// not `none`. The flag says that this overrode a named effort.
 fn compatible_reasoning_effort(
     api_mode: ApiMode,
     model: &str,
     has_tools: bool,
     effort: Option<&'static str>,
 ) -> (Option<&'static str>, bool) {
-    let needs_luna_guard = api_mode == ApiMode::ChatCompletions
+    let model = model.to_ascii_lowercase();
+    let needs_none = api_mode == ApiMode::ChatCompletions
         && has_tools
-        && model.to_ascii_lowercase().contains("luna")
+        && (model.contains("luna") || model.starts_with("gpt-6-sol"))
+        && !model.contains("-pro")
         && effort != Some("none");
-    if needs_luna_guard {
-        (Some("none"), true)
+    if needs_none {
+        (Some("none"), effort.is_some())
     } else {
         (effort, false)
     }
@@ -295,6 +300,25 @@ mod tests {
             .as_deref(),
             Some("3e66265f-70e5-4dda-a97f-4fabfc61b5ed")
         );
+    }
+
+    #[test]
+    fn tools_on_chat_completions_get_none_where_the_model_needs_it() {
+        for (model, sent) in [
+            ("gpt-6-sol", Some("none")),
+            ("gpt-6-luna", Some("none")),
+            ("gpt-5.6-luna", Some("none")),
+            // Pro models take no `none`; the others are not known to need it.
+            ("gpt-6-sol-pro", None),
+            ("gpt-6.2-sol", None),
+            ("gpt-5.2", None),
+        ] {
+            // Nobody named an effort, so there is nothing to warn about.
+            let built = compatible_reasoning_effort(ApiMode::ChatCompletions, model, true, None);
+            assert_eq!(built, (sent, false), "{model}");
+            let built = compatible_reasoning_effort(ApiMode::Responses, model, true, None);
+            assert_eq!(built, (None, false), "{model}");
+        }
     }
 
     #[test]
