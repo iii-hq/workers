@@ -346,8 +346,8 @@ const Label = (props: { children: JSX.Element }) => (
   </Text>
 )
 
-/** How tall one is, with its words on two lines in the narrow column: a Row that stretched would take the whole page on a phone. */
-const factHeight = () => (isWide() && !isRoomy() ? 90 : 72)
+/** How tall one is, with its words on two lines beside the list: a Row that stretched would take the whole page on a phone. */
+const factHeight = () => (isWide() ? 90 : 72)
 
 const Fact = (props: { n: number; one: string; many?: string }) => (
   <Column weight={1} padding={[12, 14]}>
