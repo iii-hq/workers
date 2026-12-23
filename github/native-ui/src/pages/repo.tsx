@@ -37,7 +37,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { cardMenu, createIssue, type MenuItem, menu, open } from '../actions'
-import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Person } from '../model/api'
+import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Pending, type Person } from '../model/api'
 import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from '../model/say'
 import { choicesSlot, overviewSlot, type Reading, usePending, useSlot, useWords, whoOn } from '../store'
 import { Act, KeptBack, LateLine, Read, Trouble, useHere } from '../ui'
@@ -451,19 +451,20 @@ function Out(props: {
   )
 }
 
-/** `repos`: the ones to choose from, with `repo` picked; without them it goes in `repo`. */
-export function NewIssue(props: { repo: string; repos?: string[]; triage: boolean; onDone: () => void }) {
-  const about = props.repos ? '' : props.repo
+/** `among`: whose repositories one chooses from, with `repo` picked; without it, it goes in `repo`. */
+export function NewIssue(props: { repo: string; among?: Reading<Pending>; triage: boolean; onDone: () => void }) {
+  const about = props.among ? '' : props.repo
   const [at, setAt] = createSignal(props.repo)
   const [title, setTitle, sendTitle, going] = useWords(at, `title ${about}`)
   const [body, setBody, sendBody] = useWords(at, `issue ${about}`)
   // The words stay with the repository they are for: an issue meant for a private one opens in no other.
   const [kept, keep] = useWords(at, `in ${about}`)
   if (!title() && !body()) keep('')
-  /** '' when it can no longer be chosen: the person says where. */
+  const repos = () => (props.among?.value()?.repos ?? []).map((r) => r.repo)
+  /** '' when it can no longer be chosen, and the person says where, or while nobody knows. */
   const where = () => {
     const repo = kept() || at()
-    return props.repos?.some((r) => same(r, repo)) === false ? '' : repo
+    return !props.among || repos().some((r) => same(r, repo)) ? repo : ''
   }
   const typed = (write: (text: string) => void) => (text: string) => {
     keep(kept() || at())
@@ -501,27 +502,29 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
   }
   return (
     <Column gap={12} padding={[0, 0, 16, 0]}>
-      <Show when={props.repos}>
-        <Row gap={8} wrap>
-          <For each={props.repos?.filter((r, i) => i < 12 || same(r, where()) || same(r, props.repo))}>
-            {(r) => (
-              <Chip
-                testTag={`in-${r}`}
-                selected={same(r, where())}
-                onPress={() => {
-                  setLabels([])
-                  setAt(r)
-                  keep(r)
-                }}
-              >
-                {r}
-              </Chip>
-            )}
-          </For>
-        </Row>
-        <Text testTag="issue-where" role="small" tone="warning" visible={!where()}>
-          Pick a repository: the one it was for is not in the list.
-        </Text>
+      <Show when={props.among}>
+        <Read of={props.among as Reading<Pending>}>
+          <Row gap={8} wrap>
+            <For each={repos().filter((r, i) => i < 12 || same(r, where()) || same(r, props.repo))}>
+              {(r) => (
+                <Chip
+                  testTag={`in-${r}`}
+                  selected={same(r, where())}
+                  onPress={() => {
+                    setLabels([])
+                    setAt(r)
+                    keep(r)
+                  }}
+                >
+                  {r}
+                </Chip>
+              )}
+            </For>
+          </Row>
+          <Text testTag="issue-where" role="small" tone="warning" visible={!where()}>
+            Pick a repository: the one it was for is not in the list.
+          </Text>
+        </Read>
       </Show>
       <TextField
         testTag="issue-title"

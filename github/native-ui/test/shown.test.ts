@@ -1196,6 +1196,33 @@ describe('a new issue from the list of what waits', () => {
     expect(create()).toEqual([['acme/docs', 'The invoice names somebody']])
   })
 
+  it('says nothing of the list while that is read again, and is not created then', async () => {
+    const w = world()
+    const list = slowly('github::pending')
+    await open('root', {}, w, { ...WIDE, calls: list.calls(reads(w, 'github::pending')) })
+    await write(BILL, 'The invoice names a customer')
+    const unsaid = (about: string) => {
+      expect(shown(host, 'issue-where'), about).toBe(false)
+      expect(picked(), about).toEqual([])
+      expect(on('create-issue'), about).toBe(false)
+      expect(host.prop('issue-title', 'value'), about).toBe('The invoice names a customer')
+    }
+    w.broken['github::pending'] = new HostError('offline', 'no')
+    await later()
+    unsaid('it could not be read')
+    delete w.broken['github::pending']
+    list.hold()
+    const asked = called(host, 'github::pending').length
+    await later()
+    expect(called(host, 'github::pending').length).toBeGreaterThan(asked)
+    unsaid('it is being read')
+    await list.go()
+    await later()
+    expect(picked()).toEqual([BILL])
+    await press('create-issue')
+    expect(create()).toEqual([[BILL, 'The invoice names a customer']])
+  })
+
   it('whose repository leaves the list while it is written goes nowhere by itself', async () => {
     const w = world()
     await open('root', {}, w, WIDE)
